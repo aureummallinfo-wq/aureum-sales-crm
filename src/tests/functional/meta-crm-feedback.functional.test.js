@@ -11,7 +11,7 @@ const migration = file => fs.readFileSync(path.join(__dirname, '../../../db/migr
 
 test('Meta lead IDs survive intake and reach n8n with status changes, without free text', async t => {
   const db = new PGlite(); t.after(() => db.close());
-  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '004_crm_integration_metadata.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '015_meta_crm_feedback.sql', '023_lead_received_at.sql', '027_meta_lead_staging.sql']) await db.exec(migration(file));
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '004_crm_integration_metadata.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '015_meta_crm_feedback.sql', '023_lead_received_at.sql', '027_meta_lead_staging.sql', '028_meta_lead_attribution.sql']) await db.exec(migration(file));
   const sql = { query: async (text, params) => (await db.query(text, params)).rows };
   const repo = createNeonRepository(sql);
   const [w] = await sql.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Meta feedback test','meta') RETURNING id");
@@ -50,6 +50,18 @@ test('Meta lead IDs survive intake and reach n8n with status changes, without fr
     assert.equal(result.ok, true);
     const [source] = await sql.query("SELECT name,is_active FROM crm.lead_sources WHERE workspace_id=$1 AND slug='meta-lead-ads'", [w.id]);
     assert.deepEqual(source, { name: 'Meta Lead Ads', is_active: true });
+  });
+
+  await t.test('staging retries reconstruct a missing row after a completed webhook event', async () => {
+    const stagingSecret = 'staging-retry-fixture-secret';
+    const [connection] = await sql.query("INSERT INTO crm.webhook_connections(workspace_id,legacy_id,name,source_platform,source_type,secret_hash,status,intake_mode,default_lead_source,default_lead_status) VALUES($1,'staging_hook','Meta staging retry','meta','meta_lead_ads',$2,'active','staging','Facebook','New') RETURNING id", [w.id, crypto.createHash('sha256').update(stagingSecret).digest('hex')]);
+    const payload = { full_name: 'Recovered Staging Buyer', phone: '0300-2223344', external_lead_id: 'staging-retry-001', idempotency_key: 'staging-retry-001', form_id: '3583778405128833', form_name: 'Aureum Mall - EU', platform: 'ig' };
+    await sql.query("INSERT INTO crm.webhook_events(connection_id,idempotency_key,external_lead_id,source_platform,payload,signature_valid,status,processed_at) VALUES($1,$2,$3,'meta',$4::jsonb,true,'processed',now())", [connection.id, payload.idempotency_key, payload.external_lead_id, JSON.stringify(payload)]);
+    const result = await repo.ingestWebhookLead(w.id, 'staging_hook', stagingSecret, payload);
+    assert.equal(result.ok, true);
+    assert.equal(result.staged, true);
+    assert.notEqual(result.duplicate, true);
+    assert.equal((await sql.query("SELECT count(*)::int AS n FROM crm.meta_lead_staging WHERE workspace_id=$1 AND external_lead_id='staging-retry-001'", [w.id]))[0].n, 1);
   });
 
   await t.test('an ID that arrived as an unsafe JSON number is not stored as the match key', async () => {

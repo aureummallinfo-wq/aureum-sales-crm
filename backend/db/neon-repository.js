@@ -1859,7 +1859,24 @@ function createNeonRepository(sql) {
       }
       if (!existingEvent[0]) return { status: 409, error: 'The previous webhook event could not be found. Retry the lead.' };
       if (['processed', 'duplicate'].includes(String(existingEvent[0].status || '').toLowerCase())) {
-        return { status: 409, error: 'The webhook was marked complete but its CRM lead could not be found. Review the webhook log before retrying.' };
+        if (connection.intake_mode === 'staging') {
+          const stagedRows = await sql.query(
+            `SELECT id,crm_lead_id
+             FROM crm.meta_lead_staging
+             WHERE workspace_id=$1
+               AND (idempotency_key=$2 OR ($3<>'' AND external_lead_id=$3))
+             LIMIT 1`,
+            [workspace, idempotency, externalId || ''],
+          );
+          if (stagedRows[0]) {
+            return { ok: true, duplicate: true, staged: true, staging: stagedRows[0], lead: null };
+          }
+          // A prior staging delivery may have marked the event complete before
+          // its staging row was retained. Reopen that event so the inbound
+          // Meta lead can be reconstructed instead of being stranded forever.
+        } else {
+          return { status: 409, error: 'The webhook was marked complete but its CRM lead could not be found. Review the webhook log before retrying.' };
+        }
       }
       const retriedEvent = await sql.query(
         `UPDATE crm.webhook_events
