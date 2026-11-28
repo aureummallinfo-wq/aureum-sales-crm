@@ -36,7 +36,7 @@ test('Meta Intake revalidates automatically when visible and while left open', (
 });
 
 test('browser receives the final refresh runtime instead of a cached older script', () => {
-  assert.match(entry, /meta-intake-runtime\.js\?v=20261128-meta-history-import/);
+  assert.match(entry, /meta-intake-runtime\.js\?v=20261128-selection-theme/);
 });
 
 test('server and database layers keep the Meta Intake response fresh and fast', () => {
@@ -47,3 +47,4 @@ test('server and database layers keep the Meta Intake response fresh and fast', 
   assert.match(listMigration, /workspace_id, submitted_at DESC NULLS LAST, created_at DESC/);
   assert.match(versionMigration, /workspace_id, updated_at DESC/);
 });
+
