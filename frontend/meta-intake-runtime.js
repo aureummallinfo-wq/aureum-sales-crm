@@ -68,7 +68,8 @@
       const id = item.id;
       const crmStatus = item.crm_lead_id ? metaStatus('Sent to CRM') : '<span class="badge badge-neutral">Not sent</span>';
       const selectable = canBulkSend(item);
-      return `<tr data-meta-staging-open="${esc(id)}">
+      const rowState = selected.has(String(id)) ? ' class="is-selected" aria-selected="true"' : '';
+      return `<tr data-meta-staging-open="${esc(id)}"${rowState}>
         <td class="meta-select-column"><input type="checkbox" data-meta-intake-select="${esc(id)}" aria-label="Select ${esc(item.full_name || 'Meta lead')}" ${selected.has(String(id)) ? 'checked' : ''} ${selectable ? '' : 'disabled'} /></td>
         <td><span class="meta-id" title="${esc(item.external_lead_id || id)}">${esc(String(item.external_lead_id || id).slice(-10))}</span></td>
         <td>${safeDate(item.submitted_at || item.created_at)}</td>

@@ -2186,3 +2186,112 @@ html[data-theme="light"] .app-shell .customer-status-tab.active {
   overflow-wrap: anywhere;
   font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+
+/* Unified table interaction language. Keep hover and checked-row feedback on
+   the same cool workspace surface across My Leads, All Leads, Customers, and
+   Meta Intake instead of mixing the legacy brown and navy highlights. */
+:root {
+  --crm-row-hover: #fffaf0;
+  --crm-row-selected: #f8efd9;
+  --crm-row-selected-border: rgba(198, 161, 91, .9);
+}
+
+html[data-theme="dark"] {
+  --crm-row-hover: #202d3a;
+  --crm-row-selected: #243b50;
+  --crm-row-selected-border: #e3c878;
+}
+
+.app-shell .lead-data-table tbody tr[data-lead-module-row]:hover,
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open]:hover,
+.app-shell .customer-data-table tbody tr[data-customer-module-row]:hover,
+.app-shell .lead-data-table tbody tr[data-lead-module-row].is-selected,
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open].is-selected,
+.app-shell .customer-data-table tbody tr[data-customer-module-row].is-selected,
+.app-shell .lead-data-table tbody tr[data-lead-module-row][aria-selected="true"],
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open][aria-selected="true"],
+.app-shell .customer-data-table tbody tr[data-customer-module-row][aria-selected="true"] {
+  background: var(--crm-row-hover);
+}
+
+.app-shell .lead-data-table tbody tr[data-lead-module-row].is-selected,
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open].is-selected,
+.app-shell .customer-data-table tbody tr[data-customer-module-row].is-selected,
+.app-shell .lead-data-table tbody tr[data-lead-module-row][aria-selected="true"],
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open][aria-selected="true"],
+.app-shell .customer-data-table tbody tr[data-customer-module-row][aria-selected="true"] {
+  background: var(--crm-row-selected);
+  box-shadow: inset 4px 0 0 var(--crm-row-selected-border);
+}
+
+.app-shell .lead-data-table tbody tr[data-lead-module-row]:hover > td,
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open]:hover > td,
+.app-shell .customer-data-table tbody tr[data-customer-module-row]:hover > td,
+.app-shell .lead-data-table tbody tr[data-lead-module-row].is-selected > td,
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open].is-selected > td,
+.app-shell .customer-data-table tbody tr[data-customer-module-row].is-selected > td,
+.app-shell .lead-data-table tbody tr[data-lead-module-row][aria-selected="true"] > td,
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open][aria-selected="true"] > td,
+.app-shell .customer-data-table tbody tr[data-customer-module-row][aria-selected="true"] > td {
+  color: var(--ink) !important;
+  background: var(--crm-row-hover) !important;
+}
+
+.app-shell .lead-data-table tbody tr[data-lead-module-row].is-selected > td,
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open].is-selected > td,
+.app-shell .customer-data-table tbody tr[data-customer-module-row].is-selected > td,
+.app-shell .lead-data-table tbody tr[data-lead-module-row][aria-selected="true"] > td,
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open][aria-selected="true"] > td,
+.app-shell .customer-data-table tbody tr[data-customer-module-row][aria-selected="true"] > td {
+  background: var(--crm-row-selected) !important;
+  border-top-color: color-mix(in srgb, var(--crm-row-selected-border) 24%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--crm-row-selected-border) 24%, transparent);
+}
+
+.app-shell .lead-data-table tbody tr[data-lead-module-row]:focus-visible,
+.app-shell .meta-intake-table tbody tr[data-meta-staging-open]:focus-visible,
+.app-shell .customer-data-table tbody tr[data-customer-module-row]:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+}
+
+.app-shell .lead-data-table input[type="checkbox"],
+.app-shell .meta-intake-table input[type="checkbox"],
+.app-shell .customer-data-table input[type="checkbox"] {
+  accent-color: var(--gold);
+}
+
+/* Any remaining data table gets the same interaction surface as the primary
+   registries, so smaller report and follow-up tables do not drift to another
+   hover color. */
+.app-shell table tbody tr:hover {
+  background: var(--crm-row-hover) !important;
+}
+
+.app-shell table tbody tr:hover > td {
+  color: var(--ink) !important;
+  background: var(--crm-row-hover) !important;
+}
+
+html[data-theme="dark"] .app-shell .meta-intake-table tbody tr[data-meta-staging-open]:hover > td,
+html[data-theme="dark"] .app-shell .meta-intake-table tbody tr[data-meta-staging-open].is-selected > td,
+html[data-theme="dark"] .app-shell .meta-intake-table tbody tr[data-meta-staging-open][aria-selected="true"] > td {
+  color: #f7f3ea !important;
+}
+
+html[data-theme="dark"] .app-shell .meta-bulk-toolbar {
+  color: #e5e2e1;
+  border-color: rgba(201, 162, 77, .26);
+  background: #151f2a;
+}
+
+html[data-theme="dark"] .app-shell .meta-bulk-toolbar strong { color: #f7f3ea; }
+html[data-theme="dark"] .app-shell .meta-bulk-toolbar span { color: #a9a7a5; }
+
+html[data-theme="light"] .app-shell .meta-bulk-toolbar {
+  color: var(--ink);
+  background: var(--gold-pale);
+}
+
+html[data-theme="light"] .app-shell .meta-bulk-toolbar strong { color: var(--ink); }
+html[data-theme="light"] .app-shell .meta-bulk-toolbar span { color: var(--muted); }
