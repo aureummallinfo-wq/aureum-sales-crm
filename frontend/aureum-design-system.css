@@ -2159,3 +2159,30 @@ html[data-theme="light"] .app-shell .customer-status-tab.active {
   text-align: left;
   cursor: pointer;
 }
+
+.app-shell .meta-attribution-section {
+  border-top: 1px solid rgba(198, 161, 91, .28);
+}
+
+.app-shell .meta-raw-payload {
+  margin-top: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(11, 22, 35, .04);
+}
+
+.app-shell .meta-raw-payload summary {
+  cursor: pointer;
+  color: var(--gold);
+  font-weight: 700;
+}
+
+.app-shell .meta-raw-payload pre {
+  max-height: 240px;
+  margin: 10px 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

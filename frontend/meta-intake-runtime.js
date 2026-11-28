@@ -42,7 +42,8 @@
   const sourceOptions = ['meta_lead_ads', 'meta_messenger', 'meta_instagram', 'website_form', 'website_chat', 'whatsapp', 'referral_partner', 'manual_entry', 'import', 'event_qr'];
   const sourceOptionLabel = value => ({ meta_lead_ads: 'Meta - Lead Ads', meta_messenger: 'Meta - Messenger', meta_instagram: 'Meta - Instagram', website_form: 'Website - Form', website_chat: 'Website - Chat', whatsapp: 'WhatsApp - Organic', referral_partner: 'Referral - Partner', manual_entry: 'Manual - Staff Entry', import: 'Import - CSV/Excel', event_qr: 'Event - QR Code' }[value] || value);
   const selectedMetaIds = () => new Set(Array.isArray(state.metaInbox.selectedIds) ? state.metaInbox.selectedIds.map(String) : []);
-  const canBulkSend = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM');
+  const canBulkSend = item => Boolean(item && !item.crm_lead_id && item.review_status === 'Reviewed' && String(item.outcome || '').trim());
+  const canBulkDelete = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM');
 
   function metaFilters() {
     const filters = state.metaInbox.filters || {};
@@ -123,7 +124,7 @@
         ${metaSection('CRM processing', feedback, detailGrid([detailValue('Review status', item.review_status), detailValue('CRM status', item.crm_lead_id ? 'Sent to CRM' : 'Not sent'), detailValue('CRM lead ID', item.crm_lead_id), detailValue('Ingested via', field('ingested_via') || 'n8n webhook'), detailValue('Reviewed by', item.reviewer_name), detailValue('Reviewed at', item.reviewed_at ? safeDate(item.reviewed_at) : '-'), detailValue('Received at', safeDate(item.submitted_at || item.created_at)), detailValue('Last updated', safeDate(item.updated_at))]), false, 'meta-processing-section')}
         ${metaSection('Review decision', '<span class="detail-hint">Internal notes are never sent to Meta</span>', `<div class="form-grid"><div class="form-field"><label>Review status</label><select name="review_status">${statusOptions.map(value => `<option ${item.review_status === value ? 'selected' : ''}>${value}</option>`).join('')}</select></div><div class="form-field"><label>Outcome for Meta</label><select name="outcome"><option value="">Choose outcome</option>${['New','Contacted','Qualified','Hot','Follow-up','Closed Won','Closed Lost','Not Interested'].map(value => `<option ${item.outcome === value ? 'selected' : ''}>${value}</option>`).join('')}</select></div><div class="form-field full"><label>Review notes</label><textarea name="review_notes" rows="4" placeholder="What did the team learn from this lead?">${esc(item.review_notes || '')}</textarea></div></div>`, false)}
         ${metaSection('Original Meta payload', '<span class="detail-hint">Raw data received from Meta/Zapier</span>', `<pre class="meta-payload-pre">${esc(JSON.stringify(p, null, 2))}</pre>`, false, 'meta-payload-section')}
-        <div class="drawer-section meta-intake-actions"><button class="btn btn-secondary" type="submit">Save review</button>${item.review_status !== 'Sent to CRM' ? `<button class="btn btn-gold" type="button" data-meta-send-crm="${esc(item.id)}">Approve & send to CRM</button>` : '<span class="badge badge-success">CRM record created</span>'}</div>
+        <div class="drawer-section meta-intake-actions"><button class="btn btn-secondary" type="submit">Save review</button>${item.review_status === 'Sent to CRM' ? '<span class="badge badge-success">CRM record created</span>' : item.review_status === 'Reviewed' && String(item.outcome || '').trim() ? `<button class="btn btn-gold" type="button" data-meta-send-crm="${esc(item.id)}">Approve & send to CRM</button>` : '<span class="detail-hint">Save a Reviewed status and outcome before sending.</span>'}</div>
       </form>
     </aside>`;
   }
@@ -218,7 +219,7 @@
   }
 
   async function bulkDeleteMetaLeads() {
-    const ids = [...selectedMetaIds()].filter(id => (state.metaInbox.items || []).some(item => String(item.id) === String(id) && canBulkSend(item)));
+    const ids = [...selectedMetaIds()].filter(id => (state.metaInbox.items || []).some(item => String(item.id) === String(id) && canBulkDelete(item)));
     if (!ids.length || !window.confirm(`Delete ${ids.length} selected Meta lead${ids.length === 1 ? '' : 's'} from Meta Intake? This cannot be undone.`)) return;
     const button = document.querySelector('[data-meta-bulk-delete]');
     if (button) { button.disabled = true; button.textContent = 'Deleting…'; }

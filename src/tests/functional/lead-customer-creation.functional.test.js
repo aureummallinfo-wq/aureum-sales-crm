@@ -30,6 +30,21 @@ test('only assigned leads with a valid tag create customer profiles', async t =>
   assert.equal(retry.body.created, false);
   assert.equal(retry.body.data.id, lead.customer_id);
 
+  const manager = await api.login('dua@aureum.com');
+  const createdUnassigned = await request('/api/leads', 'POST', { full_name: 'Tag before assignment', phone: '+923001234579', email: 'tag-first@example.test', interested_in: 'Commercial' }, manager);
+  assert.equal(createdUnassigned.response.status, 201);
+  assert.equal(createdUnassigned.body.data.customer_id, null);
+  const taggedUnassigned = await request(`/api/leads/${createdUnassigned.body.data.id}/tags`, 'POST', { tags: ['Contacted'] }, manager);
+  assert.equal(taggedUnassigned.response.status, 201);
+  assert.equal(taggedUnassigned.body.data.customer_id, null);
+  const assignedTagged = await request(`/api/leads/${createdUnassigned.body.data.id}/assign`, 'PATCH', { assigned_agent_id: 'usr_003' }, manager);
+  assert.equal(assignedTagged.response.status, 200);
+  assert.ok(assignedTagged.body.data.customer_id);
+  const assignedAgain = await request(`/api/leads/${createdUnassigned.body.data.id}/assign`, 'PATCH', { assigned_agent_id: 'usr_003' }, manager);
+  assert.equal(assignedAgain.body.data.customer_id, assignedTagged.body.data.customer_id);
+  const managerCustomers = await request('/api/customers', 'GET', null, manager);
+  assert.equal(managerCustomers.body.data.filter(item => item.lead_id === createdUnassigned.body.data.id).length, 1);
+
   for (const [index, status] of ['Not Interested', 'Closed Lost', 'Invalid'].entries()) {
     const closed = await request('/api/leads', 'POST', { full_name: `Closed intake ${index}`, phone: `+9230012345${80 + index}`, interested_in: 'Commercial', status, tags: ['Follow-up', status] });
     assert.equal(closed.response.status, 201);
@@ -122,7 +137,9 @@ test('PostgreSQL creates the linked customer and pending reminder atomically', a
   const [workspace] = await sql.query("INSERT INTO crm.workspaces (name,legacy_id) VALUES ('Customer test','test') RETURNING id");
   const [team] = await sql.query("INSERT INTO crm.teams (workspace_id,legacy_id,name) VALUES ($1,'team','Team') RETURNING id", [workspace.id]);
   const [user] = await sql.query("INSERT INTO crm.users (workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES ($1,'agent','agent@example.test','Advisor','test','sales_agent',$2) RETURNING id", [workspace.id, team.id]);
+  await sql.query("INSERT INTO crm.users (workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES ($1,'manager','manager@example.test','Manager','test','sales_manager',$2)", [workspace.id, team.id]);
   const actor = { id: 'agent', role: 'sales_agent', team_id: 'team', full_name: 'Advisor', workspace_id: workspace.id };
+  const manager = { id: 'manager', role: 'sales_manager', team_id: 'team', full_name: 'Manager', workspace_id: workspace.id };
   const newLead = async id => (await sql.query("INSERT INTO crm.leads (workspace_id,legacy_id,full_name,phone,assigned_agent_id,assigned_team_id,metadata) VALUES ($1,$2,'New customer','+923001234567',$3,$4,'{\"tags\":[\"Investor\"]}') RETURNING id", [workspace.id, id, user.id, team.id]))[0];
   await newLead('lead');
   assert.equal((await repository.getLead(workspace.id, 'lead')).customer_id, null);
@@ -170,6 +187,28 @@ test('PostgreSQL creates the linked customer and pending reminder atomically', a
   assert.equal(reconciliation.created.some(item => item.leadId === 'reconcile-me'), true);
   const secondReconciliation = await repository.reconcileTaggedLeadCustomers(workspace.id, actor);
   assert.equal(secondReconciliation.created.some(item => item.leadId === 'reconcile-me'), false);
+
+  await sql.query("INSERT INTO crm.leads (workspace_id,legacy_id,full_name,phone,assigned_team_id,metadata) VALUES ($1,'tag-before-assign','Tag before assign','+923001234600',$2,'{\"tags\":[\"Contacted\"]}'::jsonb)", [workspace.id, team.id]);
+  assert.equal((await repository.getLead(workspace.id, 'tag-before-assign')).customer_id, null);
+  const assignedTagged = await repository.assignLead(workspace.id, 'tag-before-assign', manager, 'agent');
+  assert.ok(assignedTagged.customer_id);
+  assert.equal((await repository.getCustomer(workspace.id, assignedTagged.customer_id)).assigned_agent_id, 'agent');
+  await repository.assignLead(workspace.id, 'tag-before-assign', manager, 'agent');
+  assert.equal((await sql.query("SELECT count(*)::integer AS count FROM crm.customers WHERE lead_id=(SELECT id FROM crm.leads WHERE legacy_id='tag-before-assign')"))[0].count, 1);
+
+  await sql.query("INSERT INTO crm.leads (workspace_id,legacy_id,full_name,phone,assigned_team_id,metadata) VALUES ($1,'bulk-tagged-1','Bulk tagged one','+923001234601',$2,'{\"tags\":[\"Qualified\"]}'::jsonb), ($1,'bulk-tagged-2','Bulk tagged two','+923001234602',$2,'{\"tags\":[\"Follow-up\"]}'::jsonb)", [workspace.id, team.id]);
+  const bulkAssigned = await repository.bulkAssignLeads(workspace.id, ['bulk-tagged-1', 'bulk-tagged-2'], manager, { assignedAgent: 'agent' });
+  assert.equal(bulkAssigned.length, 2);
+  assert.equal(bulkAssigned.every(item => Boolean(item.customer_id)), true);
+
+  await sql.query("INSERT INTO crm.leads (workspace_id,legacy_id,full_name,phone,assigned_team_id,metadata) VALUES ($1,'terminal-tag-before-assign','Terminal tagged','+923001234603',$2,'{\"tags\":[\"Invalid\"]}'::jsonb)", [workspace.id, team.id]);
+  const terminalAssigned = await repository.assignLead(workspace.id, 'terminal-tag-before-assign', manager, 'agent');
+  assert.equal(terminalAssigned.customer_id, null);
+
+  const closedTagged = await repository.createLead({ workspaceId: workspace.id, actor: manager, lead: { full_name: 'Reactivated tagged lead', phone: '+923001234604', interested_in: 'Commercial', status: 'Closed Lost', tags: ['Contacted'], lead_source: 'Manual Entry', assigned_agent_id: 'agent', assigned_team_id: 'team' } });
+  assert.equal(closedTagged.customer_id, null);
+  const reactivated = await repository.changeLeadStatus(workspace.id, closedTagged.id, manager, 'New');
+  assert.ok(reactivated.customer_id);
   await newLead('invalid');
   await assert.rejects(repository.createCustomerFromLead(workspace.id, 'invalid', actor, { ...schedule, next_due_date: '2099-02-30' }), /valid follow-up date/);
   assert.equal((await repository.getLead(workspace.id, 'invalid')).customer_id, null);
@@ -178,7 +217,7 @@ test('PostgreSQL creates the linked customer and pending reminder atomically', a
   const rollback = await repository.getLead(workspace.id, 'invalid');
   assert.equal(rollback.customer_id, null);
   assert.equal(rollback.next_follow_up_at, null);
-  assert.equal((await sql.query('SELECT * FROM crm.customers')).length, 4);
-  assert.equal((await sql.query('SELECT * FROM crm.follow_ups')).length, 1);
+  assert.equal((await sql.query('SELECT * FROM crm.customers')).length, 8);
+  assert.equal((await sql.query('SELECT * FROM crm.follow_ups')).length, 2);
   await assert.rejects(repository.createCustomerFromLead(workspace.id, 'invalid', { ...actor, id: 'colleague' }, schedule), /ownership scope/);
 });

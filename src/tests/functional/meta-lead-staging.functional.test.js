@@ -63,6 +63,7 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   const retry = await repo.createMetaLeadStaging(workspace.id, { external_lead_id: 'meta-987654321', idempotency_key: 'meta-987654321', full_name: 'Staging Buyer Updated' });
   assert.equal(retry.id, first.id);
   assert.equal(retry.review_status, 'Pending review');
+  await assert.rejects(() => repo.promoteMetaLeadStaging(workspace.id, first.id, actor), /choose an outcome/);
 
   const reviewed = await repo.updateMetaLeadStaging(workspace.id, first.id, actor, { review_status: 'Reviewed', outcome: 'Qualified', review_notes: 'Verified by sales manager', feedback_status: 'Ready for Meta' });
   assert.equal(reviewed.review_status, 'Reviewed');
@@ -77,4 +78,33 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   const secondPromotion = await repo.promoteMetaLeadStaging(workspace.id, first.id, actor);
   assert.equal(secondPromotion.crm_lead_id, promoted.crm_lead_id);
   assert.equal((await sql.query("SELECT count(*)::int AS n FROM crm.leads WHERE external_lead_id='meta-987654321'"))[0].n, 1);
+
+  const manual = await repo.createLead({ workspaceId: workspace.id, actor, lead: {
+    full_name: 'Existing Manual Buyer',
+    phone: '03001112222',
+    email: 'manual@example.test',
+    interested_in: '1 Bed Apartment',
+    lead_source: 'Manual Entry',
+    status: 'New'
+  } });
+  const matchedStaging = await repo.createMetaLeadStaging(workspace.id, {
+    external_lead_id: 'meta-manual-match-1',
+    form_id: 'form-manual-match',
+    form_name: 'Aureum Mall Local',
+    campaign_id: 'campaign-1',
+    campaign_name: 'Local campaign',
+    full_name: 'Existing Manual Buyer',
+    phone: '+92 300 1112222',
+    email: 'different-email@example.test',
+    created_time: '2026-11-24T10:00:00+05:00'
+  });
+  await repo.updateMetaLeadStaging(workspace.id, matchedStaging.id, actor, { review_status: 'Reviewed', outcome: 'Qualified' });
+  const matchedPromotion = await repo.promoteMetaLeadStaging(workspace.id, matchedStaging.id, actor);
+  const [manualRow] = await sql.query('SELECT id FROM crm.leads WHERE legacy_id=$1', [manual.id]);
+  assert.equal(matchedPromotion.crm_lead_id, manualRow.id, 'matching should link the existing manual lead');
+  assert.equal((await sql.query("SELECT count(*)::int AS n FROM crm.leads WHERE phone='03001112222'"))[0].n, 1, 'matching must not create a second CRM lead');
+  const [matchedLead] = await sql.query("SELECT metadata->'meta_attribution' AS meta_attribution FROM crm.leads WHERE legacy_id=$1", [manual.id]);
+  assert.equal(matchedLead.meta_attribution.match_method, 'phone');
+  assert.equal(matchedLead.meta_attribution.reconciliation_status, 'linked_existing');
+  assert.equal(matchedLead.meta_attribution.form_name, 'Aureum Mall Local');
 });
