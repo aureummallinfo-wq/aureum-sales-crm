@@ -712,6 +712,29 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         return json(res, 200, { data, summary, meta: { total: summary.total, page, pageSize, totalPages: Math.ceil(summary.total / pageSize), version: summary.version } });
       }
       if (req.method === 'POST' && pathname === '/api/meta/staging') { const body = await readBody(req); const item = await repository.createMetaLeadStaging(workspaceId, body.payload || body); return json(res, 201, { data: item }); }
+      if (req.method === 'POST' && pathname === '/api/meta/staging/bulk-import') {
+        const body = await readBodyLimited(req, 500000);
+        const records = Array.isArray(body.records) ? body.records : [];
+        if (!records.length) return json(res, 422, { error: 'Add at least one Meta lead record.' });
+        if (records.length > 100) return json(res, 413, { error: 'Import up to 100 Meta leads per batch.' });
+        const ids = [];
+        const failures = [];
+        for (let index = 0; index < records.length; index += 1) {
+          const payload = records[index];
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+            failures.push({ index, error: 'Record must be an object.' });
+            continue;
+          }
+          try {
+            const item = await repository.createMetaLeadStaging(workspaceId, payload);
+            if (item?.id) ids.push(String(item.id));
+            else failures.push({ index, error: 'Record could not be staged.' });
+          } catch (error) {
+            failures.push({ index, error: String(error?.message || 'Record could not be staged.').slice(0, 240) });
+          }
+        }
+        return json(res, 200, { data: ids, meta: { requested: records.length, staged: ids.length, failed: failures.length, failures } });
+      }
       if (req.method === 'POST' && pathname === '/api/meta/staging/bulk-delete') {
         if (!role(user, ['super_admin'], res)) return true;
         const body = await readBodyLimited(req, 100000);

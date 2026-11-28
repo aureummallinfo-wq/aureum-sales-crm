@@ -44,6 +44,7 @@
   const selectedMetaIds = () => new Set(Array.isArray(state.metaInbox.selectedIds) ? state.metaInbox.selectedIds.map(String) : []);
   const canBulkSend = item => Boolean(item && !item.crm_lead_id && item.review_status === 'Reviewed' && String(item.outcome || '').trim());
   const canBulkDelete = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM');
+  const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER'].includes(String(state.role || '').toUpperCase());
 
   function metaFilters() {
     const filters = state.metaInbox.filters || {};
@@ -97,7 +98,56 @@
     const bulkToolbar = selectedCount ? `<div class="meta-bulk-toolbar" role="status"><strong>${selectedCount} selected</strong><span>Only records not yet sent to the CRM are included.</span><button class="btn btn-gold btn-sm" data-meta-bulk-send>Approve &amp; send selected</button>${deleteSelected}<button class="btn btn-secondary btn-sm" data-meta-clear-selection>Clear selection</button></div>` : '';
     const metricValue = value => busy ? '<span class="kpi-loading" aria-label="Loading">…</span>' : value;
     const loadLabel = busy ? 'Loading' : data.refreshing ? 'Refreshing' : `${items.length} visible`;
-    return pageHeader('Pre-CRM review queue', 'Meta Intake', 'Review Meta leads, add the business outcome, and send approved records into the CRM.', '<button class="btn btn-secondary" data-meta-intake-reload>Refresh</button>') + `<section class="grid grid-3 meta-intake-kpis">${kpi('Pending review', metricValue(pending), 'Needs a decision', 'down')}${kpi('Sent to CRM', metricValue(sent), 'Approved records')}${kpi('Ready for Meta', metricValue(ready), 'Outcome captured')}</section><section class="card table-card meta-intake-card" style="margin-top:18px"><div class="section-title"><div><div class="eyebrow">Meta lead staging</div><h3>Review before CRM</h3><p>Raw Meta data is retained for reconciliation. Internal notes stay in the CRM; Meta receives only approved outcome signals through the later Conversions API step.</p></div><span class="badge badge-neutral">${loadLabel}</span></div>${metaFilters()}${bulkToolbar}${body}</section>`;
+    const importAction = canImportHistoricalMeta() ? '<button class="btn btn-gold" data-meta-historical-import>Import historical leads</button>' : '';
+    return pageHeader('Pre-CRM review queue', 'Meta Intake', 'Review Meta leads, add the business outcome, and send approved records into the CRM.', `${importAction}<button class="btn btn-secondary" data-meta-intake-reload>Refresh</button>`) + `<section class="grid grid-3 meta-intake-kpis">${kpi('Pending review', metricValue(pending), 'Needs a decision', 'down')}${kpi('Sent to CRM', metricValue(sent), 'Approved records')}${kpi('Ready for Meta', metricValue(ready), 'Outcome captured')}</section><section class="card table-card meta-intake-card" style="margin-top:18px"><div class="section-title"><div><div class="eyebrow">Meta lead staging</div><h3>Review before CRM</h3><p>Raw Meta data is retained for reconciliation. Internal notes stay in the CRM; Meta receives only approved outcome signals through the later Conversions API step.</p></div><span class="badge badge-neutral">${loadLabel}</span></div>${metaFilters()}${bulkToolbar}${body}</section>${renderMetaHistoricalImportDialog()}`;
+  }
+
+  function renderMetaHistoricalImportDialog() {
+    const dialog = state.metaInbox.importDialog;
+    if (!dialog) return '';
+    const total = Number(dialog.total || dialog.records?.length || 0);
+    const progress = total ? Math.min(100, Math.round((Number(dialog.completed || 0) / total) * 100)) : 0;
+    const busy = Boolean(dialog.importing);
+    const fileLabel = dialog.fileName ? esc(dialog.fileName) : 'No file selected';
+    const result = dialog.result ? `<p class="form-hint">Staged ${dialog.result.staged || 0} of ${dialog.result.requested || total} records.${dialog.result.failed ? ` ${dialog.result.failed} records need review.` : ''}</p>` : '';
+    return `<div class="import-dialog-backdrop" data-meta-import-close><section class="import-dialog" role="dialog" aria-modal="true" aria-labelledby="meta-import-title" onclick="event.stopPropagation()"><div class="drawer-header"><div><div class="eyebrow">Historical Meta recovery</div><h2 id="meta-import-title">Import into Meta Intake</h2><p class="page-subtitle">Records are added as Pending review. Nothing is sent to All Leads automatically.</p></div><button class="drawer-close" type="button" data-meta-import-close aria-label="Close">×</button></div><div class="drawer-section"><p><b>${fileLabel}</b></p>${total ? `<p class="form-hint">${total} records ready. Existing Meta IDs are idempotent, so the same record will not create a second staging row.</p>` : '<p class="form-hint">Choose a JSON file containing an array of raw Meta lead records.</p>'}${busy ? `<div class="meta-import-progress" role="status">Importing ${dialog.completed || 0} of ${total} records (${progress}%)…</div>` : result}</div><div class="drawer-action-row">${busy ? '' : '<button class="btn btn-secondary" type="button" data-meta-import-choose>Choose JSON file</button>'}${!busy && total ? '<button class="btn btn-gold" type="button" data-meta-import-start>Start import</button>' : ''}<button class="btn btn-secondary" type="button" data-meta-import-close>${busy ? 'Run in background' : 'Cancel'}</button></div></section></div>`;
+  }
+
+  function chooseHistoricalMetaFile() {
+    const input = document.createElement('input');
+    input.type = 'file'; input.accept = '.json,application/json';
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0]; if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        const records = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.records) ? parsed.records : []);
+        if (!records.length) throw new Error('The JSON file must contain an array of Meta lead records.');
+        if (records.length > 5000) throw new Error('Import up to 5,000 records in one recovery run.');
+        state.metaInbox.importDialog = { fileName: file.name, records, total: records.length, completed: 0, importing: false, result: null };
+        render();
+      } catch (error) { showToast(error.message || 'The Meta history file could not be read.'); }
+    });
+    input.click();
+  }
+
+  async function importHistoricalMetaLeads() {
+    const dialog = state.metaInbox.importDialog; if (!dialog?.records?.length || dialog.importing) return;
+    dialog.importing = true; dialog.completed = 0; dialog.result = null; render();
+    const totalResult = { requested: dialog.records.length, staged: 0, failed: 0 };
+    try {
+      for (let offset = 0; offset < dialog.records.length; offset += 50) {
+        const batch = dialog.records.slice(offset, offset + 50);
+        const response = await apiFetch('/api/meta/staging/bulk-import', { method: 'POST', body: JSON.stringify({ records: batch }) });
+        totalResult.staged += Number(response.meta?.staged || response.data?.length || 0);
+        totalResult.failed += Number(response.meta?.failed || 0);
+        dialog.completed = Math.min(dialog.records.length, offset + batch.length); render();
+      }
+      dialog.importing = false; dialog.result = totalResult;
+      await loadMetaIntake(true);
+      showToast(`Historical import complete: ${totalResult.staged} records staged for review.`);
+    } catch (error) {
+      dialog.importing = false; dialog.result = totalResult; showToast(error.message || 'Historical Meta import failed.');
+    } finally { render(); }
   }
 
   function detailValue(label, value) { return `<div class="detail-field"><div class="detail-label">${esc(label)}</div><div class="detail-value">${display(value)}</div></div>`; }
@@ -233,6 +283,10 @@
   }
 
   function bindMetaIntakeEvents() {
+    document.querySelectorAll('[data-meta-historical-import]').forEach(element => element.addEventListener('click', chooseHistoricalMetaFile));
+    document.querySelectorAll('[data-meta-import-choose]').forEach(element => element.addEventListener('click', chooseHistoricalMetaFile));
+    document.querySelectorAll('[data-meta-import-start]').forEach(element => element.addEventListener('click', importHistoricalMetaLeads));
+    document.querySelectorAll('[data-meta-import-close]').forEach(element => element.addEventListener('click', event => { if (state.metaInbox.importDialog?.importing && event.target.matches('[data-meta-import-close]')) return; state.metaInbox.importDialog = null; render(); }));
     document.querySelectorAll('[data-meta-staging-open], [data-meta-staging-open-button]').forEach(element => element.addEventListener('click', event => { event.stopPropagation(); openMetaStaging(element.dataset.metaStagingOpen || element.dataset.metaStagingOpenButton); }));
     document.querySelectorAll('[data-meta-intake-select]').forEach(element => element.addEventListener('click', event => event.stopPropagation()));
     document.querySelectorAll('[data-meta-intake-select]').forEach(element => element.addEventListener('change', event => { const id = String(event.target.dataset.metaIntakeSelect); const selected = selectedMetaIds(); event.target.checked ? selected.add(id) : selected.delete(id); state.metaInbox.selectedIds = [...selected]; render(); }));
