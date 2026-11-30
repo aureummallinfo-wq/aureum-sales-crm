@@ -812,6 +812,11 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 .lead-name-button .person-name { color: var(--ink); }
 .lead-name-button:hover .person-name { color: var(--gold); }
 .lead-tags { display: flex; flex-wrap: wrap; gap: 4px; max-width: 150px; }
+.lead-source-stack { display: grid; gap: 5px; justify-items: start; min-width: 128px; }
+.lead-origin-badge { display: inline-flex; align-items: center; width: fit-content; padding: 3px 7px; border-radius: 999px; font-size: 10px; font-weight: 800; letter-spacing: .02em; }
+.lead-origin-meta { color: #244c78; background: #e5f1ff; border: 1px solid #b5d1f1; }
+.lead-origin-manual { color: #66512a; background: #fff4d9; border: 1px solid #e7c879; }
+.lead-origin-other { color: #4f4f4f; background: #f0f0f0; border: 1px solid #d7d7d7; }
 .lead-tag { display: inline-flex; padding: 4px 6px; color: #72552d; border: 1px solid #ead8b5; border-radius: 5px; background: #fbf4e5; font-size: 9px; font-weight: 700; white-space: nowrap; }
 .lead-action-menu { position: relative; }
 .lead-action-menu summary { list-style: none; white-space: nowrap; }
@@ -2295,4 +2300,3 @@ html[data-theme="light"] .app-shell .meta-bulk-toolbar {
 
 html[data-theme="light"] .app-shell .meta-bulk-toolbar strong { color: var(--ink); }
 html[data-theme="light"] .app-shell .meta-bulk-toolbar span { color: var(--muted); }
-

@@ -79,6 +79,8 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   });
   const bulkPromoted = await repo.promoteMetaLeadStaging(workspace.id, bulkPending.id, actor, { bulk_approve: true, assigned_agent_id: 'bulk-agent', outcome: 'New' });
   assert.equal(bulkPromoted.review_status, 'Sent to CRM');
+  const metaOriginLeads = await repo.listLeads({ workspaceId: workspace.id, user: actor, origin: 'meta' });
+  assert.ok(metaOriginLeads.some(lead => lead.external_lead_id === 'meta-bulk-pending-1' && lead.lead_origin === 'meta' && lead.lead_origin_label === 'Meta Lead Ads'));
   const [bulkLead] = await sql.query("SELECT u.legacy_id AS assigned_agent, s.name AS status FROM crm.leads l LEFT JOIN crm.users u ON u.id=l.assigned_agent_id LEFT JOIN crm.lead_statuses s ON s.id=l.status_id WHERE l.id=$1", [bulkPromoted.crm_lead_id]);
   assert.deepEqual(bulkLead, { assigned_agent: 'bulk-agent', status: 'New' });
 
@@ -125,4 +127,3 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   assert.equal(matchedLead.meta_attribution.reconciliation_status, 'linked_existing');
   assert.equal(matchedLead.meta_attribution.form_name, 'Aureum Mall Local');
 });
-

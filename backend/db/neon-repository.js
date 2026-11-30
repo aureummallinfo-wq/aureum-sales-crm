@@ -123,6 +123,14 @@ function metaAttributionRecord(source = {}, overrides = {}) {
   return hasMetaEvidence ? compact : null;
 }
 
+function leadOriginRecord({ metadata = {}, externalSource = '', metaAttribution = null } = {}) {
+  const external = String(externalSource || metadata.external_source || '').trim().toLowerCase();
+  const hasMetaEvidence = Boolean(metaAttribution || external === 'meta' || external === 'facebook' || external === 'instagram' || metadata.form_id || metadata.form_name || metadata.external_lead_id || metadata.meta_lead_id);
+  if (hasMetaEvidence) return { lead_origin: 'meta', lead_origin_label: 'Meta Lead Ads', is_meta_lead: true };
+  if (external) return { lead_origin: 'other', lead_origin_label: 'Other inbound', is_meta_lead: false };
+  return { lead_origin: 'manual', lead_origin_label: 'Manual / CRM', is_meta_lead: false };
+}
+
 function valueArray(value) {
   if (Array.isArray(value)) return value;
   if (typeof value === 'string') {
@@ -816,10 +824,11 @@ function createNeonRepository(sql) {
   function leadRecord(row) {
     const metadata = valueObject(row.metadata);
     const metaAttribution = metaAttributionRecord({ ...metadata, ...row, meta_attribution: metadata.meta_attribution });
+    const leadOrigin = leadOriginRecord({ metadata, externalSource: row.external_source, metaAttribution });
     const hasRelationalAssignment = Object.prototype.hasOwnProperty.call(row, 'assigned_agent_id_legacy');
     const assignedAgentId = hasRelationalAssignment ? (row.assigned_agent_id_legacy || null) : (metadata.assigned_agent_id || null);
     const assignedAgent = hasRelationalAssignment ? (row.assigned_agent || 'Unassigned') : (row.assigned_agent || metadata.assigned_agent || 'Unassigned');
-    return { ...metadata, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, city: row.city, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, assigned_team_name: row.assigned_team_name || metadata.assigned_team_name || '', created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, city: row.city, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, assigned_team_name: row.assigned_team_name || metadata.assigned_team_name || '', created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function customerRecord(row) {
@@ -832,10 +841,11 @@ function createNeonRepository(sql) {
       external_lead_id: row.lead_external_lead_id || leadMetadata.external_lead_id || metadata.external_lead_id,
       meta_attribution: metadata.meta_attribution || leadMetadata.meta_attribution
     });
+    const leadOrigin = leadOriginRecord({ metadata: { ...leadMetadata, ...metadata }, externalSource: row.lead_external_source, metaAttribution });
     const hasRelationalAssignment = Object.prototype.hasOwnProperty.call(row, 'assigned_agent_id_legacy');
     const assignedAgentId = hasRelationalAssignment ? (row.assigned_agent_id_legacy || null) : (metadata.assigned_agent_id || null);
     const assignedAgent = hasRelationalAssignment ? (row.assigned_agent || 'Unassigned') : (row.assigned_agent || metadata.assigned_agent || 'Unassigned');
-    return { ...metadata, meta_attribution: metaAttribution, meta_raw_payload: metadata.meta_raw_payload || leadMetadata.meta_raw_payload || null, external_lead_id: row.lead_external_lead_id || metadata.external_lead_id || leadMetadata.external_lead_id || null, lifecycle_version: row.lifecycle_version, workspace_id: row.workspace_id, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, customer_status: statusTags.normalize(row.customer_status), assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, lead_received_at: row.lead_received_at || null, lead_created_at: row.lead_created_at || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, meta_raw_payload: metadata.meta_raw_payload || leadMetadata.meta_raw_payload || null, external_lead_id: row.lead_external_lead_id || metadata.external_lead_id || leadMetadata.external_lead_id || null, lifecycle_version: row.lifecycle_version, workspace_id: row.workspace_id, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, customer_status: statusTags.normalize(row.customer_status), assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, lead_received_at: row.lead_received_at || null, lead_created_at: row.lead_created_at || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function followUpRecord(row) {
@@ -889,10 +899,14 @@ function createNeonRepository(sql) {
     if (end) { params.push(end); conditions.push(`(${expression}) <= $${params.length}::date`); }
   }
 
-  async function listLeads({ workspaceId: workspace, user, status, search, source, interest, priority, assignment, agentId, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, pagination = null }) {
+  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, assignment, agentId, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, pagination = null }) {
     const scoped = await scope(workspace, user, 'l', { allSalesManagerLeads }); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     if (status) { params.push(status); conditions.push('ls.name = $' + params.length); }
     if (source) { params.push(source); conditions.push('src.name = $' + params.length); }
+    const metaOriginClause = `(lower(coalesce(l.external_source, l.metadata->>'external_source','')) IN ('meta','facebook','instagram') OR jsonb_typeof(l.metadata->'meta_attribution')='object' OR l.metadata ? 'form_id' OR l.metadata ? 'form_name' OR l.metadata ? 'external_lead_id' OR l.metadata ? 'meta_lead_id')`;
+    if (origin === 'meta') conditions.push(metaOriginClause);
+    if (origin === 'manual') conditions.push(`NOT ${metaOriginClause} AND nullif(trim(coalesce(l.external_source,'')),'') IS NULL`);
+    if (origin === 'other') conditions.push(`NOT ${metaOriginClause} AND nullif(trim(coalesce(l.external_source,'')),'') IS NOT NULL`);
     if (interest) { params.push(interest); conditions.push('l.interested_in = $' + params.length); }
     if (priority) { params.push(priority); conditions.push('l.priority = $' + params.length); }
     if (assignment === 'assigned') conditions.push('l.assigned_agent_id IS NOT NULL');
@@ -2211,6 +2225,5 @@ async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query =
 function userRecord(row) { const inviteStatus = row.invite_status ? `${String(row.invite_status).slice(0, 1).toUpperCase()}${String(row.invite_status).slice(1)}` : null; return { id: row.legacy_id || row.id, db_id: row.id, workspace_id: row.workspace_id, email: row.email, full_name: row.full_name, phone: row.phone, password_hash: row.password_hash, role: row.role, team_id: row.team_id || null, team_name: row.team_name || null, status: row.status, presence_status: row.presence_status || null, presence_mode: row.presence_mode || null, must_change_password: Boolean(row.must_change_password), invite_status: inviteStatus, has_temporary_password: Boolean(row.must_change_password && ['pending', 'sent'].includes(row.invite_status) && row.temporary_password_expires_at), temporary_password_expires_at: row.must_change_password && ['pending', 'sent'].includes(row.invite_status) ? row.temporary_password_expires_at || null : null, access_email_sent_at: row.invite_status === 'pending' ? null : row.access_email_sent_at || null, last_login_at: row.last_login_at, last_activity_at: row.last_activity_at, created_at: row.created_at, updated_at: row.updated_at }; }
 
 module.exports = { createNeonRepository, hashToken };
-
 
 
