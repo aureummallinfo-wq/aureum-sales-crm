@@ -152,14 +152,19 @@ async function dashboardInitialEndpoint() {
   return apiFetch(`/api/dashboard/initial?${query.toString()}`);
 }
 
-async function sendPresenceHeartbeat() { try { await apiFetch('/api/presence/heartbeat', { method: 'POST' }); } catch (error) { /* presence is best effort */ } }
+async function sendPresenceHeartbeat() {
+  try {
+    // Presence is operational state, not a CRM data mutation.  Keeping it out
+    // of cache invalidation prevents the 30-second page refresh/flicker.
+    await apiFetch('/api/presence/heartbeat', { method: 'POST', invalidateCache: false });
+  } catch (error) { /* presence is best effort */ }
+}
 function ensurePresenceHeartbeat() {
   if (!state.authUser || dashboardPresenceTimer) return;
   sendPresenceHeartbeat();
   dashboardPresenceTimer = window.setInterval(async () => {
     if (!state.authUser) { window.clearInterval(dashboardPresenceTimer); dashboardPresenceTimer = null; return; }
     await sendPresenceHeartbeat();
-    if (state.screen === 'dashboard' && ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'].includes(state.role)) loadDashboard({ force: true });
   }, 30 * 1000);
 }
 

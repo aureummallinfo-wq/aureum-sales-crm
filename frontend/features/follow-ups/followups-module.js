@@ -200,6 +200,20 @@
     else if (typeof render === 'function') render();
   }
 
+  const followupEditorSelector = '#followup-module-create-form, #followup-module-reschedule-form, #followup-module-note-form';
+  function canAutoRefreshFollowups() {
+    if (!state.ready || state.screen !== 'follow-ups' || document.hidden || state.drawer) return false;
+    if (window.__aureumFollowupSaveInProgress) return false;
+    // Protect a form that is still in the DOM even if another asynchronous
+    // state update temporarily changed state.drawer.
+    if (document.querySelector?.(followupEditorSelector)) return false;
+    // Never replace the screen while a salesperson is typing or choosing a
+    // value.  The next idle polling cycle will refresh the list safely.
+    const active = document.activeElement;
+    if (active?.matches?.('input, textarea, select, [contenteditable="true"]')) return false;
+    return true;
+  }
+
   function openSchedule(id, form = 'reschedule') {
     stateForModule().form = form;
     openFollowup(id);
@@ -208,6 +222,7 @@
   async function saveWorkflow(form, endpoint, success) {
     if (form.dataset.saving) return;
     form.dataset.saving = 'true';
+    window.__aureumFollowupSaveInProgress = true;
     const button = form.querySelector('button[type=submit]');
     const originalButtonLabel = button?.textContent || '';
     if (button) {
@@ -235,6 +250,7 @@
       showToast(error.message);
     } finally {
       delete form.dataset.saving;
+      window.__aureumFollowupSaveInProgress = false;
       if (button) {
         button.disabled = false;
         button.removeAttribute?.('aria-busy');
@@ -334,9 +350,15 @@
     });
   }
 
-  setInterval(() => { if (state.ready && state.screen === 'follow-ups' && !state.drawer && !document.hidden) refreshList().catch(() => {}); }, 60000);
+  setInterval(() => {
+    if (canAutoRefreshFollowups()) refreshList().catch(() => {});
+  }, 60000);
   window.renderFollowups = renderFollowupsModule;
   window.renderFollowupDrawer = renderFollowupDrawerModule;
-  window.AureumFollowUpRuntime = { render: renderFollowupsModule, metrics: () => metrics.getFollowUpSuccessMetrics(items()) };
+  window.AureumFollowUpRuntime = {
+    render: renderFollowupsModule,
+    metrics: () => metrics.getFollowUpSuccessMetrics(items()),
+    canAutoRefresh: canAutoRefreshFollowups
+  };
   if (typeof state !== 'undefined' && state.ready && state.screen === 'follow-ups') render();
 }());

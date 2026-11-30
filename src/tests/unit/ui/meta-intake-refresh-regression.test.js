@@ -36,7 +36,7 @@ test('Meta Intake revalidates automatically when visible and while left open', (
 });
 
 test('browser receives the final refresh runtime instead of a cached older script', () => {
-  assert.match(entry, /meta-intake-runtime\.js\?v=20261130-meta-bulk-assign/);
+  assert.match(entry, /meta-intake-runtime\.js\?v=20261130-meta-crm-reconciliation/);
 });
 
 test('server and database layers keep the Meta Intake response fresh and fast', () => {

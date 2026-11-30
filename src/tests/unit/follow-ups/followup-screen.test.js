@@ -51,7 +51,10 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
   }
   window.AureumFollowUpRuntime.render();
   return {
-    state, requests, opened, render: window.AureumFollowUpRuntime.render, drawer: window.renderFollowupDrawer,
+    state, requests, opened, window, document,
+    render: window.AureumFollowUpRuntime.render,
+    drawer: window.renderFollowupDrawer,
+    canAutoRefresh: window.AureumFollowUpRuntime.canAutoRefresh,
     clickMenu(id) {
       const menu = {};
       const row = { dataset: { followupModuleOpen: id } };
@@ -252,4 +255,24 @@ test('rescheduling and adding notes submit the intended workflow payload and clo
   app.state.followupDetail.data.lifecycle_status = 'Completed';
   await app.submit('followup-module-reschedule-form', reschedule);
   assert.equal(app.requests[2].endpoint, '/api/customers/customer/notes');
+});
+
+test('background refresh cannot replace a follow-up form while an agent is typing or saving', () => {
+  const app = screen();
+  app.state.ready = true;
+  app.state.screen = 'follow-ups';
+  app.state.drawer = null;
+  app.document.hidden = false;
+  assert.equal(app.canAutoRefresh(), true, 'an idle list may refresh');
+
+  app.state.drawer = 'followup';
+  assert.equal(app.canAutoRefresh(), false, 'an open note drawer must block refresh');
+
+  app.state.drawer = null;
+  app.document.activeElement = { matches: selector => selector.includes('textarea') };
+  assert.equal(app.canAutoRefresh(), false, 'typing in an editable field must block refresh');
+
+  app.document.activeElement = null;
+  app.window.__aureumFollowupSaveInProgress = true;
+  assert.equal(app.canAutoRefresh(), false, 'an in-flight save must block refresh');
 });

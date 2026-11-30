@@ -1775,9 +1775,27 @@ function createNeonRepository(sql) {
   const webhookColumns = 'id,legacy_id,name AS connection_name,source_platform,source_type,secret_hash,status,intake_mode,field_mappings,default_lead_source,default_lead_status,default_tags,default_assigned_team_id,default_assigned_agent_id,auto_assign_lead,duplicate_check_rule,failed_attempts,unauthorized_attempts,last_received_at,created_by,created_at,updated_at';
   async function listWebhookConnections(workspace) { return sql.query(`SELECT ${webhookColumns} FROM crm.webhook_connections WHERE workspace_id=$1 ORDER BY created_at DESC`,[workspace]); }
   async function getWebhookConnection(workspace, identifier) { const rows=await sql.query(`SELECT ${webhookColumns} FROM crm.webhook_connections WHERE workspace_id=$1 AND (id::text=$2 OR legacy_id=$2) LIMIT 1`,[workspace,String(identifier)]);return rows[0]||null; }
-  const metaStagingColumns = 'm.id,m.external_lead_id,m.idempotency_key,m.form_id,m.form_name,m.platform,m.source_channel,m.source_medium,m.source_label,m.ingested_via,m.campaign_id,m.campaign_name,m.adset_id,m.adset_name,m.ad_id,m.ad_name,m.page_id,m.full_name,m.phone,m.whatsapp_number,m.email,m.city,m.country,m.area,m.interested_in,m.interest_category,m.property_type,m.residential_property_type,m.commercial_property_type,m.budget,m.residential_budget,m.commercial_budget,m.purpose,m.residential_investment_purpose,m.commercial_investment_purpose,m.payment_preference,m.preferred_contact_method,m.buying_timeline,m.purchase_timeline,m.site_visit_interest,m.investment_type,m.down_payment,m.active_contact,m.consent_status,m.consent_at,m.submitted_at,m.review_status,m.feedback_status,m.review_notes,m.outcome,m.crm_lead_id,m.raw_payload,m.feedback_payload,m.error_message,m.reviewed_by,m.reviewed_at,m.crm_sent_at,m.feedback_sent_at,m.created_at,m.updated_at,u.full_name AS reviewer_name';
+  const metaStagingColumns = 'm.id,m.external_lead_id,m.idempotency_key,m.form_id,m.form_name,m.platform,m.source_channel,m.source_medium,m.source_label,m.ingested_via,m.campaign_id,m.campaign_name,m.adset_id,m.adset_name,m.ad_id,m.ad_name,m.page_id,m.full_name,m.phone,m.whatsapp_number,m.email,m.city,m.country,m.area,m.interested_in,m.interest_category,m.property_type,m.residential_property_type,m.commercial_property_type,m.budget,m.residential_budget,m.commercial_budget,m.purpose,m.residential_investment_purpose,m.commercial_investment_purpose,m.payment_preference,m.preferred_contact_method,m.buying_timeline,m.purchase_timeline,m.site_visit_interest,m.investment_type,m.down_payment,m.active_contact,m.consent_status,m.consent_at,m.submitted_at,m.review_status,m.feedback_status,m.review_notes,m.outcome,m.crm_lead_id,m.raw_payload,m.feedback_payload,m.error_message,m.reviewed_by,m.reviewed_at,m.crm_sent_at,m.feedback_sent_at,m.created_at,m.updated_at,u.full_name AS reviewer_name,l.legacy_id AS crm_lead_legacy_id,ls.name AS crm_status,l.priority AS crm_priority,au.full_name AS crm_assigned_agent,au.legacy_id AS crm_assigned_agent_id,t.name AS crm_assigned_team,t.legacy_id AS crm_assigned_team_id,CASE WHEN jsonb_typeof(l.metadata->\'tags\')=\'array\' THEN l.metadata->\'tags\' ELSE \'[]\'::jsonb END AS crm_tags';
   const metaStagingListColumns = metaStagingColumns.replace(',m.raw_payload,m.feedback_payload', '');
-  function metaStagingRecord(row) { return row ? { ...row, raw_payload: row.raw_payload || {}, feedback_payload: row.feedback_payload || {} } : null; }
+  function metaStagingRecord(row) {
+    if (!row) return null;
+    return {
+      ...row,
+      raw_payload: row.raw_payload || {},
+      feedback_payload: row.feedback_payload || {},
+      crm_tags: valueArray(row.crm_tags),
+      crm_assigned_agent: row.crm_assigned_agent || '',
+      crm_assigned_team: row.crm_assigned_team || '',
+      crm_status: row.crm_status || '',
+      crm_priority: row.crm_priority || ''
+    };
+  }
+  const metaStagingFrom = `FROM crm.meta_lead_staging m
+    LEFT JOIN crm.users u ON u.id=m.reviewed_by
+    LEFT JOIN crm.leads l ON l.id=m.crm_lead_id AND l.workspace_id=m.workspace_id AND l.deleted_at IS NULL
+    LEFT JOIN crm.lead_statuses ls ON ls.id=l.status_id
+    LEFT JOIN crm.users au ON au.id=l.assigned_agent_id
+    LEFT JOIN crm.teams t ON t.id=l.assigned_team_id`;
   function metaStagingFilter(filters = {}) {
     const clauses = ['m.workspace_id=$1']; const params = [filters.workspace || null];
     const add = (value, sqlPart) => { if (value) { params.push(value); clauses.push(sqlPart.replace('?', `$${params.length}`)); } };
@@ -1797,7 +1815,7 @@ function createNeonRepository(sql) {
   async function listMetaLeadStaging(workspace, filters = {}) {
     const { clauses, params } = metaStagingFilter({ ...filters, workspace }); const { pageSize, offset } = metaStagingPage(filters);
     params.push(pageSize, offset);
-    const rows = await sql.query(`SELECT ${metaStagingListColumns} FROM crm.meta_lead_staging m LEFT JOIN crm.users u ON u.id=m.reviewed_by WHERE ${clauses.join(' AND ')} ORDER BY m.submitted_at DESC NULLS LAST, m.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+    const rows = await sql.query(`SELECT ${metaStagingListColumns} ${metaStagingFrom} WHERE ${clauses.join(' AND ')} ORDER BY m.submitted_at DESC NULLS LAST, m.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
     return rows.map(metaStagingRecord);
   }
   async function getMetaLeadStagingSummary(workspace, filters = {}) {
@@ -1813,7 +1831,7 @@ function createNeonRepository(sql) {
     const row = rows[0] || {}; const total = Number(row.total || 0); const updatedAt = row.latest_updated_at ? new Date(row.latest_updated_at).toISOString() : '';
     return { total, updatedAt, version: `${total}:${updatedAt}` };
   }
-  async function getMetaLeadStaging(workspace, identifier) { const rows = await sql.query(`SELECT ${metaStagingColumns} FROM crm.meta_lead_staging m LEFT JOIN crm.users u ON u.id=m.reviewed_by WHERE m.workspace_id=$1 AND m.id::text=$2 LIMIT 1`, [workspace, String(identifier)]); return metaStagingRecord(rows[0]); }
+  async function getMetaLeadStaging(workspace, identifier) { const rows = await sql.query(`SELECT ${metaStagingColumns} ${metaStagingFrom} WHERE m.workspace_id=$1 AND m.id::text=$2 LIMIT 1`, [workspace, String(identifier)]); return metaStagingRecord(rows[0]); }
   async function createMetaLeadStaging(workspace, rawPayload = {}) {
     const raw = rawPayload && rawPayload.data && typeof rawPayload.data === 'object' ? { ...rawPayload, ...rawPayload.data } : rawPayload || {};
     const { externalId } = externalLeadIdentifier(raw); const idempotencyKey = String(raw.idempotency_key || raw.idempotencyKey || externalId || hashToken(JSON.stringify(raw)));

@@ -83,6 +83,15 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   assert.ok(metaOriginLeads.some(lead => lead.external_lead_id === 'meta-bulk-pending-1' && lead.lead_origin === 'meta' && lead.lead_origin_label === 'Meta Lead Ads'));
   const [bulkLead] = await sql.query("SELECT u.legacy_id AS assigned_agent, s.name AS status FROM crm.leads l LEFT JOIN crm.users u ON u.id=l.assigned_agent_id LEFT JOIN crm.lead_statuses s ON s.id=l.status_id WHERE l.id=$1", [bulkPromoted.crm_lead_id]);
   assert.deepEqual(bulkLead, { assigned_agent: 'bulk-agent', status: 'New' });
+  await sql.query("UPDATE crm.leads SET metadata=jsonb_build_object('tags',jsonb_build_array('New','Hot')) WHERE id=$1", [bulkPromoted.crm_lead_id]);
+  const reconciled = await repo.getMetaLeadStaging(workspace.id, bulkPending.id);
+  assert.equal(reconciled.crm_assigned_agent, 'Bulk Agent');
+  assert.equal(reconciled.crm_assigned_team, 'Bulk Team');
+  assert.equal(reconciled.crm_status, 'New');
+  assert.equal(reconciled.crm_priority, 'Medium');
+  assert.deepEqual(reconciled.crm_tags, ['New', 'Hot']);
+  const reconciledList = await repo.listMetaLeadStaging(workspace.id, { status: 'Sent to CRM' });
+  assert.ok(reconciledList.some(item => item.id === bulkPending.id && item.crm_assigned_agent === 'Bulk Agent' && item.crm_status === 'New'));
 
   const reviewed = await repo.updateMetaLeadStaging(workspace.id, first.id, actor, { review_status: 'Reviewed', outcome: 'Qualified', review_notes: 'Verified by sales manager', feedback_status: 'Ready for Meta' });
   assert.equal(reviewed.review_status, 'Reviewed');

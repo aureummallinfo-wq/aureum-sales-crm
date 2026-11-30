@@ -21,13 +21,21 @@
 .meta-intake-actions { display: flex; align-items: center; gap: 10px; }
 .meta-search { min-width: min(520px, 100%); }
 .meta-table-scroll { overflow-x: auto; }
-.meta-intake-table { min-width: 1220px; }
+.meta-intake-table { min-width: 1520px; }
 .meta-intake-table th, .meta-intake-table td { white-space: nowrap; }
-.meta-intake-table td:nth-child(3), .meta-intake-table td:nth-child(9) { white-space: normal; min-width: 180px; }
+.meta-intake-table .meta-contact-column,
+.meta-intake-table .meta-attribution-column,
+.meta-intake-table .meta-crm-owner-column,
+.meta-intake-table .meta-crm-status-column { white-space: normal; min-width: 170px; }
+.meta-intake-table .meta-attribution-column { min-width: 215px; }
+.meta-intake-table .meta-crm-owner-column { min-width: 150px; }
+.meta-intake-table .meta-crm-status-column { min-width: 175px; }
 .meta-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--gold); }
 .source-badge { display: inline-flex; align-items: center; max-width: 190px; padding: 5px 8px; border-radius: 999px; font-size: 11px; line-height: 1.2; }
 .source-meta { background: rgba(90, 125, 190, .16); color: #b9d1ff; }
 .meta-table-substatus { margin-top: 6px; font-size: 11px; color: #96989a; }
+.meta-crm-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.meta-crm-tag { display: inline-flex; margin: 0; font-size: 10px; }
 .meta-detail-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .detail-field { min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
 .detail-label { color: var(--muted); font-size: 11px; margin-bottom: 4px; }

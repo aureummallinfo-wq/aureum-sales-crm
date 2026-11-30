@@ -127,6 +127,19 @@ test('completing work and reading chat refreshes badges without rerendering the 
   assert.equal(renders, 0);
 });
 
+test('presence heartbeat leaves cached CRM data intact', async () => {
+  const app = portal();
+  const first = await app.context.apiFetch('/api/tasks', { cacheTtl: 60000 });
+  const taskRequestsBeforeHeartbeat = app.requests.filter(request => request.url === '/api/tasks').length;
+  app.data['/api/tasks'] = [{ status: 'Completed' }];
+
+  await app.context.apiFetch('/api/presence/heartbeat', { method: 'POST', invalidateCache: false });
+  const second = await app.context.apiFetch('/api/tasks', { cacheTtl: 60000 });
+
+  assert.equal(second, first, 'heartbeat must not evict the cached task list');
+  assert.equal(app.requests.filter(request => request.url === '/api/tasks').length, taskRequestsBeforeHeartbeat);
+});
+
 test('badge updates change the existing sidebar elements and retain exact accessible counts', async () => {
   const app = portal();
   const badge = {};
