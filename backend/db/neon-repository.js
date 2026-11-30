@@ -1915,15 +1915,63 @@ function createNeonRepository(sql) {
     return getLead(workspace, lead.id);
   }
 
-  async function promoteMetaLeadStaging(workspace, identifier, actor) {
+  async function resolveMetaPromotionAssignment(workspace, actor, options = {}) {
+    const assignedAgent = String(options.assigned_agent_id || options.assignedAgentId || '').trim();
+    const assignedTeam = String(options.assigned_team_id || options.assignedTeamId || '').trim();
+    if (!assignedAgent && !assignedTeam) return null;
+    if (!['super_admin', 'sales_manager'].includes(actor?.role)) throw new Error('Only a manager can assign Meta leads while sending them to the CRM.');
+    const agent = assignedAgent ? await findUser(workspace, assignedAgent) : null;
+    if (assignedAgent && (!agent || !['active', 'Active'].includes(String(agent.status || 'active')) || !['sales_agent', 'sales_manager'].includes(agent.role))) throw new Error('Choose an active sales agent.');
+    if (actor.role === 'sales_manager' && agent && agent.team_id !== actor.team_id) throw new Error('You can only assign leads to an agent in your team.');
+    const teamIdentifier = agent?.team_id || assignedTeam || (actor.role === 'sales_manager' ? actor.team_id : null);
+    const teamId = teamIdentifier ? await resolveTeamId(workspace, teamIdentifier) : null;
+    if (teamIdentifier && !teamId) throw new Error('The selected team could not be found.');
+    if (actor.role === 'sales_manager' && teamIdentifier !== actor.team_id) throw new Error('You can only assign leads to your team.');
+    return { agentIdentifier: agent ? (agent.id || agent.legacy_id || assignedAgent) : null, agentId: agent ? await resolveUserId(workspace, agent.id || agent.legacy_id) : null, teamIdentifier, teamId };
+  }
+
+  async function assignExistingMetaLead(workspace, identifier, actor, assignment) {
+    if (!assignment) return getLead(workspace, identifier);
+    const lead = await getLead(workspace, identifier); if (!lead) return null;
+    const id = await resolveLeadId(workspace, identifier); const previousAgentId = await resolveUserId(workspace, lead.assigned_agent_id); const previousTeamId = await resolveTeamId(workspace, lead.assigned_team_id); const followUpAgentId = assignment.agentId || await resolveUserId(workspace, actor.id);
+    await sql.query(`WITH moved_lead AS (
+      UPDATE crm.leads SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
+      WHERE id=$3 AND workspace_id=$4 RETURNING id
+    ), moved_customers AS (
+      UPDATE crm.customers SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
+      WHERE workspace_id=$4 AND lead_id IN (SELECT id FROM moved_lead) RETURNING id
+    ) UPDATE crm.follow_ups SET assigned_agent_id=$5,assigned_team_id=$2,updated_at=now()
+      WHERE workspace_id=$4 AND assigned_agent_id=$6 AND assigned_team_id IS NOT DISTINCT FROM $7::uuid
+        AND ((customer_id IN (SELECT id FROM moved_customers) AND (lead_id IS NULL OR lead_id=$3))
+        OR (customer_id IS NULL AND lead_id IN (SELECT id FROM moved_lead)))`, [assignment.agentId, assignment.teamId, id, workspace, followUpAgentId, previousAgentId, previousTeamId]);
+    await sql.query(`INSERT INTO crm.lead_assignment_history (lead_id,from_agent_id,to_agent_id,from_team_id,to_team_id,changed_by) VALUES ($1,$2,$3,$4,$5,$6)`, [id, previousAgentId, assignment.agentId, previousTeamId, assignment.teamId, await resolveUserId(workspace, actor.id)]);
+    await pipeline.recordActivity(workspace, actor, { leadId: id, type: 'Lead assigned', description: assignment.agentIdentifier ? `Assigned to ${String(lead.assigned_agent || 'the selected sales agent')}.` : 'Assigned to a team queue.' });
+    await insertAudit(workspace, actor, 'lead_assigned', 'lead', id, { assigned_agent_id: assignment.agentIdentifier || null, assigned_team_id: assignment.teamIdentifier || null, source: 'meta_intake' });
+    await enqueueOutbox(workspace, 'lead_assigned', 'lead', id, { assigned_agent_id: assignment.agentIdentifier || null, assigned_team_id: assignment.teamIdentifier || null }, `lead_assigned:${id}:${assignment.agentIdentifier || 'team'}:${assignment.teamIdentifier || 'none'}`);
+    const updated = await getLead(workspace, identifier);
+    if (assignment.agentId) { await ensureTaggedLeadCustomer(workspace, identifier, actor, null, updated); await syncLeadFollowUpTag(workspace, actor, await getLead(workspace, identifier)); }
+    return getLead(workspace, identifier);
+  }
+
+  async function promoteMetaLeadStaging(workspace, identifier, actor, options = {}) {
     const current = await getMetaLeadStaging(workspace, identifier); if (!current) return null; if (current.crm_lead_id || current.review_status === 'Sent to CRM') return current;
-    if (current.review_status !== 'Reviewed' || !String(current.outcome || '').trim()) throw new Error('Review the Meta lead and choose an outcome before sending it to the CRM.');
-    const duplicate = await findLeadDuplicate(workspace, { phone: current.phone || '', email: current.email || '', externalLeadId: current.external_lead_id || '' });
-    const matchMethod = duplicate ? metaLeadMatchMethod(duplicate, current) : 'new';
+    const assignment = await resolveMetaPromotionAssignment(workspace, actor, options);
+    const bulkApproved = Boolean(options.bulk_approve || options.auto_approve);
+    if (current.review_status !== 'Reviewed' || !String(current.outcome || '').trim()) {
+      if (!bulkApproved) throw new Error('Review the Meta lead and choose an outcome before sending it to the CRM.');
+      const outcome = String(options.outcome || current.outcome || 'New').trim();
+      if (!statusTags.isValid(outcome)) throw new Error('Choose a valid CRM outcome before sending the selected leads.');
+      await sql.query(`UPDATE crm.meta_lead_staging SET review_status='Reviewed',outcome=$1,reviewed_by=$2,reviewed_at=now(),updated_at=now() WHERE id=$3 AND workspace_id=$4`, [outcome, await resolveUserId(workspace, actor.id), current.id, workspace]);
+      await insertAudit(workspace, actor, 'meta_staging_bulk_approved', 'meta_lead_staging', current.id, { outcome, assigned_agent_id: assignment?.agentIdentifier || null, assigned_team_id: assignment?.teamIdentifier || null });
+    }
+    const reviewed = await getMetaLeadStaging(workspace, identifier);
+    const duplicate = await findLeadDuplicate(workspace, { phone: reviewed.phone || '', email: reviewed.email || '', externalLeadId: reviewed.external_lead_id || '' });
+    const matchMethod = duplicate ? metaLeadMatchMethod(duplicate, reviewed) : 'new';
     const lead = duplicate
-      ? await attachMetaLeadAttribution(workspace, duplicate, current, actor, matchMethod)
-      : await createLead({ workspaceId: workspace, actor, lead: { full_name: current.full_name || 'Unnamed Meta lead', phone: current.phone || '', whatsapp_number: current.whatsapp_number || '', email: current.email || '', city: current.city, area: current.area, interested_in: current.interested_in || 'General enquiry', property_type: current.property_type, budget: current.budget, purpose: current.purpose, buying_timeline: current.buying_timeline, lead_source: 'Facebook', status: current.outcome && statusTags.isValid(current.outcome) ? current.outcome : 'New', external_source: 'meta', external_lead_id: current.external_lead_id || null, idempotency_key: current.idempotency_key, received_at: current.submitted_at, metadata: { ...current.raw_payload, ...metaLeadMetadata(current, 'new', 'created') } } });
-    const leadDbId = await resolveLeadId(workspace, lead.id); await sql.query(`UPDATE crm.meta_lead_staging SET crm_lead_id=$1,review_status='Sent to CRM',crm_sent_at=coalesce(crm_sent_at,now()),updated_at=now() WHERE id=$2`, [leadDbId, current.id]); await insertAudit(workspace, actor, 'meta_staging_sent_to_crm', 'meta_lead_staging', current.id, { crm_lead_id: lead.id, duplicate: Boolean(duplicate), match_method: matchMethod }); return getMetaLeadStaging(workspace, identifier);
+      ? await attachMetaLeadAttribution(workspace, duplicate, reviewed, actor, matchMethod)
+      : await createLead({ workspaceId: workspace, actor, lead: { full_name: reviewed.full_name || 'Unnamed Meta lead', phone: reviewed.phone || '', whatsapp_number: reviewed.whatsapp_number || '', email: reviewed.email || '', city: reviewed.city, area: reviewed.area, interested_in: reviewed.interested_in || 'General enquiry', property_type: reviewed.property_type, budget: reviewed.budget, purpose: reviewed.purpose, buying_timeline: reviewed.buying_timeline, lead_source: 'Facebook', status: reviewed.outcome && statusTags.isValid(reviewed.outcome) ? reviewed.outcome : 'New', assigned_agent_id: assignment?.agentIdentifier || null, assigned_team_id: assignment?.teamIdentifier || null, external_source: 'meta', external_lead_id: reviewed.external_lead_id || null, idempotency_key: reviewed.idempotency_key, received_at: reviewed.submitted_at, metadata: { ...reviewed.raw_payload, ...metaLeadMetadata(reviewed, 'new', 'created') } } });
+    if (duplicate && assignment) await assignExistingMetaLead(workspace, duplicate.id, actor, assignment);
+    const leadDbId = await resolveLeadId(workspace, lead.id); await sql.query(`UPDATE crm.meta_lead_staging SET crm_lead_id=$1,review_status='Sent to CRM',crm_sent_at=coalesce(crm_sent_at,now()),updated_at=now() WHERE id=$2`, [leadDbId, reviewed.id]); await insertAudit(workspace, actor, 'meta_staging_sent_to_crm', 'meta_lead_staging', reviewed.id, { crm_lead_id: lead.id, duplicate: Boolean(duplicate), match_method: matchMethod, assigned_agent_id: assignment?.agentIdentifier || null, assigned_team_id: assignment?.teamIdentifier || null }); return getMetaLeadStaging(workspace, identifier);
   }
   async function bulkDeleteMetaLeadStaging(workspace, identifiers, actor) {
     const ids = [...new Set((Array.isArray(identifiers) ? identifiers : []).map(value => String(value || '').trim()).filter(value => /^[0-9a-f-]{36}$/i.test(value)))];

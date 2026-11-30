@@ -42,9 +42,15 @@
   const sourceOptions = ['meta_lead_ads', 'meta_messenger', 'meta_instagram', 'website_form', 'website_chat', 'whatsapp', 'referral_partner', 'manual_entry', 'import', 'event_qr'];
   const sourceOptionLabel = value => ({ meta_lead_ads: 'Meta - Lead Ads', meta_messenger: 'Meta - Messenger', meta_instagram: 'Meta - Instagram', website_form: 'Website - Form', website_chat: 'Website - Chat', whatsapp: 'WhatsApp - Organic', referral_partner: 'Referral - Partner', manual_entry: 'Manual - Staff Entry', import: 'Import - CSV/Excel', event_qr: 'Event - QR Code' }[value] || value);
   const selectedMetaIds = () => new Set(Array.isArray(state.metaInbox.selectedIds) ? state.metaInbox.selectedIds.map(String) : []);
-  const canBulkSend = item => Boolean(item && !item.crm_lead_id && item.review_status === 'Reviewed' && String(item.outcome || '').trim());
+  const canBulkSelect = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM' && item.review_status !== 'Rejected');
   const canBulkDelete = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM');
   const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER'].includes(String(state.role || '').toUpperCase());
+  const metaAssignees = () => (state.leadModule?.agents || []).filter(item => ['Active', 'active', undefined].includes(item.status) && ['sales_agent', 'sales_manager'].includes(item.role));
+  const ensureMetaAssignees = () => {
+    if (!canImportHistoricalMeta() || state.leadModule?.agentsLoaded || state.leadModule?.agentsLoading) return;
+    window.loadLeadAgents?.();
+  };
+  const metaAssigneeOptions = () => `<option value="">Keep current queue / unassigned</option>${metaAssignees().map(agent => `<option value="${esc(agent.id)}" ${String(state.metaInbox.bulkAgentId || '') === String(agent.id) ? 'selected' : ''}>${esc(agent.full_name || agent.fullName || agent.name)}${agent.team_name ? ` · ${esc(agent.team_name)}` : ''}</option>`).join('')}`;
 
   function metaFilters() {
     const filters = state.metaInbox.filters || {};
@@ -62,12 +68,12 @@
   function metaTable(items) {
     if (!items.length) return '<div class="empty-state"><strong>No Meta leads are waiting here</strong><br/>Once the Meta connection is switched to Staging inbox, new leads will appear here before CRM delivery.</div>';
     const selected = selectedMetaIds();
-    const selectableItems = items.filter(canBulkSend);
+    const selectableItems = items.filter(canBulkSelect);
     const allSelectableSelected = selectableItems.length > 0 && selectableItems.every(item => selected.has(String(item.id)));
     return `<div class="table-wrap meta-table-scroll"><table class="meta-intake-table"><thead><tr><th class="meta-select-column"><input type="checkbox" data-meta-intake-select-all aria-label="Select all unsent Meta leads" ${allSelectableSelected ? 'checked' : ''} ${selectableItems.length ? '' : 'disabled'} /></th><th>Lead ID</th><th>Received</th><th>Lead / Contact</th><th>Source</th><th>Interested property</th><th>Purpose</th><th>Budget</th><th>Payment</th><th>Attribution</th><th>Status</th><th>Action</th></tr></thead><tbody>${items.map(item => {
       const id = item.id;
       const crmStatus = item.crm_lead_id ? metaStatus('Sent to CRM') : '<span class="badge badge-neutral">Not sent</span>';
-      const selectable = canBulkSend(item);
+      const selectable = canBulkSelect(item);
       const rowState = selected.has(String(id)) ? ' class="is-selected" aria-selected="true"' : '';
       return `<tr data-meta-staging-open="${esc(id)}"${rowState}>
         <td class="meta-select-column"><input type="checkbox" data-meta-intake-select="${esc(id)}" aria-label="Select ${esc(item.full_name || 'Meta lead')}" ${selected.has(String(id)) ? 'checked' : ''} ${selectable ? '' : 'disabled'} /></td>
@@ -94,9 +100,10 @@
     const ready = summary.readyForMeta ?? items.filter(item => ['Ready for Meta', 'Queued'].includes(item.feedback_status)).length;
     const pager = !busy && !data.error && window.AureumPagination?.render(data.meta || data.pagination, 'meta-intake', { busy }) || '';
     const body = busy ? '<div class="empty-state">Checking for Meta intake records…</div>' : data.error ? `<div class="empty-state"><strong>Meta intake could not be loaded</strong><br/>${esc(data.error)}<br/><button class="btn btn-secondary btn-sm" data-meta-intake-reload>Retry</button></div>` : `${metaTable(items)}${pager}`;
+    ensureMetaAssignees();
     const selectedCount = selectedMetaIds().size;
     const deleteSelected = state.role === 'SUPER_ADMIN' ? '<button class="btn btn-danger btn-sm" data-meta-bulk-delete>Delete selected</button>' : '';
-    const bulkToolbar = selectedCount ? `<div class="meta-bulk-toolbar" role="status"><strong>${selectedCount} selected</strong><span>Only records not yet sent to the CRM are included.</span><button class="btn btn-gold btn-sm" data-meta-bulk-send>Approve &amp; send selected</button>${deleteSelected}<button class="btn btn-secondary btn-sm" data-meta-clear-selection>Clear selection</button></div>` : '';
+    const bulkToolbar = selectedCount ? `<div class="meta-bulk-toolbar" role="status"><strong>${selectedCount} selected</strong><label class="meta-bulk-assignment"><span>Assign to</span><select data-meta-bulk-agent aria-label="Assign selected Meta leads">${metaAssigneeOptions()}</select></label><span class="meta-bulk-help">Selected leads will appear in All Leads. Choose an agent to place them directly in that agent’s My Leads.</span><button class="btn btn-gold btn-sm" data-meta-bulk-send>Send to All Leads</button>${deleteSelected}<button class="btn btn-secondary btn-sm" data-meta-clear-selection>Clear selection</button></div>` : '';
     const metricValue = value => busy ? '<span class="kpi-loading" aria-label="Loading">…</span>' : value;
     const loadLabel = busy ? 'Loading' : data.refreshing ? 'Refreshing' : `${items.length} visible`;
     const importAction = canImportHistoricalMeta() ? '<button class="btn btn-gold" data-meta-historical-import>Import historical leads</button>' : '';
@@ -222,7 +229,7 @@
       state.metaInbox.lastLoadedAt = Date.now();
       state.metaInbox.lastCheckedAt = state.metaInbox.lastLoadedAt;
       state.metaInbox.version = String(result.meta?.version || result.summary?.version || '');
-      const selectableIds = new Set(state.metaInbox.items.filter(canBulkSend).map(item => String(item.id)));
+      const selectableIds = new Set(state.metaInbox.items.filter(canBulkSelect).map(item => String(item.id)));
       state.metaInbox.selectedIds = (state.metaInbox.selectedIds || []).filter(id => selectableIds.has(String(id)));
       const retryDelays = [500, 1000, 2000];
       if (!state.metaInbox.items.length && !hasFilters && retryAttempt < retryDelays.length) {
@@ -254,19 +261,23 @@
   }
 
   async function bulkSendMetaLeads() {
-    const ids = [...selectedMetaIds()].filter(id => (state.metaInbox.items || []).some(item => String(item.id) === String(id) && canBulkSend(item)));
+    const ids = [...selectedMetaIds()].filter(id => (state.metaInbox.items || []).some(item => String(item.id) === String(id) && canBulkSelect(item)));
     if (!ids.length) return;
-    if (!window.confirm(`Approve and send ${ids.length} selected lead${ids.length === 1 ? '' : 's'} to the CRM?`)) return;
+    const assignedAgentId = document.querySelector('[data-meta-bulk-agent]')?.value || '';
+    const assignedAgent = metaAssignees().find(item => String(item.id) === String(assignedAgentId));
+    const assignmentMessage = assignedAgent ? ` They will be assigned to ${assignedAgent.full_name || assignedAgent.fullName || assignedAgent.name}.` : ' They will remain in the current team queue or unassigned.';
+    if (!window.confirm(`Send ${ids.length} selected lead${ids.length === 1 ? '' : 's'} to All Leads?${assignmentMessage}`)) return;
     const button = document.querySelector('[data-meta-bulk-send]');
     if (button) { button.disabled = true; button.textContent = 'Sending…'; }
     let sent = 0; const failed = [];
     for (const id of ids) {
-      try { await apiFetch(`/api/meta/staging/${encodeURIComponent(id)}/send-to-crm`, { method: 'POST', body: '{}' }); sent += 1; }
+      try { await apiFetch(`/api/meta/staging/${encodeURIComponent(id)}/send-to-crm`, { method: 'POST', body: JSON.stringify({ bulk_approve: true, outcome: 'New', assigned_agent_id: assignedAgentId || undefined }) }); sent += 1; }
       catch (error) { failed.push(error.message || 'Unable to send'); }
     }
     state.metaInbox.selectedIds = [];
+    state.metaInbox.bulkAgentId = '';
     await loadMetaIntake();
-    showToast(failed.length ? `${sent} sent; ${failed.length} need review.` : `${sent} lead${sent === 1 ? '' : 's'} sent to the CRM.`);
+    showToast(failed.length ? `${sent} sent to All Leads; ${failed.length} need review.` : `${sent} lead${sent === 1 ? '' : 's'} sent to All Leads.`);
   }
 
   async function bulkDeleteMetaLeads() {
@@ -291,8 +302,9 @@
     document.querySelectorAll('[data-meta-staging-open], [data-meta-staging-open-button]').forEach(element => element.addEventListener('click', event => { event.stopPropagation(); openMetaStaging(element.dataset.metaStagingOpen || element.dataset.metaStagingOpenButton); }));
     document.querySelectorAll('[data-meta-intake-select]').forEach(element => element.addEventListener('click', event => event.stopPropagation()));
     document.querySelectorAll('[data-meta-intake-select]').forEach(element => element.addEventListener('change', event => { const id = String(event.target.dataset.metaIntakeSelect); const selected = selectedMetaIds(); event.target.checked ? selected.add(id) : selected.delete(id); state.metaInbox.selectedIds = [...selected]; render(); }));
-    const selectAll = document.querySelector('[data-meta-intake-select-all]'); if (selectAll) selectAll.addEventListener('change', event => { const selected = selectedMetaIds(); (state.metaInbox.items || []).filter(canBulkSend).forEach(item => event.target.checked ? selected.add(String(item.id)) : selected.delete(String(item.id))); state.metaInbox.selectedIds = [...selected]; render(); });
+    const selectAll = document.querySelector('[data-meta-intake-select-all]'); if (selectAll) selectAll.addEventListener('change', event => { const selected = selectedMetaIds(); (state.metaInbox.items || []).filter(canBulkSelect).forEach(item => event.target.checked ? selected.add(String(item.id)) : selected.delete(String(item.id))); state.metaInbox.selectedIds = [...selected]; render(); });
     document.querySelectorAll('[data-meta-bulk-send]').forEach(element => element.addEventListener('click', bulkSendMetaLeads));
+    document.querySelectorAll('[data-meta-bulk-agent]').forEach(element => element.addEventListener('change', event => { state.metaInbox.bulkAgentId = event.target.value; render(); }));
     document.querySelectorAll('[data-meta-bulk-delete]').forEach(element => element.addEventListener('click', bulkDeleteMetaLeads));
     document.querySelectorAll('[data-meta-clear-selection]').forEach(element => element.addEventListener('click', () => { state.metaInbox.selectedIds = []; render(); }));
     document.querySelectorAll('[data-meta-intake-reload]').forEach(element => element.addEventListener('click', () => loadMetaIntake(true)));
