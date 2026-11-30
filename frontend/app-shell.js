@@ -66,7 +66,10 @@ window.apiInvalidateCache = apiInvalidateCache;
 async function apiFetch(path, options = {}) {
   const sessionKey = portalSessionKey();
   const dataRevision = apiDataRevision;
-  const { cacheTtl: requestedCacheTtl, force = false, ...requestOptions } = options;
+  // Some POST requests (for example, the online-presence heartbeat) do not
+  // change CRM business data.  They must not invalidate every list cache or
+  // force in-flight screens to reload.
+  const { cacheTtl: requestedCacheTtl, force = false, invalidateCache = true, ...requestOptions } = options;
   const method = String(requestOptions.method || 'GET').toUpperCase();
   const cacheTtl = requestedCacheTtl === undefined ? defaultApiCacheTtl(path, method) : Number(requestedCacheTtl);
   const cacheable = method === 'GET' && Number(cacheTtl) > 0;
@@ -131,7 +134,7 @@ async function apiFetch(path, options = {}) {
     // A GET started before a successful mutation must never repaint old data.
     if (method === 'GET' && dataRevision !== apiDataRevision) return apiFetch(path,{...options,force:true});
     if (cacheable) API_CACHE.set(key, { expiresAt: Date.now() + Number(cacheTtl), body });
-    if (method !== 'GET' && method !== 'HEAD') {
+    if (method !== 'GET' && method !== 'HEAD' && invalidateCache) {
       apiInvalidateCache();
       window.invalidateDashboardCache?.();
       const record=body.data;

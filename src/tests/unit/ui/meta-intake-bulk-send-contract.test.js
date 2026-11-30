@@ -21,4 +21,3 @@ test('Meta Intake supports selecting pending leads and sending them to All Leads
   assert.match(repository, /review_status='Reviewed',outcome=\$1/);
   assert.match(repository, /assigned_agent_id: assignment\?\.agentIdentifier/);
 });
-

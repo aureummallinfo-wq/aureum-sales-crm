@@ -47,4 +47,3 @@ test('server and database layers keep the Meta Intake response fresh and fast', 
   assert.match(listMigration, /workspace_id, submitted_at DESC NULLS LAST, created_at DESC/);
   assert.match(versionMigration, /workspace_id, updated_at DESC/);
 });
-

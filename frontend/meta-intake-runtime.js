@@ -360,4 +360,3 @@
   }
   if (state.authUser && state.ready && state.screen === 'meta-inbox') { render(); loadMetaIntake(); }
 })();
-
