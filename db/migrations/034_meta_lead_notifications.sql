@@ -8,3 +8,4 @@ SELECT id, 'new_lead_received', true, false, false, false
 FROM crm.users
 WHERE deleted_at IS NULL
 ON CONFLICT (user_id, event_key) DO NOTHING;
+
