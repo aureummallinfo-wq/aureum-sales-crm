@@ -748,7 +748,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (stagingItem && req.method === 'GET') { const item = await repository.getMetaLeadStaging(workspaceId, stagingItem[1]); return item ? json(res, 200, { data: item }) : json(res, 404, { error: 'Meta intake record not found.' }); }
       if (stagingItem && req.method === 'PATCH') { const item = await repository.updateMetaLeadStaging(workspaceId, stagingItem[1], user, await readBody(req)); return item ? json(res, 200, { data: item }) : json(res, 404, { error: 'Meta intake record not found.' }); }
       const sendStaging = pathname.match(/^\/api\/meta\/staging\/([^/]+)\/send-to-crm$/);
-      if (sendStaging && req.method === 'POST') { const item = await repository.promoteMetaLeadStaging(workspaceId, sendStaging[1], user); return item ? json(res, 200, { data: item }) : json(res, 404, { error: 'Meta intake record could not be sent to CRM.' }); }
+      if (sendStaging && req.method === 'POST') { const body = await readBody(req); const item = await repository.promoteMetaLeadStaging(workspaceId, sendStaging[1], user, { bulk_approve: Boolean(body.bulk_approve || body.auto_approve), outcome: body.outcome, assigned_agent_id: body.assigned_agent_id, assigned_team_id: body.assigned_team_id }); return item ? json(res, 200, { data: item }) : json(res, 404, { error: 'Meta intake record could not be sent to CRM.' }); }
       return json(res, 404, { error: 'Meta intake route not found.' });
     }
     const reportAgent = pathname.match(/^\/api\/reports\/agents\/([^/]+)(?:\/(leads|follow-ups|customers|activity))?$/);
@@ -785,3 +785,4 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
 module.exports = { createRelationalApi };
 const { publicKey: webPushPublicKey, validSubscription } = require('../web-push-notifications');
+

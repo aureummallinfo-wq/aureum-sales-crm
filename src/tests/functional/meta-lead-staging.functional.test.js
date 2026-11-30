@@ -65,6 +65,23 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   assert.equal(retry.review_status, 'Pending review');
   await assert.rejects(() => repo.promoteMetaLeadStaging(workspace.id, first.id, actor), /choose an outcome/);
 
+  const [team] = await sql.query("INSERT INTO crm.teams(workspace_id,legacy_id,name) VALUES($1,'team-bulk','Bulk Team') RETURNING id", [workspace.id]);
+  await sql.query("INSERT INTO crm.users(workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES($1,'bulk-agent','bulk-agent@example.test','Bulk Agent','fixture-only','sales_agent',$2)", [workspace.id, team.id]);
+  const bulkPending = await repo.createMetaLeadStaging(workspace.id, {
+    external_lead_id: 'meta-bulk-pending-1',
+    idempotency_key: 'meta-bulk-pending-1',
+    form_name: 'Bulk Intake Form',
+    full_name: 'Bulk Pending Buyer',
+    phone: '+92 300 9876543',
+    email: 'bulk-pending@example.test',
+    interested_in: 'Studio',
+    created_time: '2026-11-25T10:00:00+05:00'
+  });
+  const bulkPromoted = await repo.promoteMetaLeadStaging(workspace.id, bulkPending.id, actor, { bulk_approve: true, assigned_agent_id: 'bulk-agent', outcome: 'New' });
+  assert.equal(bulkPromoted.review_status, 'Sent to CRM');
+  const [bulkLead] = await sql.query("SELECT u.legacy_id AS assigned_agent, s.name AS status FROM crm.leads l LEFT JOIN crm.users u ON u.id=l.assigned_agent_id LEFT JOIN crm.lead_statuses s ON s.id=l.status_id WHERE l.id=$1", [bulkPromoted.crm_lead_id]);
+  assert.deepEqual(bulkLead, { assigned_agent: 'bulk-agent', status: 'New' });
+
   const reviewed = await repo.updateMetaLeadStaging(workspace.id, first.id, actor, { review_status: 'Reviewed', outcome: 'Qualified', review_notes: 'Verified by sales manager', feedback_status: 'Ready for Meta' });
   assert.equal(reviewed.review_status, 'Reviewed');
   assert.equal(reviewed.outcome, 'Qualified');
@@ -108,3 +125,4 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   assert.equal(matchedLead.meta_attribution.reconciliation_status, 'linked_existing');
   assert.equal(matchedLead.meta_attribution.form_name, 'Aureum Mall Local');
 });
+
