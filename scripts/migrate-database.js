@@ -29,7 +29,8 @@ const schemaPaths = [
   path.join(root, 'db', 'migrations', '019_mobile_push_notifications.sql'),
   path.join(root, 'db', 'migrations', '020_web_push_notifications.sql'),
   path.join(root, 'db', 'migrations', '021_task_assigned_notifications.sql'),
-  path.join(root, 'db', 'migrations', '022_android_app_releases.sql')
+  path.join(root, 'db', 'migrations', '022_android_app_releases.sql'),
+  path.join(root, 'db', 'migrations', '023_meta_lead_notifications.sql')
 ];
 const DRY_RUN = process.argv.includes('--dry-run');
 

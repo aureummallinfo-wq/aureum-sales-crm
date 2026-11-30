@@ -699,7 +699,7 @@ function createNeonRepository(sql) {
 
   async function listNotificationSettings(workspace, userIdentifier) {
     const userId = await resolveUserId(workspace, userIdentifier); if (!userId) return [];
-    return sql.query(`SELECT s.event_key, d.event_name, s.in_app_enabled, s.email_enabled, s.whatsapp_enabled, s.sms_enabled FROM crm.notification_settings s JOIN crm.notification_definitions d ON d.event_key=s.event_key WHERE s.user_id=$1 ORDER BY s.event_key`, [userId]);
+    return sql.query(`SELECT d.event_key, d.event_name, coalesce(s.in_app_enabled, true) AS in_app_enabled, coalesce(s.email_enabled, false) AS email_enabled, coalesce(s.whatsapp_enabled, false) AS whatsapp_enabled, coalesce(s.sms_enabled, false) AS sms_enabled FROM crm.notification_definitions d LEFT JOIN crm.notification_settings s ON s.event_key=d.event_key AND s.user_id=$1 WHERE d.is_active=true ORDER BY d.event_key`, [userId]);
   }
 
   async function updateNotificationSettings(workspace, userIdentifier, updates) {
@@ -1547,6 +1547,30 @@ function createNeonRepository(sql) {
     }
   }
 
+  async function createNewLeadNotifications(workspace, leadDbId, lead, assignedAgentId, source = 'Meta Lead Ads', relatedEntityType = 'lead') {
+    if (!leadDbId || !lead) return;
+    const definition = await sql.query('SELECT event_key FROM crm.notification_definitions WHERE event_key=$1 AND is_active=true LIMIT 1', ['new_lead_received']);
+    if (!definition[0]) return;
+    let recipients = [];
+    if (assignedAgentId) {
+      const assigned = await resolveUserId(workspace, assignedAgentId);
+      if (assigned) recipients = [assigned];
+    } else {
+      const rows = await sql.query("SELECT id FROM crm.users WHERE workspace_id=$1 AND status='active' AND role_key IN ('sales_manager','super_admin') AND deleted_at IS NULL", [workspace]);
+      recipients = rows.map(row => row.id);
+    }
+    const dedupeKey = `new_lead_received:${leadDbId}`;
+    for (const userId of recipients) {
+      const setting = await sql.query('SELECT in_app_enabled FROM crm.notification_settings WHERE user_id=$1 AND event_key=$2 LIMIT 1', [userId, 'new_lead_received']);
+      if (setting[0]?.in_app_enabled === false) continue;
+      let personal = [];
+      try { personal = await sql.query("SELECT preference_value->>$2 AS enabled FROM crm.user_preferences WHERE user_id=$1 AND preference_key='notifications' LIMIT 1", [userId, 'new_lead_received']); } catch (error) { if (!(error?.code === '42P01' && String(error.message || '').includes('user_preferences'))) throw error; }
+      if (personal[0]?.enabled === 'false') continue;
+      const assignment = assignedAgentId ? `assigned to ${lead.assigned_agent || 'an advisor'}` : 'currently unassigned';
+      await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,'new_lead_received',$2,$3,$4,$5,$6) ON CONFLICT (user_id,dedupe_key) DO NOTHING`, [userId, 'New lead received', `${lead.full_name || 'A new lead'} received from ${source}; ${assignment}.`, relatedEntityType, leadDbId, dedupeKey]);
+    }
+  }
+
   async function createFollowUp(workspace, actor, input) {
     if (!actor || (actor.workspace_id && actor.workspace_id !== workspace)) return null;
     let customer = input.customer_id ? await getCustomer(workspace, input.customer_id) : null;
@@ -2127,6 +2151,7 @@ function createNeonRepository(sql) {
 
     if (connection.intake_mode === 'staging') {
       const staged = await createMetaLeadStaging(workspace, raw);
+      await createNewLeadNotifications(workspace, staged.id, staged, null, 'Meta Lead Ads', 'meta_lead_staging');
       // `webhook_events.status` intentionally tracks delivery lifecycle and
       // only accepts received/processed/failed/duplicate.  The staging
       // destination is represented by the webhook log and staging row, so a
@@ -2178,6 +2203,7 @@ function createNeonRepository(sql) {
     }
     await enqueueOutbox(workspace, 'lead_created', 'lead', inserted[0].id, { legacy_id: legacyId }, `lead_created:${legacyId}`);
     const lead = await getLead(workspace, legacyId);
+    await createNewLeadNotifications(workspace, inserted[0].id, lead, connection.default_assigned_agent_id, connection.source_platform === 'meta' ? 'Meta Lead Ads' : connection.name || 'Webhook');
     await sql.query('UPDATE crm.webhook_events SET status=\'processed\',processed_at=now(),error_message=NULL WHERE id=$1', [eventId]);
     await sql.query('UPDATE crm.webhook_connections SET last_received_at=now(),updated_at=now() WHERE id=$1', [connection.id]);
     await sql.query('INSERT INTO crm.webhook_logs (event_id,connection_id,status,message,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)', [eventId, connection.id, 'Success', unsafeExternalId ? 'Webhook lead accepted; external lead ID arrived as an unsafe JSON number and was not stored' : 'Webhook lead accepted', JSON.stringify({ external_lead_id: externalId || null, lead_id: lead?.id || null })]);

@@ -493,6 +493,24 @@ function addFollowUpNotification(item, eventKey = 'follow_up_due') {
   sendMemoryPush(userId, notification, '/(tabs)/follow-ups', item.id);
 }
 
+function addNewLeadNotifications(lead, source = 'Meta Lead Ads', relatedEntityType = 'lead') {
+  if (!lead?.id) return;
+  const recipients = lead.assigned_agent_id ? [lead.assigned_agent_id] : users.filter(user => user.status === 'active' && ['super_admin', 'sales_manager'].includes(user.role)).map(user => user.id);
+  const dedupeKey = `new_lead_received:${lead.id}`;
+  recipients.forEach(userId => {
+    const setting = (notificationSettings.get(userId) || []).find(entry => entry.event_key === 'new_lead_received');
+    if (setting && setting.in_app_enabled === false) return;
+    if (accountPreferences.get(userId)?.notifications?.new_lead_received === false) return;
+    const list = notifications.get(userId) || [];
+    if (list.some(entry => entry.dedupe_key === dedupeKey)) return;
+    const assignment = lead.assigned_agent_id ? `assigned to ${lead.assigned_agent || 'an advisor'}` : 'currently unassigned';
+    const notification = { id: `${userId}_${dedupeKey}`, dedupe_key: dedupeKey, event_type: 'new_lead_received', title: 'New lead received', message: `${lead.full_name || 'A new lead'} received from ${source}; ${assignment}.`, related_entity_type: relatedEntityType, related_entity_id: lead.id, is_read: false, created_at: new Date().toISOString() };
+    list.unshift(notification);
+    notifications.set(userId, list.slice(0, 100));
+    sendMemoryPush(userId, notification, relatedEntityType === 'meta_lead_staging' ? 'meta-inbox' : 'leads', lead.id);
+  });
+}
+
 function sendMemoryPush(userId, notification, route, entityId) {
   const devices = mobilePushTokens.get(userId) || [];
   sendExpoPushMessages(devices.map(device => ({ to: device.token, title: notification.title, body: notification.message, data: { route, notificationId: notification.id, entityId } }))).catch(error => console.error('Mobile push delivery failed:', error.message));
@@ -748,6 +766,8 @@ function applyStoredState(saved) {
   // leadTags uses the shared CRM status tags.
   replaceArray(leadSources, saved.leadSources);
   replaceMap(notificationSettings, saved.notificationSettings);
+  const inboundLeadDefinition = notificationDefinitions.find(item => item.event_key === 'new_lead_received');
+  if (inboundLeadDefinition) users.forEach(user => { const settings = notificationSettings.get(user.id) || []; if (!settings.some(item => item.event_key === inboundLeadDefinition.event_key)) settings.push({ ...inboundLeadDefinition }); notificationSettings.set(user.id, settings); });
   replaceMap(notifications, saved.notifications);
   replaceMap(mobilePushTokens, saved.mobilePushTokens);
   replaceMap(webPushSubscriptions, saved.webPushSubscriptions);
@@ -786,7 +806,7 @@ const systemSettings = {
   email_access: { sender_name: 'Aureum Sales CRM', sender_email: 'noreply@aureum.com', access_email_subject: 'Your Aureum CRM access', access_email_template: 'Welcome to the Aureum Sales CRM workspace. Use the secure access details provided by your administrator.', password_reset_subject: 'Your Aureum CRM password was reset', password_reset_template: 'Your temporary password has been reset. Sign in and change it immediately.', email_enabled: true }
 };
 const accountPreferences = new Map(users.map(user => [user.id, {
-  notifications: { new_lead_assigned: true, follow_up_due: true, follow_up_overdue: true, follow_up_completed: true, team_chat_message: true, daily_digest: false },
+  notifications: { new_lead_assigned: true, new_lead_received: true, follow_up_due: true, follow_up_overdue: true, follow_up_completed: true, team_chat_message: true, daily_digest: false },
   appearance: { theme: 'light', compact_mode: false, sidebar_collapsed: false },
   display: { language: 'English', timezone: 'Asia/Karachi', date_format: 'DD MMM YYYY', time_format: '12-hour' }
 }]));
@@ -795,7 +815,7 @@ const customerStatuses = statusTags.values.map(name => [name, statusTags.colors[
 const leadTags = statusTags.tagValues.map((name, index) => ({ id: `tag_${String(index + 1).padStart(3, '0')}`, name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), color: index % 2 ? '#b6904f' : '#8d7658', tag_type: 'lead', is_active: true, created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' }));
 const leadSources = ['Website', 'WhatsApp', 'Facebook', 'Sales Partner', 'Walk-in', 'Referral', 'Manual Entry'].map((name, index) => ({ id: `source_${String(index + 1).padStart(3, '0')}`, name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), is_active: true, is_default: name === 'Manual Entry', created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' }));
 const notificationDefinitions = [
-  ['new_lead_assigned', 'New lead assigned'], ['follow_up_due', 'Follow-up due'], ['follow_up_overdue', 'Follow-up overdue'], ['follow_up_completed', 'Follow-up completed'], ['task_assigned', 'Task assigned'], ['lead_status_changed', 'Lead status changed'], ['customer_note_added', 'Customer note added'], ['team_chat_message', 'New team chat message'], ['user_added', 'User added'], ['deal_closed_won', 'Deal closed won'], ['deal_closed_lost', 'Deal closed lost']
+  ['new_lead_assigned', 'New lead assigned'], ['new_lead_received', 'New lead received'], ['follow_up_due', 'Follow-up due'], ['follow_up_overdue', 'Follow-up overdue'], ['follow_up_completed', 'Follow-up completed'], ['task_assigned', 'Task assigned'], ['lead_status_changed', 'Lead status changed'], ['customer_note_added', 'Customer note added'], ['team_chat_message', 'New team chat message'], ['user_added', 'User added'], ['deal_closed_won', 'Deal closed won'], ['deal_closed_lost', 'Deal closed lost']
 ].map(([event_key, event_name]) => ({ event_key, event_name, in_app_enabled: true, email_enabled: false, whatsapp_enabled: false, sms_enabled: false }));
 const notificationSettings = new Map(users.map(user => [user.id, notificationDefinitions.map(item => ({ ...item }))]));
 const mobilePushTokens = new Map();
@@ -874,7 +894,7 @@ function ingestWebhookLead(connection, payload, options = {}) {
   const assigned = connection.auto_assign_lead ? users.find(item => item.id === connection.default_assigned_agent && item.status === 'active' && ['sales_agent', 'sales_manager'].includes(item.role)) : null;
   const tags = [...new Set([...(connection.default_tags || []), 'Imported Lead', 'Webhook Lead', connection.source_platform === 'meta' ? 'Meta Lead' : ''].filter(Boolean))].slice(0, 20);
   const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fields.fullName || 'Inbound lead', initials: (fields.fullName || 'Inbound lead').split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), phone: fields.phone || fields.whatsapp || '', whatsapp_number: fields.whatsapp || fields.phone || '', email: fields.email, city: fields.city, area: fields.area, interested_in: fields.interestedIn || 'Not specified', property_type: fields.propertyType || 'Not specified', budget: fields.budget || 'Not specified', preferred_location: '', purpose: fields.purpose || 'Not specified', buying_timeline: fields.buyingTimeline || 'Not specified', financing_required: false, lead_source: canonicalWebhookSourceName(fields.raw, connection), status: connection.default_lead_status || 'New', priority: 'Medium', tags, assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || null, created_by: 'system', last_contacted_at: 'Not contacted', next_follow_up_at: 'Not scheduled', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), is_imported: true, imported_from: connection.source_platform, webhook_connection_id: connection.id, external_lead_id: fields.externalLeadId || null, idempotency_key: fields.idempotencyKey || null, payload_hash: fields.payloadHash, source_platform: fields.sourcePlatform, source_form_id: fields.formId || null, source_form_name: fields.sourceFormName || null, source_form: fields.sourceFormName || null, campaign_name: fields.campaignName || null, webhook_received_at: new Date().toISOString(), duplicate_checked: true };
-  leads.unshift(lead); leadActivities.set(lead.id, []); addLeadActivity(lead.id, options.actorId || 'system', 'Webhook lead created', `Lead imported from ${connection.connection_name}.`, { connection_id: connection.id, source_form_name: fields.sourceFormName || undefined }); persistState(); createWebhookLog(connection, 'Success', 'Lead created from webhook payload', fields, '', lead, options.actorId); return { ok: true, duplicate: false, lead: leadView(lead), fields };
+  leads.unshift(lead); leadActivities.set(lead.id, []); addLeadActivity(lead.id, options.actorId || 'system', 'Webhook lead created', `Lead imported from ${connection.connection_name}.`, { connection_id: connection.id, source_form_name: fields.sourceFormName || undefined }); addNewLeadNotifications(lead, connection.source_platform === 'meta' ? 'Meta Lead Ads' : connection.connection_name); persistState(); createWebhookLog(connection, 'Success', 'Lead created from webhook payload', fields, '', lead, options.actorId); return { ok: true, duplicate: false, lead: leadView(lead), fields };
 }
 
 const demoWebhookSecretHash = webhookHash('aureum-demo-webhook-secret');
@@ -1442,7 +1462,7 @@ async function handle(req, res) {
       if (req.method === 'PATCH') {
         const body = await readBody(req);
         const allowed = key === 'notifications'
-          ? ['new_lead_assigned', 'follow_up_due', 'follow_up_overdue', 'follow_up_completed', 'task_assigned', ...(TEAM_COMMUNICATION_ENABLED ? ['team_chat_message'] : []), 'daily_digest']
+          ? ['new_lead_assigned', 'new_lead_received', 'follow_up_due', 'follow_up_overdue', 'follow_up_completed', 'task_assigned', ...(TEAM_COMMUNICATION_ENABLED ? ['team_chat_message'] : []), 'daily_digest']
           : key === 'appearance' ? ['theme', 'compact_mode', 'sidebar_collapsed'] : ['language', 'date_format', 'time_format'];
         const next = { ...(current[key] || {}) };
         allowed.forEach(field => { if (body[field] !== undefined) next[field] = key === 'notifications' || key === 'appearance' && ['compact_mode', 'sidebar_collapsed'].includes(field) ? Boolean(body[field]) : String(body[field]); });

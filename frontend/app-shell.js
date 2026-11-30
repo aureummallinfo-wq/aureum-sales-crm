@@ -114,6 +114,7 @@ async function apiFetch(path, options = {}) {
     // A response from a previous account must never repopulate the current portal.
     if (sessionKey !== portalSessionKey()) throw new Error('The signed-in account changed. Please retry.');
     if ((response.status === 401 || body.code === 'PORTAL_SESSION_CHANGED') && state?.authUser && state.screen !== 'login') {
+      window.aureumStopNotificationPolling?.();
       state.authUser = null;
       state.ready = true;
       state.screen = 'login';
@@ -805,6 +806,7 @@ function render() {
 
 async function logout() {
   await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  window.aureumStopNotificationPolling?.();
   state.authUser = null; state.userMenu = false; state.screen = 'login'; state.ready = true; render();
 }
 
@@ -978,7 +980,7 @@ function baseBind() {
   const customerFollowupForm = document.querySelector('#customer-followup-form');
   if (customerFollowupForm) customerFollowupForm.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(customerFollowupForm).entries()); try { await apiFetch(`/api/customers/${state.customerId}/follow-ups`, { method: 'POST', body: JSON.stringify(data) }); const result = await apiFetch(`/api/customers/${state.customerId}`); state.customerDetail = result; await loadFollowups(true); showToast('Customer follow-up scheduled'); } catch (error) { showToast(error.message); } render(); });
   const login = document.querySelector('#login-form');
-  if (login) login.addEventListener('submit', async event => { event.preventDefault(); const fields = login.querySelectorAll('input'); state.loginError = ''; try { const result = await apiFetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier: fields[0].value, password: fields[1].value }) }); state.authUser = result.user; state.role = result.user.role.toUpperCase(); state.screen = 'dashboard'; state.ready = true; window.aureumEnsurePresenceHeartbeat?.(); render(); if (typeof loadDashboard === 'function') loadDashboard(); loadFollowups(); showToast('Welcome to the Aureum workspace'); } catch (error) { state.loginError = error.message; render(); } });
+  if (login) login.addEventListener('submit', async event => { event.preventDefault(); const fields = login.querySelectorAll('input'); state.loginError = ''; try { const result = await apiFetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier: fields[0].value, password: fields[1].value }) }); state.authUser = result.user; state.role = result.user.role.toUpperCase(); state.screen = 'dashboard'; state.ready = true; window.aureumEnsurePresenceHeartbeat?.(); window.aureumEnsureNotificationPolling?.(); render(); if (typeof loadDashboard === 'function') loadDashboard(); loadFollowups(); showToast('Welcome to the Aureum workspace'); } catch (error) { state.loginError = error.message; render(); } });
   const passwordToggle = document.querySelector('[data-toggle-password]');
   if (passwordToggle) passwordToggle.addEventListener('click', () => { const password = document.querySelector('#userPassword'); if (!password) return; password.type = password.type === 'password' ? 'text' : 'password'; passwordToggle.textContent = password.type === 'password' ? '?' : '?'; });
   const send = document.querySelector('[data-send-chat]');

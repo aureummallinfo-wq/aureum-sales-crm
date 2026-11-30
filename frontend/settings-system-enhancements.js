@@ -4,6 +4,9 @@ state.settings = state.settings || { loading: false, error: '', data: null, stat
 state.settingsTab = state.settingsTab || 'company';
 state.notificationOpen = false;
 state.notificationFilter = state.notificationFilter || 'all';
+state.notificationHydrated = false;
+state.notificationPollTimer = state.notificationPollTimer || null;
+state.notificationLoading = null;
 state.globalSearch = state.globalSearch || { q: '', loading: false, results: null, error: '' };
 state.mobileSidebarOpen = state.mobileSidebarOpen || false;
 
@@ -69,7 +72,8 @@ function layout9(content) {
 }
 
 function notificationScreen9(item) {
-  const routes = { follow_up_due: 'follow-ups', follow_up_overdue: 'follow-ups', follow_up_completed: 'follow-ups', new_lead_assigned: 'leads', lead_status_changed: 'leads', customer_note_added: 'customers', user_added: 'agents', deal_closed_won: 'reports', deal_closed_lost: 'reports' };
+  if (item?.event_type === 'new_lead_received' && item?.related_entity_type === 'meta_lead_staging') return 'meta-inbox';
+  const routes = { follow_up_due: 'follow-ups', follow_up_overdue: 'follow-ups', follow_up_completed: 'follow-ups', task_assigned: 'tasks', new_lead_assigned: 'leads', new_lead_received: 'leads', lead_status_changed: 'leads', customer_note_added: 'customers', user_added: 'agents', deal_closed_won: 'reports', deal_closed_lost: 'reports' };
   return routes[item?.event_type] || 'dashboard';
 }
 
@@ -80,7 +84,51 @@ async function loadSettings9() {
   render();
 }
 
-async function loadNotifications9() { if (!state.authUser) return; try { const result = await apiFetch('/api/notifications'); state.notificationsData = result.data || []; state.notificationsUnread = result.unread || 0; } catch { state.notificationsData = []; state.notificationsUnread = 0; } try { await window.AureumWebPush?.sync?.(); } catch { /* Browser push is optional; the in-app feed must remain available. */ } }
+async function loadNotifications9({ renderOnChange = true } = {}) {
+  if (!state.authUser || state.notificationLoading) return state.notificationLoading;
+  const previous = new Map((state.notificationsData || []).map(item => [item.id || item.dedupe_key, item]));
+  const previousUnread = Number(state.notificationsUnread || 0);
+  const firstLoad = !state.notificationHydrated;
+  state.notificationLoading = (async () => {
+    try {
+      const result = await apiFetch('/api/notifications');
+      const items = result.data || [];
+      const fresh = firstLoad ? [] : items.filter(item => !previous.has(item.id || item.dedupe_key));
+      state.notificationsData = items;
+      state.notificationsUnread = result.unread || 0;
+      state.notificationHydrated = true;
+      try { await window.AureumWebPush?.sync?.(); } catch { /* Browser push is optional; the in-app feed must remain available. */ }
+      if (fresh.length && renderOnChange) showToast(`${fresh[0].title}: ${fresh[0].message}`);
+      else if (renderOnChange && (firstLoad || fresh.length || previousUnread !== state.notificationsUnread)) render();
+    } catch {
+      if (firstLoad) { state.notificationsData = []; state.notificationsUnread = 0; }
+    } finally { state.notificationLoading = null; }
+  })();
+  return state.notificationLoading;
+}
+
+function stopNotificationPolling9() {
+  if (state.notificationPollTimer) window.clearInterval(state.notificationPollTimer);
+  state.notificationPollTimer = null;
+  state.notificationHydrated = false;
+  state.notificationLoading = null;
+}
+
+function ensureNotificationPolling9() {
+  if (!state.authUser || state.screen === 'login' || state.notificationPollTimer) return;
+  const session = portalSessionKey();
+  loadNotifications9();
+  state.notificationPollTimer = window.setInterval(() => {
+    if (!document.hidden && state.authUser && session === portalSessionKey()) loadNotifications9();
+  }, 10000);
+  if (!window.aureumNotificationEventsBound) {
+    window.aureumNotificationEventsBound = true;
+    window.addEventListener('focus', () => loadNotifications9());
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) loadNotifications9(); });
+  }
+}
+window.aureumEnsureNotificationPolling = ensureNotificationPolling9;
+window.aureumStopNotificationPolling = stopNotificationPolling9
 async function loadGlobalSearch9(query, focusSnapshot = null) { const snapshot = focusSnapshot || AureumSearch.capture('[data-global-search]'); const requestToken = (state.globalSearch.requestToken || 0) + 1; state.globalSearch.requestToken = requestToken; if (!query || query.length < 2) { state.globalSearch = { q: query, loading: false, results: null, error: '', requestToken }; render(); AureumSearch.restore('[data-global-search]', snapshot); return; } state.globalSearch = { q: query, loading: true, results: null, error: '', requestToken }; render(); AureumSearch.restore('[data-global-search]', snapshot); try { const result = await apiFetch(`/api/search?q=${encodeURIComponent(query)}`); if (requestToken !== state.globalSearch.requestToken) return; state.globalSearch = { q: query, loading: false, results: result.data, error: '', requestToken }; } catch (error) { if (requestToken !== state.globalSearch.requestToken) return; state.globalSearch = { q: query, loading: false, results: null, error: error.message, requestToken }; } render(); AureumSearch.restore('[data-global-search]', snapshot); }
 
 async function saveSettingsForm(form, endpoint, message) { try { const data = Object.fromEntries(new FormData(form).entries()); await apiFetch(endpoint, { method: 'PATCH', body: JSON.stringify(data) }); await loadSettings9(); showToast(message); } catch (error) { showToast(error.message); } }
@@ -170,5 +218,5 @@ renderSettings = renderSettings9;
 navigate = function navigateGoals9(screen) { state.mobileSidebarOpen = false; if (screen === 'settings' && !canAccess(screen)) { state.deniedPath = screen; state.screen = 'unauthorized'; state.drawer = null; render(); return; } aureumGoals68Navigate(screen); if (screen === 'settings') loadSettings9(); };
 bind = function bindGoals9() { aureumGoals68Bind(); bindSettings9(); bindNotifications9(); bindMobileSidebar9(); };
 render = function renderGoals9() { aureumGoals68Render(); };
-boot = async function bootGoals9() { await window.aureumFinalBoot(); await loadNotifications9(); if (state.authUser && state.screen === 'settings') await loadSettings9(); };
+boot = async function bootGoals9() { await window.aureumFinalBoot(); await loadNotifications9(); ensureNotificationPolling9(); if (state.authUser && state.screen === 'settings') await loadSettings9(); };
 boot();
