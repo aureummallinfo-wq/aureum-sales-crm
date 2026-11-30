@@ -210,7 +210,6 @@ html[data-theme="dark"] .app-shell .meta-intake-drawer .badge-neutral {
   border: 1px solid rgba(201, 162, 77, .24);
   background: rgba(201, 162, 77, .10);
 }
-
 @media (max-width: 720px) {
   .meta-intake-filters { display: grid; grid-template-columns: 1fr; }
   .meta-bulk-toolbar { align-items: stretch; flex-wrap: wrap; }

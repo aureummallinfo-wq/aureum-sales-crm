@@ -18,7 +18,6 @@ test('Meta Intake bypasses the general API cache and retries transient empty sta
   assert.match(runtime, /const retryDelays = \[500, 1000, 2000\]/);
   assert.doesNotMatch(runtime, /state\.metaInbox\.loading\) return;/);
 });
-
 test('latest Meta Intake request wins and stale results cannot repaint the screen', () => {
   assert.match(runtime, /const requestToken = \(state\.metaInbox\.requestToken \|\| 0\) \+ 1/);
   assert.match(runtime, /requestToken !== state\.metaInbox\.requestToken/);
