@@ -221,7 +221,7 @@ const state = {
   ready: false,
   dashboard: { loading: true, error: '', data: null },
   leads: { loading: false, error: '', items: [] },
-  leadFilters: { q: '', status: '', source: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', dateRange: 'all', startDate: '', endDate: '' },
+  leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', dateRange: 'all', startDate: '', endDate: '' },
   leadDetail: null,
   customers: { loading: false, error: '', items: [] },
   followups: { loading: false, error: '', items: [] },
@@ -249,7 +249,7 @@ function clearPortalData() {
   Object.assign(state, {
     dashboard: { loading: false, error: '', data: null },
     leads: collection(), customers: collection(), followups: collection(), agents: collection(),
-    leadFilters: { q: '', status: '', source: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', dateRange: 'all', startDate: '', endDate: '' },
+    leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
     customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', source: '', city: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
     followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', leadStatus: '', priority: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
@@ -1054,6 +1054,7 @@ async function loadLeads(my = false, force = false, options = {}) {
   if (filters.q) query.set('q', filters.q);
   if (filters.status) query.set('status', filters.status);
   if (filters.source) query.set('source', filters.source);
+  if (filters.origin) query.set('origin', filters.origin);
   if (filters.interest || filters.propertyType) query.set('interest', filters.interest || filters.propertyType);
   if (filters.priority) query.set('priority', filters.priority);
   const leadDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
