@@ -23,6 +23,7 @@ function portal(role = 'SALES_AGENT') {
       { status: 'Pending', completed_at: '2026-10-19T10:00:00Z' }
     ],
     '/api/tasks': [{ status: 'Pending' }, { status: 'In Progress' }, { status: 'Overdue' }, { status: 'Completed' }, { status: 'Cancelled' }],
+    '/api/meta/staging?status=Pending%20review&page=1&pageSize=10': { summary: { pendingReview: 5 }, meta: { total: 5 }, data: [] },
     '/api/chat/unread-counts': { total: 4 }
   };
   data['/api/follow-ups'] = data['/api/follow-ups/my'];
@@ -42,7 +43,7 @@ function portal(role = 'SALES_AGENT') {
     document, localStorage: { getItem: () => null }, AbortController, URLSearchParams,
     fetch: async (url, options) => {
       requests.push({ url, method: options.method || 'GET' });
-      return { ok: true, status: 200, json: async () => ({ data: data[url] || [] }) };
+      return { ok: true, status: 200, json: async () => data[url]?.summary ? data[url] : ({ data: data[url] || [] }) };
     }
   });
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../../../frontend/app-shell.js'), 'utf8') + '\nglobalThis.portalState = state;', context);
@@ -67,9 +68,11 @@ test('sidebar counts overdue follow-ups and today\'s new leads on every screen',
   assert.equal(app.state.sidebarCounts['follow-ups'], 1);
   assert.equal(app.state.sidebarCounts.tasks, 3);
   assert.equal(app.state.sidebarCounts['my-leads'], 1);
+  assert.equal(app.state.sidebarCounts['meta-inbox'], 5);
   assert.equal(app.state.sidebarCounts['team-chat'], 4);
   app.state.screen = 'customers';
   const navigation = app.context.renderSidebarNavigation();
+  assert.match(navigation, /aria-label="Meta Intake, 5 pending Meta leads"/);
   assert.match(navigation, /aria-label="Follow-ups, 1 overdue follow-up"/);
   assert.match(navigation, /aria-label="Tasks, 3 unfinished tasks"/);
   assert.match(navigation, /aria-label="Team Chat, 4 unread messages"/);

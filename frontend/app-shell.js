@@ -387,7 +387,7 @@ function isOverdueSidebarItem(item) {
   return Number.isFinite(due.getTime()) && due.getTime() < Date.now();
 }
 
-const sidebarBadgeDescriptions = { leads: 'new leads today', 'my-leads': 'new leads today', 'follow-ups': 'overdue follow-ups', tasks: 'unfinished tasks', 'team-chat': 'unread messages' };
+const sidebarBadgeDescriptions = { leads: 'new leads today', 'my-leads': 'new leads today', 'meta-inbox': 'pending Meta leads', 'follow-ups': 'overdue follow-ups', tasks: 'unfinished tasks', 'team-chat': 'unread messages' };
 const sidebarSeenLeadsStoragePrefix = 'aureum.crm.sidebar-seen-leads.v1:';
 let sidebarBadgeSession = '';
 let sidebarBadgeTimer = null;
@@ -542,6 +542,7 @@ async function refreshSidebarCounts(force = false) {
   const session = sidebarBadgeSession;
   const endpoints = ['/api/leads/my', state.role === 'SALES_AGENT' ? '/api/follow-ups/my' : '/api/follow-ups', '/api/tasks'];
   if (TEAM_COMMUNICATION_ENABLED) endpoints.push('/api/chat/unread-counts');
+  if (canAccess('meta-inbox')) endpoints.push('/api/meta/staging?status=Pending%20review&page=1&pageSize=10');
   if (canAccess('leads')) endpoints.push('/api/leads');
   const loading = Promise.allSettled(endpoints.map(endpoint => apiFetch(endpoint, { cacheTtl: 15000, force })));
   sidebarBadgeLoading = loading;
@@ -556,12 +557,13 @@ async function refreshSidebarCounts(force = false) {
 
 function observeSidebarResponse(path, method, body) {
   if (!state.authUser) return;
-  const routes = { '/api/leads': 'leads', '/api/leads/my': 'my-leads', '/api/follow-ups': 'follow-ups', '/api/follow-ups/my': 'follow-ups', '/api/tasks': 'tasks' };
+  const routes = { '/api/leads': 'leads', '/api/leads/my': 'my-leads', '/api/meta/staging': 'meta-inbox', '/api/follow-ups': 'follow-ups', '/api/follow-ups/my': 'follow-ups', '/api/tasks': 'tasks' };
   if (TEAM_COMMUNICATION_ENABLED) routes['/api/chat/unread-counts'] = 'team-chat';
-  const id = routes[path];
+  const id = routes[String(path || '').split('?')[0]];
   // Filtered lists must never replace the full navigation count.
   if (method === 'GET' && id) {
     if (id === 'team-chat') state.sidebarCounts[id] = Number(body.data?.total) || 0;
+    else if (id === 'meta-inbox') state.sidebarCounts[id] = Number(body.summary?.pendingReview ?? body.meta?.total ?? 0);
     else if (Array.isArray(body.data)) {
       if (id === 'leads' || id === 'my-leads') {
         loadSidebarSeenLeads();
@@ -573,7 +575,7 @@ function observeSidebarResponse(path, method, body) {
   }
   const marksChatRead = TEAM_COMMUNICATION_ENABLED && method === 'GET' && /\/api\/chat\/.*[?&]markRead=1(?:&|$)/.test(path);
   if (marksChatRead) apiInvalidateCache('/api/chat/unread-counts');
-  if ((method !== 'GET' && method !== 'HEAD' && /^\/api\/(?:leads|customers|follow-ups|tasks|chat)(?:\/|\?|$)/.test(path)) || marksChatRead) queueSidebarBadgeRefresh();
+  if ((method !== 'GET' && method !== 'HEAD' && /^\/api\/(?:leads|customers|follow-ups|tasks|chat|meta\/staging)(?:\/|\?|$)/.test(path)) || marksChatRead) queueSidebarBadgeRefresh();
 }
 
 window.AureumSidebarBadges = { observeResponse: observeSidebarResponse, reset: resetSidebarBadges, markLeadSeen: markSidebarLeadSeen, markLeadsSeen: markSidebarLeadsSeen };
