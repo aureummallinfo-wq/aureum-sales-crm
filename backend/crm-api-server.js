@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const { URL } = require('node:url');
 const { createPostgresSql } = require('./db/sql-client');
 const { databaseContext, positiveInteger, createDatabaseFetch, isDatabaseUnavailable, clientAddress, hashKey, createMemoryRateStore, createNeonRateStore, ratePolicy } = require('./request-protection');
-const { canViewOwnedRecord, validateEmail, validatePhone, validateIsoDate, safeText } = require('./security-utils');
+const { canViewOwnedRecord, validateEmail, validatePhone, validateIsoDate, safeText, effectiveScreenAccess, hasCustomScreenAccess, hasCompanyDataAccess, canAccessScreen, canAccessOperationalRequest, normalizeScreenAccess } = require('./security-utils');
 const { syncCrmSnapshot } = require('./db/neon-state-sync');
 const { createNeonRepository } = require('./db/neon-repository');
 const { createRelationalApi } = require('./db/relational-api');
@@ -97,12 +97,13 @@ const ALLOWED_FRONTEND_ORIGINS = new Set([
 const loginAttempts = new Map();
 const revokedSessions = new Map();
 const tasks = [];
+const goals = [];
 const webhookConnections = [];
 const webhookLogs = [];
 const failedWebhookLeads = [];
 
 const rolePermissions = {
-  super_admin: ['dashboard', 'leads', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password', 'settings'],
+  super_admin: ['dashboard', 'leads', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'goals', 'agents', 'users', 'my-account', 'change-password', 'settings'],
   sales_manager: ['dashboard', 'leads', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password'],
   sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'my-account', 'change-password'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', 'change-password'],
@@ -247,10 +248,10 @@ let followUps = followUpSeed.map(item => {
 const followUpActivities = new Map(followUps.map(item => [item.id, [{ id: `${item.id}_activity_1`, activity_type: 'Follow-up scheduled', description: `${item.follow_up_type} scheduled for ${item.due_date} at ${item.due_time}`, user_id: item.assigned_agent_id, created_at: item.created_at }]]));
 
 function publicUser(user) {
-  const { password_hash, ...safe } = user;
+  const { password_hash, screen_access, screenAccess, ...safe } = user;
   const presence = accountPreferences.get(user.id)?.presence_status || {};
   const presenceStatus = userActivityStatus(user);
-  return { ...safe, presence_status: safe.presence_status || presence.status || null, presence_mode: safe.presence_mode || presence.mode || null, presenceStatus };
+  return { ...safe, screenAccess: effectiveScreenAccess(user), hasCustomScreenAccess: hasCustomScreenAccess(user), companyDataAccess: hasCompanyDataAccess(user), presence_status: safe.presence_status || presence.status || null, presence_mode: safe.presence_mode || presence.mode || null, presenceStatus };
 }
 
 function userTeamName(teamId) { return teamId === 'team_a' || teamId === 'team_b' ? 'Sales Team A' : teams.find(team => team.id === teamId)?.name || ''; }
@@ -279,7 +280,7 @@ function temporaryPasswordExpiry() { return new Date(Date.now() + (Number(system
 function passwordPolicySatisfied(password) { const policy = systemSettings.security || {}; const value = String(password || ''); return value.length >= Math.max(8, Number(policy.minimum_password_length) || 8) && (!policy.require_uppercase || /[A-Z]/.test(value)) && (!policy.require_lowercase || /[a-z]/.test(value)) && (!policy.require_number || /[0-9]/.test(value)) && (!policy.require_special_character || /[^A-Za-z0-9]/.test(value)); }
 function userAuditView(item) { return { ...item, createdAt: item.created_at, actorUserId: item.actor_user_id, actorName: users.find(user => user.id === item.actor_user_id)?.full_name || item.actor_name || 'Aureum workspace' }; }
 
-function reportingScopeUser(user) { return ['project_manager', 'hr'].includes(user?.role) ? { ...user, role: 'super_admin' } : user; }
+function reportingScopeUser(user) { return hasCompanyDataAccess(user) ? { ...user, role: 'super_admin' } : user; }
 function canViewLead(user, lead) {
   return canViewOwnedRecord(reportingScopeUser(user), lead, 'assigned_agent_id', 'assigned_team_id');
 }
@@ -652,6 +653,7 @@ function persistenceSnapshot() {
     version: 2,
     users,
     tasks,
+    goals,
     revokedSessions: [...revokedSessions.entries()],
     teams,
     chatChannels,
@@ -735,6 +737,7 @@ function applyStoredState(saved) {
   if (!saved || typeof saved !== 'object') return;
   replaceArray(users, saved.users);
   replaceArray(tasks, saved.tasks);
+  replaceArray(goals, saved.goals);
   replaceMap(revokedSessions, saved.revokedSessions);
   replaceArray(teams, saved.teams);
   replaceArray(chatChannels, saved.chatChannels);
@@ -1277,7 +1280,7 @@ async function handle(req, res) {
         const signedInUser = await NEON_REPOSITORY.findUserByIdentifier(NEON_WORKSPACE_ID, identifier);
         await NEON_REPOSITORY.recordLogin({ userId: user.db_id, email: user.email, eventType: 'login_success', ipAddress: ip, userAgent: req.headers['user-agent'] });
         req.__aureumRelationalHandled = true;
-        json(res, 200, { accessToken: mobileLogin ? token : undefined, tokenType: mobileLogin ? 'Bearer' : undefined, expiresIn: mobileLogin ? Math.floor(SESSION_TTL / 1000) : undefined, user: publicUser(signedInUser || user), permissions: rolePermissions[user.role] }, { 'Set-Cookie': sessionCookie(req, token, SESSION_TTL / 1000) });
+        json(res, 200, { accessToken: mobileLogin ? token : undefined, tokenType: mobileLogin ? 'Bearer' : undefined, expiresIn: mobileLogin ? Math.floor(SESSION_TTL / 1000) : undefined, user: publicUser(signedInUser || user), permissions: effectiveScreenAccess(signedInUser || user) }, { 'Set-Cookie': sessionCookie(req, token, SESSION_TTL / 1000) });
         return;
       }
       const ip = req.socket.remoteAddress || 'local';
@@ -1297,7 +1300,7 @@ async function handle(req, res) {
       const currentPreferences = accountPreferences.get(user.id);
       if (currentPreferences) { delete currentPreferences.presence_status; accountPreferences.set(user.id, currentPreferences); }
       user.last_login_at = new Date().toISOString(); user.last_activity_at = user.last_login_at; addActivityLog(user.id, 'user', user.id, 'login_success', `${user.full_name} logged in to the workspace.`);
-      json(res, 200, { accessToken: mobileLogin ? token : undefined, tokenType: mobileLogin ? 'Bearer' : undefined, expiresIn: mobileLogin ? Math.floor(SESSION_TTL / 1000) : undefined, user: publicUser(user), permissions: rolePermissions[user.role] }, { 'Set-Cookie': sessionCookie(req, token, SESSION_TTL / 1000) });
+      json(res, 200, { accessToken: mobileLogin ? token : undefined, tokenType: mobileLogin ? 'Bearer' : undefined, expiresIn: mobileLogin ? Math.floor(SESSION_TTL / 1000) : undefined, user: publicUser(user), permissions: effectiveScreenAccess(user) }, { 'Set-Cookie': sessionCookie(req, token, SESSION_TTL / 1000) });
     } catch (error) { if (NEON_SQL || error.code) throw error; json(res, 400, { error: error.message }); }
     return;
   }
@@ -1315,7 +1318,7 @@ async function handle(req, res) {
       const previousSession = sessionFromToken(previousToken);
       if (previousSession) revokedSessions.set(crypto.createHash('sha256').update(previousToken).digest('hex'), previousSession.expiresAt);
     }
-    json(res, 200, { accessToken: token, tokenType: 'Bearer', expiresIn: Math.floor(SESSION_TTL / 1000), user: publicUser(user), permissions: rolePermissions[user.role] });
+    json(res, 200, { accessToken: token, tokenType: 'Bearer', expiresIn: Math.floor(SESSION_TTL / 1000), user: publicUser(user), permissions: effectiveScreenAccess(user) });
     return;
   }
 
@@ -1344,7 +1347,7 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/auth/me') {
     const user = requireAuth(req, res);
-    if (user) json(res, 200, { user: publicUser(user), permissions: rolePermissions[user.role] });
+    if (user) json(res, 200, { user: publicUser(user), permissions: effectiveScreenAccess(user) });
     return;
   }
 
@@ -1384,7 +1387,13 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/auth/permissions') {
     const user = requireAuth(req, res);
-    if (user) json(res, 200, { role: user.role, permissions: rolePermissions[user.role] });
+    if (user) json(res, 200, { role: user.role, permissions: effectiveScreenAccess(user) });
+    return;
+  }
+
+  const operationalUser = currentUser(req);
+  if (operationalUser && !canAccessOperationalRequest(operationalUser, url.pathname, req.method)) {
+    json(res, 403, { error: 'Access denied — insufficient permission' });
     return;
   }
 
@@ -1502,6 +1511,60 @@ async function handle(req, res) {
     return;
   }
 
+  const goalView = goal => {
+    const targetValue = Number(goal.target_value || 0); const currentValue = Number(goal.current_value || 0);
+    const assignee = users.find(item => item.id === goal.assigned_to);
+    const creator = users.find(item => item.id === goal.created_by);
+    return { id: goal.id, title: goal.title, description: goal.description || '', metric: goal.metric || 'Completed tasks', targetValue, currentValue, progress: targetValue ? Math.min(100, Math.round(currentValue / targetValue * 100)) : 0, status: goal.status, startDate: goal.start_date || null, dueDate: goal.due_date || null, assignedTo: goal.assigned_to || null, assignedToName: assignee?.full_name || 'Unassigned', createdBy: goal.created_by || null, createdByName: creator?.full_name || 'Aureum workspace', createdAt: goal.created_at, updatedAt: goal.updated_at };
+  };
+  const canManageGoals = user => Boolean(user && (user.role === 'super_admin' || hasCompanyDataAccess(user)));
+  const canViewGoal = (user, goal) => Boolean(user && goal && (hasCompanyDataAccess(user) || goal.assigned_to === user.id || goal.created_by === user.id));
+  if (req.method === 'GET' && url.pathname === '/api/goals/people') {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!canAccessScreen(user, 'goals') || !canManageGoals(user)) { json(res, 403, { error: 'Access denied — insufficient permission' }); return; }
+    json(res, 200, { data: users.filter(item => item.status === 'active').map(item => ({ id: item.id, fullName: item.full_name, role: item.role })) });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/goals') {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!canAccessScreen(user, 'goals')) { json(res, 403, { error: 'Access denied — insufficient permission' }); return; }
+    const status = String(url.searchParams.get('status') || '').toLowerCase();
+    json(res, 200, { scope: hasCompanyDataAccess(user) ? 'company' : 'assigned', data: goals.filter(goal => canViewGoal(user, goal) && (!status || status === 'all' || goal.status === status)).map(goalView) });
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/goals') {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!canAccessScreen(user, 'goals') || !canManageGoals(user)) { json(res, 403, { error: 'Access denied — insufficient permission' }); return; }
+    const body = await readBody(req); const title = safeText(body.title, 160); const targetValue = Number(body.targetValue ?? body.target_value); const currentValue = Number(body.currentValue ?? body.current_value ?? 0);
+    if (!title || !Number.isFinite(targetValue) || targetValue <= 0 || !Number.isFinite(currentValue) || currentValue < 0) { json(res, 422, { error: 'A title, target greater than zero, and valid current value are required.' }); return; }
+    const assignedTo = safeText(body.assignedTo ?? body.assigned_to, 120) || user.id;
+    if (!users.some(item => item.id === assignedTo && item.status === 'active')) { json(res, 422, { error: 'Choose an active user for this goal.' }); return; }
+    const now = new Date().toISOString(); const goal = { id: `goal_${crypto.randomUUID().slice(0, 12)}`, title, description: safeText(body.description, 5000), metric: safeText(body.metric || 'Completed tasks', 120), target_value: targetValue, current_value: currentValue, status: ['active', 'at_risk', 'complete', 'paused', 'cancelled'].includes(String(body.status || '').toLowerCase()) ? String(body.status).toLowerCase() : 'active', start_date: body.startDate || null, due_date: body.dueDate || null, assigned_to: assignedTo, created_by: user.id, created_at: now, updated_at: now };
+    goals.unshift(goal); addActivityLog(user.id, 'goal', goal.id, 'goal_created', `Created goal: ${goal.title}`); persistState(); json(res, 201, { data: goalView(goal) }); return;
+  }
+  const goalMatch = url.pathname.match(/^\/api\/goals\/([^/]+)$/);
+  if (goalMatch && (req.method === 'GET' || req.method === 'PATCH')) {
+    const user = requireAuth(req, res); const goal = goals.find(item => item.id === goalMatch[1]);
+    if (!user) return;
+    if (!canAccessScreen(user, 'goals') || !goal || !canViewGoal(user, goal)) { json(res, goal ? 403 : 404, { error: goal ? 'Access denied — insufficient permission' : 'Goal not found.' }); return; }
+    if (req.method === 'GET') { json(res, 200, { data: goalView(goal) }); return; }
+    if (!canManageGoals(user)) { json(res, 403, { error: 'Access denied — insufficient permission' }); return; }
+    const body = await readBody(req);
+    if (body.title !== undefined) goal.title = safeText(body.title, 160);
+    if (body.description !== undefined) goal.description = safeText(body.description, 5000);
+    if (body.metric !== undefined) goal.metric = safeText(body.metric, 120);
+    if (body.targetValue !== undefined || body.target_value !== undefined) goal.target_value = Math.max(0, Number(body.targetValue ?? body.target_value) || 0);
+    if (body.currentValue !== undefined || body.current_value !== undefined) goal.current_value = Math.max(0, Number(body.currentValue ?? body.current_value) || 0);
+    if (body.status !== undefined && ['active', 'at_risk', 'complete', 'paused', 'cancelled'].includes(String(body.status).toLowerCase())) goal.status = String(body.status).toLowerCase();
+    if (body.startDate !== undefined) goal.start_date = body.startDate || null;
+    if (body.dueDate !== undefined) goal.due_date = body.dueDate || null;
+    if (body.assignedTo !== undefined || body.assigned_to !== undefined) { const assignedTo = safeText(body.assignedTo ?? body.assigned_to, 120); if (assignedTo && users.some(item => item.id === assignedTo && item.status === 'active')) goal.assigned_to = assignedTo; }
+    goal.updated_at = new Date().toISOString(); addActivityLog(user.id, 'goal', goal.id, 'goal_updated', `Updated goal: ${goal.title}`); persistState(); json(res, 200, { data: goalView(goal) }); return;
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/users/teams') {
     const user = requireRole(req, res, ['super_admin', 'sales_manager']);
     if (user) json(res, 200, { data: userManagementTeams(user), timezone: CRM_TIMEZONE });
@@ -1517,6 +1580,24 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/users') {
     const actor = requireRole(req, res, ['super_admin', 'sales_manager']);
     if (actor) { const body = await readBody(req); const role = String(body.role || 'sales_agent'); const teamId = body.teamId || body.team_id || (actor.role === 'sales_manager' ? actor.team_id : ''); const fullName = safeText(body.fullName || body.full_name, 120); const email = safeText(body.email || deriveAureumEmail(fullName), 160).toLowerCase(); const phone = safeText(body.phone, 32); const suppliedPassword = String(body.temporaryPassword || body.password || ''); if (!canCreateManagedUser(actor, role)) { json(res, 403, { error: 'You do not have permission to create this user.' }); return; } if (!canManageTeam(actor, teamId)) { json(res, 403, { error: 'Sales Managers can only assign users to their own team.' }); return; } if (!fullName || !validateEmail(email)) { json(res, 400, { error: 'A valid name and email are required.' }); return; } if (!validatePhone(phone)) { json(res, 422, { error: 'Enter a valid phone number.' }); return; } if (suppliedPassword && !passwordPolicySatisfied(suppliedPassword)) { json(res, 422, { error: 'Temporary password does not meet the password policy.' }); return; } if (users.some(item => item.email === email)) { json(res, 409, { error: 'Email already exists.' }); return; } const now = new Date().toISOString(); const created = { id: `usr_${String(users.length + 1).padStart(3, '0')}`, full_name: fullName, email, phone, password_hash: passwordHash(suppliedPassword || generateTemporaryPassword()), role, team_id: teamId || null, status: normalizeUserStatus(body.status || 'Pending'), invite_status: 'Pending', activity_status: 'Offline', must_change_password: body.requirePasswordChangeOnFirstLogin !== false, has_temporary_password: true, temporary_password_expires_at: temporaryPasswordExpiry(), created_by: actor.id, created_by_name: actor.full_name, created_at: now, updated_at: now, last_activity_at: now }; users.push(created); addUserAudit(created.id, actor.id, 'user_created', `${created.full_name} was added to the workspace.`); let emailResult; if (body.sendAccessEmail !== false) emailResult = sendUserAccessEmail(actor, created); json(res, 201, { user: userManagementView(actor, created), email: emailResult || { success: false, status: 'draft', message: 'Access email not requested.' } }); }
+    return;
+  }
+
+  const screenAccessMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/screen-access$/);
+  if (screenAccessMatch && req.method === 'PATCH') {
+    const actor = requireRole(req, res, ['super_admin']);
+    if (!actor) return;
+    const target = users.find(item => item.id === screenAccessMatch[1]);
+    if (!target) { json(res, 404, { error: 'User not found.' }); return; }
+    if (target.role === 'super_admin') { json(res, 422, { error: 'Super Admin access is always enabled and cannot be changed here.' }); return; }
+    const body = await readBody(req);
+    const screenAccess = normalizeScreenAccess(body.screenAccess ?? body.screen_access);
+    if (!screenAccess?.length) { json(res, 422, { error: 'Choose at least one screen before saving access.' }); return; }
+    target.screen_access = screenAccess;
+    target.updated_at = new Date().toISOString();
+    addUserAudit(target.id, actor.id, 'screen_access_updated', 'Screen access was updated by Super Admin.', { screen_access: screenAccess });
+    persistState();
+    json(res, 200, { user: userManagementView(actor, target), data: userManagementView(actor, target) });
     return;
   }
 

@@ -258,6 +258,9 @@ CREATE TABLE IF NOT EXISTS crm.lead_assignment_history (
   from_team_id uuid REFERENCES crm.teams(id) ON DELETE SET NULL,
   to_team_id uuid REFERENCES crm.teams(id) ON DELETE SET NULL,
   changed_by uuid REFERENCES crm.users(id) ON DELETE SET NULL,
+  event_type text NOT NULL DEFAULT 'reassigned',
+  reassignment_reason text,
+  acknowledged_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
