@@ -1690,7 +1690,7 @@ function createNeonRepository(sql) {
     if (existing[0]) {
       await updateFollowUp(workspace,existing[0].legacy_id || existing[0].id,actor,{...input,reopen:true});
       await pipeline.consolidate(workspace,actor,existing[0].id);
-      await acknowledgeLeadReassignment(workspace, lead.id, actor);
+      if (lead) await acknowledgeLeadReassignment(workspace, lead.id, actor);
       return getFollowUp(workspace,existing[0].legacy_id || existing[0].id);
     }
     // All creation routes use this key, so concurrent saves share the existing unique constraint.
@@ -1716,7 +1716,7 @@ function createNeonRepository(sql) {
     await pipeline.refreshNextAction(workspace,leadId,customerId);
     const created = await getFollowUp(workspace,legacyId);
     await createFollowUpNotification(workspace,followUpId,agentId,'follow_up_due',created);
-    await acknowledgeLeadReassignment(workspace, lead.id, actor);
+    if (lead) await acknowledgeLeadReassignment(workspace, lead.id, actor);
     return created;
   }
 
