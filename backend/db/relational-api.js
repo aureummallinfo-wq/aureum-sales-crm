@@ -1,6 +1,6 @@
 const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
-const { canViewOwnedRecord } = require('../security-utils');
+const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess } = require('../security-utils');
 const { deriveAureumEmail } = require('../user-email');
 const { notePlan, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
 const { parsePagination, PaginationValidationError } = require('../pagination');
@@ -24,7 +24,20 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
   }
   function deny(res, message = 'Access denied — insufficient permission') { json(res, 403, { error: message }); return true; }
   function unauthenticated(res) { json(res, 401, { error: 'Authentication required' }); return true; }
-  function role(user, roles, res) { if (!user) { unauthenticated(res); return false; } if (roles.includes(user.role) || (user.role === 'hr' && roles.includes('project_manager'))) return true; deny(res); return false; }
+  function role(user, roles, res, screen = '') {
+    if (!user) { unauthenticated(res); return false; }
+    // Once a Super Admin has saved a personal screen configuration, it is the
+    // source of truth for operational routes rather than the role default.
+    // This makes switching a screen off enforceable, not merely cosmetic.
+    if (screen && normalizeScreenAccess(user.screen_access ?? user.screenAccess) !== null) {
+      if (canAccessScreen(user, screen)) return true;
+      deny(res); return false;
+    }
+    if (roles.includes(user.role) || (user.role === 'hr' && roles.includes('project_manager')) || (screen && canAccessScreen(user, screen))) return true;
+    deny(res); return false;
+  }
+  function companyScopeUser(user) { return hasCompanyDataAccess(user) ? { ...user, role: 'super_admin' } : user; }
+  function canManageOperationalData(user) { return Boolean(user && (['super_admin', 'sales_manager'].includes(user.role) || hasCompanyDataAccess(user))); }
   function dateInRange(value, dateFrom, dateTo) {
     const raw = String(value || '');
     const valid = item => /^\d{4}-\d{2}-\d{2}$/.test(String(item || ''));
@@ -146,7 +159,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
   async function reportData(user, params = {}) {
     const bounds = dateBounds(params); const leadStatus = params.leadStatus && params.leadStatus !== 'all' ? params.leadStatus : ''; const leadSource = params.leadSource && params.leadSource !== 'all' ? params.leadSource : ''; const followUpStatus = params.followUpStatus && params.followUpStatus !== 'all' ? params.followUpStatus : ''; const requestedAgent = params.agentId && params.agentId !== 'all' ? params.agentId : ''; const requestedTeam = params.teamId && params.teamId !== 'all' ? params.teamId : '';
-    const reportUser = ['project_manager', 'hr'].includes(user.role) ? { ...user, role: 'super_admin' } : user;
+    const reportUser = companyScopeUser(user);
     const [users, rawLeads, rawCustomers, rawFollowUps] = await Promise.all([repository.listUsers(workspaceId, reportUser), repository.listLeads({ workspaceId, user: reportUser, status: leadStatus, source: leadSource, agentId: requestedAgent }), repository.listCustomers({ workspaceId, user: reportUser }), repository.listFollowUps({ workspaceId, user: reportUser })]);
     const scopedUsers = users.filter(item => ['sales_agent', 'sales_manager'].includes(item.role) && (!requestedAgent || item.id === requestedAgent) && (!requestedTeam || item.team_id === requestedTeam)); const visibleAgentIds = new Set(scopedUsers.map(item => item.id)); const teamLabels = Object.fromEntries([...new Set(scopedUsers.map(item => item.team_id).filter(Boolean))].map(teamId => [teamId, scopedUsers.find(item => item.team_id === teamId)?.team_name || teamId]));
     // Keep current-state ownership cards aligned with the corresponding list
@@ -167,7 +180,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const currentClosedWon = scopedLeads.filter(item => item.status === 'Closed Won').length;
     const currentOverdueFollowUps = scopedFollowUps.filter(item => item.status === 'Overdue').length;
     const summary = { totalAgents: scopedUsers.length, totalLeads: leads.length, assignedLeads: leads.length, newLeads, contactedLeads: leads.filter(item => item.status !== 'New').length, hotLeads: leads.filter(item => item.status === 'Hot').length, followUpsDue, followUpsCompleted: completed, overdueFollowUps, totalCustomers: customers.length, activeCustomers, closedDeals: closedWon, lostLeads: leads.filter(item => ['Closed Lost','Not Interested'].includes(item.status)).length, conversionRate, myLeads: scopedLeads.length, myHotLeads: scopedLeads.filter(item => item.status === 'Hot').length, myFollowUpsToday: scopedFollowUps.filter(item => item.due_date === localDate()).length, myOverdueFollowUps: currentOverdueFollowUps, myCustomers: scopedCustomers.length, myClosedDeals: currentClosedWon };
-    return { role: user.role, scope: user.role === 'super_admin' ? 'company' : user.role === 'sales_manager' ? 'team' : 'assigned', dateRange: bounds.range, summary, leadInflow, agentReports, followUps, leadReport: { totalLeads: leads.length, newLeads, contactedLeads: leads.filter(item => item.status !== 'New').length, hotLeads: leads.filter(item => item.status === 'Hot').length, warmLeads: leads.filter(item => item.status === 'Contacted').length, coldLeads: leads.filter(item => item.status === 'Cold').length, closedWon, closedLost: leads.filter(item => ['Closed Lost','Not Interested'].includes(item.status)).length, conversionRate }, customerReport: { totalCustomers: customers.length, activeCustomers, hotCustomers: customers.filter(item => item.customer_status === 'Hot').length, bookingInterestedCustomers: customers.filter(item => item.customer_status === 'Hot').length, closedCustomers: customers.filter(item => item.customer_status === 'Closed Won').length, lostCustomers: customers.filter(item => ['Closed Lost','Not Interested'].includes(item.customer_status)).length }, followUpReport: { totalFollowUps: followUps.length, todaysFollowUps: followUps.filter(item => item.due_date === localDate()).length, completedFollowUps: completed, overdueFollowUps, missedFollowUps: followUps.filter(item => item.status === 'Missed').length, rescheduledFollowUps: followUps.filter(item => item.status === 'Rescheduled').length, completionRate: followUps.length ? Number((completed / followUps.length * 100).toFixed(1)) : 0 }, charts: { conversionOverview: ["New","Contacted","Follow-up","Visit Scheduled","Visit Completed","Negotiation","Closed Won"].map(stage => ({ stage, count: leads.filter(item => item.status === stage).length, percentage: leads.length ? Number((leads.filter(item => item.status === stage).length / leads.length * 100).toFixed(1)) : 0 })), leadSourcePerformance, followUpStatusPerformance: ['Pending', 'Contacted', 'Completed', 'Overdue', 'Missed', 'Rescheduled', 'Cancelled'].map(label => ({ label, value: followUps.filter(item => item.status === label).length })), agentConversionPerformance: agentReports.map(row => ({ label: row.agentName, value: row.conversionRate })) }, meta: { generatedAt: new Date().toISOString(), timezone: crmTimezone, currency: 'PKR' }, filters: { dateRange: bounds.range, teamId: requestedTeam || 'all', agentId: requestedAgent || 'all', leadStatus: leadStatus || 'all', leadSource: leadSource || 'all', followUpStatus: followUpStatus || 'all', startDate: bounds.start, endDate: bounds.end, teams: [...new Set(scopedUsers.map(item => item.team_id).filter(Boolean))], teamLabels, agents: scopedUsers.map(item => ({ id: item.id, name: item.full_name, teamId: item.team_id })) } };
+    return { role: user.role, scope: hasCompanyDataAccess(user) ? 'company' : user.role === 'sales_manager' ? 'team' : 'assigned', dateRange: bounds.range, summary, leadInflow, agentReports, followUps, leadReport: { totalLeads: leads.length, newLeads, contactedLeads: leads.filter(item => item.status !== 'New').length, hotLeads: leads.filter(item => item.status === 'Hot').length, warmLeads: leads.filter(item => item.status === 'Contacted').length, coldLeads: leads.filter(item => item.status === 'Cold').length, closedWon, closedLost: leads.filter(item => ['Closed Lost','Not Interested'].includes(item.status)).length, conversionRate }, customerReport: { totalCustomers: customers.length, activeCustomers, hotCustomers: customers.filter(item => item.customer_status === 'Hot').length, bookingInterestedCustomers: customers.filter(item => item.customer_status === 'Hot').length, closedCustomers: customers.filter(item => item.customer_status === 'Closed Won').length, lostCustomers: customers.filter(item => ['Closed Lost','Not Interested'].includes(item.customer_status)).length }, followUpReport: { totalFollowUps: followUps.length, todaysFollowUps: followUps.filter(item => item.due_date === localDate()).length, completedFollowUps: completed, overdueFollowUps, missedFollowUps: followUps.filter(item => item.status === 'Missed').length, rescheduledFollowUps: followUps.filter(item => item.status === 'Rescheduled').length, completionRate: followUps.length ? Number((completed / followUps.length * 100).toFixed(1)) : 0 }, charts: { conversionOverview: ["New","Contacted","Follow-up","Visit Scheduled","Visit Completed","Negotiation","Closed Won"].map(stage => ({ stage, count: leads.filter(item => item.status === stage).length, percentage: leads.length ? Number((leads.filter(item => item.status === stage).length / leads.length * 100).toFixed(1)) : 0 })), leadSourcePerformance, followUpStatusPerformance: ['Pending', 'Contacted', 'Completed', 'Overdue', 'Missed', 'Rescheduled', 'Cancelled'].map(label => ({ label, value: followUps.filter(item => item.status === label).length })), agentConversionPerformance: agentReports.map(row => ({ label: row.agentName, value: row.conversionRate })) }, meta: { generatedAt: new Date().toISOString(), timezone: crmTimezone, currency: 'PKR' }, filters: { dateRange: bounds.range, teamId: requestedTeam || 'all', agentId: requestedAgent || 'all', leadStatus: leadStatus || 'all', leadSource: leadSource || 'all', followUpStatus: followUpStatus || 'all', startDate: bounds.start, endDate: bounds.end, teams: [...new Set(scopedUsers.map(item => item.team_id).filter(Boolean))], teamLabels, agents: scopedUsers.map(item => ({ id: item.id, name: item.full_name, teamId: item.team_id })) } };
   }
 
   async function reportAgentDetail(user, identifier, params = {}) {
@@ -182,6 +195,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const pathname = url.pathname;
     if (user?.workspace_id && user.workspace_id !== workspaceId) return deny(res,'Access denied — account belongs to another portal.');
     if (user?.must_change_password && !pathname.startsWith('/api/account/') && !pathname.startsWith('/api/auth/')) return json(res, 403, { error: 'Password change required before accessing the workspace.', code: 'PASSWORD_CHANGE_REQUIRED' });
+    if (user && !canAccessOperationalRequest(user, pathname, req.method)) return deny(res);
     if (!teamCommunicationEnabled && (pathname === '/api/chat' || pathname.startsWith('/api/chat/'))) return json(res, 410, { error: 'Team Communication has been removed from this CRM.' });
 
     const releaseDownload = pathname.match(/^\/api\/app\/releases\/([^/]+)\/download$/);
@@ -247,9 +261,10 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (req.method === 'GET' && (pathname === '/api/leads' || pathname === '/api/leads/my')) {
-      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager'], res)) return true;
+      const requestedScreen = pathname.endsWith('/my') ? 'my-leads' : 'leads';
+      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager'], res, requestedScreen)) return true;
       const paging = paginationRequest(url, res); if (!paging.ok) return true;
-      const result = await repository.listLeads({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : user, status: url.searchParams.get('status') || '', search: url.searchParams.get('q') || '', source: url.searchParams.get('source') || '', origin: url.searchParams.get('origin') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', assignment: url.searchParams.get('assignment') || '', agentId: url.searchParams.get('agentId') || '', imported: url.searchParams.get('imported') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
+      const result = await repository.listLeads({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', search: url.searchParams.get('q') || '', source: url.searchParams.get('source') || '', origin: url.searchParams.get('origin') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', assignment: url.searchParams.get('assignment') || '', agentId: url.searchParams.get('agentId') || '', imported: url.searchParams.get('imported') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
       const data = paging.value ? result.rows : result;
       return json(res, 200, { scope: pathname.endsWith('/my') ? 'my' : 'all', requestedBy: user.role, data: data.map(leadView), ...(paging.value ? { meta: result.meta } : {}) });
     }
@@ -277,11 +292,12 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const leadIds = [...new Set((Array.isArray(body.lead_ids) ? body.lead_ids : []).map(value => safeText(value, 120)).filter(Boolean))];
       const assignedAgent = safeText(body.assigned_agent_id, 120);
       const assignedTeam = safeText(body.assigned_team_id, 120);
+      const reassignmentReason = safeText(body.reassignment_reason || body.reason, 500);
       const clearAgent = body.clear_agent === true;
       if (!leadIds.length) return json(res, 422, { error: 'Select at least one lead.' });
       if (leadIds.length > 250) return json(res, 413, { error: 'Assign up to 250 leads at a time.' });
       if (!assignedAgent && !assignedTeam && !clearAgent) return json(res, 422, { error: 'Choose a team, an agent, or clear the current agent assignment.' });
-      const updated = await repository.bulkAssignLeads(workspaceId, leadIds, user, { assignedAgent, assignedTeam, clearAgent });
+      const updated = await repository.bulkAssignLeads(workspaceId, leadIds, user, { assignedAgent, assignedTeam, clearAgent, reassignmentReason });
       if (!updated) return json(res, 422, { error: 'The selected leads or assignment target is outside your permitted scope.' });
       return json(res, 200, { data: updated.map(leadView), meta: { updated: updated.length } });
     }
@@ -355,6 +371,16 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       } catch (error) { return json(res, 422, { error: error.message }); }
     }
 
+    const reassignmentAcknowledge = pathname.match(/^\/api\/leads\/([^/]+)\/reassignment\/acknowledge$/);
+    if (req.method === 'POST' && reassignmentAcknowledge) {
+      if (!user) return unauthenticated(res);
+      const lead = await repository.getLead(workspaceId, reassignmentAcknowledge[1]);
+      if (!lead) return json(res, 404, { error: 'Lead not found' });
+      if (!canViewLead(user, lead)) return deny(res, 'Access denied - lead is outside your ownership scope');
+      const acknowledged = await repository.acknowledgeLeadReassignment(workspaceId, lead.id, user);
+      return json(res, 200, { data: { acknowledged } });
+    }
+
     if (req.method === 'PATCH' && leadMatch) {
       if (!user) return unauthenticated(res);
       const current = await repository.getLead(workspaceId, leadMatch[1]);
@@ -423,7 +449,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (req.method === 'POST' && pathname === '/api/leads') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent'], res)) return true;
+      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent'], res, 'add-lead')) return true;
       const body = await readBody(req); const fullName = safeText(body.full_name, 120); const phone = safeText(body.phone, 32); const email = safeText(body.email, 160).toLowerCase();
       if (!fullName || !phone || !safeText(body.interested_in, 160)) return json(res, 400, { error: 'Full name, phone, and interested in are required' });
       if (!validatePhone(phone) || (email && !validateEmail(email))) return json(res, 422, { error: 'Enter a valid phone number and email address.' });
@@ -453,7 +479,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const action = leadAction[2];
       if (req.method === 'GET' && action === 'activity') return json(res, 200, { data: await repository.listLeadActivities(workspaceId, current.id) });
       if (req.method === 'GET' && action === 'notes') return json(res, 200, { data: (await repository.listLeadActivities(workspaceId, current.id)).filter(item => item.activity_type === 'Note added').map(item => ({ ...item, note: item.description, user_name: item.user_name || item.actor_name || 'Aureum teammate' })) });
-      if (req.method === 'PATCH' && action === 'assign') { if (!['super_admin', 'sales_manager'].includes(user.role)) return deny(res, 'Only managers can assign leads'); const body = await readBody(req); const lead = await repository.assignLead(workspaceId, current.id, user, body.assigned_agent_id); return lead ? json(res, 200, { data: leadView(lead) }) : json(res, 400, { error: 'A valid active advisor from your permitted scope is required' }); }
+      if (req.method === 'PATCH' && action === 'assign') { if (!['super_admin', 'sales_manager'].includes(user.role)) return deny(res, 'Only managers can assign leads'); const body = await readBody(req); const lead = await repository.assignLead(workspaceId, current.id, user, body.assigned_agent_id, safeText(body.reassignment_reason || body.reason, 500)); return lead ? json(res, 200, { data: leadView(lead) }) : json(res, 400, { error: 'A valid active advisor from your permitted scope is required' }); }
       if (req.method === 'PATCH' && action === 'status') { const body = await readBody(req); const lead = await repository.changeLeadStatus(workspaceId, current.id, user, body.status || current.status, body.priority, body.closure_reason); return lead ? json(res, 200, { data: leadView(lead) }) : json(res, 422, { error: 'Invalid lead status.' }); }
       if (req.method === 'POST' && action === 'notes') { const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) return json(res, 400, { error: 'Note is required' }); try { notePlan(body); } catch(error) { return json(res,422,{error:error.message}); } const item = await repository.addLeadActivity(workspaceId, current.id, user, 'Note added', note, { note_input: body }); return json(res, 201, { data: item }); }
       if (req.method === 'POST' && action === 'tags') { const body = await readBody(req); const tags = body.tags !== undefined ? normalizeTags(body.tags) : body.tag ? [...normalizeTags(current.tags), safeText(body.tag, 40)] : normalizeTags(current.tags); try { const lead = await repository.updateLead(workspaceId, current.id, user, { tags }); return json(res, 201, { data: leadView(lead) }); } catch (error) { return json(res, 422, { error: error.message || 'Unable to update lead tags' }); } }
@@ -461,16 +487,16 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (req.method === 'GET' && pathname === '/api/tasks') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'], res)) return true;
+      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'], res, 'tasks')) return true;
       const paging = paginationRequest(url, res); if (!paging.ok) return true;
-      const result = await repository.listTasks(workspaceId, user, { status: url.searchParams.get('status') || '', priority: url.searchParams.get('priority') || '', assignedTo: url.searchParams.get('assignedTo') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
+      const result = await repository.listTasks(workspaceId, companyScopeUser(user), { status: url.searchParams.get('status') || '', priority: url.searchParams.get('priority') || '', assignedTo: url.searchParams.get('assignedTo') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
       const data = paging.value ? result.rows : result;
       const meta = paging.value ? result.meta : { total: data.length };
-      return json(res, 200, { scope: user.role === 'super_admin' ? 'company' : user.role === 'sales_manager' ? 'team' : 'assigned', data: data.map(taskView), meta });
+      return json(res, 200, { scope: hasCompanyDataAccess(user) ? 'company' : user.role === 'sales_manager' ? 'team' : 'assigned', data: data.map(taskView), meta });
     }
 
     if (req.method === 'POST' && pathname === '/api/tasks') {
-      if (!role(user, ['super_admin', 'sales_manager'], res)) return true;
+      if (!canManageOperationalData(user)) return deny(res);
       const body = await readBody(req);
       const title = safeText(body.title, 160);
       if (!title) return json(res, 422, { error: 'Task title is required.' });
@@ -481,13 +507,13 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
     const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
     if (taskMatch && req.method === 'GET') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'], res)) return true;
-      const task = await repository.getTask(workspaceId, user, taskMatch[1]);
+      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'], res, 'tasks')) return true;
+      const task = await repository.getTask(workspaceId, companyScopeUser(user), taskMatch[1]);
       return task ? json(res, 200, { data: taskView(task) }) : json(res, 404, { error: 'Task not found' });
     }
     if (taskMatch && req.method === 'PATCH') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'], res)) return true;
-      const current = await repository.getTask(workspaceId, user, taskMatch[1]);
+      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'], res, 'tasks')) return true;
+      const current = await repository.getTask(workspaceId, companyScopeUser(user), taskMatch[1]);
       if (!current) return json(res, 404, { error: 'Task not found' });
       const body = await readBody(req);
       const allowed = ['title', 'description', 'status', 'priority', 'due_at', 'assigned_to', 'assigned_agent_id', 'lead_id', 'customer_id', 'follow_up_id'];
@@ -498,22 +524,23 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         if (!Object.keys(agentPatch).length) return json(res, 422, { error: 'Agents can update task status or add task context.' });
       }
       if (patch.due_at && Number.isNaN(new Date(patch.due_at).getTime())) return json(res, 422, { error: 'Enter a valid due date and time.' });
-      const task = await repository.updateTask(workspaceId, user, taskMatch[1], patch);
+      const task = await repository.updateTask(workspaceId, companyScopeUser(user), taskMatch[1], patch);
       return task ? json(res, 200, { data: taskView(task) }) : json(res, 422, { error: 'Task update is outside your permitted scope.' });
     }
     if (taskMatch && req.method === 'DELETE') {
-      if (!role(user, ['super_admin', 'sales_manager'], res)) return true;
-      const removed = await repository.deleteTask(workspaceId, user, taskMatch[1]);
+      if (!canManageOperationalData(user)) return deny(res);
+      const removed = await repository.deleteTask(workspaceId, companyScopeUser(user), taskMatch[1]);
       return removed ? json(res, 200, { deleted: true }) : json(res, 404, { error: 'Task not found' });
     }
 
     if (req.method === 'GET' && (pathname === '/api/customers' || pathname === '/api/customers/my')) {
-      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager'], res)) return true;
+      const requestedScreen = pathname.endsWith('/my') ? 'my-leads' : 'customers';
+      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager'], res, requestedScreen)) return true;
       const paging = paginationRequest(url, res); if (!paging.ok) return true;
-      const result = await repository.listCustomers({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : user, status: url.searchParams.get('status') || '', source: url.searchParams.get('source') || '', search: url.searchParams.get('q') || '', city: url.searchParams.get('city') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', agentId: url.searchParams.get('agentId') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
+      const result = await repository.listCustomers({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', source: url.searchParams.get('source') || '', search: url.searchParams.get('q') || '', city: url.searchParams.get('city') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', agentId: url.searchParams.get('agentId') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
       const data = paging.value ? result.rows : result;
       const meta = paging.value ? result.meta : { total: data.length, page: 1, pageSize: data.length || 25, totalPages: data.length ? 1 : 0, hasNextPage: false, hasPreviousPage: false };
-      return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: data.map(customerView), meta });
+      return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(customerView), meta });
     }
 
     const customerMatch = pathname.match(/^\/api\/customers\/([^/]+)$/);
@@ -528,19 +555,19 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (customerAction) { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerAction[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied — customer is outside your ownership scope'); const action = customerAction[2]; if (action === 'timeline' && req.method === 'GET') return json(res, 200, { data: await repository.listCustomerActivities(workspaceId, current.id) }); if (action === 'notes' && req.method === 'GET') return json(res, 200, { data: await repository.listCustomerNotes(workspaceId, current.id) }); if (action === 'notes' && req.method === 'POST') { const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) return json(res, 400, { error: 'Note is required' }); try { notePlan(body); } catch(error) { return json(res,422,{error:error.message}); } return json(res, 201, { data: await repository.addCustomerNote(workspaceId, current.id, user, note, body) }); } if (action === 'follow-ups' && req.method === 'GET') return json(res, 200, { data: (await repository.listCustomerFollowUpHistory(workspaceId, current.id, user)).map(followUpView) }); if (action === 'follow-ups' && req.method === 'POST') { const body = await readBody(req); const raw = String(body.due_date || ''); const date = raw.match(/\d{4}-\d{2}-\d{2}/)?.[0] || new Date().toISOString().slice(0, 10); const time = raw.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i); const dueTime = String(body.due_time || (time ? `${String((Number(time[1]) + (time[3]?.toUpperCase() === 'PM' && Number(time[1]) < 12 ? 12 : 0)).toString().padStart(2, '0'))}:${time[2]}` : '10:00')); if (!validateIsoDate(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime)) return json(res, 422, { error: 'A valid due date and time are required.' }); const followUp = await repository.createFollowUp(workspaceId, user, { customer_id: current.id, lead_id: current.lead_id, follow_up_type: body.type || 'General Follow-up', due_date: date, due_time: dueTime, priority: body.priority || 'Medium', notes: body.note || '' }); return json(res, 201, { data: { id: followUp.id, type: body.type || 'Phone call', due_date: body.due_date || date, due_time: dueTime, agent: followUp.assigned_agent, status: followUp.status, note: body.note || '' }, followUp: followUpView(followUp) }); } return json(res, 405, { error: 'Method not allowed' }); }
 
     if (req.method === 'GET' && (pathname === '/api/follow-ups' || pathname === '/api/follow-ups/my')) {
-      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'hr'], res)) return true;
+      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'hr'], res, 'follow-ups')) return true;
       const paging = paginationRequest(url, res); if (!paging.ok) return true;
       const result = await repository.listFollowUps({
-        workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : user.role === 'hr' ? { ...user, role: 'super_admin' } : user, includeCompleted: true, notify: true,
+        workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), includeCompleted: true, notify: true,
         search: url.searchParams.get('q') || '', status: url.searchParams.get('status') || '', dateFilter: url.searchParams.get('date') || '',
         customStart: url.searchParams.get('customStart') || '', customEnd: url.searchParams.get('customEnd') || '', selectedDate: url.searchParams.get('selectedDate') || '',
         agentId: url.searchParams.get('agentId') || '', type: url.searchParams.get('type') || '', leadStatus: url.searchParams.get('leadStatus') || '',
         priority: url.searchParams.get('priority') || '', pagination: paging.value
       });
       const data = paging.value ? result.rows : uniqueFollowUps(result);
-      return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' || user.role === 'hr' ? 'company' : 'team', data: data.map(followUpView), ...(paging.value ? { meta: result.meta } : {}) });
+      return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(followUpView), ...(paging.value ? { meta: result.meta } : {}) });
     }
-    if (req.method === 'POST' && pathname === '/api/follow-ups') { if (!user) return unauthenticated(res); const body = await readBody(req); if (!body.due_date || !body.due_time || !validateIsoDate(body.due_date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res, 400, { error: 'A valid due date and time are required' }); const customer=body.customer_id ? await repository.getCustomer(workspaceId,body.customer_id) : null; const lead=body.lead_id ? await repository.getLead(workspaceId,body.lead_id) : null;
+    if (req.method === 'POST' && pathname === '/api/follow-ups') { if (!user) return unauthenticated(res); if (!canAccessScreen(user, 'follow-ups')) return deny(res); const body = await readBody(req); if (!body.due_date || !body.due_time || !validateIsoDate(body.due_date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res, 400, { error: 'A valid due date and time are required' }); const customer=body.customer_id ? await repository.getCustomer(workspaceId,body.customer_id) : null; const lead=body.lead_id ? await repository.getLead(workspaceId,body.lead_id) : null;
       if ((body.customer_id && !customer) || (body.lead_id && !lead) || (!customer && !lead)) return json(res,400,{error:'A valid customer or lead is required'});
       if (customer && lead && customer.lead_id !== lead.id) return json(res,422,{error:'The follow-up lead must belong to the selected customer.'});
       const owner = customer || lead;
@@ -550,7 +577,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!assigned || assigned.status!=='active' || (user.role==='sales_manager' && assigned.team_id!==user.team_id)) return json(res,422,{error:'Choose an active advisor from your permitted scope.'});
       const item = await repository.createFollowUp(workspaceId, user, {...body,assigned_agent_id:assigned.id,assigned_team_id:assigned.team_id}); return item ? json(res, 201, { data: followUpView(item) }) : json(res, 400, { error: 'A valid customer or lead is required' }); }
     const followUp = pathname.match(/^\/api\/follow-ups\/([^/]+)$/); const followUpAction = pathname.match(/^\/api\/follow-ups\/([^/]+)\/(reschedule|complete|missed|cancel|notes|activity)$/);
-    if (followUp || followUpAction) { if (!user) return unauthenticated(res); const identifier = (followUp || followUpAction)[1]; const item = await repository.getFollowUp(workspaceId, identifier); if (!item) return json(res, 404, { error: 'Follow-up not found' }); if (followUp && req.method === 'DELETE') { if (!role(user, ['super_admin'], res)) return true; const deleted = await repository.deleteFollowUp(workspaceId, item.id, user); return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Follow-up not found' }); } if (!canView(user, item)) return deny(res, 'Access denied — follow-up is outside your ownership scope'); if (followUp && req.method === 'GET') { const [activity, notes, timeline, followUps] = await Promise.all([repository.listFollowUpActivities(workspaceId, item.id), item.customer_id ? repository.listCustomerNotes(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id ? repository.listCustomerActivities(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id && repository.listCustomerFollowUpHistory ? repository.listCustomerFollowUpHistory(workspaceId, item.customer_id, user) : Promise.resolve([])]); return json(res, 200, { data: followUpView(item), activity, notes, timeline, followUps: followUps.map(followUpView) }); } if (followUp && req.method === 'PATCH') { const body = await readBody(req); if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res,422,{error:'Choose a valid time.'}); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) return json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return json(res, 200, { data: followUpView(await repository.updateFollowUp(workspaceId, item.id, user, body)) }); } const action = followUpAction[2]; if (action === 'activity' && req.method === 'GET') return json(res, 200, { data: await repository.listFollowUpActivities(workspaceId, item.id) }); const body = await readBody(req); if (action === 'notes' && req.method === 'POST') {
+    if (followUp || followUpAction) { if (!user) return unauthenticated(res); if (!canAccessScreen(user, 'follow-ups')) return deny(res); const identifier = (followUp || followUpAction)[1]; const item = await repository.getFollowUp(workspaceId, identifier); if (!item) return json(res, 404, { error: 'Follow-up not found' }); if (followUp && req.method === 'DELETE') { if (!role(user, ['super_admin'], res)) return true; const deleted = await repository.deleteFollowUp(workspaceId, item.id, user); return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Follow-up not found' }); } if (!canView(user, item)) return deny(res, 'Access denied — follow-up is outside your ownership scope'); if (followUp && req.method === 'GET') { const [activity, notes, timeline, followUps] = await Promise.all([repository.listFollowUpActivities(workspaceId, item.id), item.customer_id ? repository.listCustomerNotes(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id ? repository.listCustomerActivities(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id && repository.listCustomerFollowUpHistory ? repository.listCustomerFollowUpHistory(workspaceId, item.customer_id, user) : Promise.resolve([])]); return json(res, 200, { data: followUpView(item), activity, notes, timeline, followUps: followUps.map(followUpView) }); } if (followUp && req.method === 'PATCH') { const body = await readBody(req); if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res,422,{error:'Choose a valid time.'}); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) return json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return json(res, 200, { data: followUpView(await repository.updateFollowUp(workspaceId, item.id, user, body)) }); } const action = followUpAction[2]; if (action === 'activity' && req.method === 'GET') return json(res, 200, { data: await repository.listFollowUpActivities(workspaceId, item.id) }); const body = await readBody(req); if (action === 'notes' && req.method === 'POST') {
       const note=safeText(body.note,2000); if(!note)return json(res,400,{error:'Note is required'});
       try { notePlan(body); } catch(error) { return json(res,422,{error:error.message}); }
       if ((body.customer_contacted === true || body.customer_contacted === 'true') && ['Completed','Cancelled'].includes(item.lifecycle_status || item.status)) return json(res,422,{error:'This follow-up is closed.'});
@@ -628,12 +655,76 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (directMessages) { if (!user) return unauthenticated(res); const target=await repository.findUser(workspaceId,directMessages[1]);if(!target)return json(res,404,{error:'User not found'});if(user.role!=='super_admin'&&target.team_id!==user.team_id)return deny(res,'Access denied — direct message scope'); if (req.method === 'GET') return json(res, 200, { data: await repository.listDirectMessages(workspaceId, user, directMessages[1]) }); if (req.method === 'POST') { const body=await readBodyLimited(req,3000000);const messageText=safeText(body.message_text,4000);if(!messageText&&!body.attachment_name)return json(res,400,{error:'Message text or attachment is required'});const message=await repository.sendDirectMessage(workspaceId,user,directMessages[1],{...body,message_text:messageText});return message?json(res,201,{data:message,event:'message:new'}):json(res,404,{error:'Recipient not found'}); } return json(res,405,{error:'Method not allowed'}); }
     if (req.method === 'GET' && pathname === '/api/chat/unread-counts') { if (!user) return unauthenticated(res); return json(res, 200, { data: await repository.unreadCounts(workspaceId, user) }); }
 
+    if (pathname === '/api/goals/people' && req.method === 'GET') {
+      if (!user) return unauthenticated(res);
+      if (!canAccessScreen(user, 'goals') || !canManageOperationalData(user)) return deny(res);
+      const people = await repository.listUsers(workspaceId, companyScopeUser(user));
+      return json(res, 200, { data: people.filter(person => person.status === 'active').map(person => ({ id: person.id, fullName: person.full_name, role: person.role })) });
+    }
+    if (pathname === '/api/goals' && req.method === 'GET') {
+      if (!user) return unauthenticated(res);
+      if (!canAccessScreen(user, 'goals')) return deny(res);
+      const data = await repository.listGoals(workspaceId, user, { status: String(url.searchParams.get('status') || '').toLowerCase() });
+      return json(res, 200, { scope: hasCompanyDataAccess(user) ? 'company' : 'assigned', data });
+    }
+    if (pathname === '/api/goals' && req.method === 'POST') {
+      if (!user) return unauthenticated(res);
+      if (!canAccessScreen(user, 'goals') || !canManageOperationalData(user)) return deny(res);
+      const body = await readBody(req);
+      const title = safeText(body.title, 160);
+      const targetValue = Number(body.targetValue ?? body.target_value);
+      const currentValue = Number(body.currentValue ?? body.current_value ?? 0);
+      if (!title) return json(res, 422, { error: 'Goal title is required.' });
+      if (!Number.isFinite(targetValue) || targetValue <= 0 || !Number.isFinite(currentValue) || currentValue < 0) return json(res, 422, { error: 'Enter a target greater than zero and a valid current value.' });
+      if (body.startDate && !validateIsoDate(body.startDate)) return json(res, 422, { error: 'Start date must use YYYY-MM-DD.' });
+      if (body.dueDate && !validateIsoDate(body.dueDate)) return json(res, 422, { error: 'Due date must use YYYY-MM-DD.' });
+      if (body.startDate && body.dueDate && body.dueDate < body.startDate) return json(res, 422, { error: 'Due date cannot be before the start date.' });
+      const goal = await repository.createGoal(workspaceId, user, { ...body, title, description: safeText(body.description, 5000), metric: safeText(body.metric || 'Completed tasks', 120), targetValue, currentValue });
+      return goal ? json(res, 201, { data: goal }) : json(res, 422, { error: 'Goal could not be created. Check the assigned user.' });
+    }
+    const goalMatch = pathname.match(/^\/api\/goals\/([^/]+)$/);
+    if (goalMatch && req.method === 'GET') {
+      if (!user) return unauthenticated(res);
+      if (!canAccessScreen(user, 'goals')) return deny(res);
+      const goal = await repository.getGoal(workspaceId, user, goalMatch[1]);
+      return goal ? json(res, 200, { data: goal }) : json(res, 404, { error: 'Goal not found.' });
+    }
+    if (goalMatch && req.method === 'PATCH') {
+      if (!user) return unauthenticated(res);
+      if (!canAccessScreen(user, 'goals') || !canManageOperationalData(user)) return deny(res);
+      const body = await readBody(req);
+      const patch = {};
+      if (body.title !== undefined) patch.title = safeText(body.title, 160);
+      if (body.description !== undefined) patch.description = safeText(body.description, 5000);
+      if (body.metric !== undefined) patch.metric = safeText(body.metric, 120);
+      if (body.targetValue !== undefined || body.target_value !== undefined) { const value = Number(body.targetValue ?? body.target_value); if (!Number.isFinite(value) || value <= 0) return json(res, 422, { error: 'Target must be greater than zero.' }); patch.targetValue = value; }
+      if (body.currentValue !== undefined || body.current_value !== undefined) { const value = Number(body.currentValue ?? body.current_value); if (!Number.isFinite(value) || value < 0) return json(res, 422, { error: 'Current value must be zero or more.' }); patch.currentValue = value; }
+      if (body.status !== undefined) { const value = String(body.status).toLowerCase(); if (!['active', 'at_risk', 'complete', 'paused', 'cancelled'].includes(value)) return json(res, 422, { error: 'Choose a valid goal status.' }); patch.status = value; }
+      if (body.startDate !== undefined) { if (body.startDate && !validateIsoDate(body.startDate)) return json(res, 422, { error: 'Start date must use YYYY-MM-DD.' }); patch.startDate = body.startDate || null; }
+      if (body.dueDate !== undefined) { if (body.dueDate && !validateIsoDate(body.dueDate)) return json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); patch.dueDate = body.dueDate || null; }
+      if (body.assignedTo !== undefined || body.assigned_to !== undefined) patch.assignedTo = safeText(body.assignedTo ?? body.assigned_to, 120) || null;
+      const goal = await repository.updateGoal(workspaceId, user, goalMatch[1], patch);
+      return goal ? json(res, 200, { data: goal }) : json(res, 404, { error: 'Goal not found or assigned user is unavailable.' });
+    }
+
     if (req.method === 'GET' && pathname === '/api/users/teams') { if (!user) return unauthenticated(res); const data=(await repository.listTeams(workspaceId)).map(team=>({...team,id:team.legacy_id||team.id})); return json(res, 200, { data }); }
     if (req.method === 'GET' && pathname === '/api/users/me') { if (!user) return unauthenticated(res); return json(res, 200, { user: publicUser(user) }); }
     if (req.method === 'GET' && pathname === '/api/users') { if (!role(user, ['super_admin', 'sales_manager'], res)) return true; const query=String(url.searchParams.get('search')||'').toLowerCase();const roleFilter=url.searchParams.get('role')||'';const statusFilter=String(url.searchParams.get('status')||'').toLowerCase();const inviteStatusFilter=String(url.searchParams.get('inviteStatus')||'').toLowerCase();const teamFilter=url.searchParams.get('teamId')||'';const dateFrom=url.searchParams.get('dateFrom')||'';const dateTo=url.searchParams.get('dateTo')||'';let data=await repository.listUsers(workspaceId,user);data=data.filter(item=>(!query||[item.full_name,item.email,item.phone].some(value=>String(value||'').toLowerCase().includes(query)))&&(!roleFilter||item.role===roleFilter)&&(!statusFilter||item.status===statusFilter||item.status===statusFilter.replace(/\s+/g,'_'))&&(!inviteStatusFilter||String(item.invite_status||'Not Sent').toLowerCase()===inviteStatusFilter)&&(!teamFilter||item.team_id===teamFilter)&&dateInRange(item.created_at,dateFrom,dateTo));return json(res, 200, { data: data.map(item => userManagementView(user, item)), teams:(await repository.listTeams(workspaceId)).map(team=>({...team,id:team.legacy_id||team.id})), meta:{total:data.length,page:1,pageSize:data.length||25,totalPages:data.length?1:0}, timezone:crmTimezone }); }
     if (req.method === 'GET' && pathname === '/api/agents') { if (!role(user, ['super_admin', 'sales_manager'], res)) return true; const dateFrom=url.searchParams.get('dateFrom')||'';const dateTo=url.searchParams.get('dateTo')||''; const data = (await repository.listUsers(workspaceId, user)).filter(item => ['sales_agent', 'sales_manager'].includes(item.role) && dateInRange(item.created_at,dateFrom,dateTo)); const rows = await repository.reportRows(workspaceId, user); return json(res, 200, { data: data.map(item => ({ ...publicUser(item), ...(rows.find(row => row.agentId === item.id) || {}), teamId: item.team_id })), timezone:crmTimezone }); }
     const managedRead = pathname.match(/^\/api\/(users|agents)\/([^/]+)(?:\/(leads|follow-ups|customers|activity|audit-log))?$/);
     if (managedRead && req.method === 'GET') { if (!role(user, ['super_admin', 'sales_manager'], res)) return true; const target=await repository.findUser(workspaceId,managedRead[2]);if(!target)return json(res,404,{error:'User not found'});if(user.role==='sales_manager'&&target.team_id!==user.team_id)return deny(res,'Access denied — user is outside your team');const tab=managedRead[3];if(tab==='leads')return json(res,200,{data:(await repository.listLeads({workspaceId,user:{role:'super_admin'}})).filter(item=>item.assigned_agent_id===target.id).map(leadView)});if(tab==='follow-ups')return json(res,200,{data:(await repository.listFollowUps({workspaceId,user:{role:'super_admin'}})).filter(item=>item.assigned_agent_id===target.id).map(followUpView)});if(tab==='customers')return json(res,200,{data:(await repository.listCustomers({workspaceId,user:{role:'super_admin'}})).filter(item=>item.assigned_agent_id===target.id).map(customerView)});const activity=await repository.userActivity(workspaceId,target.id);if(tab==='activity')return json(res,200,{data:activity});if(tab==='audit-log')return json(res,200,{data:activity,auditLogs:activity});const management=userManagementView(user,target);const auditLogs=activity.map(item=>({...item,createdAt:item.created_at,actorUserId:item.actor_user_id||null,actorName:item.actor_name||'Aureum workspace',action:item.action||item.activity_type,description:item.description||item.action||item.activity_type}));if(managedRead[1]==='agents'){const row=(await repository.reportRows(workspaceId,user)).find(item=>item.agentId===target.id)||{};return json(res,200,{user:management,data:{...publicUser(target),...row,full_name:target.full_name,team:target.team_id||'Unassigned',status:target.status}});}return json(res,200,{user:management,auditLogs,data:management}); }
+    const screenAccessRoute = pathname.match(/^\/api\/users\/([^/]+)\/screen-access$/);
+    if (screenAccessRoute && req.method === 'PATCH') {
+      if (!role(user, ['super_admin'], res)) return true;
+      const target = await repository.findUser(workspaceId, screenAccessRoute[1]);
+      if (!target) return json(res, 404, { error: 'User not found.' });
+      if (target.role === 'super_admin') return json(res, 422, { error: 'Super Admin access is always enabled and cannot be changed here.' });
+      const body = await readBody(req);
+      const screenAccess = normalizeScreenAccess(body.screenAccess ?? body.screen_access);
+      if (!screenAccess?.length) return json(res, 422, { error: 'Choose at least one screen before saving access.' });
+      const updated = await repository.setUserScreenAccess(workspaceId, user, target.id, screenAccess);
+      return updated ? json(res, 200, { user: userManagementView(user, updated), data: userManagementView(user, updated) }) : json(res, 404, { error: 'User not found.' });
+    }
     if (req.method === 'POST' && (pathname === '/api/users' || pathname === '/api/agents')) { if (!role(user, ['super_admin', 'sales_manager'], res)) return true; const body=await readBody(req);const roleKey=body.role||'sales_agent';const fullName=safeText(body.fullName||body.full_name,120);const email=safeText(body.email||deriveAureumEmail(fullName),160).toLowerCase();const phone=safeText(body.phone,32);const temporaryPassword=String(body.temporaryPassword||body.password||`Aureum${crypto.randomBytes(4).toString('hex').toUpperCase()}!9`);const status=String(body.status||'pending').toLowerCase().replace(/\s+/g,'_');const teamId=body.teamId||body.team_id||(user.role==='sales_manager'?user.team_id:null);if(!fullName||!validateEmail(email)||!['sales_agent','sales_manager','hr','project_manager'].includes(roleKey)||(user.role==='sales_manager'&&roleKey!=='sales_agent'))return json(res,400,{error:'Name and a valid email are required'});if(phone&&!validatePhone(phone))return json(res,422,{error:'Enter a valid phone number.'});if(!passwordPolicySatisfied(temporaryPassword))return json(res,422,{error:'Temporary password does not meet the password policy.'});try{const created=await repository.createUser(workspaceId,user,{...body,full_name:fullName,email,phone,team_id:teamId,role:roleKey,password_hash:passwordHash(temporaryPassword),status:['active','inactive','pending','suspended'].includes(status)?status:'pending',must_change_password:body.requirePasswordChangeOnFirstLogin!==false});return json(res,201,{user:userManagementView(user,created),data:created,email:{success:false,status:'draft',message:'Email delivery is not configured; connect an email provider before sending access credentials.'}});}catch(error){if(error.code==='23505')return json(res,409,{error:'Email already exists'});throw error;} }
     const resetPassword = pathname.match(/^\/api\/users\/([^/]+)\/reset-password$/);
     if (resetPassword && req.method === 'POST') {
@@ -701,7 +792,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       return json(res,404,{error:'Webhook route not found.'});
     }
     if (pathname === '/api/meta/staging' || pathname.startsWith('/api/meta/staging/')) {
-      if (!role(user, ['super_admin', 'sales_manager'], res)) return true;
+      if (!role(user, ['super_admin', 'sales_manager'], res, 'meta-inbox')) return true;
       const metaFilters = { status: url.searchParams.get('status') || '', formId: url.searchParams.get('formId') || '', source: url.searchParams.get('source') || '', interest: url.searchParams.get('interest') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '' };
       if (req.method === 'GET' && pathname === '/api/meta/staging/version') return json(res, 200, { data: await repository.getMetaLeadStagingVersion(workspaceId, metaFilters) });
       if (req.method === 'GET' && pathname === '/api/meta/staging') {
@@ -752,9 +843,9 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       return json(res, 404, { error: 'Meta intake route not found.' });
     }
     const reportAgent = pathname.match(/^\/api\/reports\/agents\/([^/]+)(?:\/(leads|follow-ups|customers|activity))?$/);
-    if (req.method === 'GET' && reportAgent) { if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res)) return true; const detail=await reportAgentDetail(user,reportAgent[1],Object.fromEntries(url.searchParams.entries()));if(!detail)return json(res,404,{error:'Agent report not found in your permitted scope'});const tab=reportAgent[2];if(tab==='leads')return json(res,200,{data:detail.leads});if(tab==='follow-ups')return json(res,200,{data:detail.followUps});if(tab==='customers')return json(res,200,{data:detail.customers});if(tab==='activity')return json(res,200,{data:detail.activity});return json(res,200,{data:detail}); }
-    if (req.method === 'GET' && ['/api/reports','/api/reports/summary','/api/reports/agents','/api/reports/leads','/api/reports/customers','/api/reports/follow-ups','/api/reports/conversion-overview'].includes(pathname)) { if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res)) return true; const report=await reportData(user,Object.fromEntries(url.searchParams.entries())); if(pathname==='/api/reports/summary')return json(res,200,{scope:report.scope,data:report.summary,meta:report.meta}); if(pathname==='/api/reports/agents')return json(res,200,{data:report.agentReports,meta:report.meta}); if(pathname==='/api/reports/leads')return json(res,200,{data:report.leadReport}); if(pathname==='/api/reports/customers')return json(res,200,{data:report.customerReport}); if(pathname==='/api/reports/follow-ups')return json(res,200,{data:report.followUpReport}); if(pathname==='/api/reports/conversion-overview')return json(res,200,{data:report.charts.conversionOverview}); return json(res,200,{requestedBy:user.role,data:report}); }
-    if (req.method === 'POST' && pathname === '/api/reports/export') { if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res)) return true; const body=await readBody(req); const report=await reportData(user,{...Object.fromEntries(url.searchParams.entries()),...body}); const csv=['Agent,Role,Assigned Leads,Follow-ups Completed,Overdue Follow-ups,Closed Deals,Conversion Rate',...report.agentReports.map(row=>[row.agentName,row.agentRole,row.assignedLeads,row.followUpsCompleted,row.overdueFollowUps,row.closedDeals,`${row.conversionRate}%`].map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(','))].join('\n'); res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="aureum-agent-report.csv"'});res.end(csv);return true; }
+    if (req.method === 'GET' && reportAgent) { if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res, 'reports')) return true; const detail=await reportAgentDetail(user,reportAgent[1],Object.fromEntries(url.searchParams.entries()));if(!detail)return json(res,404,{error:'Agent report not found in your permitted scope'});const tab=reportAgent[2];if(tab==='leads')return json(res,200,{data:detail.leads});if(tab==='follow-ups')return json(res,200,{data:detail.followUps});if(tab==='customers')return json(res,200,{data:detail.customers});if(tab==='activity')return json(res,200,{data:detail.activity});return json(res,200,{data:detail}); }
+    if (req.method === 'GET' && ['/api/reports','/api/reports/summary','/api/reports/agents','/api/reports/leads','/api/reports/customers','/api/reports/follow-ups','/api/reports/conversion-overview'].includes(pathname)) { if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res, 'reports')) return true; const report=await reportData(user,Object.fromEntries(url.searchParams.entries())); if(pathname==='/api/reports/summary')return json(res,200,{scope:report.scope,data:report.summary,meta:report.meta}); if(pathname==='/api/reports/agents')return json(res,200,{data:report.agentReports,meta:report.meta}); if(pathname==='/api/reports/leads')return json(res,200,{data:report.leadReport}); if(pathname==='/api/reports/customers')return json(res,200,{data:report.customerReport}); if(pathname==='/api/reports/follow-ups')return json(res,200,{data:report.followUpReport}); if(pathname==='/api/reports/conversion-overview')return json(res,200,{data:report.charts.conversionOverview}); return json(res,200,{requestedBy:user.role,data:report}); }
+    if (req.method === 'POST' && pathname === '/api/reports/export') { if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res, 'reports')) return true; const body=await readBody(req); const report=await reportData(user,{...Object.fromEntries(url.searchParams.entries()),...body}); const csv=['Agent,Role,Assigned Leads,Follow-ups Completed,Overdue Follow-ups,Closed Deals,Conversion Rate',...report.agentReports.map(row=>[row.agentName,row.agentRole,row.assignedLeads,row.followUpsCompleted,row.overdueFollowUps,row.closedDeals,`${row.conversionRate}%`].map(value=>`"${String(value??'').replace(/"/g,'""')}"`).join(','))].join('\n'); res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="aureum-agent-report.csv"'});res.end(csv);return true; }
      if (req.method === 'GET' && /^\/api\/reports\/export\/(pdf|excel)$/.test(pathname)) { if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res)) return true; const report=await reportData(user); const csv=['Agent,Role,Assigned Leads,Follow-ups Completed,Overdue Follow-ups,Closed Deals,Conversion Rate',...report.agentReports.map(row=>[row.agentName,row.agentRole,row.assignedLeads,row.followUpsCompleted,row.overdueFollowUps,row.closedDeals,`${row.conversionRate}%`].join(','))].join('\n');res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="aureum-agent-report.csv"'});res.end(csv);return true; }
 
     if (pathname === '/api/settings/customer-statuses' && req.method === 'GET') { if (!user) return unauthenticated(res); return json(res, 200, { data: await repository.listLeadConfiguration(workspaceId, 'customer-statuses') }); }

@@ -1,5 +1,21 @@
 const CRM_ROLES = Object.freeze(['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']);
 const TEAM_COMMUNICATION_ENABLED = String(process.env.AUREUM_TEAM_COMMUNICATION || (String(process.env.NODE_ENV || 'development').toLowerCase() === 'production' ? 'false' : 'true')).trim().toLowerCase() !== 'false';
+// These are the operational screens a Super Admin can turn on or off per
+// person.  Administration screens deliberately stay outside this list: a
+// screen switch must never silently grant account-management authority.
+const ACCESS_CONTROLLED_SCREENS = Object.freeze([
+  'dashboard', 'leads', 'my-leads', 'meta-inbox', 'add-lead', 'customers',
+  'follow-ups', 'tasks', 'team-chat', 'reports', 'goals', 'my-account'
+]);
+const COMPANY_DATA_ACCESS = 'company-data';
+const ADMIN_ONLY_SCREENS = Object.freeze(['agents', 'users', 'settings', 'access-control']);
+const DEFAULT_SCREEN_ACCESS = Object.freeze({
+  super_admin: [...ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS],
+  sales_manager: ['dashboard', 'leads', 'my-leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'tasks', 'team-chat', 'reports', 'my-account'],
+  sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'team-chat', 'my-account'],
+  hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account'],
+  project_manager: ['dashboard', 'tasks', 'team-chat', 'reports', 'my-account']
+});
 const ROUTE_PERMISSIONS = Object.freeze({
   dashboard: CRM_ROLES,
   'all-leads': ['super_admin', 'sales_manager'],
@@ -19,11 +35,72 @@ const ROUTE_PERMISSIONS = Object.freeze({
 
 function canAccessRoute(role, route) { return Boolean(ROUTE_PERMISSIONS[route]?.includes(role)); }
 function isKnownRole(role) { return CRM_ROLES.includes(role); }
+
+function normalizedRole(role) { return String(role || '').trim().toLowerCase(); }
+function normalizeScreenAccess(value) {
+  if (value === undefined || value === null || value === '') return null;
+  let source = value;
+  if (typeof source === 'string') {
+    try { source = JSON.parse(source); }
+    catch { source = source.split(','); }
+  }
+  if (!Array.isArray(source)) return [];
+  const allowed = new Set([...ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS]);
+  return [...new Set(source.map(item => String(item || '').trim().toLowerCase()).filter(item => allowed.has(item)))];
+}
+function defaultScreenAccess(role) {
+  const screens = DEFAULT_SCREEN_ACCESS[normalizedRole(role)] || [];
+  return screens.filter(screen => screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED);
+}
+function effectiveScreenAccess(user) {
+  const role = normalizedRole(user?.role);
+  if (!isKnownRole(role)) return [];
+  // Super Admin access is intrinsic and cannot be reduced through a user
+  // record. This prevents an accidental lockout of the workspace owner.
+  if (role === 'super_admin') return defaultScreenAccess(role);
+  const custom = normalizeScreenAccess(user?.screen_access ?? user?.screenAccess);
+  return custom === null ? defaultScreenAccess(role) : custom.filter(screen => screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED);
+}
+function hasCustomScreenAccess(user) { return normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) !== null; }
+function canAccessScreen(user, screen) {
+  const role = normalizedRole(user?.role);
+  const requested = String(screen || '').trim().toLowerCase();
+  if (!isKnownRole(role)) return false;
+  if (requested === 'change-password' || requested === 'access-denied') return true;
+  if (ADMIN_ONLY_SCREENS.includes(requested)) return role === 'super_admin';
+  if (!ACCESS_CONTROLLED_SCREENS.includes(requested)) return false;
+  return effectiveScreenAccess(user).includes(requested);
+}
+function operationalScreensForPath(pathname, method = 'GET') {
+  const path = String(pathname || '').split('?')[0];
+  const verb = String(method || 'GET').toUpperCase();
+  if (path.startsWith('/api/dashboard')) return ['dashboard'];
+  if (path.startsWith('/api/goals')) return ['goals'];
+  if (path.startsWith('/api/meta/')) return ['meta-inbox'];
+  if (path.startsWith('/api/chat')) return ['team-chat'];
+  if (path.startsWith('/api/reports')) return ['reports'];
+  if (path === '/api/leads/my') return ['my-leads'];
+  if (path === '/api/leads') return verb === 'POST' ? ['add-lead'] : ['leads'];
+  if (path.startsWith('/api/leads/')) return ['leads', 'my-leads'];
+  if (path.startsWith('/api/customers')) return ['customers'];
+  if (path.startsWith('/api/follow-ups')) return ['follow-ups'];
+  if (path.startsWith('/api/tasks')) return ['tasks'];
+  return [];
+}
+function canAccessOperationalRequest(user, pathname, method) {
+  if (normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) === null) return true;
+  const screens = operationalScreensForPath(pathname, method);
+  return !screens.length || screens.some(screen => canAccessScreen(user, screen));
+}
+function hasCompanyDataAccess(user) {
+  return normalizedRole(user?.role) === 'super_admin' || effectiveScreenAccess(user).includes(COMPANY_DATA_ACCESS);
+}
 function canViewOwnedRecord(user, record, ownerField = 'assigned_agent_id', teamField = 'assigned_team_id') {
-  if (!user || !record || !isKnownRole(user.role)) return false;
+  const role = normalizedRole(user?.role);
+  if (!user || !record || !isKnownRole(role)) return false;
   if (user.workspace_id && record.workspace_id && user.workspace_id !== record.workspace_id) return false;
-  if (user.role === 'super_admin') return true;
-  if (user.role === 'sales_manager') return Boolean(user.team_id && record[teamField] === user.team_id);
+  if (hasCompanyDataAccess(user)) return true;
+  if (role === 'sales_manager') return Boolean(user.team_id && record[teamField] === user.team_id);
   return Boolean(user.id && record[ownerField] === user.id);
 }
 function validatePasswordPolicy(password, minimumLength = 8) {
@@ -49,4 +126,4 @@ function validatePhone(value) {
 function validateIsoDate(value) { return /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) && !Number.isNaN(new Date(`${value}T00:00:00Z`).getTime()); }
 function safeText(value, maxLength = 5000) { return String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLength); }
 
-module.exports = { CRM_ROLES, ROUTE_PERMISSIONS, canAccessRoute, isKnownRole, canViewOwnedRecord, validatePasswordPolicy, validateEmail, validatePhone, validateIsoDate, safeText };
+module.exports = { CRM_ROLES, ROUTE_PERMISSIONS, ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS, ADMIN_ONLY_SCREENS, DEFAULT_SCREEN_ACCESS, canAccessRoute, isKnownRole, normalizeScreenAccess, defaultScreenAccess, effectiveScreenAccess, hasCustomScreenAccess, canAccessScreen, operationalScreensForPath, canAccessOperationalRequest, hasCompanyDataAccess, canViewOwnedRecord, validatePasswordPolicy, validateEmail, validatePhone, validateIsoDate, safeText };

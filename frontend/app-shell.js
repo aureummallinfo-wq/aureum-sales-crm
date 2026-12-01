@@ -18,15 +18,17 @@ const routePermissions = {
   tasks: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   'team-chat': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'],
+  goals: ['SUPER_ADMIN'],
   'meta-inbox': ['SUPER_ADMIN', 'SALES_MANAGER'],
   agents: ['SUPER_ADMIN', 'SALES_MANAGER'],
   users: ['SUPER_ADMIN', 'SALES_MANAGER'],
+  'access-control': ['SUPER_ADMIN'],
   'my-account': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   'change-password': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   'access-denied': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   settings: ['SUPER_ADMIN']
 };
-const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', 'team-chat': '/team-chat', reports: '/reports', agents: '/users', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
+const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', 'team-chat': '/team-chat', reports: '/reports', goals: '/goals', agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
 const screenForPath = Object.fromEntries(Object.entries(routePaths).map(([screen, path]) => [path, screen]));
 screenForPath['/meta-intake'] = 'meta-inbox';
 screenForPath['/access-denied'] = 'unauthorized';
@@ -49,7 +51,8 @@ function defaultApiCacheTtl(path, method) {
 function portalUserScope(user) {
   return JSON.stringify([user?.workspace_id || user?.workspaceId || '', user?.id || user?.db_id || '', user?.role || '', user?.team_id || '']);
 }
-function portalSessionKey() { return `${API_BASE_URL}:${portalSessionRevision}:${portalUserScope(state.authUser)}`; }
+function portalAccessScope(user) { return JSON.stringify([portalUserScope(user), user?.screenAccess || user?.screen_access || []]); }
+function portalSessionKey() { return `${API_BASE_URL}:${portalSessionRevision}:${portalAccessScope(state.authUser)}`; }
 window.aureumPortalSessionKey = portalSessionKey;
 function apiCacheKey(path, requestOptions = {}) {
   const method = String(requestOptions.method || 'GET').toUpperCase();
@@ -174,7 +177,9 @@ function renderPortalContent() {
       case 'tasks': return renderTasks();
       case 'team-chat': return renderChat();
       case 'reports': return renderReports();
+      case 'goals': return typeof renderGoals === 'function' ? renderGoals() : renderDashboard();
       case 'agents': return typeof renderUsers === 'function' ? renderUsers() : renderAgents();
+      case 'access-control': return typeof renderAccessControl === 'function' ? renderAccessControl() : renderDashboard();
       case 'my-account': return renderMyAccount();
       case 'change-password': return renderChangePassword();
       case 'settings': return renderSettings();
@@ -279,7 +284,7 @@ Object.defineProperty(state, 'authUser', {
   enumerable: true,
   get() { return portalAuthUser; },
   set(user) {
-    if (portalUserScope(portalAuthUser) !== portalUserScope(user)) {
+    if (portalAccessScope(portalAuthUser) !== portalAccessScope(user)) {
       portalSessionRevision += 1;
       window.AureumSidebarBadges?.reset();
       API_CACHE.clear();
@@ -322,12 +327,13 @@ window.aureumLoadDisplayPreferences = aureumLoadDisplayPreferences;
 
 const roleLabels = { SUPER_ADMIN: 'Super Admin', SALES_MANAGER: 'Sales Manager', SALES_AGENT: 'Sales Executive', HR: 'HR', PROJECT_MANAGER: 'Project Manager' };
 const navByRole = {
-  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
+  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['goals', 'Goals', 'chart'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
   SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
   SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['my-leads', 'My Leads', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['my-account', 'My Account', 'users']],
   HR: [['dashboard', 'Dashboard', 'dashboard'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']],
   PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']]
 };
+const configurableNavigation = [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['goals', 'Goals', 'chart'], ['my-account', 'My Account', 'users']];
 
 function badge(status) {
   if (window.AureumUI?.render?.statusBadge) return window.AureumUI.render.statusBadge(status);
@@ -352,6 +358,14 @@ function userInitials() {
 
 function canAccess(screen) {
   if (screen === 'team-chat' && !TEAM_COMMUNICATION_ENABLED) return false;
+  const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
+  if (Array.isArray(configured)) {
+    const requested = String(screen || '').toLowerCase();
+    if (requested === 'change-password' || requested === 'access-denied') return true;
+    if (['settings', 'access-control'].includes(requested)) return state.role === 'SUPER_ADMIN';
+    if (['agents', 'users'].includes(requested)) return (routePermissions[requested] || []).includes(state.role);
+    return configured.map(item => String(item || '').toLowerCase()).includes(requested);
+  }
   return (routePermissions[screen] || []).includes(state.role);
 }
 
@@ -480,7 +494,14 @@ function sidebarNavigationLabel(id, label) {
 
 function renderSidebarNavigation() {
   ensureSidebarBadges();
-  return navByRole[state.role].filter(([id]) => TEAM_COMMUNICATION_ENABLED || id !== 'team-chat').map(([id, label, ico]) => {
+  const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
+  const configuredEntries = state.role === 'SUPER_ADMIN'
+    ? navByRole.SUPER_ADMIN
+    : [...configurableNavigation, ...(state.role === 'SALES_MANAGER' ? [['agents', 'Users', 'agents']] : [])];
+  const entries = Array.isArray(configured)
+    ? configuredEntries
+    : (navByRole[state.role] || []);
+  return entries.filter(([id]) => canAccess(id)).map(([id, label, ico]) => {
     const count = sidebarBadgeCount(id);
     const accessibleLabel = sidebarNavigationLabel(id, label);
     const badge = sidebarBadgeDescriptions[id] ? `<span class="nav-badge" aria-hidden="true"${count ? '' : ' hidden'}>${count > 99 ? '99+' : count}</span>` : '';
@@ -490,7 +511,8 @@ function renderSidebarNavigation() {
 
 // Background counts update only navigation, preserving focus and unsaved forms.
 function updateSidebarBadges() {
-  const labels = new Map(navByRole[state.role] || []);
+  const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
+  const labels = new Map(Array.isArray(configured) && state.role !== 'SUPER_ADMIN' ? configurableNavigation : (navByRole[state.role] || []));
   document.querySelectorAll('.nav-list .nav-item[data-screen]').forEach(button => {
     const id = button.dataset.screen;
     const badge = button.querySelector('.nav-badge');
@@ -1067,7 +1089,7 @@ async function loadLeads(my = false, force = false, options = {}) {
   if (filters.priority) query.set('priority', filters.priority);
   const leadDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
   if (leadDate) { query.set('dateFrom', leadDate.start); query.set('dateTo', leadDate.end); }
-  if (!my && ['SUPER_ADMIN', 'SALES_MANAGER'].includes(state.role) && filters.assignment) query.set('assignment', filters.assignment);
+  if (filters.assignment && (my || ['SUPER_ADMIN', 'SALES_MANAGER'].includes(state.role))) query.set('assignment', filters.assignment);
   if (!my && ['SUPER_ADMIN', 'SALES_MANAGER'].includes(state.role) && filters.agentId) query.set('agentId', filters.agentId);
   const endpoint = `${my ? '/api/leads/my' : '/api/leads'}?${query}`;
   try {

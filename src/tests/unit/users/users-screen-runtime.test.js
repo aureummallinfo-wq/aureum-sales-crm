@@ -9,8 +9,8 @@ test('Users route renders the user-management workspace and loads all user roles
   assert.match(source, /function renderUsers\(\)/);
   assert.match(source, /\['hr', 'HR'\]/);
   assert.match(source, /data-user-action="view"/);
-  assert.match(source, /if \(screen === 'agents'\) loadUsers\(\)/);
-  assert.match(source, /state\.screen === 'agents'\) loadUsers\(\)/);
+  assert.match(source, /if \(screen === 'agents' \|\| screen === 'access-control'\) loadUsers\(\)/);
+  assert.match(source, /\['agents', 'access-control'\]\.includes\(state\.screen\)\) loadUsers\(\)/);
 });
 
 test('HR can load the Reports workspace promised by its navigation', () => {
