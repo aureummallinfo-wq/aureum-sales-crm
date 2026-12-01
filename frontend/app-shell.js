@@ -559,7 +559,8 @@ function observeSidebarResponse(path, method, body) {
   if (!state.authUser) return;
   const routes = { '/api/leads': 'leads', '/api/leads/my': 'my-leads', '/api/meta/staging': 'meta-inbox', '/api/follow-ups': 'follow-ups', '/api/follow-ups/my': 'follow-ups', '/api/tasks': 'tasks' };
   if (TEAM_COMMUNICATION_ENABLED) routes['/api/chat/unread-counts'] = 'team-chat';
-  const id = routes[String(path || '').split('?')[0]];
+  const pathKey = String(path || '');
+  const id = routes[pathKey] || (pathKey.startsWith('/api/meta/staging?') ? 'meta-inbox' : undefined);
   // Filtered lists must never replace the full navigation count.
   if (method === 'GET' && id) {
     if (id === 'team-chat') state.sidebarCounts[id] = Number(body.data?.total) || 0;
