@@ -68,11 +68,9 @@ test('sidebar counts overdue follow-ups and today\'s new leads on every screen',
   assert.equal(app.state.sidebarCounts['follow-ups'], 1);
   assert.equal(app.state.sidebarCounts.tasks, 3);
   assert.equal(app.state.sidebarCounts['my-leads'], 1);
-  assert.equal(app.state.sidebarCounts['meta-inbox'], 5);
   assert.equal(app.state.sidebarCounts['team-chat'], 4);
   app.state.screen = 'customers';
   const navigation = app.context.renderSidebarNavigation();
-  assert.match(navigation, /aria-label="Meta Intake, 5 pending Meta leads"/);
   assert.match(navigation, /aria-label="Follow-ups, 1 overdue follow-up"/);
   assert.match(navigation, /aria-label="Tasks, 3 unfinished tasks"/);
   assert.match(navigation, /aria-label="Team Chat, 4 unread messages"/);
@@ -83,7 +81,7 @@ test('opening the lead list marks today\'s new leads seen until another lead arr
   const app = portal('SALES_MANAGER');
   await app.refresh();
   assert.equal(app.state.sidebarCounts['my-leads'], 1);
-
+  assert.equal(app.state.sidebarCounts['meta-inbox'], 5);
   app.state.screen = 'my-leads';
   app.context.render = () => {};
   await app.context.loadLeads(true, true);

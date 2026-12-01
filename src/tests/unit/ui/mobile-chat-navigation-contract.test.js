@@ -31,6 +31,6 @@ test('Team Chat closes the global CRM drawer when a conversation takes focus', (
 test('mobile navigation fix assets are cache busted', () => {
   const html = read('frontend/index.html');
   assert.match(html, /aureum-design-system\.css\?v=20261130-meta-origin/);
-  assert.match(html, /team-chat-reports-agents\.js\?v=20261121-perf/);
-  assert.match(html, /settings-system-enhancements\.js\?v=20261121-perf/);
+  assert.match(html, /team-chat-reports-agents\.js\?v=20261201-users-access&team-communication-off=1/);
+  assert.match(html, /settings-system-enhancements\.js\?v=20261121-perf&team-communication-off=1/);
 });
