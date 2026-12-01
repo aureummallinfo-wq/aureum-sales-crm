@@ -1,0 +1,23 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const source = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/team-chat-reports-agents.js'), 'utf8');
+
+test('Users route renders the user-management workspace and loads all user roles', () => {
+  assert.match(source, /function renderUsers\(\)/);
+  assert.match(source, /\['hr', 'HR'\]/);
+  assert.match(source, /data-user-action="view"/);
+  assert.match(source, /if \(screen === 'agents'\) loadUsers\(\)/);
+  assert.match(source, /state\.screen === 'agents'\) loadUsers\(\)/);
+});
+
+test('HR can load the Reports workspace promised by its navigation', () => {
+  assert.match(source, /\['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'\]\.includes\(state\.role\)/);
+});
+
+test('new user accounts default to active access while preserving a pending option', () => {
+  assert.match(source, /<option \$\{item\.status === 'Pending' \? 'selected' : ''\}>Pending<\/option>/);
+  assert.match(source, /<option \$\{item\.status === 'Active' \|\| !item\.status \? 'selected' : ''\}>Active<\/option>/);
+});
