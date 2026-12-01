@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS crm.users (
   role_key text NOT NULL CHECK (role_key IN ('super_admin', 'sales_manager', 'sales_agent')),
   team_id uuid REFERENCES crm.teams(id) ON DELETE SET NULL,
   status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'inactive', 'pending', 'suspended')),
+  screen_access jsonb,
   must_change_password boolean NOT NULL DEFAULT false,
   last_login_at timestamptz,
   last_activity_at timestamptz,
