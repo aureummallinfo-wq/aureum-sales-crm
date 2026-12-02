@@ -16,8 +16,16 @@ test('Meta Intake supports selecting pending leads and sending them to All Leads
   assert.match(runtime, /Send to All Leads/);
   assert.match(runtime, /bulk_approve: true/);
   assert.match(runtime, /assigned_agent_id: assignedAgentId/);
+  assert.match(runtime, /Duplicate Lead/);
+  assert.match(runtime, /Possible Duplicate/);
+  assert.match(runtime, /Phone Too Long/);
+  assert.match(runtime, /data-meta-intake-quality/);
+  assert.match(runtime, /data-meta-duplicate-decision/);
   assert.match(api, /promoteMetaLeadStaging\(workspaceId, sendStaging\[1\], user, \{/);
+  assert.match(api, /quality: url\.searchParams\.get\('quality'\)/);
   assert.match(repository, /async function resolveMetaPromotionAssignment/);
+  assert.match(repository, /async function refreshMetaLeadQuality/);
+  assert.match(repository, /Review the duplicate warning before sending/);
   assert.match(repository, /review_status='Reviewed',outcome=\$1/);
   assert.match(repository, /assigned_agent_id: assignment\?\.agentIdentifier/);
 });

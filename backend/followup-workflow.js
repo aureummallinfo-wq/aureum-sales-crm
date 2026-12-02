@@ -1,6 +1,15 @@
 const dates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const statusTags = require('../frontend/shared/crm-status-tags');
 
+function validateFollowUpSchedule(dueDate, dueTime, now = new Date()) {
+  const instant = dates.toInstant(dueDate, dueTime);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate || '') || !/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime || '') || !Number.isFinite(instant)) throw new Error('Choose a valid follow-up date and time.');
+  const parts = dates.zonedNowParts(new Date(instant));
+  if (`${parts.year}-${parts.month}-${parts.day}` !== dueDate) throw new Error('Choose a valid follow-up date.');
+  if (instant <= now.getTime()) throw new Error('Choose a follow-up time later than the current Pakistan time.');
+  return { due_date: dueDate, due_time: dueTime, due_at: new Date(instant).toISOString() };
+}
+
 function notePlan(input = {}, now = new Date()) {
   const contacted = input.customer_contacted === true || input.customer_contacted === 'true';
   const rawTags = input.followup_tags ?? input.followup_tag;
@@ -13,14 +22,15 @@ function notePlan(input = {}, now = new Date()) {
   if (terminalStatus) return { ...details, terminal_status: terminalStatus, schedule: null };
   const choice = String(input.next_followup_days ?? '2');
   if (choice === 'none') return { ...details, schedule: null };
-  if (choice === 'custom') {
-    const instant = dates.toInstant(input.next_due_date, input.next_due_time);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.next_due_date || '') || !/^([01]\d|2[0-3]):[0-5]\d$/.test(input.next_due_time || '') || !Number.isFinite(instant) || instant <= now.getTime()) throw new Error('Choose a future follow-up date and time.');
-    const parts = dates.zonedNowParts(new Date(instant));
-    if (`${parts.year}-${parts.month}-${parts.day}` !== input.next_due_date) throw new Error('Choose a valid follow-up date.');
-    return { ...details, schedule: { due_date: input.next_due_date, due_time: input.next_due_time, due_at: new Date(instant).toISOString() } };
+  if (choice === 'today') {
+    const parts = dates.zonedNowParts(now);
+    const date = `${parts.year}-${parts.month}-${parts.day}`;
+    return { ...details, schedule: validateFollowUpSchedule(date, input.next_due_time, now) };
   }
-  if (!['1', '2', '3', '5', '7', '10'].includes(choice)) throw new Error('Choose 1, 2, 3, 5, 7, or 10 days, a custom date, or no next follow-up.');
+  if (choice === 'custom') {
+    return { ...details, schedule: validateFollowUpSchedule(input.next_due_date, input.next_due_time, now) };
+  }
+  if (!['1', '2', '3', '5', '7', '10'].includes(choice)) throw new Error('Choose later today, 1, 2, 3, 5, 7, or 10 days, a custom date, or no next follow-up.');
   const due = new Date(now.getTime() + Number(choice) * 86400000);
   due.setUTCSeconds(0, 0);
   const parts = dates.zonedNowParts(due);
@@ -66,4 +76,4 @@ function uniqueFollowUps(items) {
 
 function isCompletedFollowUp(item) { return (item.lifecycle_status || item.status) === 'Completed'; }
 
-module.exports = { notePlan, terminalStatusFromTags, displayStatus, activitySummary, uniqueFollowUps, isCompletedFollowUp };
+module.exports = { notePlan, validateFollowUpSchedule, terminalStatusFromTags, displayStatus, activitySummary, uniqueFollowUps, isCompletedFollowUp };

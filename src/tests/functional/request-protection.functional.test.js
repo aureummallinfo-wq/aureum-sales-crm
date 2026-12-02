@@ -2,7 +2,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const http = require('node:http');
 const { PGlite } = require('@electric-sql/pglite');
 const { createNeonRateStore, hashKey } = require('../../../backend/request-protection');
 const { startApiServer } = require('../helpers/api-test-server');
@@ -72,7 +71,7 @@ test('saturated and slow requests release capacity while pages and liveness rema
   const api = await startApiServer(t, { env: { AUREUM_MAX_ACTIVE_REQUESTS: '1', AUREUM_API_DEADLINE_MS: '1000' } });
   let slow;
   const ended = new Promise((resolve, reject) => {
-    slow = http.request(`${api.base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': '100' } }, response => {
+    slow = api.rawRequest('/api/auth/login', { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': '100' } }, response => {
       response.resume();
       response.on('end', () => resolve(response.statusCode));
     });

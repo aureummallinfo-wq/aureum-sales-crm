@@ -162,8 +162,9 @@ test('full follow-up table retains its fields and Actions dropdown offers only R
   app.clickAction('reschedule', 'customer-followup');
   drawer = app.drawer();
   assert.match(drawer, /id="followup-module-reschedule-form"/);
-  assert.match(drawer, /name="next_due_date" type="date" value="2026-10-20"/);
-  assert.match(drawer, /name="next_due_time" type="time"/);
+  assert.match(drawer, /name="next_due_date" type="date" value="2026-10-19"/);
+  assert.match(drawer, /name="next_due_time" type="time" value="18:00"/);
+  for (const option of ['30', '60', 'today', 'tomorrow']) assert.match(drawer, new RegExp(`data-followup-quick="${option}"`));
   assert.match(drawer, /value="Follow-up" selected/);
   assert.match(drawer, /value="Visit Scheduled"/);
 });
@@ -215,6 +216,8 @@ test('New Customer Follow-up selects a permitted customer and saves their note, 
   assert.match(form, /value="new-customer"\s*>New Customer/);
   assert.doesNotMatch(form, /value="other-customer"/);
   for (const field of ['customer_id', 'note', 'next_due_date', 'next_due_time', 'followup_tag']) assert.ok(form.includes(`name="${field}"`), field);
+  assert.match(form, /name="next_due_date" type="date" value="2026-10-19"/);
+  assert.match(form, /name="next_due_time" type="time" value="18:00"/);
   assert.match(form, /type="submit">Schedule follow-up/);
   const payload = { customer_id: 'new-customer', note: 'Customer requested a call tomorrow.', customer_contacted: 'true', next_followup_days: 'custom', next_due_date: '2026-10-20', next_due_time: '14:30', followup_tag: 'Follow-up', followup_tags: ['Follow-up'] };
   await app.submit('followup-module-create-form', payload);

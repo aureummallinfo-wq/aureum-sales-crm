@@ -1014,6 +1014,9 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 .followup-calendar-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .followup-detail-drawer { width: min(570px, 100%); }
 .followup-detail-drawer .drawer-action-row { display: flex; flex-wrap: wrap; gap: 7px; }
+.followup-quick-schedule { display: flex; flex-wrap: wrap; gap: 7px; margin: 2px 0 14px; }
+.followup-quick-schedule .table-action { min-height: 32px; }
+.followup-quick-schedule .table-action.is-selected { color: var(--white); border-color: var(--gold); background: var(--gold); }
 .followup-drawer-tabs { display: flex; gap: 15px; overflow-x: auto; border-bottom: 1px solid var(--line); }
 .followup-drawer-tabs button { padding: 13px 1px 11px; color: var(--muted); border: 0; border-bottom: 2px solid transparent; background: transparent; font-size: 10px; font-weight: 700; white-space: nowrap; cursor: pointer; }
 .followup-drawer-tabs button.active { color: var(--ink); border-bottom-color: var(--gold); }

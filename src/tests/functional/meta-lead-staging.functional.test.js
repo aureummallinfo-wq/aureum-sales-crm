@@ -10,7 +10,7 @@ const migration = file => fs.readFileSync(path.join(__dirname, '../../../db/migr
 test('Meta leads can be reviewed in staging and promoted idempotently into the CRM', async t => {
   const db = new PGlite();
   t.after(() => db.close());
-  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '004_crm_integration_metadata.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '015_meta_crm_feedback.sql', '023_lead_received_at.sql', '027_meta_lead_staging.sql', '028_meta_lead_attribution.sql', '029_meta_lead_final_fields.sql']) await db.exec(migration(file));
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '004_crm_integration_metadata.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '015_meta_crm_feedback.sql', '023_lead_received_at.sql', '027_meta_lead_staging.sql', '028_meta_lead_attribution.sql', '029_meta_lead_final_fields.sql', '038_meta_duplicate_phone_quality.sql']) await db.exec(migration(file));
   const sql = { query: async (text, params) => (await db.query(text, params)).rows };
   const repo = createNeonRepository(sql);
   const [workspace] = await sql.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Meta staging test','meta-staging') RETURNING id");
@@ -35,6 +35,9 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   assert.equal(first.external_lead_id, 'meta-987654321');
   assert.equal(first.source_channel, 'meta_lead_ads');
   assert.equal(first.ingested_via, 'zapier');
+  assert.equal(first.normalized_phone, '+923001234567');
+  assert.equal(first.phone_validation_status, 'valid');
+  assert.equal(first.duplicate_status, 'Unique');
 
   const pending = await repo.listMetaLeadStaging(workspace.id, { status: 'Pending review' });
   assert.equal(pending.length, 1);
@@ -141,7 +144,12 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
     email: 'different-email@example.test',
     created_time: '2026-11-24T10:00:00+05:00'
   });
+  assert.equal(matchedStaging.duplicate_status, 'Duplicate');
+  assert.equal(matchedStaging.duplicate_review_status, 'Pending review');
+  assert.equal(matchedStaging.duplicate_match_lead_id, manual.id);
   await repo.updateMetaLeadStaging(workspace.id, matchedStaging.id, actor, { review_status: 'Reviewed', outcome: 'Qualified' });
+  await assert.rejects(() => repo.promoteMetaLeadStaging(workspace.id, matchedStaging.id, actor), /duplicate warning/);
+  await repo.updateMetaLeadStaging(workspace.id, matchedStaging.id, actor, { duplicate_review_status: 'Confirmed duplicate' });
   const matchedPromotion = await repo.promoteMetaLeadStaging(workspace.id, matchedStaging.id, actor);
   const [manualRow] = await sql.query('SELECT id FROM crm.leads WHERE legacy_id=$1', [manual.id]);
   assert.equal(matchedPromotion.crm_lead_id, manualRow.id, 'matching should link the existing manual lead');
@@ -150,4 +158,36 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   assert.equal(matchedLead.meta_attribution.match_method, 'phone');
   assert.equal(matchedLead.meta_attribution.reconciliation_status, 'linked_existing');
   assert.equal(matchedLead.meta_attribution.form_name, 'Aureum Mall Local');
+
+  const overseasLead = await repo.createLead({ workspaceId: workspace.id, actor, lead: {
+    full_name: 'Overseas Buyer',
+    phone: '+971 50 123 4567',
+    email: 'overseas@example.test',
+    interested_in: 'Studio',
+    lead_source: 'Manual Entry',
+    status: 'New'
+  } });
+  const overseasStaging = await repo.createMetaLeadStaging(workspace.id, {
+    external_lead_id: 'meta-overseas-match-1',
+    idempotency_key: 'meta-overseas-match-1',
+    full_name: 'Overseas Buyer',
+    phone: '00971 50 123 4567',
+    email: 'another-overseas@example.test'
+  });
+  assert.equal(overseasStaging.normalized_phone, '+971501234567');
+  assert.equal(overseasStaging.duplicate_status, 'Duplicate');
+  assert.equal(overseasStaging.duplicate_match_lead_id, overseasLead.id);
+
+  const invalidPhone = await repo.createMetaLeadStaging(workspace.id, {
+    external_lead_id: 'meta-invalid-phone-1',
+    idempotency_key: 'meta-invalid-phone-1',
+    full_name: 'Invalid Number Buyer',
+    phone: '+92 300 1234567899',
+    email: 'invalid-number@example.test'
+  });
+  assert.equal(invalidPhone.phone_validation_status, 'too_long');
+  assert.equal(invalidPhone.normalized_phone, null);
+  await assert.rejects(() => repo.promoteMetaLeadStaging(workspace.id, invalidPhone.id, actor, { bulk_approve: true, outcome: 'New' }), /Correct the invalid phone number/);
+  const phoneIssues = await repo.listMetaLeadStaging(workspace.id, { quality: 'invalid_phone' });
+  assert.ok(phoneIssues.some(item => item.id === invalidPhone.id));
 });

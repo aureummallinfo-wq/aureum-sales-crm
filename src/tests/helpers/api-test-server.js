@@ -1,6 +1,7 @@
 const { spawn } = require('node:child_process');
 const path = require('node:path');
 const net = require('node:net');
+const http = require('node:http');
 
 const ROOT = path.resolve(__dirname, '../../..');
 
@@ -9,16 +10,23 @@ function wait(ms) {
 }
 
 async function startApiServer(t, { env = {} } = {}) {
-  // Ask the OS for a free port rather than occasionally choosing a blocked port such as 5060.
-  const reservation = net.createServer();
-  await new Promise((resolve,reject) => { reservation.once('error',reject); reservation.listen(0,'127.0.0.1',resolve); });
-  const port = reservation.address().port;
-  await new Promise(resolve => reservation.close(resolve));
+  // Managed Windows workspaces can deny TCP loopback connects while still
+  // allowing named pipes. CI and other platforms keep using an ephemeral port.
+  const socketPath = process.platform === 'win32'
+    ? `\\\\.\\pipe\\aureum-crm-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    : '';
+  let port = 0;
+  if (!socketPath) {
+    const reservation = net.createServer();
+    await new Promise((resolve,reject) => { reservation.once('error',reject); reservation.listen(0,'127.0.0.1',resolve); });
+    port = reservation.address().port;
+    await new Promise(resolve => reservation.close(resolve));
+  }
   const base = `http://127.0.0.1:${port}`;
   let output = '';
   const server = spawn(process.execPath, ['backend/crm-api-server.js'], {
     cwd: ROOT,
-    env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: '', AUREUM_PERSISTENCE: '0', PORT: String(port), ...env },
+    env: { ...process.env, NODE_ENV: 'test', DATABASE_URL: '', AUREUM_PERSISTENCE: '0', PORT: String(port), AUREUM_TEST_SOCKET: socketPath, ...env },
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
@@ -34,7 +42,7 @@ async function startApiServer(t, { env = {} } = {}) {
     try {
       // Check the listener directly while the child process is still starting.
       await new Promise((resolve, reject) => {
-        const socket = net.createConnection({ host: '127.0.0.1', port });
+        const socket = socketPath ? net.createConnection(socketPath) : net.createConnection({ host: '127.0.0.1', port });
         const timer = setTimeout(() => { socket.destroy(); reject(new Error('listener timeout')); }, 500);
         socket.once('connect', () => { clearTimeout(timer); socket.end(); resolve(); });
         socket.once('error', error => { clearTimeout(timer); socket.destroy(); reject(error); });
@@ -46,8 +54,36 @@ async function startApiServer(t, { env = {} } = {}) {
     if (attempt === 119) throw new Error(`API server did not start. Output: ${output}`);
   }
 
+  function rawRequest(route, options = {}, callback) {
+    return socketPath
+      ? http.request({ ...options, socketPath, path: route }, callback)
+      : http.request(`${base}${route}`, options, callback);
+  }
+
   async function request(route, options = {}) {
-    const response = await fetch(`${base}${route}`, options);
+    const { body: requestBody, ...requestOptions } = options;
+    const response = await new Promise((resolve, reject) => {
+      const req = rawRequest(route, requestOptions, incoming => {
+        const chunks = [];
+        incoming.on('data', chunk => chunks.push(chunk));
+        incoming.on('end', () => {
+          const responseText = Buffer.concat(chunks).toString();
+          resolve({
+            status: incoming.statusCode,
+            headers: {
+              get(name) {
+                const value = incoming.headers[String(name || '').toLowerCase()];
+                return Array.isArray(value) ? value.join(', ') : value ?? null;
+              }
+            },
+            text: async () => responseText
+          });
+        });
+      });
+      req.once('error', reject);
+      if (requestBody !== undefined && requestBody !== null) req.write(requestBody);
+      req.end();
+    });
     const text = await response.text();
     let body = {};
     try { body = text ? JSON.parse(text) : {}; } catch { body = {}; }
@@ -70,7 +106,7 @@ async function startApiServer(t, { env = {} } = {}) {
     return result.response.headers.get('set-cookie');
   }
 
-  return { base, request, login, output: () => output };
+  return { base, request, rawRequest, login, output: () => output };
 }
 
 module.exports = { ROOT, startApiServer };

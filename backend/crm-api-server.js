@@ -11,7 +11,7 @@ const { createNeonRepository } = require('./db/neon-repository');
 const { createRelationalApi } = require('./db/relational-api');
 const { spreadsheetToCsv } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
-const { notePlan, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
+const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
 const { customerCreationPlan } = require('./customer-creation');
 const statusTags = require('../frontend/shared/crm-status-tags');
@@ -2344,6 +2344,7 @@ async function handle(req, res) {
     if (!assigned) assigned = users.find(item => item.id === customer.assigned_agent_id);
     if (!assigned || (user.role === 'sales_manager' && assigned.team_id !== user.team_id)) { json(res, 400, { error: 'Choose an active advisor from your permitted team' }); return; }
     if (!body.due_date || !body.due_time || !validateIsoDate(body.due_date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) { json(res, 400, { error: 'A valid due date and time are required' }); return; }
+    try { validateFollowUpSchedule(body.due_date, body.due_time); } catch (error) { json(res, 422, { error: error.message }); return; }
     const result = memoryFollowUpWorkflow().schedule(user,customer,{ ...body, notes:safeText(body.notes ?? body.note,2000),follow_up_type:safeText(body.follow_up_type || body.type || 'General Follow-up',80),priority:['Low','Medium','High','VIP'].includes(body.priority) ? body.priority : undefined });
     addFollowUpNotification(result.item,'follow_up_due'); persistState();
     json(res,result.created ? 201 : 200,{data:followUpView(result.item)}); return;
@@ -2374,7 +2375,7 @@ async function handle(req, res) {
     if (action === 'activity' && req.method === 'GET') { json(res, 200, { data: followUpActivities.get(item.id) || [] }); return; }
     const body = await readBody(req);
     if (item.cancelled_by_closure && action !== 'notes') {json(res,409,{error:'Cancelled follow-up cannot be restored; create a new follow-up'});return;}
-    if (action === 'reschedule' && req.method === 'PATCH') { if (!body.due_date || !body.due_time || !validateIsoDate(body.due_date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) { json(res, 400, { error: 'A valid new date and time are required' }); return; } const previous = { fromDate: item.due_date, fromTime: item.due_time, toDate: body.due_date, toTime: body.due_time, reason: safeText(body.reason, 500) }; item.rescheduled_from_date = item.due_date; item.rescheduled_from_time = item.due_time; item.reschedule_reason = previous.reason; item.reschedule_history = [...(item.reschedule_history || []), previous]; item.due_date = body.due_date; item.due_time = body.due_time; item.status = 'Rescheduled'; item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up rescheduled', previous.reason || `Moved to ${item.due_date} at ${item.due_time}`); memoryFollowUpWorkflow().refresh(item.lead_id,item.customer_id); json(res, 200, { data: followUpView(item) }); return; }
+    if (action === 'reschedule' && req.method === 'PATCH') { if (!body.due_date || !body.due_time || !validateIsoDate(body.due_date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) { json(res, 400, { error: 'A valid new date and time are required' }); return; } try { validateFollowUpSchedule(body.due_date, body.due_time); } catch (error) { json(res, 422, { error: error.message }); return; } const previous = { fromDate: item.due_date, fromTime: item.due_time, toDate: body.due_date, toTime: body.due_time, reason: safeText(body.reason, 500) }; item.rescheduled_from_date = item.due_date; item.rescheduled_from_time = item.due_time; item.reschedule_reason = previous.reason; item.reschedule_history = [...(item.reschedule_history || []), previous]; item.due_date = body.due_date; item.due_time = body.due_time; item.status = 'Rescheduled'; item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up rescheduled', previous.reason || `Moved to ${item.due_date} at ${item.due_time}`); memoryFollowUpWorkflow().refresh(item.lead_id,item.customer_id); json(res, 200, { data: followUpView(item) }); return; }
     if (action === 'complete' && req.method === 'PATCH') { item.status = 'Completed'; item.completed_at = new Date().toISOString(); item.completed_by = user.id; item.completion_note = safeText(body.completion_note || body.note, 2000); item.customer_response = safeText(body.customer_response, 1000); item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up completed', item.completion_note || 'Follow-up marked as completed'); addFollowUpNotification(item, 'follow_up_completed'); if (body.next_due_date && body.next_due_time && validateIsoDate(body.next_due_date) && /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.next_due_time))) { item.next_follow_up = { due_date: body.next_due_date, due_time: body.next_due_time }; } memoryFollowUpWorkflow().refresh(item.lead_id,item.customer_id); json(res, 200, { data: followUpView(item) }); return; }
     if (action === 'missed' && req.method === 'PATCH') { item.status = 'Missed'; item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up missed', body.reason || 'Follow-up marked as missed'); memoryFollowUpWorkflow().refresh(item.lead_id,item.customer_id); json(res, 200, { data: followUpView(item) }); return; }
     if (action === 'cancel' && req.method === 'PATCH') { item.status = 'Cancelled'; item.cancelled_at = new Date().toISOString(); item.cancelled_by = user.id; item.cancel_reason = body.reason || ''; item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up cancelled', body.reason || 'Follow-up cancelled'); memoryFollowUpWorkflow().refresh(item.lead_id,item.customer_id); json(res, 200, { data: followUpView(item) }); return; }
@@ -2527,7 +2528,15 @@ function requestHandler(req, res) {
 module.exports = { handle, requestHandler };
 
 if (require.main === module) {
-  http.createServer(requestHandler).listen(PORT, '127.0.0.1', () => {
-    console.log(`Aureum CRM local server running at http://127.0.0.1:${PORT}`);
-  });
+  const server = http.createServer(requestHandler);
+  const testSocket = process.env.NODE_ENV === 'test' ? String(process.env.AUREUM_TEST_SOCKET || '').trim() : '';
+  if (testSocket) {
+    server.listen(testSocket, () => {
+      console.log(`Aureum CRM local server running at test socket ${testSocket}`);
+    });
+  } else {
+    server.listen(PORT, '127.0.0.1', () => {
+      console.log(`Aureum CRM local server running at http://127.0.0.1:${PORT}`);
+    });
+  }
 }

@@ -1,10 +1,27 @@
 (function () {
   const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
+  const scheduleParts = instant => {
+    const parts = window.AureumFollowUpDateUtils.zonedNowParts(instant);
+    return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+  };
+  const roundedFutureParts = (minutes = 60) => {
+    const instant = new Date(Date.now() + minutes * 60000);
+    instant.setSeconds(0, 0);
+    const remainder = instant.getMinutes() % 5;
+    if (remainder) instant.setMinutes(instant.getMinutes() + (5 - remainder));
+    return scheduleParts(instant);
+  };
+  function setScheduleFields(form, date, time) {
+    const dateInput = form?.querySelector('[name="next_due_date"]');
+    const timeInput = form?.querySelector('[name="next_due_time"]');
+    if (dateInput) dateInput.value = date;
+    if (timeInput) timeInput.value = time;
+  }
   function fields({ contacted = false, callNote = false, closed = false } = {}) {
     if(closed) return noteFields() + '<input type="hidden" name="next_followup_days" value="none" /><input type="hidden" name="customer_contacted" value="false" /><p class="form-hint">This opportunity is Closed Lost. Notes and history remain available. Choose an active status to reactivate it before scheduling a new follow-up.</p>';
     return `<div class="form-field"><label>${callNote ? 'Call note / customer response' : 'Note'}<textarea name="note" rows="4" maxlength="2000" required placeholder="What did the customer say? What happens next?"></textarea></label></div>
       ${contacted ? '<input type="hidden" name="customer_contacted" value="true" />' : '<div class="form-field"><label>Activity type<select name="customer_contacted"><option value="false">Internal note</option><option value="true">Customer contacted</option></select></label></div>'}
-      <div class="form-grid"><div class="form-field"><label>Next contact<select name="next_followup_days" data-next-contact><option value="1">Tomorrow</option><option value="2" selected>In 2 days</option><option value="3">In 3 days</option><option value="5">In 5 days</option><option value="7">In 7 days</option><option value="10">In 10 days</option><option value="custom">Choose a date</option><option value="none">No next follow-up</option></select></label></div>
+      <div class="form-grid"><div class="form-field"><label>Next contact<select name="next_followup_days" data-next-contact><option value="today">Later today</option><option value="1">Tomorrow</option><option value="2" selected>In 2 days</option><option value="3">In 3 days</option><option value="5">In 5 days</option><option value="7">In 7 days</option><option value="10">In 10 days</option><option value="custom">Choose a date</option><option value="none">No next follow-up</option></select></label></div>
       <div class="form-field" data-next-contact-time><label>Time (Pakistan)<input name="next_due_time" type="time" value="10:00" required /></label></div>
       <div class="form-field" data-next-contact-date hidden><label>Next contact date<input name="next_due_date" type="date" disabled /></label></div></div>
       ${contacted ? '' : '<p class="form-hint">An internal note defers the overdue reminder. Choose Customer contacted to record the call and set the next contact.</p>'}`;
@@ -25,6 +42,7 @@
     if (!selected.length) selected.push('Follow-up');
     return `<div class="form-field"><label>Call note / customer response<textarea name="note" rows="4" maxlength="2000" required placeholder="What did the customer say? What happens next?"></textarea></label></div>
       <input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="custom" />
+      <div class="followup-quick-schedule" aria-label="Quick follow-up time"><button type="button" class="table-action" data-followup-quick="30">In 30 minutes</button><button type="button" class="table-action" data-followup-quick="60">In 1 hour</button><button type="button" class="table-action" data-followup-quick="today">Later today</button><button type="button" class="table-action" data-followup-quick="tomorrow">Tomorrow</button></div>
       <div class="form-grid"><div class="form-field"><label>Next contact date<input name="next_due_date" type="date" value="${escape(dueDate)}" min="${escape(minDate)}" required /></label></div>
       <div class="form-field"><label>Time (Pakistan)<input name="next_due_time" type="time" value="${escape(dueTime)}" required /></label></div></div>
       <div class="form-field"><label>Status tags<select name="followup_tag" class="tag-multi-select" multiple size="6" required aria-describedby="followup-status-tags-help">${tags.map(value => `<option value="${escape(value)}" ${selected.includes(value) ? 'selected' : ''}>${escape(value)}</option>`).join('')}</select></label><small id="followup-status-tags-help" class="form-hint">Select one or more status tags.</small></div>`;
@@ -35,6 +53,33 @@
     const date=form.querySelector('[data-next-contact-date]');const time=form.querySelector('[data-next-contact-time]');
     date.hidden=!custom;date.querySelector('input').disabled=!custom;date.querySelector('input').required=custom;
     time.hidden=none;time.querySelector('input').disabled=none;time.querySelector('input').required=!none;
+    if (event.target.value === 'today') {
+      const next = roundedFutureParts(60);
+      const today = window.AureumFollowUpDateUtils.todayInTimezone();
+      if (next.date !== today) {
+        event.target.value = '1';
+        window.showToast?.('Today has ended in Pakistan time. Tomorrow was selected instead.');
+      } else if (time.querySelector('input')) time.querySelector('input').value = next.time;
+    }
+  });
+  document.addEventListener('click', event => {
+    const button = event.target.closest('[data-followup-quick]');
+    if (!button) return;
+    const form = button.closest('form');
+    const today = window.AureumFollowUpDateUtils.todayInTimezone();
+    let next;
+    if (button.dataset.followupQuick === 'tomorrow') {
+      next = scheduleParts(new Date(Date.now() + 24 * 60 * 60000));
+      next.time = '10:00';
+    } else if (button.dataset.followupQuick === 'today') {
+      next = roundedFutureParts(120);
+      if (next.date !== today) {
+        window.showToast?.('There is not enough time remaining today. Choose tomorrow or another date.');
+        return;
+      }
+    } else next = roundedFutureParts(Number(button.dataset.followupQuick) || 60);
+    setScheduleFields(form, next.date, next.time);
+    form?.querySelectorAll('[data-followup-quick]').forEach(item => item.classList.toggle('is-selected', item === button));
   });
   window.AureumFollowUpNoteUI={fields,activity,noteFields,scheduleFields};
 }());

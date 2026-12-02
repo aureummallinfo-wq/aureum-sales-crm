@@ -9,6 +9,7 @@ const { deriveAureumEmail } = require('../user-email');
 const { paginationMeta } = require('../pagination');
 const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
+const { analyzePhone, sameSupportingIdentity } = require('../phone-quality');
 
 function hashToken(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -2039,7 +2040,7 @@ function createNeonRepository(sql) {
   const webhookColumns = 'id,legacy_id,name AS connection_name,source_platform,source_type,secret_hash,status,intake_mode,field_mappings,default_lead_source,default_lead_status,default_tags,default_assigned_team_id,default_assigned_agent_id,auto_assign_lead,duplicate_check_rule,failed_attempts,unauthorized_attempts,last_received_at,created_by,created_at,updated_at';
   async function listWebhookConnections(workspace) { return sql.query(`SELECT ${webhookColumns} FROM crm.webhook_connections WHERE workspace_id=$1 ORDER BY created_at DESC`,[workspace]); }
   async function getWebhookConnection(workspace, identifier) { const rows=await sql.query(`SELECT ${webhookColumns} FROM crm.webhook_connections WHERE workspace_id=$1 AND (id::text=$2 OR legacy_id=$2) LIMIT 1`,[workspace,String(identifier)]);return rows[0]||null; }
-  const metaStagingColumns = 'm.id,m.external_lead_id,m.idempotency_key,m.form_id,m.form_name,m.platform,m.source_channel,m.source_medium,m.source_label,m.ingested_via,m.campaign_id,m.campaign_name,m.adset_id,m.adset_name,m.ad_id,m.ad_name,m.page_id,m.full_name,m.phone,m.whatsapp_number,m.email,m.city,m.country,m.area,m.interested_in,m.interest_category,m.property_type,m.residential_property_type,m.commercial_property_type,m.budget,m.residential_budget,m.commercial_budget,m.purpose,m.residential_investment_purpose,m.commercial_investment_purpose,m.payment_preference,m.preferred_contact_method,m.buying_timeline,m.purchase_timeline,m.site_visit_interest,m.investment_type,m.down_payment,m.active_contact,m.consent_status,m.consent_at,m.submitted_at,m.review_status,m.feedback_status,m.review_notes,m.outcome,m.crm_lead_id,m.raw_payload,m.feedback_payload,m.error_message,m.reviewed_by,m.reviewed_at,m.crm_sent_at,m.feedback_sent_at,m.created_at,m.updated_at,u.full_name AS reviewer_name,l.legacy_id AS crm_lead_legacy_id,ls.name AS crm_status,l.priority AS crm_priority,au.full_name AS crm_assigned_agent,au.legacy_id AS crm_assigned_agent_id,t.name AS crm_assigned_team,t.legacy_id AS crm_assigned_team_id,CASE WHEN jsonb_typeof(l.metadata->\'tags\')=\'array\' THEN l.metadata->\'tags\' ELSE \'[]\'::jsonb END AS crm_tags';
+  const metaStagingColumns = 'm.id,m.external_lead_id,m.idempotency_key,m.form_id,m.form_name,m.platform,m.source_channel,m.source_medium,m.source_label,m.ingested_via,m.campaign_id,m.campaign_name,m.adset_id,m.adset_name,m.ad_id,m.ad_name,m.page_id,m.full_name,m.phone,m.whatsapp_number,m.normalized_phone,m.phone_validation_status,m.phone_validation_reason,m.email,m.city,m.country,m.area,m.interested_in,m.interest_category,m.property_type,m.residential_property_type,m.commercial_property_type,m.budget,m.residential_budget,m.commercial_budget,m.purpose,m.residential_investment_purpose,m.commercial_investment_purpose,m.payment_preference,m.preferred_contact_method,m.buying_timeline,m.purchase_timeline,m.site_visit_interest,m.investment_type,m.down_payment,m.active_contact,m.consent_status,m.consent_at,m.submitted_at,m.review_status,m.feedback_status,m.review_notes,m.outcome,m.crm_lead_id,m.is_duplicate,m.duplicate_status,m.duplicate_review_status,m.duplicate_of_lead_id,m.duplicate_of_staging_id,m.duplicate_reason,m.duplicate_detected_at,m.raw_payload,m.feedback_payload,m.error_message,m.reviewed_by,m.reviewed_at,m.crm_sent_at,m.feedback_sent_at,m.created_at,m.updated_at,u.full_name AS reviewer_name,l.legacy_id AS crm_lead_legacy_id,ls.name AS crm_status,l.priority AS crm_priority,au.full_name AS crm_assigned_agent,au.legacy_id AS crm_assigned_agent_id,t.name AS crm_assigned_team,t.legacy_id AS crm_assigned_team_id,dl.legacy_id AS duplicate_match_lead_id,dl.full_name AS duplicate_match_name,ds.full_name AS duplicate_match_staging_name,ds.submitted_at AS duplicate_match_submitted_at,CASE WHEN jsonb_typeof(l.metadata->\'tags\')=\'array\' THEN l.metadata->\'tags\' ELSE \'[]\'::jsonb END AS crm_tags';
   const metaStagingListColumns = metaStagingColumns.replace(',m.raw_payload,m.feedback_payload', '');
   function metaStagingRecord(row) {
     if (!row) return null;
@@ -2059,11 +2060,17 @@ function createNeonRepository(sql) {
     LEFT JOIN crm.leads l ON l.id=m.crm_lead_id AND l.workspace_id=m.workspace_id AND l.deleted_at IS NULL
     LEFT JOIN crm.lead_statuses ls ON ls.id=l.status_id
     LEFT JOIN crm.users au ON au.id=l.assigned_agent_id
-    LEFT JOIN crm.teams t ON t.id=l.assigned_team_id`;
+    LEFT JOIN crm.teams t ON t.id=l.assigned_team_id
+    LEFT JOIN crm.leads dl ON dl.id=m.duplicate_of_lead_id AND dl.workspace_id=m.workspace_id AND dl.deleted_at IS NULL
+    LEFT JOIN crm.meta_lead_staging ds ON ds.id=m.duplicate_of_staging_id AND ds.workspace_id=m.workspace_id`;
   function metaStagingFilter(filters = {}) {
     const clauses = ['m.workspace_id=$1']; const params = [filters.workspace || null];
     const add = (value, sqlPart) => { if (value) { params.push(value); clauses.push(sqlPart.replace('?', `$${params.length}`)); } };
     add(filters.status, 'm.review_status=?'); add(filters.formId, 'm.form_id=?'); add(filters.dateFrom, 'm.submitted_at >= ?::date');
+    if (filters.quality === 'duplicate') clauses.push(`m.duplicate_status='Duplicate' AND m.duplicate_review_status <> 'Not a duplicate'`);
+    if (filters.quality === 'possible_duplicate') clauses.push(`m.duplicate_status='Possible duplicate' AND m.duplicate_review_status <> 'Not a duplicate'`);
+    if (filters.quality === 'invalid_phone') clauses.push(`m.phone_validation_status IN ('incomplete','too_long','invalid_format')`);
+    if (filters.quality === 'unique') clauses.push(`m.duplicate_status='Unique' AND m.phone_validation_status='valid'`);
     if (filters.source) { params.push(filters.source); clauses.push(`lower(coalesce(m.source_channel,''))=lower($${params.length})`); }
     if (filters.interest) { params.push(`%${String(filters.interest).toLowerCase()}%`); clauses.push(`(lower(coalesce(m.interested_in,'')) LIKE $${params.length} OR lower(coalesce(m.property_type,'')) LIKE $${params.length} OR lower(coalesce(m.interest_category,'')) LIKE $${params.length})`); }
     if (filters.dateTo) { params.push(filters.dateTo); clauses.push(`m.submitted_at < ($${params.length}::date + interval '1 day')`); }
@@ -2084,10 +2091,10 @@ function createNeonRepository(sql) {
   }
   async function getMetaLeadStagingSummary(workspace, filters = {}) {
     const { clauses, params } = metaStagingFilter({ ...filters, workspace });
-    const rows = await sql.query(`SELECT count(*)::int AS total, max(m.updated_at) AS latest_updated_at, count(*) FILTER (WHERE m.review_status='Pending review')::int AS pending_review, count(*) FILTER (WHERE m.review_status='Sent to CRM' OR m.crm_lead_id IS NOT NULL)::int AS sent_to_crm, count(*) FILTER (WHERE m.feedback_status IN ('Ready for Meta','Queued'))::int AS ready_for_meta FROM crm.meta_lead_staging m WHERE ${clauses.join(' AND ')}`, params);
+    const rows = await sql.query(`SELECT count(*)::int AS total, max(m.updated_at) AS latest_updated_at, count(*) FILTER (WHERE m.review_status='Pending review')::int AS pending_review, count(*) FILTER (WHERE m.review_status='Sent to CRM' OR m.crm_lead_id IS NOT NULL)::int AS sent_to_crm, count(*) FILTER (WHERE m.feedback_status IN ('Ready for Meta','Queued'))::int AS ready_for_meta, count(*) FILTER (WHERE m.duplicate_status='Duplicate' AND m.duplicate_review_status <> 'Not a duplicate')::int AS duplicate_count, count(*) FILTER (WHERE m.phone_validation_status IN ('incomplete','too_long','invalid_format'))::int AS invalid_phone_count FROM crm.meta_lead_staging m WHERE ${clauses.join(' AND ')}`, params);
     const summary = rows[0] || {};
     const total = Number(summary.total || 0); const updatedAt = summary.latest_updated_at ? new Date(summary.latest_updated_at).toISOString() : '';
-    return { total, pendingReview: Number(summary.pending_review || 0), sentToCrm: Number(summary.sent_to_crm || 0), readyForMeta: Number(summary.ready_for_meta || 0), updatedAt, version: `${total}:${updatedAt}` };
+    return { total, pendingReview: Number(summary.pending_review || 0), sentToCrm: Number(summary.sent_to_crm || 0), readyForMeta: Number(summary.ready_for_meta || 0), duplicateCount: Number(summary.duplicate_count || 0), invalidPhoneCount: Number(summary.invalid_phone_count || 0), updatedAt, version: `${total}:${updatedAt}` };
   }
   async function getMetaLeadStagingVersion(workspace, filters = {}) {
     const { clauses, params } = metaStagingFilter({ ...filters, workspace });
@@ -2096,6 +2103,74 @@ function createNeonRepository(sql) {
     return { total, updatedAt, version: `${total}:${updatedAt}` };
   }
   async function getMetaLeadStaging(workspace, identifier) { const rows = await sql.query(`SELECT ${metaStagingColumns} ${metaStagingFrom} WHERE m.workspace_id=$1 AND m.id::text=$2 LIMIT 1`, [workspace, String(identifier)]); return metaStagingRecord(rows[0]); }
+  async function refreshMetaLeadQuality(workspace, identifier, { preserveManualReview = true } = {}) {
+    const current = await getMetaLeadStaging(workspace, identifier);
+    if (!current) return null;
+    const phoneQuality = analyzePhone(current.phone || current.whatsapp_number || '');
+    let leadMatch = null;
+    let stagingMatch = null;
+
+    if (phoneQuality.valid && phoneQuality.comparisonDigits) {
+      const leadRows = await sql.query(`SELECT l.id,l.legacy_id,l.full_name,l.email,l.phone,l.whatsapp_number,l.created_at
+        FROM crm.leads l
+        WHERE l.workspace_id=$1 AND l.deleted_at IS NULL
+          AND ($3::uuid IS NULL OR l.id <> $3::uuid)
+          AND (crm.normalize_phone_for_match(l.phone)=$2 OR crm.normalize_phone_for_match(l.whatsapp_number)=$2)
+        ORDER BY (
+          (nullif(lower(btrim($4::text)),'') IS NOT NULL AND lower(btrim(l.full_name))=lower(btrim($4::text)))
+          OR (nullif(lower(btrim($5::text)),'') IS NOT NULL AND lower(btrim(l.email))=lower(btrim($5::text)))
+        ) DESC,l.created_at ASC,l.id ASC LIMIT 1`, [workspace, phoneQuality.comparisonDigits, current.crm_lead_id || null, current.full_name || '', current.email || '']);
+      leadMatch = leadRows[0] || null;
+
+      const stagingRows = await sql.query(`SELECT s.id,s.full_name,s.email,s.phone,s.whatsapp_number,s.submitted_at,s.created_at,s.crm_lead_id
+        FROM crm.meta_lead_staging s
+        WHERE s.workspace_id=$1 AND s.id <> $2::uuid AND s.normalized_phone=$3
+          AND (s.created_at < $4::timestamptz OR (s.created_at=$4::timestamptz AND s.id::text < $2::text))
+        ORDER BY (
+          (nullif(lower(btrim($5::text)),'') IS NOT NULL AND lower(btrim(s.full_name))=lower(btrim($5::text)))
+          OR (nullif(lower(btrim($6::text)),'') IS NOT NULL AND lower(btrim(s.email))=lower(btrim($6::text)))
+        ) DESC,s.created_at ASC,s.id ASC LIMIT 1`, [workspace, current.id, phoneQuality.normalizedPhone, current.created_at, current.full_name || '', current.email || '']);
+      stagingMatch = stagingRows[0] || null;
+    }
+
+    const matched = leadMatch || stagingMatch;
+    const supportingIdentityMatches = matched ? sameSupportingIdentity(current, matched) : false;
+    const duplicateStatus = matched ? (supportingIdentityMatches ? 'Duplicate' : 'Possible duplicate') : 'Unique';
+    const detectedDuplicate = duplicateStatus === 'Duplicate';
+    const manualStatuses = new Set(['Confirmed duplicate', 'Not a duplicate', 'Merged']);
+    const keepManualStatus = preserveManualReview && manualStatuses.has(current.duplicate_review_status);
+    const duplicateReviewStatus = keepManualStatus
+      ? current.duplicate_review_status
+      : (matched ? 'Pending review' : 'Not required');
+    const isDuplicate = duplicateReviewStatus === 'Not a duplicate' ? false : (detectedDuplicate || duplicateReviewStatus === 'Confirmed duplicate' || duplicateReviewStatus === 'Merged');
+    const duplicateReason = !matched
+      ? null
+      : supportingIdentityMatches
+        ? `Phone matches ${leadMatch ? 'an existing CRM lead' : 'an earlier Meta submission'} and the name or email also matches.`
+        : `Phone matches ${leadMatch ? 'an existing CRM lead' : 'an earlier Meta submission'}, but the name and email need manager review.`;
+    const detectedAt = matched ? (current.duplicate_detected_at || new Date().toISOString()) : null;
+
+    await sql.query(`UPDATE crm.meta_lead_staging SET
+      normalized_phone=$1,phone_validation_status=$2,phone_validation_reason=$3,
+      is_duplicate=$4,duplicate_status=$5,duplicate_review_status=$6,
+      duplicate_of_lead_id=$7,duplicate_of_staging_id=$8,duplicate_reason=$9,
+      duplicate_detected_at=$10::timestamptz,updated_at=now()
+      WHERE id=$11 AND workspace_id=$12`, [
+      phoneQuality.normalizedPhone,
+      phoneQuality.status,
+      phoneQuality.reason,
+      isDuplicate,
+      duplicateStatus,
+      duplicateReviewStatus,
+      leadMatch?.id || null,
+      leadMatch ? null : stagingMatch?.id || null,
+      duplicateReason,
+      detectedAt,
+      current.id,
+      workspace
+    ]);
+    return getMetaLeadStaging(workspace, current.id);
+  }
   async function createMetaLeadStaging(workspace, rawPayload = {}) {
     const raw = rawPayload && rawPayload.data && typeof rawPayload.data === 'object' ? { ...rawPayload, ...rawPayload.data } : rawPayload || {};
     const { externalId } = externalLeadIdentifier(raw); const idempotencyKey = String(raw.idempotency_key || raw.idempotencyKey || externalId || hashToken(JSON.stringify(raw)));
@@ -2123,15 +2198,24 @@ function createNeonRepository(sql) {
     const rows = await sql.query(`INSERT INTO crm.meta_lead_staging (workspace_id,external_lead_id,idempotency_key,form_id,form_name,platform,full_name,phone,whatsapp_number,email,city,area,interested_in,property_type,budget,purpose,buying_timeline,campaign_name,ad_name,adset_name,submitted_at,raw_payload) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::timestamptz,$22::jsonb) ON CONFLICT (workspace_id,idempotency_key) DO UPDATE SET raw_payload=EXCLUDED.raw_payload,updated_at=now() RETURNING id`, values);
     const stagingId = rows[0]?.id;
     await sql.query(`UPDATE crm.meta_lead_staging SET source_channel=$1,source_medium=$2,source_label=$3,ingested_via=$4,campaign_id=$5,adset_id=$6,ad_id=$7,page_id=$8,country=$9,interest_category=$10,payment_preference=$11,preferred_contact_method=$12,residential_property_type=$13,residential_budget=$14,residential_investment_purpose=$15,commercial_property_type=$16,commercial_budget=$17,commercial_investment_purpose=$18,purchase_timeline=$19,site_visit_interest=$20,investment_type=$21,down_payment=$22,active_contact=$23,consent_status=$24,consent_at=$25,updated_at=now() WHERE id=$26`, [sourceChannel, metaField(raw, 'source_medium', 'medium') || null, sourceLabel, metaField(raw, 'ingested_via', 'ingest_source') || 'zapier', metaField(raw, 'campaign_id', 'campaignId') || null, metaField(raw, 'adset_id', 'ad_set_id', 'adsetId', 'adSetId') || null, metaField(raw, 'ad_id', 'adId') || null, metaField(raw, 'page_id', 'pageId') || null, metaField(raw, 'country') || null, metaField(raw, 'interest_category') || interestedIn || null, metaField(raw, 'payment_preference', 'payment_method') || null, preferredContactMethod || null, metaField(raw, 'residential_property_type') || (propertyType || null), residentialBudget || null, residentialPurpose || null, commercialPropertyType || (propertyType || null), commercialBudget || null, commercialPurpose || null, purchaseTimeline || null, metaField(raw, 'site_visit_interest') || null, investmentType || null, downPayment || null, activeContact !== undefined && activeContact !== null ? activeContact : null, metaField(raw, 'consent_status') !== '' ? metaField(raw, 'consent_status') : null, timestampValue(metaField(raw, 'consent_at')) || null, stagingId]);
-    return getMetaLeadStaging(workspace, stagingId);
+    return refreshMetaLeadQuality(workspace, stagingId, { preserveManualReview: false });
   }
   async function updateMetaLeadStaging(workspace, identifier, actor, patch = {}) {
     const current = await getMetaLeadStaging(workspace, identifier); if (!current) return null;
     const fields = []; const params = [workspace]; const assign = (column, value) => { params.push(value); fields.push(`${column}=$${params.length}`); };
     for (const column of ['full_name','phone','whatsapp_number','email','city','country','area','interested_in','interest_category','property_type','residential_property_type','commercial_property_type','budget','residential_budget','commercial_budget','purpose','residential_investment_purpose','commercial_investment_purpose','payment_preference','preferred_contact_method','buying_timeline','purchase_timeline','site_visit_interest','investment_type','down_payment','active_contact','consent_status','source_medium','platform','page_id','campaign_name','campaign_id','ad_name','ad_id','adset_name','adset_id','form_name','form_id']) if (patch[column] !== undefined) assign(column, patch[column] || null);
     if (patch.review_status !== undefined) assign('review_status', patch.review_status); if (patch.feedback_status !== undefined) assign('feedback_status', patch.feedback_status); if (patch.review_notes !== undefined) assign('review_notes', patch.review_notes || null); if (patch.outcome !== undefined) assign('outcome', patch.outcome || null); if (patch.feedback_payload !== undefined) assign('feedback_payload', JSON.stringify(patch.feedback_payload || {}));
+    if (patch.duplicate_review_status !== undefined) {
+      const allowed = ['Not required', 'Pending review', 'Confirmed duplicate', 'Not a duplicate', 'Merged'];
+      if (!allowed.includes(patch.duplicate_review_status)) throw new Error('Choose a valid duplicate review decision.');
+      assign('duplicate_review_status', patch.duplicate_review_status);
+      if (patch.duplicate_review_status === 'Not a duplicate') assign('is_duplicate', false);
+      if (['Confirmed duplicate', 'Merged'].includes(patch.duplicate_review_status)) assign('is_duplicate', true);
+    }
     if (patch.review_status && patch.review_status !== current.review_status) { assign('reviewed_by', await resolveUserId(workspace, actor?.id || actor)); assign('reviewed_at', new Date().toISOString()); }
-    if (!fields.length) return current; params.push(current.id); const rows = await sql.query(`UPDATE crm.meta_lead_staging SET ${fields.join(',')},updated_at=now() WHERE id=$${params.length} AND workspace_id=$1 RETURNING id`, params); await insertAudit(workspace, actor, 'meta_staging_updated', 'meta_lead_staging', current.id, patch); return getMetaLeadStaging(workspace, rows[0]?.id);
+    if (!fields.length) return current; params.push(current.id); const rows = await sql.query(`UPDATE crm.meta_lead_staging SET ${fields.join(',')},updated_at=now() WHERE id=$${params.length} AND workspace_id=$1 RETURNING id`, params); await insertAudit(workspace, actor, 'meta_staging_updated', 'meta_lead_staging', current.id, patch);
+    const identityChanged = ['full_name', 'phone', 'whatsapp_number', 'email'].some(column => patch[column] !== undefined);
+    return identityChanged ? refreshMetaLeadQuality(workspace, rows[0]?.id, { preserveManualReview: false }) : getMetaLeadStaging(workspace, rows[0]?.id);
   }
 
   function metaLeadMatchMethod(lead, staging) {
@@ -2263,7 +2347,10 @@ function createNeonRepository(sql) {
   }
 
   async function promoteMetaLeadStaging(workspace, identifier, actor, options = {}) {
-    const current = await getMetaLeadStaging(workspace, identifier); if (!current) return null; if (current.crm_lead_id || current.review_status === 'Sent to CRM') return current;
+    const current = await refreshMetaLeadQuality(workspace, identifier, { preserveManualReview: true }); if (!current) return null; if (current.crm_lead_id || current.review_status === 'Sent to CRM') return current;
+    if (['incomplete', 'too_long', 'invalid_format'].includes(current.phone_validation_status)) throw new Error('Correct the invalid phone number before sending this Meta lead to the CRM.');
+    const duplicateDecisionResolved = current.duplicate_status === 'Unique' || ['Confirmed duplicate', 'Not a duplicate', 'Merged'].includes(current.duplicate_review_status);
+    if (!duplicateDecisionResolved) throw new Error('Review the duplicate warning before sending this Meta lead to the CRM.');
     const assignment = await resolveMetaPromotionAssignment(workspace, actor, options);
     const bulkApproved = Boolean(options.bulk_approve || options.auto_approve);
     if (current.review_status !== 'Reviewed' || !String(current.outcome || '').trim()) {
@@ -2274,7 +2361,16 @@ function createNeonRepository(sql) {
       await insertAudit(workspace, actor, 'meta_staging_bulk_approved', 'meta_lead_staging', current.id, { outcome, assigned_agent_id: assignment?.agentIdentifier || null, assigned_team_id: assignment?.teamIdentifier || null });
     }
     const reviewed = await getMetaLeadStaging(workspace, identifier);
-    const duplicate = await findLeadDuplicate(workspace, { phone: reviewed.phone || '', email: reviewed.email || '', externalLeadId: reviewed.external_lead_id || '' });
+    let duplicate = null;
+    if (reviewed.duplicate_review_status !== 'Not a duplicate') {
+      if (reviewed.duplicate_match_lead_id) duplicate = await getLead(workspace, reviewed.duplicate_match_lead_id);
+      if (!duplicate && reviewed.duplicate_of_staging_id) {
+        const earlier = await getMetaLeadStaging(workspace, reviewed.duplicate_of_staging_id);
+        if (earlier?.crm_lead_id) duplicate = await getLead(workspace, earlier.crm_lead_legacy_id || earlier.crm_lead_id);
+        else if (reviewed.duplicate_review_status === 'Confirmed duplicate') throw new Error('Send the original Meta submission to the CRM before linking this duplicate.');
+      }
+      if (!duplicate) duplicate = await findLeadDuplicate(workspace, { phone: reviewed.phone || '', email: reviewed.email || '', externalLeadId: reviewed.external_lead_id || '' });
+    }
     const matchMethod = duplicate ? metaLeadMatchMethod(duplicate, reviewed) : 'new';
     const lead = duplicate
       ? await attachMetaLeadAttribution(workspace, duplicate, reviewed, actor, matchMethod)
