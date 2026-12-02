@@ -95,7 +95,7 @@
       populateLeadAgentSelect();
     }
   }
-  const formatTags = lead => { const leadTags = (Array.isArray(lead?.tags) ? lead.tags : lead?.tag ? [lead.tag] : []).filter(tag => tags.includes(tag)).map(tag => `<span class="lead-tag">${escape(tag)}</span>`).join('') || '<span class="person-meta">No tags</span>'; const handoff = lead?.reassignment_pending ? `<div class="reassignment-panel"><div class="reassignment-title">Reassigned to you</div><div class="person-meta">Previously: ${escape(lead.previous_assigned_agent || 'another advisor')}${lead.reassignment_reason ? ` � ${escape(lead.reassignment_reason)}` : ''}</div>${state.authUser?.id && String(lead.assigned_agent_id || '') === String(state.authUser.id) ? '<button class="btn btn-secondary btn-sm" type="button" data-lead-reassignment-ack>Mark as reviewed</button>' : ''}</div>` : ''; return `${handoff}<div class="lead-tags">${leadTags}</div>`; };
+  const formatTags = lead => { const leadTags = (Array.isArray(lead?.tags) ? lead.tags : lead?.tag ? [lead.tag] : []).filter(tag => tags.includes(tag)).map(tag => `<span class="lead-tag">${escape(tag)}</span>`).join('') || '<span class="person-meta">No tags</span>'; const needsAction = lead?.needs_action ? `<div class="needs-action-panel"><div class="reassignment-title">${lead.reassignment_pending ? 'Reassigned — Needs Action' : 'New Meta lead — Needs Action'}</div><div class="person-meta">This stays highlighted until the assigned salesperson adds a note, updates the lead, or records follow-up work.</div></div>` : ''; const handoff = lead?.reassignment_pending ? `<div class="reassignment-panel"><div class="reassignment-title">Reassigned to you</div><div class="person-meta">Previously: ${escape(lead.previous_assigned_agent || 'another advisor')}${lead.reassignment_reason ? ` � ${escape(lead.reassignment_reason)}` : ''}</div>${state.authUser?.id && String(lead.assigned_agent_id || '') === String(state.authUser.id) ? '<button class="btn btn-secondary btn-sm" type="button" data-lead-reassignment-ack>Mark as reviewed</button>' : ''}</div>` : ''; return `${needsAction}${handoff}<div class="lead-tags">${leadTags}</div>`; };
   const safeDate = value => value && value !== '—' ? escape(value) : '—';
   const sourceForm = lead => lead?.source_form || lead?.source_form_name || lead?.form_name || '';
   const leadOrigin = lead => {
@@ -115,7 +115,7 @@
   };
   const ownerLabel = lead => [lead?.assigned_team_name || lead?.team_name || '', lead?.assigned_agent || lead?.agent || 'Unassigned'].filter(Boolean).join(' · ') || 'Unassigned';
   const isAssigned = lead => Boolean(lead?.assigned_agent_id || lead?.assigned_to || lead?.agent_id || (lead?.assigned_agent && !/^unassigned$/i.test(String(lead.assigned_agent).trim())));
-  const assignmentFilterOptions = (selected = '', my = false) => `${my ? '<option value="">All my leads</option><option value="reassigned" ' + (selected === 'reassigned' ? 'selected' : '') + '>Reassigned to me</option>' : '<option value="">All assignments</option><option value="assigned" ' + (selected === 'assigned' ? 'selected' : '') + '>Assigned leads</option><option value="reassigned" ' + (selected === 'reassigned' ? 'selected' : '') + '>Reassigned leads</option><option value="unassigned" ' + (selected === 'unassigned' ? 'selected' : '') + '>Unassigned leads</option>'}`;
+  const assignmentFilterOptions = (selected = '', my = false) => `${my ? '<option value="">All my leads</option><option value="needs-action" ' + (selected === 'needs-action' ? 'selected' : '') + '>Needs action</option><option value="reassigned" ' + (selected === 'reassigned' ? 'selected' : '') + '>Reassigned to me</option>' : '<option value="">All assignments</option><option value="needs-action" ' + (selected === 'needs-action' ? 'selected' : '') + '>Needs action</option><option value="assigned" ' + (selected === 'assigned' ? 'selected' : '') + '>Assigned leads</option><option value="reassigned" ' + (selected === 'reassigned' ? 'selected' : '') + '>Reassigned leads</option><option value="unassigned" ' + (selected === 'unassigned' ? 'selected' : '') + '>Unassigned leads</option>'}`;
   const selectedLeadIds = () => new Set(state.leadModule.selectedLeadIds || []);
   const renderBulkAssignmentDialog = () => {
     const dialog = state.leadModule.bulkAssignment;
@@ -269,8 +269,10 @@
       if (filters.assignment === 'assigned' && !isAssigned(lead)) return false;
       if (filters.assignment === 'unassigned' && isAssigned(lead)) return false;
       if (filters.assignment === 'reassigned' && !lead.reassignment_pending) return false;
+      if (filters.assignment === 'needs-action' && !lead.needs_action) return false;
       return true;
     }).sort((left, right) => {
+      if (my && Boolean(left.needs_action) !== Boolean(right.needs_action)) return left.needs_action ? -1 : 1;
       const leftTime = Date.parse(left.created_at || left.createdAt || '') || 0;
       const rightTime = Date.parse(right.created_at || right.createdAt || '') || 0;
       return rightTime - leftTime;
@@ -308,10 +310,12 @@
       const sourceDetails = [valueOf(lead, 'lead_source', valueOf(lead, 'source')), sourceForm(lead)].filter(value => value && value !== '—').join(' · ');
       const source = `<div class="lead-source-stack">${leadOriginBadge(lead)}${sourceDetails ? `<small class="person-meta">${escape(sourceDetails)}</small>` : ''}</div>`;
       const selection = !my && canManage() ? `<td><input type="checkbox" data-lead-select="${id}" aria-label="Select ${name}" ${selected.has(String(lead.id)) ? 'checked' : ''} /></td>` : '';
-      const rowState = selected.has(String(lead.id)) ? ' class="is-selected" aria-selected="true"' : '';
-       const reassignment = lead.reassignment_pending ? `<div class="lead-reassignment-badge">${my ? 'Reassigned to you' : 'Reassigned'}</div><small class="person-meta">Previously: ${escape(lead.previous_assigned_agent || 'another advisor')}</small>` : '';
-       const status = `${reassignment}<div>${statusBadge(valueOf(lead, 'status'))}</div><small class="person-meta">${priority}</small><div class="lead-tags">${tags}</div>`;
-      return my ? `<tr data-lead-module-row="${id}" tabindex="0" aria-label="Open ${name} details"><td><button class="lead-name-button" data-leads-open="${id}">${person(name, initials(lead), escape(lead.email || ''))}</button></td><td>${escape(contact)}</td><td>${escape(valueOf(lead, 'interested_in'))}</td><td>${escape(location)}</td><td><b>${escape(valueOf(lead, 'budget'))}</b></td><td>${status}</td><td>${leadActionMenu(lead)}</td></tr>` : `<tr data-lead-module-row="${id}"${rowState} tabindex="0" aria-label="Open ${name} details">${selection}<td><button class="lead-name-button" data-leads-open="${id}">${person(name, initials(lead), escape(lead.email || ''))}</button></td><td>${escape(contact)}</td><td>${escape(valueOf(lead, 'interested_in'))}</td><td>${escape(location)}</td><td><b>${escape(valueOf(lead, 'budget'))}</b></td><td>${source}</td><td>${owner}</td><td>${status}</td><td>${leadActionMenu(lead)}</td></tr>`;
+      const rowClasses = [selected.has(String(lead.id)) ? 'is-selected' : '', lead.needs_action ? 'needs-action' : ''].filter(Boolean).join(' ');
+      const rowState = `${rowClasses ? ` class="${rowClasses}"` : ''}${selected.has(String(lead.id)) ? ' aria-selected="true"' : ''}`;
+      const actionBadge = lead.needs_action ? `<div class="lead-needs-action-badge">${lead.reassignment_pending ? 'Reassigned — Needs Action' : 'New — No Activity'}</div>` : lead.reassignment_pending ? `<div class="lead-reassignment-badge">${my ? 'Reassigned to you' : 'Reassigned'}</div>` : '';
+      const previousOwner = lead.reassignment_pending ? `<small class="person-meta">Previously: ${escape(lead.previous_assigned_agent || 'another advisor')}</small>` : '';
+      const status = `${actionBadge}${previousOwner}<div>${statusBadge(valueOf(lead, 'status'))}</div><small class="person-meta">${priority}</small><div class="lead-tags">${tags}</div>`;
+      return my ? `<tr data-lead-module-row="${id}"${rowState} tabindex="0" aria-label="Open ${name} details"><td><button class="lead-name-button" data-leads-open="${id}">${person(name, initials(lead), escape(lead.email || ''))}</button></td><td>${escape(contact)}</td><td>${escape(valueOf(lead, 'interested_in'))}</td><td>${escape(location)}</td><td><b>${escape(valueOf(lead, 'budget'))}</b></td><td>${status}</td><td>${leadActionMenu(lead)}</td></tr>` : `<tr data-lead-module-row="${id}"${rowState} tabindex="0" aria-label="Open ${name} details">${selection}<td><button class="lead-name-button" data-leads-open="${id}">${person(name, initials(lead), escape(lead.email || ''))}</button></td><td>${escape(contact)}</td><td>${escape(valueOf(lead, 'interested_in'))}</td><td>${escape(location)}</td><td><b>${escape(valueOf(lead, 'budget'))}</b></td><td>${source}</td><td>${owner}</td><td>${status}</td><td>${leadActionMenu(lead)}</td></tr>`;
     }).join('');
   }
 
@@ -421,8 +425,15 @@
   async function leadModuleAction(action, id) {
     const lead = (state.leads?.items || []).find(item => item.id === id) || currentLead();
     if (!lead) return;
-    if (action === 'call') { showToast(`Call ready for ${lead.full_name}`); return; }
-    if (action === 'whatsapp') { showToast(`WhatsApp ready for ${lead.full_name}`); return; }
+    if (action === 'call' || action === 'whatsapp') {
+      const activityType = action === 'call' ? 'Call initiated' : 'WhatsApp opened';
+      try {
+        await apiFetch(`/api/leads/${id}/activity`, { method: 'POST', body: JSON.stringify({ activity_type: activityType, description: `${activityType} for ${lead.full_name}.`, metadata: { channel: action } }) });
+        showToast(`${action === 'call' ? 'Call' : 'WhatsApp'} ready for ${lead.full_name}`);
+        await refreshLeads();
+      } catch (error) { showToast(error.message || `Unable to record ${action} activity.`); }
+      return;
+    }
     if (action === 'customer' || (action === 'follow-up' && !linkedCustomerId(lead))) {
       const customerId = linkedCustomerId(lead);
       if (customerId) { await openCustomer(customerId); return; }

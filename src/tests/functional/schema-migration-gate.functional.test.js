@@ -82,6 +82,7 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
     const applied = (await gate('--apply')).body.applied;
     assert.deepEqual(applied, expectedPending);
     assert.ok(applied.includes('035_goal_workspace_access.sql'));
+    assert.ok(applied.includes('037_meta_assignment_needs_action.sql'));
     assert.equal((await gate('--require-current')).exit, 0);
     assert.deepEqual((await gate('--apply')).body.applied, []);
   });

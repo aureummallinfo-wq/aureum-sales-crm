@@ -262,6 +262,9 @@ CREATE TABLE IF NOT EXISTS crm.lead_assignment_history (
   event_type text NOT NULL DEFAULT 'reassigned',
   reassignment_reason text,
   acknowledged_at timestamptz,
+  requires_action boolean NOT NULL DEFAULT false,
+  first_action_at timestamptz,
+  assignment_source text NOT NULL DEFAULT 'manual',
   created_at timestamptz NOT NULL DEFAULT now()
 );
 

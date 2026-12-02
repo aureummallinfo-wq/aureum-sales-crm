@@ -41,7 +41,10 @@ const REQUIRED_OBJECTS = [
   ['015_meta_crm_feedback.sql', 'column', 'outbox_events', 'claimed_at'],
   ['022_android_app_releases.sql', 'table', 'crm.app_releases'],
   ['035_goal_workspace_access.sql', 'column', 'users', 'screen_access'],
-  ['035_goal_workspace_access.sql', 'table', 'crm.goals']
+  ['035_goal_workspace_access.sql', 'table', 'crm.goals'],
+  ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'requires_action'],
+  ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'first_action_at'],
+  ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'assignment_source']
 ];
 const COUNTED_TABLES = ['leads', 'customers', 'lead_notes', 'customer_notes', 'lead_activities', 'customer_activities', 'follow_ups'];
 

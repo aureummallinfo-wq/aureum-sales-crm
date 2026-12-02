@@ -2277,6 +2277,20 @@ html[data-theme="dark"] {
   accent-color: var(--gold);
 }
 
+/* Meta Intake leads remain visually unread until their assigned advisor
+   records meaningful work. The state is separate from pipeline status. */
+.needs-action-panel { display: grid; gap: 5px; margin: 5px 0 8px; padding: 9px 11px; border: 1px solid #d9a632; border-radius: 8px; background: #fff6d9; }
+.lead-needs-action-badge { display: inline-flex; width: fit-content; margin-bottom: 3px; padding: 3px 7px; color: #6f4c00; border: 1px solid #d9a632; border-radius: 999px; background: #ffedb2; font-size: 10px; font-weight: 850; }
+.app-shell .lead-data-table tbody tr[data-lead-module-row].needs-action,
+.app-shell .lead-data-table tbody tr[data-lead-module-row].needs-action > td { background: #fffaf0 !important; }
+.app-shell .lead-data-table tbody tr[data-lead-module-row].needs-action { box-shadow: inset 4px 0 0 #d9a632; }
+.app-shell .lead-data-table tbody tr[data-lead-module-row].needs-action .person-name,
+.app-shell .lead-data-table tbody tr[data-lead-module-row].needs-action .lead-name-button { font-weight: 850; }
+html[data-theme="dark"] .needs-action-panel { border-color: #d9b85d; background: #342e1e; }
+html[data-theme="dark"] .lead-needs-action-badge { color: #ffe6a0; border-color: #b99332; background: #4a3b18; }
+html[data-theme="dark"] .app-shell .lead-data-table tbody tr[data-lead-module-row].needs-action,
+html[data-theme="dark"] .app-shell .lead-data-table tbody tr[data-lead-module-row].needs-action > td { background: #2c2a21 !important; }
+
 /* Any remaining data table gets the same interaction surface as the primary
    registries, so smaller report and follow-up tables do not drift to another
    hover color. */

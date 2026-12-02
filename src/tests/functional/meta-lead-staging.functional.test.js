@@ -81,6 +81,21 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   assert.equal(bulkPromoted.review_status, 'Sent to CRM');
   const metaOriginLeads = await repo.listLeads({ workspaceId: workspace.id, user: actor, origin: 'meta' });
   assert.ok(metaOriginLeads.some(lead => lead.external_lead_id === 'meta-bulk-pending-1' && lead.lead_origin === 'meta' && lead.lead_origin_label === 'Meta Lead Ads'));
+  const pendingActionLead = metaOriginLeads.find(lead => lead.external_lead_id === 'meta-bulk-pending-1');
+  assert.equal(pendingActionLead.needs_action, true);
+  assert.equal(pendingActionLead.assignment_source, 'meta_intake');
+  assert.ok(pendingActionLead.needs_action_since);
+  const needsAction = await repo.listLeads({ workspaceId: workspace.id, user: actor, assignment: 'needs-action' });
+  assert.ok(needsAction.some(lead => lead.id === pendingActionLead.id));
+
+  await repo.addLeadActivity(workspace.id, pendingActionLead.id, actor, 'Manager reviewed', 'Manager inspected the Meta lead.');
+  assert.equal((await repo.getLead(workspace.id, pendingActionLead.id)).needs_action, true, 'manager activity must not clear an advisor action queue');
+  const assignedActor = { id: 'bulk-agent', role: 'sales_agent', team_id: 'team-bulk', full_name: 'Bulk Agent' };
+  await repo.addLeadActivity(workspace.id, pendingActionLead.id, assignedActor, 'Call initiated', 'Assigned advisor started the first call.');
+  const actionedLead = await repo.getLead(workspace.id, pendingActionLead.id);
+  assert.equal(actionedLead.needs_action, false);
+  assert.ok(actionedLead.first_action_at);
+  assert.ok(!(await repo.listLeads({ workspaceId: workspace.id, user: assignedActor, assignment: 'needs-action' })).some(lead => lead.id === pendingActionLead.id));
   const [bulkLead] = await sql.query("SELECT u.legacy_id AS assigned_agent, s.name AS status FROM crm.leads l LEFT JOIN crm.users u ON u.id=l.assigned_agent_id LEFT JOIN crm.lead_statuses s ON s.id=l.status_id WHERE l.id=$1", [bulkPromoted.crm_lead_id]);
   assert.deepEqual(bulkLead, { assigned_agent: 'bulk-agent', status: 'New' });
   await sql.query("UPDATE crm.leads SET metadata=jsonb_build_object('tags',jsonb_build_array('New','Hot')) WHERE id=$1", [bulkPromoted.crm_lead_id]);
