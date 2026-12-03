@@ -26,6 +26,11 @@ test('visual UI regression guard preserves responsive Aureum layout foundations'
   assert.match(css, /\.chat-workspace \.messages \{[^}]*overflow-y:\s*auto/);
   assert.match(css, /\.chat-workspace \.chat-compose \{[^}]*flex:\s*0 0 auto/);
   assert.match(css, /\.chat-mobile-inbox-list/);
+  assert.match(css, /\.app-shell \.kpi-card:hover/);
+  assert.match(css, /@keyframes drawerPolishIn/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
+  assert.doesNotMatch(css, /\.section-link::after/);
+  assert.doesNotMatch(css, /\.page\s*\{[^}]*animation:/);
   assert.match(chatRuntime, /chat-mobile-inbox/);
   assert.match(chatRuntime, /data-chat-mobile-filter/);
   assert.match(chatRuntime, /chatMobileFilter/);
