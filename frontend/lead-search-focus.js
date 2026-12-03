@@ -28,4 +28,3 @@
   };
   root.__aureumSearchFocusGuard = true;
 }(typeof window === 'object' ? window : globalThis));
-

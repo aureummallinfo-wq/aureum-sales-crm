@@ -133,4 +133,3 @@ test('dashboard cache cannot cross accounts or workspaces', () => {
   context.portalState.authUser = agent('agent-b', 'workspace-b');
   assert.equal(context.dashboardReadCache(), null);
 });
-

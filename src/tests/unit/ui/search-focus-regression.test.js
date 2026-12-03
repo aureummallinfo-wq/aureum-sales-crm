@@ -90,4 +90,3 @@ test('the top bar omits global search while registry screens retain page search 
   assert.match(appShell, /data-customer-module-search/);
   assert.match(appShell, /data-followup-module-search/);
 });
-

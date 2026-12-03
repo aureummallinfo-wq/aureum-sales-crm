@@ -27,4 +27,3 @@ test('mobile sidebar close assets are cache busted', () => {
   assert.match(html, /settings-system-enhancements\.js\?v=20261203-page-search/);
   assert.match(html, /module9-settings-account-runtime\.js\?v=20261203-page-search/);
 });
-

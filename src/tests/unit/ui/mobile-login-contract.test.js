@@ -36,4 +36,3 @@ test('phone login UI is single-column, touch friendly, and iOS zoom safe', () =>
   assert.match(css, /env\(safe-area-inset-top\)/);
   assert.match(css, /@media \(max-width: 850px\) and \(max-height: 520px\) and \(orientation: landscape\)/);
 });
-
