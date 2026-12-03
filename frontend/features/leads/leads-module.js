@@ -106,13 +106,39 @@
   const leadOriginLabel = lead => lead?.lead_origin_label || (leadOrigin(lead) === 'meta' ? 'Meta Lead Ads' : leadOrigin(lead) === 'other' ? 'Other inbound' : 'Manual / CRM');
   const leadOriginBadge = lead => `<span class="lead-origin-badge lead-origin-${escape(leadOrigin(lead))}">${escape(leadOriginLabel(lead))}</span>`;
   const metaAttribution = lead => lead?.meta_attribution && typeof lead.meta_attribution === 'object' ? lead.meta_attribution : null;
-  const metaAttributionView = lead => {
+  const metaAttributionDetailsView = lead => {
     const meta = metaAttribution(lead);
     if (!meta) return '';
     const raw = lead?.meta_raw_payload && typeof lead.meta_raw_payload === 'object' ? lead.meta_raw_payload : null;
     const item = (label, key) => meta[key] ? detailItem(label, meta[key]) : '';
     return `<div class="drawer-section meta-attribution-section"><div class="drawer-section-label">Meta attribution & reconciliation</div><div class="detail-grid">${item('Meta Lead ID', 'external_lead_id')}${item('Form', 'form_name')}${item('Form ID', 'form_id')}${item('Campaign', 'campaign_name')}${item('Campaign ID', 'campaign_id')}${item('Ad set', 'adset_name')}${item('Ad set ID', 'adset_id')}${item('Ad', 'ad_name')}${item('Ad ID', 'ad_id')}${item('Source / platform', 'source') || item('Platform', 'platform')}${item('Received via', 'ingested_via')}${item('Match method', 'match_method')}${item('Reconciliation', 'reconciliation_status')}</div>${raw && Object.keys(raw).length ? `<details class="meta-raw-payload"><summary>View original Meta payload</summary><pre>${escape(JSON.stringify(raw, null, 2))}</pre></details>` : ''}</div>`;
   };
+  const qualificationLabel = value => String(value || 'Not provided').replaceAll('_', ' ').replace(/\b\w/g, letter => letter.toUpperCase());
+  const chatbotQualificationView = lead => {
+    const qualification = lead?.chatbot_qualification;
+    if (!qualification || typeof qualification !== 'object') return '';
+    const score = Number(qualification.score);
+    const scoreLabel = Number.isFinite(score) ? `${score}/100` : 'Not scored';
+    const stageLabel = qualificationLabel(qualification.stage);
+    return `<section class="drawer-section chatbot-qualification-card" data-chatbot-qualification-readonly="true" aria-label="Chatbot qualification advisory">
+      <div class="drawer-section-heading">
+        <div><div class="drawer-section-label">Chatbot qualification</div><div class="text-muted">Advisory snapshot from the website assistant</div></div>
+        <span class="badge badge-neutral">${escape(scoreLabel)} · ${escape(stageLabel)}</span>
+      </div>
+      <div class="detail-grid">
+        ${detailItem('Intent', qualificationLabel(qualification.intent))}
+        ${detailItem('Budget band', qualificationLabel(qualification.budgetBand))}
+        ${detailItem('Timeline', qualificationLabel(qualification.timeline))}
+        ${detailItem('Contact preference', qualificationLabel(qualification.contactPreference))}
+        ${detailItem('Language', qualificationLabel(qualification.preferredLanguage))}
+        ${detailItem('Sales-ready threshold', qualification.salesReadyThreshold == null ? 'Not provided' : `${qualification.salesReadyThreshold}/100`)}
+        ${detailItem('Completed', qualification.completedAt)}
+        ${detailItem('Scoring rule', qualification.ruleVersion)}
+      </div>
+      <p class="text-muted chatbot-qualification-advisory">Read-only advisory. CRM status, priority, ownership, source, notes and interests remain controlled by your sales team.</p>
+    </section>`;
+  };
+  const metaAttributionView = lead => chatbotQualificationView(lead) + metaAttributionDetailsView(lead);
   const ownerLabel = lead => [lead?.assigned_team_name || lead?.team_name || '', lead?.assigned_agent || lead?.agent || 'Unassigned'].filter(Boolean).join(' · ') || 'Unassigned';
   const isAssigned = lead => Boolean(lead?.assigned_agent_id || lead?.assigned_to || lead?.agent_id || (lead?.assigned_agent && !/^unassigned$/i.test(String(lead.assigned_agent).trim())));
   const assignmentFilterOptions = (selected = '', my = false) => `${my ? '<option value="">All my leads</option><option value="needs-action" ' + (selected === 'needs-action' ? 'selected' : '') + '>Needs action</option><option value="reassigned" ' + (selected === 'reassigned' ? 'selected' : '') + '>Reassigned to me</option>' : '<option value="">All assignments</option><option value="needs-action" ' + (selected === 'needs-action' ? 'selected' : '') + '>Needs action</option><option value="assigned" ' + (selected === 'assigned' ? 'selected' : '') + '>Assigned leads</option><option value="reassigned" ' + (selected === 'reassigned' ? 'selected' : '') + '>Reassigned leads</option><option value="unassigned" ' + (selected === 'unassigned' ? 'selected' : '') + '>Unassigned leads</option>'}`;

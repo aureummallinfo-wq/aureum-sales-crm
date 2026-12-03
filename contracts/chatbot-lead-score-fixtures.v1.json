@@ -1,0 +1,83 @@
+{
+  "version": "aureum-lead-score-2026-12-03.v1",
+  "cases": [
+    {
+      "name": "low-intent-undisclosed-exploring",
+      "profile": {
+        "intent": "general",
+        "budgetBand": "undisclosed",
+        "timeline": "exploring",
+        "contactPreference": "phone",
+        "preferredLanguage": "en"
+      },
+      "salesReadyThreshold": 75,
+      "score": 15,
+      "stage": "new"
+    },
+    {
+      "name": "site-visit-without-budget",
+      "profile": {
+        "intent": "site_visit",
+        "budgetBand": "undisclosed",
+        "timeline": "exploring",
+        "contactPreference": "whatsapp",
+        "preferredLanguage": "ur-Latn"
+      },
+      "salesReadyThreshold": 75,
+      "score": 45,
+      "stage": "engaged"
+    },
+    {
+      "name": "qualified-residential",
+      "profile": {
+        "intent": "residential",
+        "budgetBand": "10m_25m",
+        "timeline": "6_12m",
+        "contactPreference": "email",
+        "preferredLanguage": "en"
+      },
+      "salesReadyThreshold": 75,
+      "score": 70,
+      "stage": "qualified"
+    },
+    {
+      "name": "same-score-custom-threshold",
+      "profile": {
+        "intent": "general",
+        "budgetBand": "25m_50m",
+        "timeline": "now_3m",
+        "contactPreference": "phone",
+        "preferredLanguage": "ur"
+      },
+      "salesReadyThreshold": 60,
+      "score": 70,
+      "stage": "sales_ready"
+    },
+    {
+      "name": "qualified-below-higher-threshold",
+      "profile": {
+        "intent": "commercial",
+        "budgetBand": "under_10m",
+        "timeline": "3_6m",
+        "contactPreference": "whatsapp",
+        "preferredLanguage": "en"
+      },
+      "salesReadyThreshold": 85,
+      "score": 80,
+      "stage": "qualified"
+    },
+    {
+      "name": "maximum-sales-ready",
+      "profile": {
+        "intent": "site_visit",
+        "budgetBand": "50m_plus",
+        "timeline": "now_3m",
+        "contactPreference": "phone",
+        "preferredLanguage": "ur-Latn"
+      },
+      "salesReadyThreshold": 90,
+      "score": 100,
+      "stage": "sales_ready"
+    }
+  ]
+}
