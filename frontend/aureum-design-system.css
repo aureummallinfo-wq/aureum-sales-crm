@@ -2328,3 +2328,180 @@ html[data-theme="light"] .app-shell .meta-bulk-toolbar {
 
 html[data-theme="light"] .app-shell .meta-bulk-toolbar strong { color: var(--ink); }
 html[data-theme="light"] .app-shell .meta-bulk-toolbar span { color: var(--muted); }
+
+/* UI polish and micro-interactions, safely adapted from Claude commit f9d8e1d.
+   Keep these effects inside the authenticated shell so public/login, compact,
+   loading, and error layouts retain their purpose-built behavior. */
+.app-shell {
+  scrollbar-color: rgba(198, 161, 91, .4) transparent;
+  scrollbar-width: thin;
+}
+
+.app-shell ::-webkit-scrollbar { width: 7px; height: 7px; }
+.app-shell ::-webkit-scrollbar-track { background: transparent; }
+.app-shell ::-webkit-scrollbar-thumb { border-radius: 10px; background: rgba(198, 161, 91, .28); }
+.app-shell ::-webkit-scrollbar-thumb:hover { background: rgba(198, 161, 91, .48); }
+
+.app-shell .nav-item { transition: color .2s ease, background-color .2s ease, box-shadow .2s ease, transform .15s ease; }
+.app-shell .nav-item:active { transform: scale(.98); }
+.app-shell .kpi-card { transition: transform .22s ease, box-shadow .22s ease, border-color .22s ease; }
+.app-shell .kpi-card::after { opacity: .6; transition: transform .4s ease, opacity .3s ease; }
+.app-shell .card { transition: box-shadow .22s ease, border-color .22s ease; }
+.app-shell .badge { border: 1px solid transparent; letter-spacing: .04em; transition: transform .15s ease; }
+.app-shell .badge-hot,
+.app-shell .badge-booking { border-color: rgba(198, 161, 91, .18); }
+.app-shell .badge-new { border-color: rgba(51, 40, 27, .08); }
+.app-shell .badge-warm,
+.app-shell .badge-follow { border-color: rgba(185, 120, 36, .12); }
+.app-shell .badge-closed,
+.app-shell .badge-completed { border-color: rgba(47, 107, 79, .12); }
+.app-shell .badge-overdue,
+.app-shell .badge-lost { border-color: rgba(168, 76, 69, .12); }
+.app-shell .badge-neutral { border-color: rgba(113, 107, 99, .1); }
+
+.app-shell table tbody tr { transition: background-color .18s ease; }
+.app-shell .btn { transition: color .2s ease, background-color .2s ease, border-color .2s ease, box-shadow .2s ease, transform .15s ease; }
+.app-shell .btn:active { transform: translateY(0) scale(.97); }
+.app-shell .btn-primary:active { box-shadow: 0 2px 6px rgba(24, 22, 19, .15); }
+.app-shell .btn-gold:active { box-shadow: 0 2px 6px rgba(198, 161, 91, .15); }
+.app-shell .search-box { transition: border-color .2s ease, box-shadow .2s ease; }
+.app-shell .search-box:focus-within { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(198, 161, 91, .1); }
+.app-shell .select { transition: border-color .2s ease, box-shadow .2s ease; }
+.app-shell .select:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(198, 161, 91, .12); }
+.app-shell .tab { transition: color .2s ease, border-bottom-color .2s ease, background-color .2s ease; }
+.app-shell .tab:hover { color: var(--ink); background: rgba(198, 161, 91, .04); }
+.app-shell .form-field input,
+.app-shell .form-field select,
+.app-shell .form-field textarea { transition: border-color .2s ease, box-shadow .2s ease; }
+.app-shell .form-field input::placeholder,
+.app-shell .form-field textarea::placeholder { color: rgba(129, 121, 111, .5); }
+.app-shell .icon-btn { transition: color .2s ease, background-color .2s ease, border-color .2s ease, box-shadow .2s ease, transform .2s ease; }
+.app-shell .avatar { transition: transform .2s ease, box-shadow .2s ease; }
+
+.app-shell .drawer { animation: drawerPolishIn .28s cubic-bezier(.22, .68, .35, 1); }
+.app-shell .drawer-backdrop { animation: backdropPolishIn .22s ease; }
+.app-shell .notification-panel { animation: notificationPolishIn .24s cubic-bezier(.22, .68, .35, 1); }
+.app-shell .user-menu { animation: menuPolishIn .2s cubic-bezier(.22, .68, .35, 1); }
+.app-shell .toast { animation: toastPolishIn .28s cubic-bezier(.22, .68, .35, 1); }
+
+@keyframes drawerPolishIn {
+  from { opacity: 0; transform: translateX(40px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes backdropPolishIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes notificationPolishIn {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes menuPolishIn {
+  from { opacity: 0; transform: translateY(-6px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes toastPolishIn {
+  from { opacity: 0; transform: translateY(16px) scale(.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.app-shell table tbody tr:nth-child(4n+1) .person-avatar { color: #6b5a2e; background: var(--gold-pale); }
+.app-shell table tbody tr:nth-child(4n+2) .person-avatar { color: var(--green); background: var(--green-pale); }
+.app-shell table tbody tr:nth-child(4n+3) .person-avatar { color: #7a5618; background: var(--amber-pale); }
+.app-shell table tbody tr:nth-child(4n+4) .person-avatar { color: #5c4a7a; background: #ece4f4; }
+
+.app-shell .progress-value,
+.app-shell .dashboard-performance-track i,
+.app-shell .dashboard-agent-track i,
+.app-shell .dashboard-conversion-row i { animation: progressPolishGrow .8s cubic-bezier(.22, .68, .35, 1); }
+
+@keyframes progressPolishGrow {
+  from { width: 0; }
+}
+
+.app-shell .dashboard-welcome { transition: box-shadow .3s ease; }
+.app-shell .chart-card h3,
+.app-shell .section-title h3 { letter-spacing: -.01em; }
+.app-shell .table-card > .empty-state { padding: 50px 40px; }
+.app-shell .table-card > .empty-state strong { margin-bottom: 8px; font-size: 22px; }
+.app-shell .table-card > .empty-state:not(.aureum-loading):not(.aureum-error)::before {
+  display: block;
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 16px;
+  border-radius: 50%;
+  background: var(--cream-deep);
+  content: "";
+}
+
+.app-shell .dashboard-skeleton { border: 1px solid var(--line); }
+.app-shell .topbar { backdrop-filter: blur(20px) saturate(1.2); -webkit-backdrop-filter: blur(20px) saturate(1.2); }
+.app-shell .filter-bar { gap: 10px; transition: background-color .2s ease; }
+.app-shell .message-bubble { transition: box-shadow .18s ease; }
+.app-shell .channel { transition: color .18s ease, background-color .18s ease; }
+.app-shell .timeline-item:first-child .timeline-dot { animation: timelinePolishPulse 2s ease 3; }
+
+@keyframes timelinePolishPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(198, 161, 91, .3); }
+  50% { box-shadow: 0 0 0 6px rgba(198, 161, 91, 0); }
+}
+
+.app-shell .mini-stat { transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease; }
+.app-shell .section-link { display: inline-flex; align-items: center; gap: 4px; transition: color .18s ease, gap .18s ease; }
+.app-shell .section-link svg { transition: transform .18s ease; }
+.app-shell .table-action { transition: color .18s ease, transform .15s ease; }
+.app-shell ::selection { color: var(--ink); background: rgba(198, 161, 91, .25); }
+.app-shell .dashboard-kpi-grid { gap: 14px; }
+.app-shell .dashboard-welcome h1,
+.app-shell .dashboard-welcome h2 { text-shadow: 0 2px 8px rgba(0, 0, 0, .06); }
+
+@media (hover: hover) and (pointer: fine) {
+  .app-shell .kpi-card:hover { border-color: rgba(198, 161, 91, .3); box-shadow: 0 12px 32px rgba(69, 47, 20, .12); transform: translateY(-3px); }
+  .app-shell .kpi-card:hover::after { opacity: 1; transform: scale(1.15); }
+  .app-shell .chart-card:hover,
+  .app-shell .table-card:hover { border-color: rgba(198, 161, 91, .22); box-shadow: 0 20px 48px rgba(69, 47, 20, .1); }
+  .app-shell .select:hover,
+  .app-shell .form-field input:hover,
+  .app-shell .form-field select:hover,
+  .app-shell .form-field textarea:hover { border-color: rgba(198, 161, 91, .4); }
+  .app-shell .icon-btn:hover { box-shadow: 0 4px 12px rgba(69, 47, 20, .08); transform: translateY(-1px); }
+  .app-shell .avatar:hover { box-shadow: 0 4px 14px rgba(69, 47, 20, .12); transform: scale(1.06); }
+  .app-shell .drawer-close:hover { transform: rotate(90deg); }
+  .app-shell .dashboard-welcome:hover { box-shadow: 0 20px 48px rgba(69, 47, 20, .1); }
+  .app-shell .message-bubble:hover { box-shadow: 0 4px 14px rgba(69, 47, 20, .06); }
+  .app-shell .mini-stat:hover { border-color: rgba(198, 161, 91, .25); box-shadow: 0 8px 24px rgba(69, 47, 20, .08); transform: translateY(-2px); }
+  .app-shell .profile-link-button:hover .person-name { text-decoration: underline; text-decoration-color: rgba(198, 161, 91, .4); text-underline-offset: 2px; }
+  .app-shell .table-action:hover { transform: translateX(2px); }
+  .app-shell .section-link:hover svg { transform: translateX(3px); }
+}
+
+html[data-theme="dark"] .app-shell { scrollbar-color: rgba(198, 161, 91, .32) transparent; }
+html[data-theme="dark"] .app-shell ::-webkit-scrollbar-thumb { background: rgba(198, 161, 91, .22); }
+html[data-theme="dark"] .app-shell ::-webkit-scrollbar-thumb:hover { background: rgba(198, 161, 91, .4); }
+html[data-theme="dark"] .app-shell table tbody tr:nth-child(4n+4) .person-avatar { color: #b0a0d4; background: #2a2340; }
+html[data-theme="dark"] .app-shell .table-card > .empty-state::before { background: var(--cream-deep); }
+html[data-theme="dark"] .app-shell .search-box:focus-within { box-shadow: 0 0 0 3px rgba(198, 161, 91, .08); }
+html[data-theme="dark"] .app-shell ::selection { background: rgba(198, 161, 91, .3); }
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-theme="dark"] .app-shell .kpi-card:hover { border-color: rgba(198, 161, 91, .25); box-shadow: 0 12px 32px rgba(0, 0, 0, .25); }
+  html[data-theme="dark"] .app-shell .chart-card:hover,
+  html[data-theme="dark"] .app-shell .table-card:hover { box-shadow: 0 20px 48px rgba(0, 0, 0, .2); }
+  html[data-theme="dark"] .app-shell .mini-stat:hover,
+  html[data-theme="dark"] .app-shell .dashboard-welcome:hover { box-shadow: 0 8px 24px rgba(0, 0, 0, .2); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-shell *,
+  .app-shell *::before,
+  .app-shell *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
