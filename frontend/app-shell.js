@@ -269,7 +269,6 @@ function clearPortalData() {
     reports: { loading: false, error: '', data: null, detail: null, summary: null, agents: [], filters: { dateRange: 'this_month', teamId: 'all', agentId: 'all', leadStatus: 'all', leadSource: 'all', followUpStatus: 'all' } },
     settings: { loading: false, error: '', data: null, permissions: [], statuses: [], customerStatuses: [], tags: [], sources: [], notifications: [], activities: [] },
     webhooks: { loading: false, error: '', connections: [], logs: [], failed: [], selected: null, panel: null, oneTimeSecret: '' },
-    globalSearch: { q: '', loading: false, results: null, error: '' },
     notificationsData: [], notificationsUnread: 0, notificationOpen: false,
     sidebarCounts: {},
     leadDetail: null, customerDetail: null, customerId: null, followupDetail: null, followupPrefill: null,

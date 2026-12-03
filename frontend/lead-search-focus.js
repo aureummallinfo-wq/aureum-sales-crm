@@ -12,7 +12,6 @@
     '[data-followup-search]',
     '[data-task-search]',
     '[data-meta-intake-search]',
-    '[data-global-search]',
     '[data-search]',
     '[data-agent-search]',
     '[data-chat-search]',

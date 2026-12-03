@@ -22,14 +22,14 @@ function portal() {
   return context;
 }
 
-test('account changes clear sales records, details, searches and cached requests', async () => {
+test('account changes clear sales records, details, page filters and cached requests', async () => {
   const context = portal();
   let requests = 0;
   context.fetch = async () => { requests += 1; return response({ data: [{ id: context.portalState.authUser.id }] }); };
   const first = await context.apiFetch('/api/follow-ups/my', { cacheTtl: 30000 });
   context.portalState.followups.items = first.data;
   context.portalState.customerDetail = { full_name: 'Private customer' };
-  context.portalState.globalSearch.results = { leads: [{ full_name: 'Private lead' }] };
+  context.portalState.leadFilters.q = 'Private lead';
   await context.apiFetch('/api/follow-ups/my', { cacheTtl: 30000 });
   assert.equal(requests, 1);
   const firstKey = context.apiCacheKey('/api/follow-ups/my');
@@ -37,7 +37,7 @@ test('account changes clear sales records, details, searches and cached requests
   context.portalState.authUser = agent('agent-b');
   assert.equal(context.portalState.followups.items.length, 0);
   assert.equal(context.portalState.customerDetail, null);
-  assert.equal(context.portalState.globalSearch.results, null);
+  assert.equal(context.portalState.leadFilters.q, '');
   assert.notEqual(context.apiCacheKey('/api/follow-ups/my'), firstKey);
   const second = await context.apiFetch('/api/follow-ups/my', { cacheTtl: 30000 });
   assert.equal(second.data[0].id, 'agent-b');
