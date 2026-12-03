@@ -53,7 +53,6 @@ test('all CRM registry searches keep focus and cursor position after a full rend
     '[data-followup-module-search]',
     '[data-task-search]',
     '[data-meta-intake-search]',
-    '[data-global-search]',
     '[data-agent-search]',
     '[data-users-search]'
   ]) {
@@ -80,3 +79,15 @@ test('delayed registry loaders explicitly preserve active search fields', () => 
   assert.match(appShell, /renderWithSearchFocus\('\[data-followup-module-search\], \[data-followup-search\]'\)/);
   assert.match(metaRuntime, /renderWithSearchFocus\('\[data-meta-intake-search\]'\)/);
 });
+
+test('the top bar omits global search while registry screens retain page search controls', () => {
+  const settingsRuntime = fs.readFileSync(path.join(ROOT, 'frontend/settings-system-enhancements.js'), 'utf8');
+  const accountRuntime = fs.readFileSync(path.join(ROOT, 'frontend/module9-settings-account-runtime.js'), 'utf8');
+  const appShell = fs.readFileSync(path.join(ROOT, 'frontend/app-shell.js'), 'utf8');
+  assert.doesNotMatch(settingsRuntime, /data-global-search|renderGlobalSearch|loadGlobalSearch/);
+  assert.doesNotMatch(accountRuntime, /data-global-search|renderGlobalSearch/);
+  assert.match(appShell, /data-leads-search/);
+  assert.match(appShell, /data-customer-module-search/);
+  assert.match(appShell, /data-followup-module-search/);
+});
+

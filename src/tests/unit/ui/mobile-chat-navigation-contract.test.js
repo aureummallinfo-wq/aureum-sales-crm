@@ -32,5 +32,6 @@ test('mobile navigation fix assets are cache busted', () => {
   const html = read('frontend/index.html');
   assert.match(html, /aureum-design-system\.css\?v=20261202-meta-quality-followups/);
   assert.match(html, /team-chat-reports-agents\.js\?v=20261201-goals-access-control&team-communication-off=1/);
-  assert.match(html, /settings-system-enhancements\.js\?v=20261121-perf&team-communication-off=1/);
+  assert.match(html, /settings-system-enhancements\.js\?v=20261203-page-search&team-communication-off=1/);
 });
+
