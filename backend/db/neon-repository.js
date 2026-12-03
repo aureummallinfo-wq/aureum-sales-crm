@@ -842,7 +842,10 @@ function createNeonRepository(sql) {
   }
 
   function leadRecord(row) {
-    const metadata = valueObject(row.metadata);
+    const metadata = {
+      ...valueObject(row.metadata),
+      chatbot_qualification: row.chatbot_qualification ? valueObject(row.chatbot_qualification) : null,
+    };
     const metaAttribution = metaAttributionRecord({ ...metadata, ...row, meta_attribution: metadata.meta_attribution });
     const leadOrigin = leadOriginRecord({ metadata, externalSource: row.external_source, metaAttribution });
     const hasRelationalAssignment = Object.prototype.hasOwnProperty.call(row, 'assigned_agent_id_legacy');
@@ -1041,7 +1044,45 @@ function createNeonRepository(sql) {
     return leadRows[0] ? { type: 'lead', customer: leadRows[0].linked_customer_id ? await getCustomer(workspace, leadRows[0].linked_customer_id) : null, lead: leadRecord(leadRows[0]) } : null;
   }
 
-  async function getLead(workspace, identifier) { const id = await resolveLeadId(workspace, identifier); if (!id) return null; const rows = await sql.query(`${leadSelect} WHERE l.id = $1 LIMIT 1`, [id]); return rows[0] ? leadRecord(rows[0]) : null; }
+  async function getChatbotQualification(workspace, leadId) {
+    try {
+      const rows = await sql.query(`SELECT jsonb_build_object(
+          'qualificationVersion', q.qualification_version,
+          'disclosureVersion', q.disclosure_version,
+          'disclosureAcceptedAt', q.disclosure_accepted_at,
+          'intent', q.intent,
+          'budgetBand', q.budget_band,
+          'timeline', q.timeline,
+          'contactPreference', q.contact_preference,
+          'preferredLanguage', q.preferred_language,
+          'ruleVersion', q.score_rule_version,
+          'salesReadyThreshold', q.sales_ready_threshold,
+          'score', q.score,
+          'stage', q.stage,
+          'completedAt', q.completed_at
+        ) AS chatbot_qualification
+        FROM crm.chatbot_lead_qualifications q
+        WHERE q.workspace_id = $1::uuid AND q.lead_id = $2::uuid
+        ORDER BY q.completed_at DESC, q.event_id DESC
+        LIMIT 1`, [workspace, leadId]);
+      return rows[0]?.chatbot_qualification ? valueObject(rows[0].chatbot_qualification) : null;
+    } catch (error) {
+      // Keep staged/pre-migration CRM reads available. Delivery remains disabled
+      // until migration 040 is applied and verified.
+      if (error?.code === '42P01') return null;
+      throw error;
+    }
+  }
+
+  async function getLead(workspace, identifier) {
+    const id = await resolveLeadId(workspace, identifier);
+    if (!id) return null;
+    const rows = await sql.query(`${leadSelect} WHERE l.id = $1 LIMIT 1`, [id]);
+    if (!rows[0]) return null;
+    const lead = leadRecord(rows[0]);
+    lead.chatbot_qualification = await getChatbotQualification(workspace, id);
+    return lead;
+  }
 
   async function listLeadActivities(workspace, identifier) { const id = await resolveLeadId(workspace, identifier); if (!id) return []; return sql.query(`SELECT a.id, a.activity_type, a.description, a.metadata, u.full_name AS user_name, u.legacy_id AS user_id, a.created_at FROM crm.lead_activities a LEFT JOIN crm.users u ON u.id = a.actor_user_id WHERE a.lead_id = $1 ORDER BY a.created_at DESC`, [id]); }
 
