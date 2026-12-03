@@ -1,4 +1,4 @@
-const { createHmac, timingSafeEqual } = require('node:crypto');
+const { createHmac, createHash, timingSafeEqual } = require('node:crypto');
 
 const CONTRACT_VERSION = 'aureum-platform-contract-2026-11-26.v1';
 const CONSENT_VERSION = 'aureum-chat-consent-2026-11-26.v1';
@@ -90,6 +90,7 @@ function parseSignedEvent(rawBody, headers, configuration) {
   }
   return {
     eventId: event.eventId,
+    bodySha256: createHash('sha256').update(rawBody).digest('hex'),
     conversationId: event.conversationId,
     occurredAt: event.occurredAt,
     chatbotWorkspaceId: configuration.chatbotWorkspaceId,
@@ -155,9 +156,9 @@ const LEAD_SQL = `INSERT INTO crm.leads (
     'Medium', NULL, NULL, NULL, 'chatbot', $8, $9, $10::timestamptz, $11::jsonb
   ) RETURNING id`;
 const RECEIPT_SQL = `INSERT INTO crm.chatbot_event_receipts (
-    workspace_id, chatbot_workspace_id, event_id, conversation_id, lead_id,
+    workspace_id, chatbot_workspace_id, event_id, conversation_id, lead_id, body_sha256,
     normalized_phone, consent_version, consent_accepted_at
-  ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8::timestamptz)`;
+  ) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::uuid, $6, $7, $8, $9::timestamptz)`;
 
 async function persistChatbotLead(sql, crmWorkspaceId, event) {
   if (!sql?.pool?.connect) throw new ChatbotEventError(503, 'CHATBOT_RECEIVER_UNAVAILABLE');
@@ -171,7 +172,7 @@ async function persistChatbotLead(sql, crmWorkspaceId, event) {
     // phone matcher (migration 038) handles local and international forms.
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1::text), hashtext($2::text))',
       [crmWorkspaceId, normalizedPhone]);
-    const receipt = await client.query(`SELECT event_id, conversation_id, lead_id
+    const receipt = await client.query(`SELECT event_id, conversation_id, lead_id, body_sha256
       FROM crm.chatbot_event_receipts
       WHERE workspace_id = $1::uuid AND (event_id = $2::uuid OR conversation_id = $3::uuid)
       FOR UPDATE`, [crmWorkspaceId, event.eventId, event.conversationId]);
@@ -179,6 +180,7 @@ async function persistChatbotLead(sql, crmWorkspaceId, event) {
       const same = receipt.rows.length === 1 &&
         receipt.rows[0].event_id === event.eventId &&
         receipt.rows[0].conversation_id === event.conversationId &&
+        receipt.rows[0].body_sha256 === event.bodySha256 &&
         receipt.rows[0].lead_id;
       if (!same) throw new ChatbotEventError(409, 'CHATBOT_EVENT_CONFLICT');
       await client.query('COMMIT');
@@ -213,7 +215,7 @@ async function persistChatbotLead(sql, crmWorkspaceId, event) {
     }
     await client.query(RECEIPT_SQL, [
       crmWorkspaceId, event.chatbotWorkspaceId, event.eventId, event.conversationId,
-      leadId, normalizedPhone, event.consentVersion, event.consentAcceptedAt,
+      leadId, event.bodySha256, normalizedPhone, event.consentVersion, event.consentAcceptedAt,
     ]);
     await client.query(`INSERT INTO crm.lead_activities
       (lead_id, actor_user_id, activity_type, description, metadata)
@@ -236,11 +238,12 @@ async function persistChatbotLead(sql, crmWorkspaceId, event) {
     // replayed with a different phone. The transaction rollback removes any
     // lead it tentatively inserted. A later retry observes the receipt.
     if (error.code === '23505') {
-      const receipts = await sql.query(`SELECT event_id, conversation_id, lead_id FROM crm.chatbot_event_receipts
+      const receipts = await sql.query(`SELECT event_id, conversation_id, lead_id, body_sha256 FROM crm.chatbot_event_receipts
         WHERE workspace_id = $1::uuid AND (event_id = $2::uuid OR conversation_id = $3::uuid)`,
         [crmWorkspaceId, event.eventId, event.conversationId]);
       if (receipts.length === 1 && receipts[0].event_id === event.eventId &&
-          receipts[0].conversation_id === event.conversationId && receipts[0].lead_id) {
+          receipts[0].conversation_id === event.conversationId &&
+          receipts[0].body_sha256 === event.bodySha256 && receipts[0].lead_id) {
         return { ok: true, duplicate: true, leadId: receipts[0].lead_id };
       }
       throw new ChatbotEventError(409, 'CHATBOT_EVENT_CONFLICT');

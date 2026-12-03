@@ -14,7 +14,7 @@ A new lead is created in the configured CRM workspace with status New, source We
 
 Before creating a lead, the receiver compares the normalized phone using the CRM's existing normalization function and requires a matching name or email. A single safe match attaches the conversation to that existing lead by receipt and activity. Its status, source, assignment, metadata, and notes remain unchanged. Multiple plausible matches return 409 for manual review. A phone match without matching identity creates a new unassigned lead to avoid merging different people.
 
-The receipt is unique by CRM workspace and event ID and by CRM workspace and conversation ID. A replay returns 200 with duplicate:true and the existing lead ID. Conflicting event/conversation reuse returns 409. Receipt, lead, and activity commit in one transaction; failures roll back before any 2xx response.
+The receipt is unique by CRM workspace and event ID and by CRM workspace and conversation ID. A replay of the identical signed body returns 200 with duplicate:true and the existing lead ID. A changed signed body reusing those IDs returns 409 using the receipt SHA-256 digest. Conflicting event/conversation reuse returns 409. Receipt, lead, and activity commit in one transaction; failures roll back before any 2xx response.
 
 ## Staging verification
 

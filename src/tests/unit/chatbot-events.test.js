@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createHmac, randomUUID } = require('node:crypto');
+const { createHmac, createHash, randomUUID } = require('node:crypto');
 const { PassThrough } = require('node:stream');
 const {
   ChatbotEventError, MAX_BODY_BYTES, configuredReceiver, verifySignature,
@@ -132,7 +132,8 @@ test('new widget enquiry commits an unassigned New lead with Website Chatbot sou
   const receipt = db.calls.find(c => c.text.includes('INSERT INTO crm.chatbot_event_receipts'));
   assert.equal(receipt.values[0], crmWorkspaceId);
   assert.equal(receipt.values[1], workspaceId);
-  assert.equal(receipt.values[5], '923001234567');
+  assert.equal(receipt.values[5], createHash('sha256').update(input.rawBody).digest('hex'));
+  assert.equal(receipt.values[6], '923001234567');
   assert.ok(db.calls.find(c => c.text.includes('INSERT INTO crm.lead_activities')));
 });
 
@@ -150,11 +151,32 @@ test('safe phone and identity match links existing lead without editing assignme
 test('event replay returns the persisted receipt without creating a lead or activity', async () => {
   const input = event();
   const existingId = randomUUID();
-  const db = database({ receipt: [{ event_id: input.eventId, conversation_id: input.conversationId, lead_id: existingId }] });
-  const result = await receiveChatbotEvent({ ...signed(input), sql: db.sql, crmWorkspaceId, environment });
+  const original = signed(input);
+  const db = database({ receipt: [{
+    event_id: input.eventId, conversation_id: input.conversationId, lead_id: existingId,
+    body_sha256: createHash('sha256').update(original.rawBody).digest('hex'),
+  }] });
+  const result = await receiveChatbotEvent({ ...original, sql: db.sql, crmWorkspaceId, environment });
   assert.deepEqual(result, { ok: true, duplicate: true, leadId: existingId });
   assert.equal(db.calls.some(c => c.text.includes('INSERT INTO crm.leads')), false);
   assert.equal(db.calls.some(c => c.text.includes('INSERT INTO crm.lead_activities')), false);
+});
+
+test('same IDs with a changed signed registration cannot acknowledge an old receipt', async () => {
+  const input = event();
+  const original = signed(input);
+  const db = database({ receipt: [{
+    event_id: input.eventId, conversation_id: input.conversationId, lead_id: randomUUID(),
+    body_sha256: createHash('sha256').update(original.rawBody).digest('hex'),
+  }] });
+  const changed = signed({
+    ...input,
+    payload: { ...input.payload, registration: { ...input.payload.registration, name: 'Different Person' } },
+  });
+  await assert.rejects(receiveChatbotEvent({ ...changed, sql: db.sql, crmWorkspaceId, environment }),
+    isError(409, 'CHATBOT_EVENT_CONFLICT'));
+  assert.equal(db.calls.some(c => c.text === 'ROLLBACK'), true);
+  assert.equal(db.calls.some(c => c.text.includes('INSERT INTO crm.leads')), false);
 });
 
 test('ambiguous phone/identity match refuses to create a duplicate', async () => {
