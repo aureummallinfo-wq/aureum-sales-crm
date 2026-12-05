@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 69385)
+Total output lines: 2896
+
 const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
 const { canViewOwnedRecord, hasCompanyDataAccess } = require('../security-utils');
@@ -609,6 +612,22 @@ function createNeonRepository(sql) {
   async function userActivity(workspace, userIdentifier) {
     const userId = await resolveUserId(workspace, userIdentifier); if (!userId) return [];
     return sql.query(`SELECT id, action AS activity_type, action AS description, metadata, created_at FROM crm.user_audit_logs WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100`, [userId]);
+  }
+
+  async function reportActivityByHour(workspace, { startDate, endDate, timezone = 'Asia/Karachi', agentIds = [] } = {}) {
+    const resolvedAgentIds = [...new Set((await Promise.all(agentIds.map(identifier => resolveUserId(workspace, identifier)))).filter(Boolean))];
+    if (!resolvedAgentIds.length) return [];
+    return sql.query(`SELECT coalesce(u.legacy_id, u.id::text) AS agent_id, u.full_name AS agent_name,
+        EXTRACT(HOUR FROM (a.created_at AT TIME ZONE $5::text))::integer AS hour,
+        COUNT(*)::integer AS activity_count
+      FROM crm.lead_activities a
+      JOIN crm.leads l ON l.id = a.lead_id AND l.workspace_id = $1
+      JOIN crm.users u ON u.id = a.actor_user_id AND u.workspace_id = $1
+      WHERE a.actor_user_id = ANY($4::uuid[])
+        AND a.created_at >= (($2::date::timestamp) AT TIME ZONE $5::text)
+        AND a.created_at < ((($3::date + 1)::timestamp) AT TIME ZONE $5::text)
+      GROUP BY coalesce(u.legacy_id, u.id::text), u.full_name, hour
+      ORDER BY u.full_name, hour`, [workspace, startDate, endDate, resolvedAgentIds, timezone]);
   }
 
   async function accountPreferences(workspace, userIdentifier) {
@@ -1224,6 +1243,52 @@ function createNeonRepository(sql) {
           OR lower(tag.value) LIKE '%facebook%'
           OR lower(tag.value) LIKE '%instagram%'
       )
+      AND EXISTS (
+        SELECT 1
+        FROM crm.leads duplicate
+        WHERE duplicate.workspace_id=l.workspace_id
+          AND duplicate.deleted_at IS NULL
+          AND duplicate.id <> l.id
+          AND (
+            (
+              nullif(btrim(l.external_lead_id), '') IS NOT NULL
+              AND nullif(btrim(duplicate.external_lead_id), '') IS NOT NULL
+              AND btrim(l.external_lead_id)=btrim(duplicate.external_lead_id)
+            )
+            OR (
+              nullif(btrim(l.idempotency_key), '') IS NOT NULL
+              AND nullif(btrim(duplicate.idempotency_key), '') IS NOT NULL
+              AND btrim(l.idempotency_key)=btrim(duplicate.idempotency_key)
+            )
+            OR (
+              nullif(lower(btrim(l.email)), '') IS NOT NULL
+              AND nullif(lower(btrim(duplicate.email)), '') IS NOT NULL
+              AND lower(btrim(l.email))=lower(btrim(duplicate.email))
+            )
+            OR (
+              nullif(crm.normalize_phone_for_match(coalesce(l.phone, '')), '') IS NOT NULL
+              AND nullif(crm.normalize_phone_for_match(coalesce(duplicate.phone, '')), '') IS NOT NULL
+              AND (
+                crm.normalize_phone_for_match(coalesce(l.phone, ''))=crm.normalize_phone_for_match(coalesce(duplicate.phone, ''))
+                OR crm.normalize_phone_for_match(coalesce(l.phone, ''))=crm.normalize_phone_for_match(coalesce(duplicate.whatsapp_number, ''))
+                OR crm.normalize_phone_for_match(coalesce(l.whatsapp_number, ''))=crm.normalize_phone_for_match(coalesce(duplicate.phone, ''))
+                OR crm.normalize_phone_for_match(coalesce(l.whatsapp_number, ''))=crm.normalize_phone_for_match(coalesce(duplicate.whatsapp_number, ''))
+              )
+              AND (
+                lower(btrim(coalesce(l.full_name, '')))=lower(btrim(coalesce(duplicate.full_name, '')))
+                OR (
+                  nullif(lower(btrim(l.email)), '') IS NOT NULL
+                  AND nullif(lower(btrim(duplicate.email)), '') IS NOT NULL
+                  AND lower(btrim(l.email))=lower(btrim(duplicate.email))
+                )
+              )
+            )
+          )
+          AND (
+            duplicate.created_at < l.created_at
+            OR (duplicate.created_at=l.created_at AND duplicate.id < l.id)
+          )
+      )
       ORDER BY l.created_at ASC, l.id ASC`, [workspace]);
   }
 
@@ -1238,851 +1303,7 @@ function createNeonRepository(sql) {
       const lead = leadRecord(row);
       return { id: lead.id, full_name: lead.full_name, phone: lead.phone, email: lead.email, lead_source: lead.lead_source, created_at: lead.created_at };
     });
-    const selected = candidates.slice(0, excess);
-    const baseResult = {
-      activeCount,
-      targetCount: target,
-      excess,
-      candidateCount: candidates.length,
-      eligibleCount: candidates.length,
-      selectedCount: selected.length,
-      selectedCandidateIds: selected.map(candidate => candidate.id),
-      canReachTarget: activeCount <= target || candidates.length >= excess,
-      candidates: selected.slice(0, 25),
-      dryRun: Boolean(dryRun)
-    };
-    if (dryRun) return { ...baseResult, deletedCount: 0, skippedCount: 0 };
-    if (expectedActiveCount !== null && Number(expectedActiveCount) !== activeCount) {
-      return { ...baseResult, stale: true, previewRequired: true, staleReason: 'The active Lead count changed after the preview.', deletedCount: 0, skippedCount: 0 };
-    }
-    const requestedIds = [...new Set((Array.isArray(candidateIds) ? candidateIds : []).map(value => String(value || '').trim()).filter(Boolean))];
-    if (requestedIds.length !== excess || !baseResult.canReachTarget) {
-      return { ...baseResult, stale: true, previewRequired: true, staleReason: 'A fresh exact cleanup preview is required before archiving Leads.', deletedCount: 0, skippedCount: 0 };
-    }
-    const currentCandidateIds = new Set(candidates.map(candidate => String(candidate.id)));
-    if (requestedIds.some(id => !currentCandidateIds.has(id))) {
-      return { ...baseResult, stale: true, previewRequired: true, staleReason: 'One or more selected Leads are no longer eligible for cleanup.', deletedCount: 0, skippedCount: 0 };
-    }
-    const deleted = [];
-    for (const candidateId of requestedIds) {
-      const candidate = candidates.find(item => String(item.id) === candidateId);
-      const id = await resolveLeadId(workspace, candidate.id);
-      if (!id) continue;
-      const removed = await sql.query(`UPDATE crm.leads l SET deleted_at=now(), updated_at=now()
-        WHERE l.id=$1 AND l.workspace_id=$2 AND l.deleted_at IS NULL
-          AND l.assigned_agent_id IS NULL AND coalesce((SELECT name FROM crm.lead_statuses WHERE id=l.status_id), 'New')='New'
-          AND NOT EXISTS (SELECT 1 FROM crm.customers c WHERE c.workspace_id=l.workspace_id AND c.lead_id=l.id AND c.deleted_at IS NULL)
-          AND NOT EXISTS (SELECT 1 FROM crm.lead_activities a WHERE a.lead_id=l.id)
-          AND NOT EXISTS (SELECT 1 FROM crm.follow_ups f WHERE f.workspace_id=l.workspace_id AND f.lead_id=l.id AND f.deleted_at IS NULL)
-          AND NOT EXISTS (SELECT 1 FROM crm.lead_sources protected_source WHERE protected_source.id=l.source_id AND lower(coalesce(protected_source.name, '')) LIKE '%meta%')
-          AND NOT (
-            lower(coalesce(nullif(l.external_source, ''), l.metadata->>'external_source', '')) IN ('meta','facebook','instagram')
-            OR coalesce(jsonb_typeof(l.metadata->'meta_attribution')='object', false)
-            OR coalesce(l.metadata ? 'form_id', false)
-            OR coalesce(l.metadata ? 'form_name', false)
-            OR coalesce(l.metadata ? 'external_lead_id', false)
-            OR coalesce(l.metadata ? 'meta_lead_id', false)
-          )
-          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END) AS tag(value) WHERE lower(tag.value) LIKE '%meta%' OR lower(tag.value) LIKE '%facebook%' OR lower(tag.value) LIKE '%instagram%')
-        RETURNING l.id, l.legacy_id`, [id, workspace]);
-      if (!removed[0]) continue;
-      await insertAudit(workspace, actor, 'lead_deleted', 'lead', id, { legacy_id: removed[0].legacy_id, reason: 'Unused non-Meta Lead cleanup' });
-      await enqueueOutbox(workspace, 'lead_deleted', 'lead', id, { legacy_id: removed[0].legacy_id, reason: 'Unused non-Meta Lead cleanup' });
-      deleted.push(candidate);
-    }
-    const remainingRows = await sql.query('SELECT count(*)::int AS total FROM crm.leads WHERE workspace_id=$1 AND deleted_at IS NULL', [workspace]);
-    const finalActiveCount = Number(remainingRows[0]?.total || 0);
-    return { ...baseResult, finalActiveCount, deletedCount: deleted.length, deleted: deleted.slice(0, 25), skippedCount: requestedIds.length - deleted.length, targetReached: finalActiveCount === target, partial: deleted.length !== requestedIds.length, dryRun: false };
-  }
-
-  async function assignLead(workspace, identifier, actor, assignedAgent, reassignmentReason = '') {
-    const lead = await getLead(workspace,identifier);
-    const agent = await findUser(workspace,assignedAgent);
-    if (!lead || !canViewOwnedRecord(actor,lead) || !['super_admin','sales_manager'].includes(actor.role)
-      || !agent || agent.status !== 'active' || !['sales_agent','sales_manager'].includes(agent.role)
-      || (actor.role === 'sales_manager' && agent.team_id !== actor.team_id)) return null;
-    const id = await resolveLeadId(workspace,identifier);
-    const agentId = await resolveUserId(workspace,assignedAgent);
-    const teamId = await resolveTeamId(workspace,agent.team_id);
-    const previousAgentId = await resolveUserId(workspace,lead.assigned_agent_id);
-    const previousTeamId = await resolveTeamId(workspace,lead.assigned_team_id);
-    // Move the complete customer relationship in a single PostgreSQL statement.
-    await sql.query(`WITH moved_lead AS (
-      UPDATE crm.leads SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
-      WHERE id=$3 AND workspace_id=$4 RETURNING id
-    ), moved_customers AS (
-      UPDATE crm.customers SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
-      WHERE workspace_id=$4 AND lead_id IN (SELECT id FROM moved_lead) RETURNING id
-    ) UPDATE crm.follow_ups SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
-      WHERE workspace_id=$4 AND assigned_agent_id=$5 AND assigned_team_id IS NOT DISTINCT FROM $6::uuid
-        AND ((customer_id IN (SELECT id FROM moved_customers) AND (lead_id IS NULL OR lead_id=$3))
-        OR (customer_id IS NULL AND lead_id IN (SELECT id FROM moved_lead)))`, [agentId,teamId,id,workspace,previousAgentId,previousTeamId]);
-    const eventType = previousAgentId ? 'reassigned' : 'initial_assignment';
-    await sql.query(`INSERT INTO crm.lead_assignment_history
-      (lead_id, from_agent_id, to_agent_id, from_team_id, to_team_id, changed_by, event_type, reassignment_reason)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, previousAgentId, agentId, previousTeamId, teamId, await resolveUserId(workspace, actor.id), eventType, String(reassignmentReason || '').trim().slice(0, 500) || null]);
-    await pipeline.recordActivity(workspace,actor,{leadId:id,type:'Lead assigned',description:`Assigned to ${agent.full_name}.`});
-    await insertAudit(workspace,actor,'lead_assigned','lead',id,{assigned_agent_id:assignedAgent});
-    await enqueueOutbox(workspace,'lead_assigned','lead',id,{assigned_agent_id:assignedAgent});
-    const updated = await getLead(workspace,identifier);
-    if (eventType === 'reassigned') await createLeadReassignmentNotification(workspace, id, updated, agentId, lead.assigned_agent, actor, reassignmentReason);
-    await ensureTaggedLeadCustomer(workspace, identifier, actor, null, updated);
-    await syncLeadFollowUpTag(workspace,actor,updated);
-    return getLead(workspace, identifier);
-  }
-
-  async function bulkAssignLeads(workspace, identifiers, actor, { assignedAgent, assignedTeam, clearAgent = false, reassignmentReason = '' } = {}) {
-    const requested = [...new Set((Array.isArray(identifiers) ? identifiers : []).map(value => String(value || '').trim()).filter(Boolean))];
-    if (!requested.length || requested.length > 250) return null;
-    if (!['super_admin', 'sales_manager'].includes(actor?.role)) return null;
-
-    const targetAgent = assignedAgent ? await findUser(workspace, assignedAgent) : null;
-    if (assignedAgent && (!targetAgent || targetAgent.status !== 'active' || !['sales_agent', 'sales_manager'].includes(targetAgent.role))) return null;
-    if (actor.role === 'sales_manager' && targetAgent && targetAgent.team_id !== actor.team_id) return null;
-
-    const targetTeamIdentifier = targetAgent?.team_id || assignedTeam || (actor.role === 'sales_manager' ? actor.team_id : null);
-    const targetTeam = targetTeamIdentifier ? await resolveTeamId(workspace, targetTeamIdentifier) : null;
-    if (targetTeamIdentifier && !targetTeam) return null;
-    if (actor.role === 'sales_manager' && targetTeamIdentifier !== actor.team_id) return null;
-    if (!targetAgent && !targetTeam && !clearAgent) return null;
-
-    const leads = [];
-    for (const identifier of requested) {
-      const lead = await getLead(workspace, identifier);
-      if (!lead || !canViewOwnedRecord(actor, lead)) return null;
-      leads.push({ lead, id: await resolveLeadId(workspace, identifier) });
-    }
-
-    const assignedAgentId = targetAgent ? await resolveUserId(workspace, targetAgent.id) : null;
-    const followUpAgentId = assignedAgentId || await resolveUserId(workspace, actor.id);
-    for (const { lead, id } of leads) {
-      const previousAgentId = await resolveUserId(workspace, lead.assigned_agent_id);
-      const previousTeamId = await resolveTeamId(workspace, lead.assigned_team_id);
-      await sql.query(`WITH moved_lead AS (
-        UPDATE crm.leads SET assigned_agent_id=$1,assigned_team_id=$3,updated_at=now()
-        WHERE id=$4 AND workspace_id=$5 RETURNING id
-      ), moved_customers AS (
-        UPDATE crm.customers SET assigned_agent_id=$1,assigned_team_id=$3,updated_at=now()
-        WHERE workspace_id=$5 AND lead_id IN (SELECT id FROM moved_lead) RETURNING id
-      ) UPDATE crm.follow_ups SET assigned_agent_id=$2,assigned_team_id=$3,updated_at=now()
-        WHERE workspace_id=$5 AND assigned_agent_id=$6 AND assigned_team_id IS NOT DISTINCT FROM $7::uuid
-          AND ((customer_id IN (SELECT id FROM moved_customers) AND (lead_id IS NULL OR lead_id=$4))
-          OR (customer_id IS NULL AND lead_id IN (SELECT id FROM moved_lead)))`, [assignedAgentId, followUpAgentId, targetTeam, id, workspace, previousAgentId, previousTeamId]);
-      const eventType = assignedAgentId ? (previousAgentId ? 'reassigned' : 'initial_assignment') : 'unassigned';
-      await sql.query(`INSERT INTO crm.lead_assignment_history
-        (lead_id, from_agent_id, to_agent_id, from_team_id, to_team_id, changed_by, event_type, reassignment_reason)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, previousAgentId, assignedAgentId, previousTeamId, targetTeam, await resolveUserId(workspace, actor.id), eventType, String(reassignmentReason || '').trim().slice(0, 500) || null]);
-      await pipeline.recordActivity(workspace, actor, { leadId: id, type: 'Lead assigned', description: targetAgent ? `Assigned to ${targetAgent.full_name}.` : targetTeamIdentifier ? 'Assigned to a team queue.' : 'Agent assignment cleared.' });
-      await insertAudit(workspace, actor, 'lead_bulk_assigned', 'lead', id, { assigned_agent_id: assignedAgent || null, assigned_team_id: targetTeamIdentifier || null, bulk_count: requested.length });
-      await enqueueOutbox(workspace, 'lead_assigned', 'lead', id, { assigned_agent_id: assignedAgent || null, assigned_team_id: targetTeamIdentifier || null }, `lead_assigned:${id}:${assignedAgent || 'team'}:${targetTeamIdentifier || 'none'}`);
-      if (eventType === 'reassigned') await createLeadReassignmentNotification(workspace, id, await getLead(workspace, lead.id), assignedAgentId, lead.assigned_agent, actor, reassignmentReason);
-    }
-    const updated = await Promise.all(leads.map(({ lead }) => getLead(workspace, lead.id)));
-    if (targetAgent) {
-      for (const lead of updated) {
-        await ensureTaggedLeadCustomer(workspace, lead.id, actor, null, lead);
-        await syncLeadFollowUpTag(workspace, actor, await getLead(workspace, lead.id));
-      }
-    }
-    return Promise.all(leads.map(({ lead }) => getLead(workspace, lead.id)));
-  }
-
-  async function changeLeadStatus(workspace, identifier, actor, status, priority, reason) {
-    if(!statusTags.isValid(status)) return null;
-    const lead = await transitionOpportunity(workspace,identifier,actor,status,reason,{...(priority ? {priority} : {})});
-    await ensureTaggedLeadCustomer(workspace, identifier, actor, null, lead);
-    await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_status_updated');
-    return getLead(workspace, identifier);
-  }
-
-  async function addLeadActivity(workspace, identifier, actor, activityType, description, metadata = {}) {
-    const id = await resolveLeadId(workspace, identifier); if (!id) return null;
-    if (activityType === 'Note added') {
-      const current=await getLead(workspace,identifier);
-      const input=metadata.note_input || {};
-      const closed=statusTags.isTerminal(current.status,current.tags);
-      const requestedTerminal = terminalStatusFromTags(input.followup_tags ?? input.followup_tag);
-      if(closed && !requestedTerminal && input.next_followup_days && input.next_followup_days !== 'none') throw new Error('Reactivate this opportunity before scheduling a follow-up.');
-      const plan = notePlan(closed && !requestedTerminal ? {...input,next_followup_days:'none'} : input);
-      if (plan.terminal_status) {
-        await transitionOpportunity(workspace,identifier,actor,plan.terminal_status,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'lead');
-        const saved = await pipeline.saveNote(workspace,actor,{leadId:id,note:description,plan:{...plan,tag:undefined,tags:[],schedule:null}});
-        await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_note_added');
-        return saved;
-      }
-      if (!closed && plan.contacted && plan.schedule) await convertLeadToCustomer(workspace,identifier,actor);
-      const saved = await pipeline.saveNote(workspace,actor,{leadId:id,note:description,plan});
-      await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_note_added');
-      return saved;
-    }
-    const activity = await pipeline.recordActivity(workspace,actor,{leadId:id,type:activityType,description,metadata});
-    await markLeadAssignmentActioned(workspace, identifier, actor, activityType || 'lead_activity');
-    return activity;
-  }
-
-  async function convertLeadToCustomer(workspace, identifier, actor) {
-    const lead = await getLead(workspace, identifier);
-    if (!lead) return null;
-    if (statusTags.isTerminal(lead.status, lead.tags)) throw new Error('Closed opportunities do not create customer profiles.');
-    if (!lead.assigned_agent_id) throw new Error('Assign a sales agent before creating a customer profile.');
-    const leadId = await resolveLeadId(workspace, identifier);
-    const existing = await sql.query('SELECT id, legacy_id FROM crm.customers WHERE lead_id = $1 AND deleted_at IS NULL LIMIT 1', [leadId]);
-    if (existing[0]) return getCustomer(workspace, existing[0].legacy_id || existing[0].id);
-    const legacyId = `customer_${crypto.randomUUID()}`;
-    const customerStatus = statusTags.isValid(lead.status) ? lead.status : 'New';
-    const inserted = await sql.query(`INSERT INTO crm.customers (workspace_id, legacy_id, lead_id, full_name, email, phone, whatsapp_number, customer_status, assigned_agent_id, assigned_team_id, created_by, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) ON CONFLICT (lead_id) DO NOTHING RETURNING id`, [workspace, legacyId, leadId, lead.full_name, lead.email || null, lead.phone || null, lead.whatsapp_number || null, customerStatus, await resolveUserId(workspace, lead.assigned_agent_id), await resolveTeamId(workspace, lead.assigned_team_id), await resolveUserId(workspace, actor.id), JSON.stringify(lead)]);
-    if (!inserted[0]) {
-      const concurrent = await sql.query('SELECT id, legacy_id FROM crm.customers WHERE lead_id = $1 AND deleted_at IS NULL LIMIT 1', [leadId]);
-      return concurrent[0] ? getCustomer(workspace, concurrent[0].legacy_id || concurrent[0].id) : null;
-    }
-    const customerId = inserted[0].id;
-    await insertAudit(workspace, actor, 'lead_converted', 'lead', leadId, { customer_legacy_id: legacyId });
-    await enqueueOutbox(workspace, 'customer_created', 'customer', customerId, { legacy_id: legacyId, lead_id: identifier });
-    await markLeadAssignmentActioned(workspace, identifier, actor, 'customer_created');
-    return getCustomer(workspace, legacyId);
-  }
-
-  async function activeCustomerTagSet(workspace) {
-    await listLeadConfiguration(workspace, 'lead-tags');
-    const configured = await sql.query('SELECT name FROM crm.lead_tags WHERE workspace_id=$1 AND is_active=true', [workspace]);
-    return new Set([...statusTags.tagValues, ...configured.map(item => item.name)].map(tag => String(tag || '').trim().toLowerCase()).filter(Boolean));
-  }
-
-  async function hasValidCustomerTag(workspace, tags, knownValid = null) {
-    const selected = normalizeTags(tags);
-    if (!selected.length) return false;
-    const valid = knownValid || await activeCustomerTagSet(workspace);
-    return selected.some(tag => valid.has(String(tag).trim().toLowerCase()));
-  }
-
-  async function ensureTaggedLeadCustomer(workspace, identifier, actor, patch, lead) {
-    const selected = patch?.tags !== undefined ? normalizeTags(patch.tags) : normalizeTags(lead?.tags);
-    if (!selected.length || !lead?.assigned_agent_id || statusTags.isTerminal(lead.status, selected)) return null;
-    if (!await hasValidCustomerTag(workspace, selected)) return null;
-    return convertLeadToCustomer(workspace, identifier, actor);
-  }
-
-  async function reconcileTaggedLeadCustomers(workspace, actor, options = {}) {
-    if (options.mode === 'all') return reconcileLeadCustomers(workspace, actor, options);
-    const validTags = await activeCustomerTagSet(workspace);
-    const rows = await sql.query(`${leadSelect} WHERE l.workspace_id=$1 AND l.deleted_at IS NULL
-      AND NOT EXISTS (SELECT 1 FROM crm.customers c WHERE c.workspace_id=l.workspace_id AND c.lead_id=l.id AND c.deleted_at IS NULL)
-      AND jsonb_array_length(CASE WHEN jsonb_typeof(coalesce(l.metadata->'tags','[]'::jsonb))='array' THEN coalesce(l.metadata->'tags','[]'::jsonb) ELSE '[]'::jsonb END)>0
-      ORDER BY l.created_at ASC`, [workspace]);
-    const result = { checked: 0, created: [], skipped: [], failed: [] };
-    for (const row of rows) {
-      const lead = leadRecord(row); result.checked += 1;
-      const tags = Array.isArray(lead.tags) ? lead.tags : [];
-      if (!await hasValidCustomerTag(workspace, tags, validTags) || statusTags.isTerminal(lead.status, tags)) {
-        result.skipped.push({ leadId: lead.id, reason: statusTags.isTerminal(lead.status, tags) ? 'Terminal lead' : 'No valid CRM tag' });
-        continue;
-      }
-      if (!lead.assigned_agent_id) { result.skipped.push({ leadId: lead.id, reason: 'No assigned sales agent' }); continue; }
-      try {
-        const customer = await convertLeadToCustomer(workspace, lead.id, actor);
-        if (customer?.id) result.created.push({ leadId: lead.id, customerId: customer.id, assignedAgent: customer.assigned_agent || 'Unassigned' });
-        else result.skipped.push({ leadId: lead.id, reason: 'Customer already existed or could not be created' });
-      } catch (error) {
-        result.failed.push({ leadId: lead.id, reason: error.message || 'Customer conversion failed' });
-      }
-    }
-    return { ...result, createdCount: result.created.length, skippedCount: result.skipped.length, failedCount: result.failed.length };
-  }
-
-  // Reconcile the active operational pipeline without deleting or replacing
-  // Lead records. Existing ownership is preserved; only unassigned eligible
-  // Leads are distributed round-robin across the explicitly selected Sales
-  // Agents when a selection is supplied.
-  async function reconcileLeadCustomers(workspace, actor, { dryRun = false, agentIdentifiers = null } = {}) {
-    const requestedAgents = Array.isArray(agentIdentifiers)
-      ? [...new Set(agentIdentifiers.map(value => String(value || '').trim().toLowerCase()).filter(Boolean))]
-      : [];
-    const agents = await sql.query(`SELECT u.id, u.legacy_id, u.full_name, u.team_id,
-        t.legacy_id AS team_legacy_id, u.email
-      FROM crm.users u
-      LEFT JOIN crm.teams t ON t.id=u.team_id
-      WHERE u.workspace_id=$1 AND u.role_key='sales_agent'
-        AND u.status='active' AND u.deleted_at IS NULL
-      ORDER BY lower(u.full_name), u.id`, [workspace]);
-    const agentMatches = value => agents.find(agent => [agent.legacy_id, agent.email, agent.id].some(candidate => String(candidate || '').toLowerCase() === value));
-    const selectedAgents = requestedAgents.length ? requestedAgents.map(agentMatches).filter(Boolean) : agents;
-    const missingAgents = requestedAgents.filter(value => !agentMatches(value));
-    const leads = await sql.query(`SELECT l.id, coalesce(l.legacy_id,l.id::text) AS legacy_id,
-        l.assigned_agent_id, l.assigned_team_id, ls.name AS status,
-        CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END AS tags,
-        customer.id AS customer_id,
-        customer.assigned_agent_id AS customer_assigned_agent_id,
-        customer.assigned_team_id AS customer_assigned_team_id
-      FROM crm.leads l
-      LEFT JOIN crm.lead_statuses ls ON ls.id=l.status_id
-      LEFT JOIN LATERAL (
-        SELECT c.id, c.assigned_agent_id, c.assigned_team_id
-        FROM crm.customers c
-        WHERE c.workspace_id=l.workspace_id AND c.lead_id=l.id AND c.deleted_at IS NULL
-        ORDER BY c.created_at ASC, c.id ASC
-        LIMIT 1
-      ) customer ON true
-      WHERE l.workspace_id=$1 AND l.deleted_at IS NULL
-      ORDER BY l.created_at ASC, l.id ASC`, [workspace]);
-    const result = { checked: leads.length, eligible: 0, wouldAssign: [], wouldAlign: [], assigned: [], aligned: [], created: [], matched: [], skipped: [], failed: [], missingAgents, agents: selectedAgents.map(agent => ({ id: agent.legacy_id || agent.id, email: agent.email, name: agent.full_name, assigned: 0 })) };
-    if (missingAgents.length) {
-      result.skipped = leads.map(row => ({ leadId: row.legacy_id, reason: 'One or more requested Sales Agents are missing or inactive' }));
-      return { ...result, createdCount: 0, skippedCount: result.skipped.length, failedCount: 0, dryRun: Boolean(dryRun) };
-    }
-    if (!selectedAgents.length) {
-      result.skipped = leads.map(row => ({ leadId: row.legacy_id, reason: 'No active sales agent available' }));
-      return { ...result, createdCount: 0, skippedCount: result.skipped.length, failedCount: 0, dryRun: Boolean(dryRun) };
-    }
-    let nextAgent = 0;
-    for (const row of leads) {
-      const tags = jsonArray(row.tags) || [];
-      if (statusTags.isTerminal(row.status, tags)) {
-        result.skipped.push({ leadId: row.legacy_id, reason: 'Terminal Lead status' });
-        continue;
-      }
-      const needsCustomer = !row.customer_id;
-      const needsAssignment = !row.assigned_agent_id;
-      const needsAlignment = Boolean(row.customer_id) && (String(row.customer_assigned_agent_id || '') !== String(row.assigned_agent_id || '') || String(row.customer_assigned_team_id || '') !== String(row.assigned_team_id || ''));
-      if (!needsCustomer && !needsAssignment && !needsAlignment) continue;
-      result.eligible += 1;
-      let assignedAgent = null;
-      if (needsAssignment) {
-        assignedAgent = selectedAgents[nextAgent % selectedAgents.length];
-        nextAgent += 1;
-        result.wouldAssign.push({ leadId: row.legacy_id, agentId: assignedAgent.legacy_id || assignedAgent.id, agentName: assignedAgent.full_name });
-      }
-      if (needsAlignment && !needsAssignment) result.wouldAlign.push({ leadId: row.legacy_id, agentId: row.assigned_agent_id, reason: 'Customer owner/team differs from Lead owner/team' });
-      if (dryRun) continue;
-      try {
-        let lead = await getLead(workspace, row.legacy_id);
-        if (!lead) { result.skipped.push({ leadId: row.legacy_id, reason: 'Lead no longer available' }); continue; }
-        if (assignedAgent) {
-          lead = await assignLead(workspace, lead.id, actor, assignedAgent.legacy_id || assignedAgent.id, 'Customer profile reconciliation');
-          if (!lead) throw new Error('Lead assignment failed');
-          const bucket = result.agents.find(item => item.id === (assignedAgent.legacy_id || assignedAgent.id));
-          if (bucket) bucket.assigned += 1;
-          result.assigned.push({ leadId: row.legacy_id, agentId: assignedAgent.legacy_id || assignedAgent.id });
-        }
-        if (needsAlignment && !assignedAgent) {
-          const ownerId = await resolveUserId(workspace, lead.assigned_agent_id);
-          const teamId = await resolveTeamId(workspace, lead.assigned_team_id);
-          if (!ownerId) throw new Error('Lead owner is no longer active');
-          await sql.query(`UPDATE crm.customers SET assigned_agent_id=$1, assigned_team_id=$2, updated_at=now()
-            WHERE workspace_id=$3 AND lead_id=$4 AND deleted_at IS NULL`, [ownerId, teamId, workspace, await resolveLeadId(workspace, lead.id)]);
-          result.aligned.push({ leadId: row.legacy_id, agentId: lead.assigned_agent_id });
-        }
-        if (needsCustomer) {
-          const customer = await convertLeadToCustomer(workspace, lead.id, actor);
-          result.created.push({ leadId: row.legacy_id, customerId: customer?.id || customer?.legacy_id || null });
-        } else {
-          const customer = await getCustomer(workspace, row.customer_id);
-          result.matched.push({ leadId: row.legacy_id, customerId: customer?.id || customer?.legacy_id || null });
-        }
-      } catch (error) {
-        result.failed.push({ leadId: row.legacy_id, reason: String(error?.message || 'Customer reconciliation failed').slice(0, 240) });
-      }
-    }
-    return { ...result, matched: result.matched || [], createdCount: result.created.length, matchedCount: (result.matched || []).length, alignedCount: result.aligned.length, skippedCount: result.skipped.length, failedCount: result.failed.length, dryRun: Boolean(dryRun) };
-  }
-
-  const customerSelect = `SELECT c.*, l.legacy_id AS lead_id_legacy, l.received_at AS lead_received_at, l.created_at AS lead_created_at, l.metadata AS lead_metadata, l.external_source AS lead_external_source, l.external_lead_id AS lead_external_lead_id, l.idempotency_key AS lead_idempotency_key, au.legacy_id AS assigned_agent_id_legacy, au.full_name AS assigned_agent, t.legacy_id AS assigned_team_id_legacy, cu.legacy_id AS created_by_legacy FROM crm.customers c LEFT JOIN crm.leads l ON l.id = c.lead_id LEFT JOIN crm.users au ON au.id = c.assigned_agent_id LEFT JOIN crm.teams t ON t.id = c.assigned_team_id LEFT JOIN crm.users cu ON cu.id = c.created_by`;
-
-  async function createCustomerFromLead(workspace, identifier, actor, input = {}) {
-    const lead = await getLead(workspace, identifier);
-    if (!lead || !canViewOwnedRecord(actor, lead)) throw new Error('Lead is outside your ownership scope.');
-    if (statusTags.isTerminal(lead.status, lead.tags)) {
-      const existingRows = await sql.query('SELECT coalesce(legacy_id,id::text) AS id FROM crm.customers WHERE workspace_id=$1 AND lead_id=$2 AND deleted_at IS NULL LIMIT 1', [workspace, await resolveLeadId(workspace, identifier)]);
-      if (!existingRows[0]) throw new Error('Closed opportunities do not create customer profiles.');
-      const customer = await getCustomer(workspace, existingRows[0].id);
-      if (!customer || !canViewOwnedRecord(actor, customer)) throw new Error('The linked customer is unavailable in your scope.');
-      return { customer, created: false, follow_up_id: null };
-    }
-    const plan = customerCreationPlan(input, lead);
-    const leadId = await resolveLeadId(workspace, identifier);
-    const existingRow = (await sql.query('SELECT coalesce(legacy_id,id::text) AS id FROM crm.customers WHERE workspace_id=$1 AND lead_id=$2 AND deleted_at IS NULL LIMIT 1', [workspace, leadId]))[0];
-    if (existingRow) {
-      const customer = await getCustomer(workspace, existingRow.id);
-      if (!customer || !canViewOwnedRecord(actor, customer)) throw new Error('The linked customer is unavailable in your scope.');
-      if (!plan.schedule) return { customer, created: false, follow_up_id: null };
-
-      // Non-terminal leads are auto-linked to customers. Reusing the lead-to-
-      // customer action must still schedule the requested first reminder.
-      const reminder = await createFollowUp(workspace, actor, {
-        customer_id: customer.id,
-        lead_id: lead.id,
-        due_date: plan.schedule.due_date,
-        due_time: plan.schedule.due_time,
-        notes: plan.note,
-        note: plan.note,
-        follow_up_type: 'General Follow-up',
-        priority: lead.priority || 'Medium',
-        followup_tag: plan.tag,
-        followup_tags: plan.tags
-      });
-      if (!reminder) throw new Error('The follow-up could not be scheduled for this customer.');
-      const actorId = await resolveUserId(workspace, actor.id);
-      const customerId = await resolveCustomerId(workspace, customer.id);
-      const existingNote = await sql.query('SELECT id FROM crm.customer_notes WHERE customer_id=$1 AND author_user_id=$2 AND note=$3 AND deleted_at IS NULL LIMIT 1', [customerId, actorId, plan.note]);
-      if (!existingNote[0]) await sql.query('INSERT INTO crm.customer_notes (customer_id,author_user_id,note) VALUES ($1,$2,$3)', [customerId, actorId, plan.note]);
-      const tagJson = JSON.stringify(plan.tags || []);
-      await sql.query(`UPDATE crm.leads SET metadata=metadata || jsonb_build_object('tags',$2::jsonb,'followup_tag',$3::text,'followup_tags',$2::jsonb),updated_at=now() WHERE id=$1`, [leadId, tagJson, plan.tag || null]);
-      await sql.query(`UPDATE crm.customers SET metadata=metadata || jsonb_build_object('tags',$2::jsonb,'followup_tag',$3::text,'followup_tags',$2::jsonb),updated_at=now() WHERE id=$1`, [customerId, tagJson, plan.tag || null]);
-      return { customer: await getCustomer(workspace, customer.id), created: false, follow_up_id: reminder.id };
-    }
-    const result = await insertLeadCustomer(sql, { workspace, lead, leadId, actor, plan,
-      actorId: await resolveUserId(workspace, actor.id), teamId: await resolveTeamId(workspace, actor.team_id) });
-    const existing = result ? null : (await sql.query('SELECT coalesce(legacy_id,id::text) AS id FROM crm.customers WHERE workspace_id=$1 AND lead_id=$2 AND deleted_at IS NULL', [workspace, leadId]))[0];
-    const customer = await getCustomer(workspace, result?.customer_id || existing?.id);
-    if (!customer || !canViewOwnedRecord(actor, customer)) throw new Error('The linked customer is unavailable in your scope.');
-    return { customer, created: Boolean(result), follow_up_id: result?.follow_up_id || null };
-  }
-
-  async function listCustomers({ workspaceId: workspace, user, status, source, search, city, interest, priority, agentId, dateFrom = '', dateTo = '', pagination = null }) {
-    const scoped = await scope(workspace, user, 'c'); const conditions = [...scoped.conditions]; const params = [...scoped.params];
-    if (status) { params.push(status); conditions.push('c.customer_status = $' + params.length); }
-    if (source) { params.push(source); conditions.push("coalesce(c.metadata->>'lead_source','') = $" + params.length); }
-    if (city) { params.push(city); conditions.push("coalesce(c.metadata->>'city','') = $" + params.length); }
-    if (interest) { params.push(interest); conditions.push("coalesce(c.metadata->>'interested_in','') = $" + params.length); }
-    if (priority) { params.push(priority); conditions.push("coalesce(c.metadata->>'priority','') = $" + params.length); }
-    if (agentId) {
-      if (agentId === '__unassigned__') conditions.push('c.assigned_agent_id IS NULL');
-      else { params.push(await resolveUserId(workspace, agentId)); conditions.push('c.assigned_agent_id = $' + params.length); }
-    }
-    addDateBounds(conditions, params, "COALESCE(l.received_at AT TIME ZONE 'Asia/Karachi', l.created_at AT TIME ZONE 'Asia/Karachi', c.created_at AT TIME ZONE 'Asia/Karachi')::date", dateFrom, dateTo);
-    if (search) { params.push(`%${String(search).toLowerCase()}%`); const p = '$' + params.length; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.email,'')) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR lower(coalesce(c.metadata->>'city','')) LIKE ${p} OR lower(coalesce(c.metadata->>'interested_in','')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p} OR EXISTS (SELECT 1 FROM crm.customer_notes n WHERE n.customer_id=c.id AND n.deleted_at IS NULL AND lower(n.note) LIKE ${p}) OR EXISTS (SELECT 1 FROM crm.customer_activities a WHERE a.customer_id=c.id AND lower(a.description) LIKE ${p}))`); }
-    const where = conditions.join(' AND ');
-    if (pagination) {
-      const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${customerSelect} WHERE ${where}) scoped_customers`, params);
-      const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
-      const limit = params.length + 1; const offset = params.length + 2;
-      const limitParam = '$' + limit; const offsetParam = '$' + offset;
-      const rows = await sql.query(`${customerSelect} WHERE ${where} ORDER BY c.created_at DESC, c.id DESC LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params, pagination.pageSize, pagination.offset]);
-      return { rows: rows.map(customerRecord), meta };
-    }
-    const rows = await sql.query(`${customerSelect} WHERE ${where} ORDER BY c.created_at DESC, c.id DESC`, params); return rows.map(customerRecord);
-  }
-  async function getCustomer(workspace, identifier) { const id = await resolveCustomerId(workspace, identifier); if (!id) return null; const rows = await sql.query(`${customerSelect} WHERE c.id = $1 AND c.deleted_at IS NULL LIMIT 1`, [id]); return rows[0] ? customerRecord(rows[0]) : null; }
-  async function updateCustomer(workspace, identifier, actor, patch) {
-    const before=await getCustomer(workspace,identifier);
-    if (closureRequested(patch,before) || patch.customer_status !== undefined) {
-      await transitionOpportunity(workspace,before.lead_id,actor,closureRequested(patch,before) ? 'Closed Lost' : patch.customer_status,patch.closure_reason,patch,'customer');
-      await markLeadAssignmentActioned(workspace, before.lead_id, actor, 'customer_status_updated');
-      return getCustomer(workspace,identifier);
-    } const id = await resolveCustomerId(workspace, identifier); if (!id) return null; const current = await getCustomer(workspace, identifier); const fields=[]; const params=[]; const assign=(column,value)=>{params.push(value);fields.push(`${column} = $${params.length}`)}; for(const column of ['full_name','phone','whatsapp_number','email']) if(patch[column]!==undefined)assign(column,patch[column]); if(patch.customer_status!==undefined)assign('customer_status',patch.customer_status); if(Object.keys(patch).some(key=>!['full_name','phone','whatsapp_number','email','customer_status'].includes(key))) { const metadata = Object.fromEntries(Object.entries(patch).filter(([key])=>['city','area','preferred_contact_method','interested_in','property_type','budget','preferred_location','purpose','buying_timeline','financing_required','lead_source','priority','tags'].includes(key))); if (patch.tags !== undefined) metadata.tags = normalizeTags(patch.tags); params.push(JSON.stringify(metadata));fields.push(`metadata=metadata || $${params.length}::jsonb`); } if(fields.length){params.push(id);await sql.query(`UPDATE crm.customers SET ${fields.join(',')},updated_at=now() WHERE id=$${params.length}`,params)} if (patch.customer_status !== undefined) await sql.query('UPDATE crm.leads SET status_id=(SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name=$2 LIMIT 1),updated_at=now() WHERE workspace_id=$1 AND id=(SELECT lead_id FROM crm.customers WHERE id=$3) AND deleted_at IS NULL',[workspace,patch.customer_status,id]); if (patch.tags !== undefined) await sql.query("UPDATE crm.leads SET metadata=jsonb_set(metadata,'{tags}',$3::jsonb,true),updated_at=now() WHERE workspace_id=$1 AND id=(SELECT lead_id FROM crm.customers WHERE id=$2) AND deleted_at IS NULL",[workspace,id,JSON.stringify(normalizeTags(patch.tags))]); await pipeline.recordActivity(workspace,actor,{customerId:id,type:patch.tags !== undefined ? 'Tags updated' : 'Customer updated',description:patch.tags !== undefined ? `Tags: ${normalizeTags(patch.tags).join(', ') || 'None'}` : 'Customer details updated.'}); await insertAudit(workspace,actor,'customer_updated','customer',id,patch); await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_updated'); return getCustomer(workspace,identifier); }
-  async function deleteCustomer(workspace, identifier, actor) { const id = await resolveCustomerId(workspace, identifier); if (!id) return null; const rows = await sql.query('UPDATE crm.customers SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, legacy_id', [id]); if (!rows[0]) return null; await insertAudit(workspace, actor, 'customer_deleted', 'customer', id, { legacy_id: rows[0].legacy_id }); return { id: rows[0].legacy_id || rows[0].id }; }
-  async function changeCustomerStatus(workspace, identifier, actor, status, reason) {
-    if(!statusTags.isValid(status)) return null;
-    const current=await getCustomer(workspace,identifier);
-    if(!current || !canViewOwnedRecord(actor,current)) return null;
-    await transitionOpportunity(workspace,current.lead_id,actor,status,reason);
-    await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_status_updated');
-    return getCustomer(workspace,identifier);
-  }
-  async function listSavedNotes(workspace, kind, identifier, actor) {
-    const parent = kind === 'lead' ? await getLead(workspace,identifier) : await getCustomer(workspace,identifier);
-    if (!parent || (actor && !canViewOwnedRecord(actor,parent))) return [];
-    const id = kind === 'lead' ? await resolveLeadId(workspace,identifier) : await resolveCustomerId(workspace,identifier);
-    const rows = await sql.query(`SELECT n.*,coalesce(u.legacy_id,u.id::text) AS user_id,u.full_name AS user_name,e.full_name AS edited_by_name FROM crm.${kind}_notes n LEFT JOIN crm.users u ON u.id=n.author_user_id LEFT JOIN crm.users e ON e.id=n.edited_by WHERE n.${kind}_id=$1 AND n.deleted_at IS NULL ORDER BY n.created_at DESC`,[id]);
-    return rows.map(n=>({...n,can_edit:Boolean(actor && (n.user_id===actor.id || n.author_user_id===actor.id || (actor.role==='sales_manager' && actor.team_id && actor.team_id===parent.assigned_team_id)))}));
-  }
-  async function listCustomerNotes(workspace, identifier, actor) { return listSavedNotes(workspace,'customer',identifier,actor); }
-  async function editSavedNote(workspace,kind,identifier,noteId,actor,input) {
-    const parent=kind==='lead'?await resolveLeadId(workspace,identifier):await resolveCustomerId(workspace,identifier);
-    if(!parent)return {status:404,error:'Record not found'};
-    const rows=await sql.query('SELECT crm.edit_saved_note($1,$2,$3,$4,$5,$6,$7) AS result',[workspace,kind,parent,noteId,await resolveUserId(workspace,actor.id),input.version,input.note]);
-    return rows[0].result;
-  }
-  async function noteHistory(workspace,kind,identifier,noteId,actor) {
-    const notes=await listSavedNotes(workspace,kind,identifier,actor);
-    const note=notes.find(n=>n.id===noteId);
-    if(!note || !(note.can_edit || actor.role==='super_admin'))return null;
-    return sql.query('SELECT r.*,u.full_name AS edited_by_name FROM crm.note_revisions r JOIN crm.users u ON u.id=r.edited_by WHERE r.workspace_id=$1 AND r.note_kind=$2 AND r.note_id=$3 ORDER BY r.version DESC',[workspace,kind,noteId]);
-  }
-  async function addCustomerNote(workspace, identifier, actor, note, input = {}) {
-    const id = await resolveCustomerId(workspace,identifier); if (!id) return null;
-    const current=await getCustomer(workspace,identifier);
-    const closed=['Closed Lost','Not Interested'].includes(current.customer_status);
-    const requestedTerminal = terminalStatusFromTags(input.followup_tags ?? input.followup_tag);
-    if (closed && !requestedTerminal && input.next_followup_days && input.next_followup_days !== 'none') throw new Error('Reactivate this opportunity before scheduling a follow-up.');
-    const plan = notePlan(closed && !requestedTerminal ? {...input,next_followup_days:'none'} : input);
-    const terminalStatus = plan.terminal_status || terminalStatusFromTags(plan.tags);
-    if (!terminalStatus) { const saved = await pipeline.saveNote(workspace,actor,{customerId:id,note,plan}); await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_note_added'); return saved; }
-    await transitionOpportunity(workspace,current.lead_id,actor,terminalStatus,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'customer');
-    const saved = await pipeline.saveNote(workspace,actor,{customerId:id,note,plan:{...plan,tag:undefined,tags:[],schedule:null}});
-    await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_note_added');
-    return saved;
-  }
-
-  async function addFollowUpNote(workspace, identifier, actor, note, input = {}) {
-    const item = await getFollowUp(workspace,identifier); if (!item) return null;
-    const plan = notePlan(input);
-    if (plan.contacted && ['Completed','Cancelled'].includes(item.lifecycle_status)) throw new Error('This follow-up is closed. Schedule a new follow-up from the customer profile.');
-    const terminalStatus = plan.terminal_status || terminalStatusFromTags(plan.tags);
-    const leadId = await resolveLeadId(workspace,item.lead_id);
-    const customerId = await resolveCustomerId(workspace,item.customer_id);
-    if (terminalStatus) {
-      await transitionOpportunity(workspace,item.lead_id,actor,terminalStatus,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'lead');
-      await pipeline.saveNote(workspace,actor,{leadId,customerId,followUpId:await resolveFollowUpId(workspace,identifier),note,plan:{...plan,tag:undefined,tags:[],schedule:null}});
-      await markLeadAssignmentActioned(workspace, item.lead_id, actor, 'follow_up_note_added');
-      return getFollowUp(workspace,identifier);
-    }
-    await pipeline.saveNote(workspace,actor,{leadId,customerId,followUpId:await resolveFollowUpId(workspace,identifier),note,plan});
-    await markLeadAssignmentActioned(workspace, item.lead_id, actor, 'follow_up_note_added');
-    return getFollowUp(workspace,identifier);
-  }
-
-  async function listCustomerActivities(workspace, identifier) { const id=await resolveCustomerId(workspace,identifier); if(!id)return[]; return sql.query(`SELECT a.id,a.activity_type,a.description,a.metadata,u.legacy_id AS user_id,u.full_name AS user_name,a.created_at FROM crm.customer_activities a LEFT JOIN crm.users u ON u.id=a.actor_user_id WHERE a.customer_id=$1 ORDER BY a.created_at DESC`,[id]); }
-
-  // Reminder ownership alone is insufficient: it must still match a real,
-  // active customer in the same workspace. Never use imported metadata as a
-  // substitute for a missing relationship or owner.
-  const followUpSelect = `SELECT f.*,
-    coalesce(c.metadata->'tags',l.metadata->'tags') AS relationship_tags,
-    coalesce(c.metadata->>'last_activity_at',l.metadata->>'last_activity_at') AS relationship_activity_at,
-    coalesce(c.metadata->>'last_activity_description',l.metadata->>'last_activity_description') AS relationship_activity_description,
-    coalesce(c.metadata->>'last_activity_by',l.metadata->>'last_activity_by') AS relationship_activity_by,
-    coalesce(l.legacy_id,l.id::text) AS lead_id_legacy,l.full_name AS lead_name,l.phone AS lead_phone,ls.name AS lead_status,
-    coalesce(c.legacy_id,c.id::text) AS customer_id_legacy,c.full_name AS customer_name,c.phone AS customer_phone,
-    coalesce(au.legacy_id,au.id::text) AS assigned_agent_id_legacy,au.full_name AS assigned_agent,
-    coalesce(t.legacy_id,t.id::text) AS assigned_team_id_legacy,cu.legacy_id AS created_by_legacy
-    FROM crm.follow_ups f
-    JOIN crm.customers c ON c.workspace_id=f.workspace_id AND c.deleted_at IS NULL
-      AND (c.id=f.customer_id OR (f.customer_id IS NULL AND c.lead_id=f.lead_id))
-      AND (f.lead_id IS NULL OR f.lead_id=c.lead_id)
-      AND c.assigned_agent_id=f.assigned_agent_id
-      AND c.assigned_team_id IS NOT DISTINCT FROM f.assigned_team_id
-    JOIN crm.leads l ON l.id=c.lead_id AND l.workspace_id=c.workspace_id AND l.deleted_at IS NULL
-      AND l.assigned_agent_id=c.assigned_agent_id AND l.assigned_team_id IS NOT DISTINCT FROM c.assigned_team_id
-    LEFT JOIN crm.lead_statuses ls ON ls.id=l.status_id AND ls.workspace_id=f.workspace_id
-    JOIN crm.users au ON au.id=f.assigned_agent_id AND au.workspace_id=f.workspace_id AND au.deleted_at IS NULL
-    LEFT JOIN crm.teams t ON t.id=f.assigned_team_id AND t.workspace_id=f.workspace_id
-    LEFT JOIN crm.users cu ON cu.id=f.created_by AND cu.workspace_id=f.workspace_id`;
-
-  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, customerId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', leadStatus = '', priority = '', pagination = null }) {
-    if (customStart && customEnd && customEnd < customStart) [customStart, customEnd] = [customEnd, customStart];
-    if (!user || (user.workspace_id && user.workspace_id !== workspace)) return pagination ? { rows: [], meta: paginationMeta(pagination, 0) } : [];
-    const { conditions, params } = await scope(workspace, user, 'f');
-    if (customerId) { params.push(await resolveCustomerId(workspace, customerId)); conditions.push(`c.id=$${params.length}`); }
-    if (!includeHistory) {
-      conditions.push("f.cancelled_by_closure=false AND coalesce(c.customer_status,'') NOT IN ('Closed Won','Closed Lost','Not Interested') AND coalesce(ls.name,'') NOT IN ('Closed Won','Closed Lost','Not Interested')");
-      // Legacy rows may have a terminal outcome stored only as a tag. They
-      // must not remain visible as active reminders while the repair
-      // migration catches up with their canonical lifecycle state.
-      conditions.push(`NOT EXISTS (
-        SELECT 1 FROM jsonb_array_elements(
-          CASE WHEN jsonb_typeof(c.metadata->'tags')='array' THEN c.metadata->'tags' ELSE '[]'::jsonb END
-        ) tag
-        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','closed lost','not interested')
-      ) AND NOT EXISTS (
-        SELECT 1 FROM jsonb_array_elements(
-          CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END
-        ) tag
-        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','closed lost','not interested')
-      )`);
-      conditions.push("coalesce(f.metadata->>'consolidated_into','') = ''");
-    }
-    if (!includeCompleted) conditions.push("f.status NOT IN ('Completed','Cancelled')");
-    if (agentId) { params.push(await resolveUserId(workspace, agentId)); conditions.push(`f.assigned_agent_id=$${params.length}`); }
-    if (type) { params.push(type); conditions.push(`f.follow_up_type=$${params.length}`); }
-    if (leadStatus) { params.push(leadStatus); conditions.push(`ls.name=$${params.length}`); }
-    if (priority) { params.push(priority); conditions.push(`f.priority=$${params.length}`); }
-    if (search) { params.push(`%${String(search).toLowerCase()}%`); const p=`$${params.length}`; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR lower(coalesce(f.follow_up_type,'')) LIKE ${p} OR lower(coalesce(f.notes,'')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p})`); }
-    const localDate = "(f.due_at AT TIME ZONE 'Asia/Karachi')::date"; const today = "(now() AT TIME ZONE 'Asia/Karachi')::date";
-    if (selectedDate) { params.push(selectedDate); conditions.push(`${localDate}=$${params.length}::date`); }
-    else if (dateFilter === 'today') conditions.push(`${localDate}=${today}`);
-    else if (dateFilter === 'tomorrow') conditions.push(`${localDate}=${today}+1`);
-    else if (dateFilter === 'week') conditions.push(`${localDate}>=${today} AND ${localDate}<${today}+7`);
-    else if (dateFilter === 'month') conditions.push(`date_trunc('month', ${localDate})=date_trunc('month', ${today})`);
-    else if (dateFilter === 'overdue') conditions.push(`f.status NOT IN ('Completed','Cancelled') AND f.completed_at IS NULL AND f.due_at < now()`);
-    else if (dateFilter === 'custom') {
-      if (customStart) { params.push(customStart); conditions.push(`${localDate}>=$${params.length}::date`); }
-      if (customEnd) { params.push(customEnd); conditions.push(`${localDate}<=$${params.length}::date`); }
-    }
-    if (status) {
-      if (status === 'Overdue') conditions.push(`f.status NOT IN ('Completed','Cancelled') AND f.completed_at IS NULL AND f.due_at < now()`);
-      else { params.push(status); conditions.push(`f.status=$${params.length}`); }
-    }
-    const where = conditions.join(' AND ');
-    const baseSelect = followUpSelect.replace('SELECT f.*,', 'SELECT f.*, c.id AS customer_db_id,');
-    const open = "(status NOT IN ('Completed','Cancelled') AND completed_at IS NULL)";
-    const uniqueSql = `SELECT DISTINCT ON (customer_db_id) * FROM (${baseSelect} WHERE ${where}) scoped_followups
-      ORDER BY customer_db_id, CASE WHEN ${open} THEN 0 ELSE 1 END,
-      CASE WHEN ${open} THEN due_at END ASC NULLS LAST,
-      CASE WHEN NOT ${open} THEN updated_at END DESC NULLS LAST, id DESC`;
-    if (pagination) {
-      const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${uniqueSql}) unique_followups`, params);
-      const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
-      const limit=params.length+1; const offset=params.length+2;
-      const limitParam = '$' + limit; const offsetParam = '$' + offset;
-      const rows = await sql.query(`SELECT * FROM (${uniqueSql}) unique_followups ORDER BY due_at ASC, id DESC LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params,pagination.pageSize,pagination.offset]);
-      const records = rows.map(followUpRecord);
-      for (let index = 0; index < (notify ? records.length : 0); index += 1) {
-        const record = records[index];
-        if (['Completed','Cancelled'].includes(record.lifecycle_status)) continue;
-        const row = rows[index];
-        await createFollowUpNotification(workspace, row.id, row.assigned_agent_id, record.status === 'Overdue' ? 'follow_up_overdue' : 'follow_up_due', record);
-      }
-      return { rows: records, meta };
-    }
-    const rows = await sql.query(`${followUpSelect} WHERE ${where} ORDER BY f.due_at ASC`, params);
-    const records = rows.map(followUpRecord);
-    const visibleRecords = includeHistory ? records : uniqueFollowUps(records);
-    for (const record of notify ? visibleRecords : []) {
-      if (['Completed','Cancelled'].includes(record.lifecycle_status)) continue;
-      const row = rows.find(item => (item.legacy_id || item.id) === record.id);
-      await createFollowUpNotification(workspace, row.id, row.assigned_agent_id, record.status === 'Overdue' ? 'follow_up_overdue' : 'follow_up_due', record);
-    }
-    return visibleRecords;
-  }
-
-  async function getFollowUp(workspace, identifier) {
-    const id = await resolveFollowUpId(workspace, identifier);
-    if (!id) return null;
-    const rows = await sql.query(`${followUpSelect} WHERE f.id=$1 AND f.workspace_id=$2 AND f.deleted_at IS NULL LIMIT 1`, [id, workspace]);
-    return rows[0] ? followUpRecord(rows[0]) : null;
-  }
-
-  async function createFollowUpNotification(workspace, followUpId, assignedAgentId, eventKey, followUp) {
-    const userId = await resolveUserId(workspace, assignedAgentId); if (!userId || !followUpId) return;
-    const definition = await sql.query('SELECT event_name FROM crm.notification_definitions WHERE event_key=$1 LIMIT 1', [eventKey]); if (!definition[0]) return;
-    const setting = await sql.query('SELECT in_app_enabled FROM crm.notification_settings WHERE user_id=$1 AND event_key=$2 LIMIT 1', [userId, eventKey]); if (setting[0] && setting[0].in_app_enabled === false) return;
-    let personal = [];
-    try { personal = await sql.query("SELECT preference_value->>$2 AS enabled FROM crm.user_preferences WHERE user_id=$1 AND preference_key='notifications' LIMIT 1", [userId, eventKey]); } catch (error) { if (!(error?.code === '42P01' && String(error.message || '').includes('user_preferences'))) throw error; }
-    if (personal[0]?.enabled === 'false') return;
-    const customer = followUp?.customer_name || followUp?.lead_name || 'Customer';
-    const type = followUp?.follow_up_type || 'Follow-up';
-    const due = followUp?.due_date ? ` due ${followUp.due_date}${followUp.due_time ? ` at ${followUp.due_time}` : ''}` : '';
-    const copy = eventKey === 'follow_up_overdue' ? `${customer} — ${type} is overdue.` : eventKey === 'follow_up_completed' ? `${customer} — ${type} was completed.` : `${customer} — ${type} scheduled${due}.`;
-    const title = eventKey === 'follow_up_overdue' ? 'Follow-up overdue' : eventKey === 'follow_up_completed' ? 'Follow-up completed' : 'Follow-up scheduled';
-    const notification = await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,$2,$3,$4,'follow_up',$5,$6) ON CONFLICT (user_id,dedupe_key) DO NOTHING RETURNING id`, [userId, eventKey, title, copy, followUpId, `${eventKey}:${followUpId}:${followUp?.due_date}:${followUp?.due_time}`]);
-    if (notification[0]) {
-      const devices = await listMobilePushTokens(workspace, userId);
-      sendExpoPushMessages(devices.map(device => ({ to: device.token, title, body: copy, data: { route: '/(tabs)/follow-ups', notificationId: notification[0].id, entityId: followUpId } }))).catch(error => console.error('Mobile push delivery failed:', error.message));
-      const subscriptions = await listWebPushSubscriptions(workspace, assignedAgentId);
-      sendWebPushMessages(subscriptions, { title, body: copy, priority: 'high', data: { route: '/follow-ups', notificationId: notification[0].id, entityId: followUpId } }).catch(error => console.error('Browser push delivery failed:', error.message));
-    }
-  }
-
-  async function createNewLeadNotifications(workspace, leadDbId, lead, assignedAgentId, source = 'Meta Lead Ads', relatedEntityType = 'lead') {
-    if (!leadDbId || !lead) return;
-    const definition = await sql.query('SELECT event_key FROM crm.notification_definitions WHERE event_key=$1 AND is_active=true LIMIT 1', ['new_lead_received']);
-    if (!definition[0]) return;
-    let recipients = [];
-    if (assignedAgentId) {
-      const assigned = await resolveUserId(workspace, assignedAgentId);
-      if (assigned) recipients = [assigned];
-    } else {
-      const rows = await sql.query("SELECT id FROM crm.users WHERE workspace_id=$1 AND status='active' AND role_key IN ('sales_manager','super_admin') AND deleted_at IS NULL", [workspace]);
-      recipients = rows.map(row => row.id);
-    }
-    const dedupeKey = `new_lead_received:${leadDbId}`;
-    for (const userId of recipients) {
-      const setting = await sql.query('SELECT in_app_enabled FROM crm.notification_settings WHERE user_id=$1 AND event_key=$2 LIMIT 1', [userId, 'new_lead_received']);
-      if (setting[0]?.in_app_enabled === false) continue;
-      let personal = [];
-      try { personal = await sql.query("SELECT preference_value->>$2 AS enabled FROM crm.user_preferences WHERE user_id=$1 AND preference_key='notifications' LIMIT 1", [userId, 'new_lead_received']); } catch (error) { if (!(error?.code === '42P01' && String(error.message || '').includes('user_preferences'))) throw error; }
-      if (personal[0]?.enabled === 'false') continue;
-      const assignment = assignedAgentId ? `assigned to ${lead.assigned_agent || 'an advisor'}` : 'currently unassigned';
-      await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,'new_lead_received',$2,$3,$4,$5,$6) ON CONFLICT (user_id,dedupe_key) DO NOTHING`, [userId, 'New lead received', `${lead.full_name || 'A new lead'} received from ${source}; ${assignment}.`, relatedEntityType, leadDbId, dedupeKey]);
-    }
-  }
-
-  async function createLeadReassignmentNotification(workspace, leadDbId, lead, assignedAgentId, previousAgentName, actor, reason = '') {
-    const userId = await resolveUserId(workspace, assignedAgentId);
-    if (!userId || !leadDbId || !lead || !previousAgentName) return;
-    const definition = await sql.query("SELECT event_key FROM crm.notification_definitions WHERE event_key='lead_reassigned' AND is_active=true LIMIT 1");
-    if (!definition[0]) return;
-    const setting = await sql.query("SELECT in_app_enabled FROM crm.notification_settings WHERE user_id=$1 AND event_key='lead_reassigned' LIMIT 1", [userId]);
-    if (setting[0]?.in_app_enabled === false) return;
-    const message = `${lead.full_name || 'A lead'} was reassigned to you from ${previousAgentName} by ${actor?.full_name || 'a manager'}${reason ? ` (${reason})` : ''}.`;
-    const dedupeKey = `lead_reassigned:${leadDbId}:${lead.last_assignment_at || Date.now()}`;
-    const notification = await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,'lead_reassigned',$2,$3,'lead',$4,$5) ON CONFLICT (user_id,dedupe_key) DO NOTHING RETURNING id`, [userId, 'Lead reassigned to you', message, leadDbId, dedupeKey]);
-    if (!notification[0]) return;
-    const devices = await listMobilePushTokens(workspace, userId);
-    sendExpoPushMessages(devices.map(device => ({ to: device.token, title: 'Lead reassigned to you', body: message, data: { route: '/(tabs)/my-leads', notificationId: notification[0].id, entityId: leadDbId } }))).catch(error => console.error('Mobile push delivery failed:', error.message));
-    const subscriptions = await listWebPushSubscriptions(workspace, assignedAgentId);
-    sendWebPushMessages(subscriptions, { title: 'Lead reassigned to you', body: message, priority: 'high', data: { route: '/my-leads', notificationId: notification[0].id, entityId: leadDbId } }).catch(error => console.error('Browser push delivery failed:', error.message));
-  }
-
-  async function createFollowUp(workspace, actor, input) {
-    if (!actor || (actor.workspace_id && actor.workspace_id !== workspace)) return null;
-    let customer = input.customer_id ? await getCustomer(workspace, input.customer_id) : null;
-    const lead = input.lead_id ? await getLead(workspace, input.lead_id) : null;
-    if ((input.customer_id && !customer) || (input.lead_id && !lead)) return null;
-    if (customer && lead && customer.lead_id !== lead.id) return null;
-    const parent = customer || lead;
-    if (statusTags.isTerminal(parent?.customer_status || parent?.status, parent?.tags)) throw new Error('Closed opportunity cannot have active follow-ups');
-    if (!canViewOwnedRecord(actor, parent) || !parent.assigned_agent_id) return null;
-    if (input.assigned_agent_id && input.assigned_agent_id !== parent.assigned_agent_id) return null;
-    const agent = await findUser(workspace, parent.assigned_agent_id);
-    if (!agent || agent.status !== 'active' || !['sales_agent','sales_manager'].includes(agent.role)) return null;
-    if (!customer) customer = await convertLeadToCustomer(workspace, lead.id, actor);
-    if (!customer || customer.assigned_agent_id !== parent.assigned_agent_id) return null;
-    const customerId = await resolveCustomerId(workspace, customer.id);
-    const leadId = await resolveLeadId(workspace, customer.lead_id);
-    const agentId = await resolveUserId(workspace, customer.assigned_agent_id);
-    const teamId = await resolveTeamId(workspace, customer.assigned_team_id);
-    const existing = await sql.query(`SELECT id,legacy_id FROM crm.follow_ups
-      WHERE workspace_id=$1 AND deleted_at IS NULL AND (customer_id=$3 OR (customer_id IS NULL AND lead_id=$2))
-      AND (lead_id IS NULL OR lead_id=$2) AND assigned_agent_id=$4 AND assigned_team_id IS NOT DISTINCT FROM $5::uuid
-      AND metadata->>'consolidated_into' IS NULL AND NOT cancelled_by_closure
-      AND ($6::boolean=false OR status NOT IN ('Completed','Cancelled'))
-      ORDER BY CASE WHEN status IN ('Completed','Cancelled') THEN 1 ELSE 0 END,due_at,created_at LIMIT 1`, [workspace,leadId,customerId,agentId,teamId,customer.lifecycle_version>0]);
-    if (existing[0]) {
-      await updateFollowUp(workspace,existing[0].legacy_id || existing[0].id,actor,{...input,reopen:true});
-      await pipeline.consolidate(workspace,actor,existing[0].id);
-      await markLeadAssignmentActioned(workspace, customer.lead_id, actor, 'follow_up_updated');
-      return getFollowUp(workspace,existing[0].legacy_id || existing[0].id);
-    }
-    // All creation routes use this key, so concurrent saves share the existing unique constraint.
-    const tombstones = await sql.query('SELECT id FROM crm.follow_ups WHERE workspace_id=$1 AND customer_id=$2 AND cancelled_by_closure LIMIT 1',[workspace,customerId]);
-    const legacyId = tombstones.length ? `followup_customer_${customerId}_v${customer.lifecycle_version}` : `followup_customer_${customerId}`;
-    const dueAt = timestampValue(`${input.due_date}T${input.due_time}:00+05:00`);
-    await sql.query(`INSERT INTO crm.follow_ups (workspace_id,legacy_id,lead_id,customer_id,assigned_agent_id,assigned_team_id,follow_up_type,due_at,priority,status,notes,metadata,created_by)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Pending',$10,$11::jsonb,$12)
-      ON CONFLICT (workspace_id,legacy_id) DO UPDATE SET due_at=EXCLUDED.due_at,status='Rescheduled',completed_at=NULL,deleted_at=NULL,
-        assigned_agent_id=EXCLUDED.assigned_agent_id,assigned_team_id=EXCLUDED.assigned_team_id,
-        notes=EXCLUDED.notes,follow_up_type=EXCLUDED.follow_up_type,priority=EXCLUDED.priority,updated_at=now(),
-        metadata=crm.follow_ups.metadata || EXCLUDED.metadata || jsonb_build_object('reschedule_history',
-          coalesce(crm.follow_ups.metadata->'reschedule_history','[]'::jsonb) || jsonb_build_array(jsonb_build_object(
-            'fromDate',to_char(crm.follow_ups.due_at AT TIME ZONE 'Asia/Karachi','YYYY-MM-DD'),
-            'fromTime',to_char(crm.follow_ups.due_at AT TIME ZONE 'Asia/Karachi','HH24:MI'),
-            'toDate',EXCLUDED.metadata->>'due_date','toTime',EXCLUDED.metadata->>'due_time','reason','Schedule updated.','createdAt',now())))`,
-      [workspace,legacyId,leadId,customerId,agentId,teamId,input.follow_up_type || input.type || 'General Follow-up',dueAt,input.priority || 'Medium',input.notes || input.note || null,JSON.stringify(input),await resolveUserId(workspace,actor.id)]);
-    const followUpId = await resolveFollowUpId(workspace,legacyId);
-    await pipeline.consolidate(workspace,actor,followUpId);
-    await insertAudit(workspace,actor,'follow_up_created','follow_up',followUpId,input);
-    await enqueueOutbox(workspace,'follow_up_created','follow_up',followUpId,{legacy_id:legacyId});
-    await pipeline.recordActivity(workspace,actor,{leadId,customerId,type:'Follow-up scheduled',description:input.notes || `Next contact: ${input.due_date} at ${input.due_time}.`});
-    await pipeline.refreshNextAction(workspace,leadId,customerId);
-    const created = await getFollowUp(workspace,legacyId);
-    await createFollowUpNotification(workspace,followUpId,agentId,'follow_up_due',created);
-    await markLeadAssignmentActioned(workspace, customer.lead_id, actor, 'follow_up_scheduled');
-    return created;
-  }
-
-  async function updateFollowUp(workspace, identifier, actor, patch) {
-    const id=await resolveFollowUpId(workspace,identifier); if(!id)return null;
-    const current=await getFollowUp(workspace,identifier); if (!current || !canViewOwnedRecord(actor,current)) return null;
-    const fields=[];const params=[];const assign=(column,value)=>{params.push(value);fields.push(`${column}=$${params.length}`)};
-    const metadata={ ...current };
-    if(patch.follow_up_type!==undefined)assign('follow_up_type',patch.follow_up_type);
-    if(patch.due_date!==undefined||patch.due_time!==undefined){
-      metadata.due_date=patch.due_date||current.due_date; metadata.due_time=patch.due_time||current.due_time;
-      const dueAt=new Date(`${metadata.due_date}T${metadata.due_time}:00+05:00`).toISOString();
-      assign('due_at',dueAt);
-      if(patch.reopen || !['Completed','Cancelled'].includes(current.lifecycle_status))assign('status','Rescheduled');
-      if(patch.reopen)assign('completed_at',null);
-      const history={fromDate:current.due_date,fromTime:current.due_time,toDate:metadata.due_date,toTime:metadata.due_time,reason:patch.reason||'Schedule updated.',createdAt:new Date().toISOString(),changedBy:actor.id};
-      metadata.reschedule_history=[...(current.reschedule_history||[]),history];metadata.rescheduled_from_date=current.due_date;metadata.reschedule_reason=history.reason;
-    }
-    if(patch.priority!==undefined)assign('priority',patch.priority);
-    if(patch.notes!==undefined)assign('notes',patch.notes);
-    const summary=activitySummary('Follow-up updated',patch.notes||patch.reason||'Follow-up details updated.',actor);
-    assign('metadata',JSON.stringify({...metadata,...summary}));
-    params.push(id);await sql.query(`UPDATE crm.follow_ups SET ${fields.join(',')},updated_at=now() WHERE id=$${params.length}`,params);
-    await sql.query('INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description) VALUES ($1,$2,$3,$4)',[id,await resolveUserId(workspace,actor.id),'Follow-up updated',summary.last_activity_description]);
-    await pipeline.recordActivity(workspace,actor,{leadId:await resolveLeadId(workspace,current.lead_id),customerId:await resolveCustomerId(workspace,current.customer_id),type:summary.last_activity_type,description:summary.last_activity_description});
-    await pipeline.refreshNextAction(workspace,await resolveLeadId(workspace,current.lead_id),await resolveCustomerId(workspace,current.customer_id));
-    await sql.query("UPDATE crm.notifications SET is_read=true WHERE related_entity_id=$1 AND event_key='follow_up_overdue'",[id]);
-    await insertAudit(workspace,actor,'follow_up_updated','follow_up',id,patch);
-    await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'follow_up_updated');
-    return getFollowUp(workspace,identifier);
-  }
-
-  async function deleteFollowUp(workspace, identifier, actor) { const id=await resolveFollowUpId(workspace, identifier); if (!id) return null; const rows = await sql.query('UPDATE crm.follow_ups SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, legacy_id', [id]); if (!rows[0]) return null; await insertAudit(workspace, actor, 'follow_up_deleted', 'follow_up', id, { legacy_id: rows[0].legacy_id }); return { id: rows[0].legacy_id || rows[0].id }; }
-  async function transitionFollowUp(workspace, identifier, actor, status, patch={}) { const id=await resolveFollowUpId(workspace,identifier);if(!id)return null;const actorId=await resolveUserId(workspace,actor.id);const old=await sql.query('SELECT status,assigned_agent_id FROM crm.follow_ups WHERE id=$1',[id]);await sql.query('UPDATE crm.follow_ups SET status=$1,completed_at=$2,notes=coalesce($3,notes),updated_at=now() WHERE id=$4',[status,status==='Completed'?new Date().toISOString():null,patch.completion_note||patch.note||null,id]);await sql.query('INSERT INTO crm.follow_up_status_history (follow_up_id,from_status,to_status,changed_by) VALUES ($1,$2,$3,$4)',[id,old[0]?.status||null,status,actorId]);await sql.query('INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)',[id,actorId,`Follow-up ${status.toLowerCase()}`,patch.reason||patch.note||`Follow-up marked as ${status}.`,JSON.stringify(patch)]);await enqueueOutbox(workspace,'follow_up_status_changed','follow_up',id,{status});const item = await getFollowUp(workspace,identifier); const lid=await resolveLeadId(workspace,item.lead_id); const cid=await resolveCustomerId(workspace,item.customer_id); await pipeline.recordActivity(workspace,actor,{leadId:lid,customerId:cid,type:`Follow-up ${status.toLowerCase()}`,description:patch.completion_note||patch.reason||patch.note||`Follow-up marked ${status}.`}); await pipeline.refreshNextAction(workspace,lid,cid); await sql.query("UPDATE crm.notifications SET is_read=true WHERE related_entity_id=$1 AND event_key='follow_up_overdue'",[id]); await markLeadAssignmentActioned(workspace, item.lead_id, actor, `follow_up_${status.toLowerCase()}`); const updated = await getFollowUp(workspace,identifier);if(status==='Completed') await createFollowUpNotification(workspace,id,old[0]?.assigned_agent_id,'follow_up_completed',updated);return updated; }
-  async function listFollowUpActivities(workspace, identifier) { const id=await resolveFollowUpId(workspace,identifier);if(!id)return[];return sql.query(`SELECT a.id,a.activity_type,a.description,u.legacy_id AS user_id,u.full_name AS user_name,a.created_at FROM crm.follow_up_activities a LEFT JOIN crm.users u ON u.id=a.actor_user_id WHERE a.follow_up_id=$1 ORDER BY a.created_at DESC`,[id]); }
-  async function listCustomerFollowUps(workspace, identifier, user = {role:'super_admin',workspace_id:workspace}) { return listFollowUps({workspaceId:workspace,user,customerId:identifier}); }
-  async function listCustomerFollowUpHistory(workspace, identifier, user = {role:'super_admin',workspace_id:workspace}) { return listFollowUps({workspaceId:workspace,user,customerId:identifier,includeHistory:true,notify:false}); }
-
-  const taskSelect = `SELECT t.*, au.legacy_id AS assigned_to_legacy, au.full_name AS assigned_to_name, au.email AS assigned_to_email,
-    at.legacy_id AS assigned_team_legacy, cu.legacy_id AS created_by_legacy, cu.full_name AS created_by_name,
-    l.legacy_id AS lead_id_legacy, l.full_name AS lead_name, c.legacy_id AS customer_id_legacy, c.full_name AS customer_name,
-    f.legacy_id AS follow_up_id_legacy
-    FROM crm.tasks t LEFT JOIN crm.users au ON au.id=t.assigned_to LEFT JOIN crm.teams at ON at.id=t.assigned_team_id
-    LEFT JOIN crm.users cu ON cu.id=t.created_by LEFT JOIN crm.leads l ON l.id=t.lead_id
-    LEFT JOIN crm.customers c ON c.id=t.customer_id LEFT JOIN crm.follow_ups f ON f.id=t.follow_up_id`;
-
-  async function taskScope(workspace, user) {
-    const conditions = ['t.workspace_id = $1', 't.deleted_at IS NULL'];
-    const params = [workspace];
-    if (user?.role === 'sales_manager') {
-      const teamId = await resolveTeamId(workspace, user.team_id);
-      params.push(teamId, await resolveUserId(workspace, user.id));
-      conditions.push(`(t.assigned_team_id = $${params.length - 1} OR t.created_by = $${params.length})`);
-    } else if (user?.role !== 'super_admin') {
-      params.push(await resolveUserId(workspace, user?.id));
-      conditions.push(`t.assigned_to = $${params.length}`);
-    }
-    return { conditions, params };
-  }
-
-  async function listTasks(workspace, user, filters = {}) {
-    const scoped = await taskScope(workspace, user);
-    const conditions = [...scoped.conditions];
-    const params = [...scoped.params];
-    if (filters.status && filters.status !== 'all') { params.push(filters.status); conditions.push('t.status = $' + params.length); }
-    if (filters.priority && filters.priority !== 'all') { params.push(filters.priority); conditions.push('t.priority = $' + params.length); }
-    if (filters.assignedTo && filters.assignedTo !== 'all') { params.push(await resolveUserId(workspace, filters.assignedTo)); conditions.push('t.assigned_to = $' + params.length); }
-    if (filters.search) { params.push(`%${String(filters.search).toLowerCase()}%`); const p = '$' + params.length; conditions.push(`(lower(t.title) LIKE ${p} OR lower(coalesce(t.description, '')) LIKE ${p} OR lower(coalesce(l.full_name, '')) LIKE ${p} OR lower(coalesce(c.full_name, '')) LIKE ${p})`); }
-    addDateBounds(conditions, params, "t.due_at AT TIME ZONE 'Asia/Karachi'", filters.dateFrom, filters.dateTo);
-    const where = conditions.join(' AND ');
-    const orderBy = "CASE WHEN t.status = 'Overdue' THEN 0 WHEN t.status = 'In Progress' THEN 1 WHEN t.status = 'Pending' THEN 2 ELSE 3 END, t.due_at NULLS LAST, t.created_at DESC, t.id DESC";
-    if (filters.pagination) {
-      const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${taskSelect} WHERE ${where}) scoped_tasks`, params);
-      const meta = paginationMeta(filters.pagination, Number(totalRows[0]?.total || 0));
-      const limit = params.length + 1; const offset = params.length + 2;
-      const limitParam = '$' + limit; const offsetParam = '$' + offset;
-      const rows = await sql.query(`${taskSelect} WHERE ${where} ORDER BY ${orderBy} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params, filters.pagination.pageSize, filters.pagination.offset]);
-      return { rows: rows.map(taskRecord), meta };
-    }
-    const rows = await sql.query(`${taskSelect} WHERE ${where} ORDER BY ${orderBy}`, params);
-    return rows.map(taskRecord);
-  }
-
-  async function getTask(workspace, user, identifier) {
-    const scoped = await taskScope(workspace, user);
-    const params = [...scoped.params, String(identifier)];
-    const rows = await sql.query(`${taskSelect} WHERE ${scoped.conditions.join(' AND ')} AND (t.id::text = $${params.length} OR t.legacy_id = $${params.length}) LIMIT 1`, params);
-    return rows[0] ? taskRecord(rows[0]) : null;
-  }
-
-  async function taskAssignment(workspace, actor, identifier) {
-    const target = await findUser(workspace, identifier);
-    if (!target || target.status !== 'active' || !['sales_agent', 'sales_manager'].includes(target.role)) return null;
-    if (actor.role === 'sales_manager' && target.team_id !== actor.team_id) return null;
-    return { userId: await resolveUserId(workspace, target.id), teamId: await resolveTeamId(workspace, target.team_id), user: target };
-  }
-
-  async function createTask(workspace, actor, input) {
-    const title = String(input.title || '').trim().slice(0, 160);
-    if (!title) return null;
-    const assignment = await taskAssignment(workspace, actor, input.assigned_to || input.assigned_agent_id || actor.id);
-    if (!assignment) return null;
-    const leadId = await resolveLeadId(workspace, input.lead_id);
-    const customerId = await resolveCustomerId(workspace, input.customer_id);
-    const followUpId = await resolveFollowUpId(workspace, input.follow_up_id);
-    if (input.lead_id && !(await listLeads({ workspaceId: workspace, user: actor })).some(item => item.id === input.lead_id)) return null;
-    if (input.customer_id && !(await listCustomers({ workspaceId: workspace, user: actor })).some(item => item.id === input.customer_id)) return null;
-    if (input.follow_up_id && !(await listFollowUps({ workspaceId: workspace, user: actor })).some(item => item.id === input.follow_up_id)) return null;
-    const actorId = await resolveUserId(workspace, actor.id);
-    const legacyId = input.id || `task_${crypto.randomUUID()}`;
-    const dueAt = input.due_at ? timestampValue(input.due_at) : null;
-    const rows = await sql.query(`INSERT INTO crm.tasks (workspace_id, legacy_id, title, description, status, priority, assigned_to, assigned_team_id, created_by, lead_id, customer_id, follow_up_id, due_at, metadata)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb) RETURNING id`, [workspace, legacyId, title, String(input.description || '').trim().slice(0, 5000) || null, ['Pending', 'In Progress', 'Completed', 'Overdue', 'Cancelled'].includes(input.status) ? input.status : 'Pending', ['Low', 'Medium', 'High', 'Urgent'].includes(input.priority) ? input.priority : 'Medium', assignment.userId, assignment.teamId, actorId, leadId, customerId, followUpId, dueAt, JSON.stringify(input)]);
-    const taskId = rows[0]?.id;
-    await insertAudit(workspace, actor, 'task_created', 'task', taskId, { legacy_id: legacyId, title, assigned_to: assignment.user.id });
-    await enqueueOutbox(workspace, 'task_created', 'task', taskId, { legacy_id: legacyId, assigned_to: assignment.user.id }, `task_created:${legacyId}`);
-    if (assignment.userId && assignment.userId !== actorId) {
-      // Notification definitions are migration-backed. A missing optional definition
-      // must not roll back the task itself while a workspace finishes its migration.
-      const definition = await sql.query('SELECT event_key FROM crm.notification_definitions WHERE event_key=$1 LIMIT 1', ['task_assigned']);
-      if (definition[0]) {
-        const setting = await sql.query('SELECT in_app_enabled FROM crm.notification_settings WHERE user_id=$1 AND event_key=$2 LIMIT 1', [assignment.userId, 'task_assigned']);
-        if (!setting[0] || setting[0].in_app_enabled !== false) {
-        const notification = await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,'task_assigned',$2,$3,'task',$4,$5) ON CONFLICT (user_id, dedupe_key) DO NOTHING RETURNING id`, [assignment.userId, 'New task assigned', `${actor.full_name || 'A manager'} assigned you: ${title}`, taskId, `task_assigned:${legacyId}`]);
-        if (notification[0]) {
+    const selec…19385 tokens truncated…notification[0]) {
           const devices = await listMobilePushTokens(workspace, assignment.userId);
           sendExpoPushMessages(devices.map(device => ({ to: device.token, title: 'New task assigned', body: `${actor.full_name || 'A manager'} assigned you: ${title}`, data: { route: '/(tabs)/tasks', notificationId: notification[0].id, entityId: taskId } }))).catch(error => console.error('Mobile push delivery failed:', error.message));
           const subscriptions = await listWebPushSubscriptions(workspace, assignment.userId);
@@ -2797,7 +2018,7 @@ function createNeonRepository(sql) {
   async function markMessageRead(workspace,user,identifier) { const userId=await resolveUserId(workspace,user.id);await sql.query('INSERT INTO crm.chat_read_receipts (message_id,user_id,read_at) SELECT id,$2,now() FROM crm.chat_messages WHERE workspace_id=$1 AND legacy_id=$3 ON CONFLICT (message_id,user_id) DO UPDATE SET read_at=now()',[workspace,userId,String(identifier)]);return true; }
   async function reportRows(workspace,user) { const agents=await listUsers(workspace,user);const leads=await listLeads({workspaceId:workspace,user});const customers=await listCustomers({workspaceId:workspace,user});const followUps=await listFollowUps({workspaceId:workspace,user});return agents.filter(item=>['sales_agent','sales_manager'].includes(item.role)).map(agent=>{const ls=leads.filter(item=>item.assigned_agent_id===agent.id);const cs=customers.filter(item=>item.assigned_agent_id===agent.id);const fs=followUps.filter(item=>item.assigned_agent_id===agent.id);const closed=ls.filter(item=>item.status==='Closed Won').length;const overdue=fs.filter(item=>item.status==='Overdue').length;const completed=fs.filter(item=>item.status==='Completed').length;const conversion=ls.length?Number((closed/ls.length*100).toFixed(1)):0;const performance=conversion>=20&&overdue<=1?'Excellent':conversion>=12&&overdue<=2?'Good':conversion>0?'Average':'Needs Attention';return {id:agent.id,agentId:agent.id,name:agent.full_name,agentName:agent.full_name,initials:String(agent.full_name||'?').split(/\s+/).map(part=>part[0]).slice(0,2).join('').toUpperCase(),email:agent.email,phone:agent.phone,role:agent.role,agentRole:agent.role==='sales_manager'?'Sales Manager':'Sales Executive',team:agent.team_id||'Unassigned',teamId:agent.team_id,assignedLeads:ls.length,activeLeads:ls.filter(item=>!['Closed Won','Closed Lost','Not Interested'].includes(item.status)).length,contactedLeads:ls.filter(item=>item.status!=='New').length,hotLeads:ls.filter(item=>['Hot','Booking'].includes(item.status)).length,followUpsAssigned:fs.length,followUpsDue:fs.filter(item=>['Pending','Rescheduled'].includes(item.status)).length,followUpsCompleted:completed,overdueFollowUps:overdue,customersHandled:cs.length,closedDeals:closed,lostLeads:ls.filter(item=>['Closed Lost','Lost'].includes(item.status)).length,conversionRate:conversion,conversionRateLabel:`${conversion}%`,performance,status:agent.status,presenceStatus:agent.presence_status||null,lastActivity:agent.last_login_at||agent.last_activity_at||agent.updated_at,lastActivityAt:agent.last_activity_at||agent.updated_at};}); }
 
-return { listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, listChatUsers, listChatChannels, listChatGroups, listChatMessages, listChatAttachments, listChatLinks, createChatLink, directConversation, listDirectConversations, listDirectMessages, createChatGroup, updateChatGroup, updateChatGroupMembers, sendChatMessage, sendDirectMessage, markChatRead, markMessageRead, unreadCounts, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
+return { listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, listChatUsers, listChatChannels, listChatGroups, listChatMessages, listChatAttachments, listChatLinks, createChatLink, directConversation, listDirectConversations, listDirectMessages, createChatGroup, updateChatGroupMembers, sendChatMessage, sendDirectMessage, markChatRead, markMessageRead, unreadCounts, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
 }
 
 async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query = {}) {
@@ -2829,5 +2050,6 @@ async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query =
 function userRecord(row) { const inviteStatus = row.invite_status ? `${String(row.invite_status).slice(0, 1).toUpperCase()}${String(row.invite_status).slice(1)}` : null; return { id: row.legacy_id || row.id, db_id: row.id, workspace_id: row.workspace_id, email: row.email, full_name: row.full_name, phone: row.phone, password_hash: row.password_hash, role: row.role, team_id: row.team_id || null, team_name: row.team_name || null, status: row.status, screen_access: jsonArray(row.screen_access), presence_status: row.presence_status || null, presence_mode: row.presence_mode || null, must_change_password: Boolean(row.must_change_password), invite_status: inviteStatus, has_temporary_password: Boolean(row.must_change_password && ['pending', 'sent'].includes(row.invite_status) && row.temporary_password_expires_at), temporary_password_expires_at: row.must_change_password && ['pending', 'sent'].includes(row.invite_status) ? row.temporary_password_expires_at || null : null, access_email_sent_at: row.invite_status === 'pending' ? null : row.access_email_sent_at || null, last_login_at: row.last_login_at, last_activity_at: row.last_activity_at, created_at: row.created_at, updated_at: row.updated_at }; }
 
 module.exports = { createNeonRepository, hashToken };
+
 
 
