@@ -18,7 +18,7 @@ const routePermissions = {
   tasks: ['SALES_AGENT', 'HR'],
   'team-chat': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'],
-  goals: ['SUPER_ADMIN'],
+
   'meta-inbox': ['SUPER_ADMIN', 'SALES_MANAGER'],
   agents: ['SUPER_ADMIN', 'SALES_MANAGER'],
   users: ['SUPER_ADMIN', 'SALES_MANAGER'],
@@ -33,7 +33,7 @@ const retiredScreensByRole = Object.freeze({
   SALES_MANAGER: Object.freeze(['my-leads', 'tasks']),
   PROJECT_MANAGER: Object.freeze(['tasks'])
 });
-const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', 'team-chat': '/team-chat', reports: '/reports', goals: '/goals', agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
+const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', 'team-chat': '/team-chat', reports: '/reports', agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
 const screenForPath = Object.fromEntries(Object.entries(routePaths).map(([screen, path]) => [path, screen]));
 screenForPath['/meta-intake'] = 'meta-inbox';
 screenForPath['/access-denied'] = 'unauthorized';
@@ -182,7 +182,6 @@ function renderPortalContent() {
       case 'tasks': return renderTasks();
       case 'team-chat': return renderChat();
       case 'reports': return renderReports();
-      case 'goals': return typeof renderGoals === 'function' ? renderGoals() : renderDashboard();
       case 'agents': return typeof renderUsers === 'function' ? renderUsers() : renderAgents();
       case 'access-control': return typeof renderAccessControl === 'function' ? renderAccessControl() : renderDashboard();
       case 'my-account': return renderMyAccount();
@@ -331,13 +330,13 @@ window.aureumLoadDisplayPreferences = aureumLoadDisplayPreferences;
 
 const roleLabels = { SUPER_ADMIN: 'Super Admin', SALES_MANAGER: 'Sales Manager', SALES_AGENT: 'Sales Executive', HR: 'HR', PROJECT_MANAGER: 'Project Manager' };
 const navByRole = {
-  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['goals', 'Goals', 'chart'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
+  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
   SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
   SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['my-leads', 'My Leads', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['my-account', 'My Account', 'users']],
   HR: [['dashboard', 'Dashboard', 'dashboard'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']],
   PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']]
 };
-const configurableNavigation = [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['goals', 'Goals', 'chart'], ['my-account', 'My Account', 'users']];
+const configurableNavigation = [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']];
 
 function badge(status) {
   if (window.AureumUI?.render?.statusBadge) return window.AureumUI.render.statusBadge(status);
@@ -500,18 +499,28 @@ function sidebarNavigationLabel(id, label) {
 function renderSidebarNavigation() {
   ensureSidebarBadges();
   const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
-  const configuredEntries = state.role === 'SUPER_ADMIN'
-    ? navByRole.SUPER_ADMIN
-    : [...configurableNavigation, ...(state.role === 'SALES_MANAGER' ? [['agents', 'Users', 'agents']] : [])];
-  const entries = Array.isArray(configured)
-    ? configuredEntries
-    : (navByRole[state.role] || []);
-  return entries.filter(([id]) => canAccess(id)).map(([id, label, ico]) => {
+  const configuredEntries = state.role === 'SUPER_ADMIN' ? navByRole.SUPER_ADMIN : [...configurableNavigation, ...(state.role === 'SALES_MANAGER' ? [['agents', 'Users', 'agents']] : [])];
+  const entries = Array.isArray(configured) ? configuredEntries : (navByRole[state.role] || []);
+  const allowedEntries = entries.filter(([id]) => canAccess(id));
+  const renderItem = ([id, label, ico]) => {
     const count = sidebarBadgeCount(id);
     const accessibleLabel = sidebarNavigationLabel(id, label);
     const badge = sidebarBadgeDescriptions[id] ? `<span class="nav-badge" aria-hidden="true"${count ? '' : ' hidden'}>${count > 99 ? '99+' : count}</span>` : '';
     return `<button class="nav-item ${state.screen === id ? 'active' : ''}" data-screen="${id}" aria-label="${accessibleLabel}" title="${accessibleLabel}">${icon(ico)}<span class="nav-label">${label}</span>${badge}</button>`;
+  };
+  const groups = [
+    { label: 'Overview', ids: new Set(['dashboard', 'reports']) },
+    { label: 'Sales', ids: new Set(['leads', 'my-leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups']) },
+    { label: 'Team', ids: new Set(['tasks', 'team-chat', 'agents', 'users']) },
+    { label: 'Manage', ids: new Set(['access-control', 'settings', 'my-account']) }
+  ];
+  const groupedEntries = groups.map(group => {
+    const items = allowedEntries.filter(([id]) => group.ids.has(id));
+    return items.length ? `<section class="nav-group" aria-label="${group.label}"><div class="nav-group-label">${group.label}</div><div class="nav-group-items">${items.map(renderItem).join('')}</div></section>` : '';
   }).join('');
+  const groupedIds = new Set(groups.flatMap(group => [...group.ids]));
+  const additional = allowedEntries.filter(([id]) => !groupedIds.has(id));
+  return groupedEntries + (additional.length ? `<section class="nav-group" aria-label="More"><div class="nav-group-label">More</div><div class="nav-group-items">${additional.map(renderItem).join('')}</div></section>` : '');
 }
 
 // Background counts update only navigation, preserving focus and unsaved forms.
