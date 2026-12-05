@@ -284,6 +284,7 @@
   }
 
   function statusTabs(my) {
+    if (!my) return '';
     const allLabel = my ? 'All' : 'All Leads';
     const active = state.leadFilters?.status || '';
     const tabs = [[allLabel, ''], ...primaryStatuses.filter(status => status !== 'New').map(status => [status, status])];
