@@ -142,14 +142,17 @@ test('full Lead-to-Customer reconciliation preserves Leads and balances only una
   const firstUnassigned = await create({ full_name: 'Unassigned one', phone: '+923001234702' });
   const secondUnassigned = await create({ full_name: 'Unassigned two', phone: '+923001234703' });
   const terminal = await create({ full_name: 'Closed opportunity', phone: '+923001234704', status: 'Closed Lost' });
+  const requestedAgents = ['agent-one@example.test', 'agent-two@example.test'];
 
-  const preview = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all', dryRun: true });
+  const preview = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all', dryRun: true, agentIdentifiers: requestedAgents });
   assert.equal(preview.eligible, 3);
   assert.equal(preview.wouldAssign.length, 2);
+  assert.deepEqual(preview.missingAgents, []);
+  assert.deepEqual(preview.agents.map(item => item.email), requestedAgents);
   assert.equal(preview.createdCount, 0);
   assert.equal((await repository.getLead(workspace.id, firstUnassigned.id)).assigned_agent_id, null);
 
-  const applied = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all' });
+  const applied = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all', agentIdentifiers: requestedAgents });
   assert.equal(applied.createdCount, 3);
   assert.equal(applied.assigned.length, 2);
   assert.equal(applied.failedCount, 0);
@@ -183,13 +186,19 @@ test('unused Lead cleanup previews and preserves all Meta Leads', async t => {
   await repository.addLeadActivity(workspace.id, noted.id, manager, 'Note added', 'Keep this record');
   const assigned = await create({ full_name: 'Assigned lead', phone: '+923001235004', assigned_agent_id: 'agent' });
 
-  const preview = await repository.cleanupUnusedLeads(workspace.id, manager, { dryRun: true });
+  const preview = await repository.cleanupUnusedLeads(workspace.id, manager, { dryRun: true, targetCount: 3 });
+  assert.equal(preview.activeCount, 4);
+  assert.equal(preview.targetCount, 3);
+  assert.equal(preview.excess, 1);
   assert.equal(preview.candidateCount, 1);
+  assert.equal(preview.selectedCount, 1);
   assert.equal(preview.candidates[0].id, unused.id);
   assert.equal(preview.deletedCount, 0);
 
-  const applied = await repository.cleanupUnusedLeads(workspace.id, manager);
+  const applied = await repository.cleanupUnusedLeads(workspace.id, manager, { targetCount: 3, candidateIds: preview.selectedCandidateIds, expectedActiveCount: preview.activeCount });
   assert.equal(applied.deletedCount, 1);
+  assert.equal(applied.finalActiveCount, 3);
+  assert.equal(applied.targetReached, true);
   assert.equal((await sql.query('SELECT deleted_at FROM crm.leads WHERE legacy_id=$1', [unused.id]))[0].deleted_at !== null, true);
   assert.equal((await sql.query('SELECT deleted_at FROM crm.leads WHERE legacy_id=$1', [meta.id]))[0].deleted_at, null);
   assert.equal((await sql.query('SELECT deleted_at FROM crm.leads WHERE legacy_id=$1', [noted.id]))[0].deleted_at, null);

@@ -130,7 +130,7 @@
     const agentFilter = customerAgentFilterOptions(all);
     const dateFilter = window.AureumDateFilter?.render('customers', state.customerModule.filters?.dateRange || 'all', state.customerModule.filters?.startDate || '', state.customerModule.filters?.endDate || '') || '';
     const pager = window.AureumPagination?.render(state.customers?.meta || { page: state.customerModule.pagination.page, pageSize: state.customerModule.pagination.pageSize, total: matchingTotal }, 'customers', { busy: Boolean(state.customers?.loading) }) || '';
-    const reconcileAction = state.role === 'SUPER_ADMIN' ? '<button class="btn btn-gold" data-customer-module-reconcile>Reconcile profiles</button><button class="btn btn-secondary" data-customer-module-cleanup>Preview unused Leads</button>' : '';
+    const reconcileAction = state.role === 'SUPER_ADMIN' ? '<button class="btn btn-gold" data-customer-module-reconcile>Reconcile profiles</button><button class="btn btn-secondary" data-customer-module-cleanup>Preview cleanup to 912</button>' : '';
     return pageHeader('Client relationships', 'Customers', state.role === 'SALES_AGENT' ? 'Work only the customer relationships assigned to your advisor account.' : state.role === 'SALES_MANAGER' ? 'Review the team customer book, activity, and next commercial action.' : 'Review the complete Aureum customer book, activity, and next commercial action.', `${reconcileAction}<button class="btn btn-secondary" data-customer-module-export>Export CSV</button><button class="btn btn-secondary" data-customer-module-reload>Refresh</button><button class="btn btn-secondary" data-screen="${state.role === 'SALES_AGENT' ? 'my-leads' : 'leads'}">Open leads</button>`) + `<section class="grid grid-4 customer-summary-grid">${summaryCard('Matching Customers', matchingTotal, scopeDetail)}${summaryCard('Active on this page', active, 'Current page', 'green')}${summaryCard('Hot on this page', hot, 'Current page', hot ? 'hot' : '')}${summaryCard('Follow-ups on this page', due, 'Current page', due ? 'warm' : '')}${summaryCard('Negotiation on this page', booking, 'Current page', booking ? 'booking' : '')}${summaryCard('Closed on this page', closed, 'Current page', 'green')}</section><section class="card table-card customer-registry-card"><div class="customer-registry-head"><div><h2>Customer registry</h2><p>${items.length} records on this page · ${matchingTotal} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SUPER_ADMIN' ? 'Company scope' : state.role === 'SALES_MANAGER' ? 'Team scope' : 'Assigned only'}</span></div>${customerStatusTabs()}<div class="customer-filter-bar"><label class="customer-search-field"><span aria-hidden="true">⌕</span><input data-customer-module-search value="${escape(state.customerModule.filters?.search || '')}" placeholder="Search name, phone, WhatsApp, email…" aria-label="Search customers" /></label><select class="select" data-customer-module-source aria-label="Filter by source">${selectOptions(sources, state.customerModule.filters?.source || '', 'All sources')}</select><select class="select" data-customer-module-city aria-label="Filter by city">${selectOptions(cityOptions, state.customerModule.filters?.city || '', 'All cities')}</select><select class="select" data-customer-module-interest aria-label="Filter by interest">${selectOptions(interests, state.customerModule.filters?.interestedIn || '', 'All interests')}</select><select class="select" data-customer-module-priority aria-label="Filter by priority">${selectOptions(priorities, state.customerModule.filters?.priority || '', 'All priorities')}</select>${agentFilter}${dateFilter}<button class="btn btn-secondary btn-sm" data-customer-module-reset>Reset</button></div><div class="table-wrap customer-table-wrap"><table class="customer-data-table"><thead><tr><th>Customer name</th><th>Phone / WhatsApp</th><th>Email</th><th>City</th><th>Interested in</th><th>Budget</th><th>Assigned agent</th><th>Status / tags</th><th>Last activity</th><th>Next follow-up</th><th>Actions</th></tr></thead><tbody>${tableRows(items)}</tbody></table></div>${pager}</section>`;
   }
 
@@ -187,28 +187,36 @@
   }
   async function reconcileCustomerProfiles() {
     try {
-      const preview = await apiFetch('/api/leads/reconcile-customers', { method: 'POST', body: JSON.stringify({ mode: 'all', dryRun: true }) });
+      const agentIdentifiers = ['rana@aureum.com', 'tayyab@aureum.com', 'saif@aureum.com', 'muhammad.saad@aureum.com'];
+      const agentNames = 'Rana Areeb, Tayyab Rubbani, Saif ur Rahman, Muhammad Saad';
+      const preview = await apiFetch('/api/leads/reconcile-customers', { method: 'POST', body: JSON.stringify({ mode: 'all', dryRun: true, agentIdentifiers }) });
       const data = preview.data || {};
       const eligible = Number(data.eligible || 0);
       const assignmentCount = Array.isArray(data.wouldAssign) ? data.wouldAssign.length : 0;
+      if (Array.isArray(data.missingAgents) && data.missingAgents.length) { showToast(`These requested Sales Agent accounts are unavailable: ${data.missingAgents.join(', ')}`); return; }
       if (!eligible) { showToast('No eligible Leads need Customer profiles.'); return; }
-      if (!window.confirm(`Create ${eligible} eligible Customer profile${eligible === 1 ? '' : 's'}? ${assignmentCount} unassigned Lead${assignmentCount === 1 ? '' : 's'} will be distributed equally among active Sales Agents. All Leads will be preserved.`)) return;
-      const result = await apiFetch('/api/leads/reconcile-customers', { method: 'POST', body: JSON.stringify({ mode: 'all' }) });
+      if (!window.confirm(`Create or match ${eligible} Customer profile${eligible === 1 ? '' : 's'} to the existing Leads? Only ${assignmentCount} currently unassigned Lead${assignmentCount === 1 ? '' : 's'} will be distributed round-robin across these four portals: ${agentNames}. Existing Lead ownership will not change.`)) return;
+      const result = await apiFetch('/api/leads/reconcile-customers', { method: 'POST', body: JSON.stringify({ mode: 'all', agentIdentifiers }) });
       showToast(`${result.data?.createdCount || 0} Customer profile${result.data?.createdCount === 1 ? '' : 's'} created; all Leads preserved.`);
       await refreshCustomers();
     } catch (error) { showToast(`Unable to reconcile Customer profiles: ${error.message}`); }
   }
   async function cleanupUnusedLeads() {
     try {
-      const preview = await apiFetch('/api/leads/cleanup-unused', { method: 'POST', body: JSON.stringify({ dryRun: true }) });
+      const targetCount = 912;
+      const preview = await apiFetch('/api/leads/cleanup-unused', { method: 'POST', body: JSON.stringify({ dryRun: true, targetCount }) });
       const data = preview.data || {};
-      const count = Number(data.candidateCount || 0);
-      if (!count) { showToast('No untouched non-Meta Leads match the cleanup rule.'); return; }
+      const activeCount = Number(data.activeCount || 0);
+      const excess = Number(data.excess || 0);
+      const count = Number(data.selectedCount || 0);
+      if (!excess) { showToast(`The active Lead count is already ${activeCount}, at or below the target of ${targetCount}.`); return; }
+      if (!data.canReachTarget || count !== excess) { showToast(`Cleanup stopped: only ${data.eligibleCount || 0} strictly eligible non-Meta Leads were found, but ${excess} are required to reach ${targetCount}.`); return; }
       const sample = (data.candidates || []).slice(0, 8).map(item => item.full_name || item.id).join(', ');
-      const approved = window.confirm(`Preview: ${count} untouched non-Meta Lead${count === 1 ? '' : 's'} match the cleanup rule. They have no Customer profile, no notes/activity, no follow-up, are unassigned, and are New. Meta-tagged and Meta-source Leads are protected. Sample: ${sample}. Archive these Leads?`);
+      const approved = window.confirm(`Current active Leads: ${activeCount}. Target: ${targetCount}. Archive exactly ${count} untouched non-Meta Leads? They have no Customer profile, no notes/activity, no follow-up, are unassigned, and are New. All Meta-source, Meta-tagged, and Meta-attributed Leads are protected. Sample: ${sample}.`);
       if (!approved) return;
-      const result = await apiFetch('/api/leads/cleanup-unused', { method: 'POST', body: JSON.stringify({ dryRun: false }) });
-      showToast(`${result.data?.deletedCount || 0} unused non-Meta Lead${result.data?.deletedCount === 1 ? '' : 's'} archived. Meta Leads were preserved.`);
+      const result = await apiFetch('/api/leads/cleanup-unused', { method: 'POST', body: JSON.stringify({ dryRun: false, targetCount, candidateIds: data.selectedCandidateIds || [], expectedActiveCount: activeCount }) });
+      if (result.data?.partial || result.data?.targetReached === false) { showToast(`Cleanup stopped after ${result.data?.deletedCount || 0} archive${result.data?.deletedCount === 1 ? '' : 's'}; the target was not reached. Please preview again.`); return; }
+      showToast(`${result.data?.deletedCount || 0} unused non-Meta Lead${result.data?.deletedCount === 1 ? '' : 's'} archived. ${result.data?.finalActiveCount || targetCount} active Leads remain; Meta Leads were preserved.`);
       await refreshCustomers();
     } catch (error) { showToast(`Unable to clean unused Leads: ${error.message}`); }
   }

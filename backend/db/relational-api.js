@@ -436,15 +436,22 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!role(user, ['super_admin'], res)) return true;
       const body = await readBody(req);
       const mode = body.mode === 'all' ? 'all' : 'tagged';
-      const result = await repository.reconcileTaggedLeadCustomers(workspaceId, user, { mode, dryRun: body.dry_run === true || body.dryRun === true });
+      const requestedAgents = body.agent_identifiers ?? body.agentIdentifiers ?? null;
+      const result = await repository.reconcileTaggedLeadCustomers(workspaceId, user, { mode, dryRun: body.dry_run === true || body.dryRun === true, agentIdentifiers: Array.isArray(requestedAgents) ? requestedAgents : null });
       return json(res, 200, { data: result, message: mode === 'all' ? `${result.createdCount || 0} eligible Customer profile${result.createdCount === 1 ? '' : 's'} reconciled; all Lead records preserved.` : `${result.createdCount} missing Customer profile${result.createdCount === 1 ? '' : 's'} reconciled.` });
     }
 
     if (req.method === 'POST' && pathname === '/api/leads/cleanup-unused') {
       if (!role(user, ['super_admin'], res)) return true;
       const body = await readBody(req);
-      const result = await repository.cleanupUnusedLeads(workspaceId, user, { dryRun: body.dry_run === true || body.dryRun === true });
-      return json(res, 200, { data: result, message: result.dryRun ? `${result.candidateCount} untouched non-Meta Leads match the cleanup rule.` : `${result.deletedCount} untouched non-Meta Leads were archived.` });
+      const result = await repository.cleanupUnusedLeads(workspaceId, user, {
+        dryRun: body.dry_run === true || body.dryRun === true,
+        targetCount: body.target_count ?? body.targetCount ?? 912,
+        candidateIds: body.candidate_ids ?? body.candidateIds ?? [],
+        expectedActiveCount: body.expected_active_count ?? body.expectedActiveCount ?? null
+      });
+      if (result.stale) return json(res, 409, { data: result, error: result.staleReason || 'A fresh cleanup preview is required.' });
+      return json(res, 200, { data: result, message: result.dryRun ? `${result.activeCount} active Leads; exactly ${result.excess} eligible non-Meta Leads are selected to reach ${result.targetCount}.` : `${result.deletedCount} untouched non-Meta Leads were archived; ${result.finalActiveCount} active Leads remain.` });
     }
 
     const leadAction = pathname.match(/^\/api\/leads\/([^/]+)\/(assign|status|notes|tags|activity)$/);

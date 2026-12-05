@@ -1191,7 +1191,10 @@ function createNeonRepository(sql) {
   }
 
   // Only remove untouched, unassigned CRM-only intake records. Meta-origin
-  // Leads are always protected, even when they have no notes yet.
+  // Leads are always protected, even when they have no notes yet. The target
+  // cleanup intentionally returns an exact candidate set so the caller cannot
+  // accidentally archive every eligible row when only part of the excess must
+  // be removed.
   async function unusedLeadCandidates(workspace) {
     return sql.query(`${leadSelect} WHERE l.workspace_id=$1 AND l.deleted_at IS NULL
       AND l.assigned_agent_id IS NULL
@@ -1205,25 +1208,64 @@ function createNeonRepository(sql) {
         SELECT 1 FROM crm.follow_ups f
         WHERE f.workspace_id=l.workspace_id AND f.lead_id=l.id AND f.deleted_at IS NULL
       )
-      AND lower(coalesce(l.external_source, '')) <> 'meta'
-      AND lower(coalesce(src.name, '')) NOT LIKE '%meta%'
+      AND NOT (
+        lower(coalesce(nullif(l.external_source, ''), l.metadata->>'external_source', '')) IN ('meta','facebook','instagram')
+        OR lower(coalesce(src.name, '')) LIKE '%meta%'
+        OR coalesce(jsonb_typeof(l.metadata->'meta_attribution')='object', false)
+        OR coalesce(l.metadata ? 'form_id', false)
+        OR coalesce(l.metadata ? 'form_name', false)
+        OR coalesce(l.metadata ? 'external_lead_id', false)
+        OR coalesce(l.metadata ? 'meta_lead_id', false)
+      )
       AND NOT EXISTS (
         SELECT 1
         FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END) AS tag(value)
-        WHERE lower(tag.value) LIKE '%meta lead%'
+        WHERE lower(tag.value) LIKE '%meta%'
+          OR lower(tag.value) LIKE '%facebook%'
+          OR lower(tag.value) LIKE '%instagram%'
       )
       ORDER BY l.created_at ASC, l.id ASC`, [workspace]);
   }
 
-  async function cleanupUnusedLeads(workspace, actor, { dryRun = false } = {}) {
+  async function cleanupUnusedLeads(workspace, actor, { dryRun = false, targetCount = 912, candidateIds = [], expectedActiveCount = null } = {}) {
+    const target = Number(targetCount);
+    if (!Number.isInteger(target) || target < 0) throw new Error('targetCount must be a non-negative integer.');
+    const countRows = await sql.query('SELECT count(*)::int AS total FROM crm.leads WHERE workspace_id=$1 AND deleted_at IS NULL', [workspace]);
+    const activeCount = Number(countRows[0]?.total || 0);
+    const excess = Math.max(activeCount - target, 0);
     const rows = await unusedLeadCandidates(workspace);
     const candidates = rows.map(row => {
       const lead = leadRecord(row);
       return { id: lead.id, full_name: lead.full_name, phone: lead.phone, email: lead.email, lead_source: lead.lead_source, created_at: lead.created_at };
     });
-    if (dryRun) return { candidateCount: candidates.length, candidates: candidates.slice(0, 25), deletedCount: 0, skippedCount: 0, dryRun: true };
+    const selected = candidates.slice(0, excess);
+    const baseResult = {
+      activeCount,
+      targetCount: target,
+      excess,
+      candidateCount: candidates.length,
+      eligibleCount: candidates.length,
+      selectedCount: selected.length,
+      selectedCandidateIds: selected.map(candidate => candidate.id),
+      canReachTarget: activeCount <= target || candidates.length >= excess,
+      candidates: selected.slice(0, 25),
+      dryRun: Boolean(dryRun)
+    };
+    if (dryRun) return { ...baseResult, deletedCount: 0, skippedCount: 0 };
+    if (expectedActiveCount !== null && Number(expectedActiveCount) !== activeCount) {
+      return { ...baseResult, stale: true, previewRequired: true, staleReason: 'The active Lead count changed after the preview.', deletedCount: 0, skippedCount: 0 };
+    }
+    const requestedIds = [...new Set((Array.isArray(candidateIds) ? candidateIds : []).map(value => String(value || '').trim()).filter(Boolean))];
+    if (requestedIds.length !== excess || !baseResult.canReachTarget) {
+      return { ...baseResult, stale: true, previewRequired: true, staleReason: 'A fresh exact cleanup preview is required before archiving Leads.', deletedCount: 0, skippedCount: 0 };
+    }
+    const currentCandidateIds = new Set(candidates.map(candidate => String(candidate.id)));
+    if (requestedIds.some(id => !currentCandidateIds.has(id))) {
+      return { ...baseResult, stale: true, previewRequired: true, staleReason: 'One or more selected Leads are no longer eligible for cleanup.', deletedCount: 0, skippedCount: 0 };
+    }
     const deleted = [];
-    for (const candidate of candidates) {
+    for (const candidateId of requestedIds) {
+      const candidate = candidates.find(item => String(item.id) === candidateId);
       const id = await resolveLeadId(workspace, candidate.id);
       if (!id) continue;
       const removed = await sql.query(`UPDATE crm.leads l SET deleted_at=now(), updated_at=now()
@@ -1232,15 +1274,25 @@ function createNeonRepository(sql) {
           AND NOT EXISTS (SELECT 1 FROM crm.customers c WHERE c.workspace_id=l.workspace_id AND c.lead_id=l.id AND c.deleted_at IS NULL)
           AND NOT EXISTS (SELECT 1 FROM crm.lead_activities a WHERE a.lead_id=l.id)
           AND NOT EXISTS (SELECT 1 FROM crm.follow_ups f WHERE f.workspace_id=l.workspace_id AND f.lead_id=l.id AND f.deleted_at IS NULL)
-          AND lower(coalesce(l.external_source, '')) <> 'meta'
-          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END) AS tag(value) WHERE lower(tag.value) LIKE '%meta lead%')
+          AND NOT EXISTS (SELECT 1 FROM crm.lead_sources protected_source WHERE protected_source.id=l.source_id AND lower(coalesce(protected_source.name, '')) LIKE '%meta%')
+          AND NOT (
+            lower(coalesce(nullif(l.external_source, ''), l.metadata->>'external_source', '')) IN ('meta','facebook','instagram')
+            OR coalesce(jsonb_typeof(l.metadata->'meta_attribution')='object', false)
+            OR coalesce(l.metadata ? 'form_id', false)
+            OR coalesce(l.metadata ? 'form_name', false)
+            OR coalesce(l.metadata ? 'external_lead_id', false)
+            OR coalesce(l.metadata ? 'meta_lead_id', false)
+          )
+          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END) AS tag(value) WHERE lower(tag.value) LIKE '%meta%' OR lower(tag.value) LIKE '%facebook%' OR lower(tag.value) LIKE '%instagram%')
         RETURNING l.id, l.legacy_id`, [id, workspace]);
       if (!removed[0]) continue;
       await insertAudit(workspace, actor, 'lead_deleted', 'lead', id, { legacy_id: removed[0].legacy_id, reason: 'Unused non-Meta Lead cleanup' });
       await enqueueOutbox(workspace, 'lead_deleted', 'lead', id, { legacy_id: removed[0].legacy_id, reason: 'Unused non-Meta Lead cleanup' });
       deleted.push(candidate);
     }
-    return { candidateCount: candidates.length, candidates: candidates.slice(0, 25), deletedCount: deleted.length, deleted: deleted.slice(0, 25), skippedCount: candidates.length - deleted.length, dryRun: false };
+    const remainingRows = await sql.query('SELECT count(*)::int AS total FROM crm.leads WHERE workspace_id=$1 AND deleted_at IS NULL', [workspace]);
+    const finalActiveCount = Number(remainingRows[0]?.total || 0);
+    return { ...baseResult, finalActiveCount, deletedCount: deleted.length, deleted: deleted.slice(0, 25), skippedCount: requestedIds.length - deleted.length, targetReached: finalActiveCount === target, partial: deleted.length !== requestedIds.length, dryRun: false };
   }
 
   async function assignLead(workspace, identifier, actor, assignedAgent, reassignmentReason = '') {
@@ -1439,15 +1491,22 @@ function createNeonRepository(sql) {
 
   // Reconcile the active operational pipeline without deleting or replacing
   // Lead records. Existing ownership is preserved; only unassigned eligible
-  // Leads are distributed round-robin across active Sales Agents.
-  async function reconcileLeadCustomers(workspace, actor, { dryRun = false } = {}) {
+  // Leads are distributed round-robin across the explicitly selected Sales
+  // Agents when a selection is supplied.
+  async function reconcileLeadCustomers(workspace, actor, { dryRun = false, agentIdentifiers = null } = {}) {
+    const requestedAgents = Array.isArray(agentIdentifiers)
+      ? [...new Set(agentIdentifiers.map(value => String(value || '').trim().toLowerCase()).filter(Boolean))]
+      : [];
     const agents = await sql.query(`SELECT u.id, u.legacy_id, u.full_name, u.team_id,
-        t.legacy_id AS team_legacy_id
+        t.legacy_id AS team_legacy_id, u.email
       FROM crm.users u
       LEFT JOIN crm.teams t ON t.id=u.team_id
       WHERE u.workspace_id=$1 AND u.role_key='sales_agent'
         AND u.status='active' AND u.deleted_at IS NULL
       ORDER BY lower(u.full_name), u.id`, [workspace]);
+    const agentMatches = value => agents.find(agent => [agent.legacy_id, agent.email, agent.id].some(candidate => String(candidate || '').toLowerCase() === value));
+    const selectedAgents = requestedAgents.length ? requestedAgents.map(agentMatches).filter(Boolean) : agents;
+    const missingAgents = requestedAgents.filter(value => !agentMatches(value));
     const leads = await sql.query(`SELECT l.id, coalesce(l.legacy_id,l.id::text) AS legacy_id,
         l.assigned_agent_id, l.assigned_team_id, ls.name AS status,
         CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END AS tags
@@ -1459,8 +1518,12 @@ function createNeonRepository(sql) {
           WHERE c.workspace_id=l.workspace_id AND c.lead_id=l.id AND c.deleted_at IS NULL
         )
       ORDER BY l.created_at ASC, l.id ASC`, [workspace]);
-    const result = { checked: leads.length, eligible: 0, wouldAssign: [], assigned: [], created: [], skipped: [], failed: [], agents: agents.map(agent => ({ id: agent.legacy_id || agent.id, name: agent.full_name, assigned: 0 })) };
-    if (!agents.length) {
+    const result = { checked: leads.length, eligible: 0, wouldAssign: [], assigned: [], created: [], skipped: [], failed: [], missingAgents, agents: selectedAgents.map(agent => ({ id: agent.legacy_id || agent.id, email: agent.email, name: agent.full_name, assigned: 0 })) };
+    if (missingAgents.length) {
+      result.skipped = leads.map(row => ({ leadId: row.legacy_id, reason: 'One or more requested Sales Agents are missing or inactive' }));
+      return { ...result, createdCount: 0, skippedCount: result.skipped.length, failedCount: 0, dryRun: Boolean(dryRun) };
+    }
+    if (!selectedAgents.length) {
       result.skipped = leads.map(row => ({ leadId: row.legacy_id, reason: 'No active sales agent available' }));
       return { ...result, createdCount: 0, skippedCount: result.skipped.length, failedCount: 0, dryRun: Boolean(dryRun) };
     }
