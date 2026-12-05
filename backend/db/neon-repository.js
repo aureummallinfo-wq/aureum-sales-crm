@@ -1509,16 +1509,22 @@ function createNeonRepository(sql) {
     const missingAgents = requestedAgents.filter(value => !agentMatches(value));
     const leads = await sql.query(`SELECT l.id, coalesce(l.legacy_id,l.id::text) AS legacy_id,
         l.assigned_agent_id, l.assigned_team_id, ls.name AS status,
-        CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END AS tags
+        CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END AS tags,
+        customer.id AS customer_id,
+        customer.assigned_agent_id AS customer_assigned_agent_id,
+        customer.assigned_team_id AS customer_assigned_team_id
       FROM crm.leads l
       LEFT JOIN crm.lead_statuses ls ON ls.id=l.status_id
+      LEFT JOIN LATERAL (
+        SELECT c.id, c.assigned_agent_id, c.assigned_team_id
+        FROM crm.customers c
+        WHERE c.workspace_id=l.workspace_id AND c.lead_id=l.id AND c.deleted_at IS NULL
+        ORDER BY c.created_at ASC, c.id ASC
+        LIMIT 1
+      ) customer ON true
       WHERE l.workspace_id=$1 AND l.deleted_at IS NULL
-        AND NOT EXISTS (
-          SELECT 1 FROM crm.customers c
-          WHERE c.workspace_id=l.workspace_id AND c.lead_id=l.id AND c.deleted_at IS NULL
-        )
       ORDER BY l.created_at ASC, l.id ASC`, [workspace]);
-    const result = { checked: leads.length, eligible: 0, wouldAssign: [], assigned: [], created: [], skipped: [], failed: [], missingAgents, agents: selectedAgents.map(agent => ({ id: agent.legacy_id || agent.id, email: agent.email, name: agent.full_name, assigned: 0 })) };
+    const result = { checked: leads.length, eligible: 0, wouldAssign: [], wouldAlign: [], assigned: [], aligned: [], created: [], matched: [], skipped: [], failed: [], missingAgents, agents: selectedAgents.map(agent => ({ id: agent.legacy_id || agent.id, email: agent.email, name: agent.full_name, assigned: 0 })) };
     if (missingAgents.length) {
       result.skipped = leads.map(row => ({ leadId: row.legacy_id, reason: 'One or more requested Sales Agents are missing or inactive' }));
       return { ...result, createdCount: 0, skippedCount: result.skipped.length, failedCount: 0, dryRun: Boolean(dryRun) };
@@ -1534,13 +1540,18 @@ function createNeonRepository(sql) {
         result.skipped.push({ leadId: row.legacy_id, reason: 'Terminal Lead status' });
         continue;
       }
+      const needsCustomer = !row.customer_id;
+      const needsAssignment = !row.assigned_agent_id;
+      const needsAlignment = Boolean(row.customer_id) && (String(row.customer_assigned_agent_id || '') !== String(row.assigned_agent_id || '') || String(row.customer_assigned_team_id || '') !== String(row.assigned_team_id || ''));
+      if (!needsCustomer && !needsAssignment && !needsAlignment) continue;
       result.eligible += 1;
       let assignedAgent = null;
-      if (!row.assigned_agent_id) {
-        assignedAgent = agents[nextAgent % agents.length];
+      if (needsAssignment) {
+        assignedAgent = selectedAgents[nextAgent % selectedAgents.length];
         nextAgent += 1;
         result.wouldAssign.push({ leadId: row.legacy_id, agentId: assignedAgent.legacy_id || assignedAgent.id, agentName: assignedAgent.full_name });
       }
+      if (needsAlignment && !needsAssignment) result.wouldAlign.push({ leadId: row.legacy_id, agentId: row.assigned_agent_id, reason: 'Customer owner/team differs from Lead owner/team' });
       if (dryRun) continue;
       try {
         let lead = await getLead(workspace, row.legacy_id);
@@ -1552,13 +1563,26 @@ function createNeonRepository(sql) {
           if (bucket) bucket.assigned += 1;
           result.assigned.push({ leadId: row.legacy_id, agentId: assignedAgent.legacy_id || assignedAgent.id });
         }
-        const customer = await convertLeadToCustomer(workspace, lead.id, actor);
-        result.created.push({ leadId: row.legacy_id, customerId: customer?.id || customer?.legacy_id || null });
+        if (needsAlignment && !assignedAgent) {
+          const ownerId = await resolveUserId(workspace, lead.assigned_agent_id);
+          const teamId = await resolveTeamId(workspace, lead.assigned_team_id);
+          if (!ownerId) throw new Error('Lead owner is no longer active');
+          await sql.query(`UPDATE crm.customers SET assigned_agent_id=$1, assigned_team_id=$2, updated_at=now()
+            WHERE workspace_id=$3 AND lead_id=$4 AND deleted_at IS NULL`, [ownerId, teamId, workspace, await resolveLeadId(workspace, lead.id)]);
+          result.aligned.push({ leadId: row.legacy_id, agentId: lead.assigned_agent_id });
+        }
+        if (needsCustomer) {
+          const customer = await convertLeadToCustomer(workspace, lead.id, actor);
+          result.created.push({ leadId: row.legacy_id, customerId: customer?.id || customer?.legacy_id || null });
+        } else {
+          const customer = await getCustomer(workspace, row.customer_id);
+          result.matched.push({ leadId: row.legacy_id, customerId: customer?.id || customer?.legacy_id || null });
+        }
       } catch (error) {
         result.failed.push({ leadId: row.legacy_id, reason: String(error?.message || 'Customer reconciliation failed').slice(0, 240) });
       }
     }
-    return { ...result, createdCount: result.created.length, skippedCount: result.skipped.length, failedCount: result.failed.length, dryRun: Boolean(dryRun) };
+    return { ...result, matched: result.matched || [], createdCount: result.created.length, matchedCount: (result.matched || []).length, alignedCount: result.aligned.length, skippedCount: result.skipped.length, failedCount: result.failed.length, dryRun: Boolean(dryRun) };
   }
 
   const customerSelect = `SELECT c.*, l.legacy_id AS lead_id_legacy, l.received_at AS lead_received_at, l.created_at AS lead_created_at, l.metadata AS lead_metadata, l.external_source AS lead_external_source, l.external_lead_id AS lead_external_lead_id, l.idempotency_key AS lead_idempotency_key, au.legacy_id AS assigned_agent_id_legacy, au.full_name AS assigned_agent, t.legacy_id AS assigned_team_id_legacy, cu.legacy_id AS created_by_legacy FROM crm.customers c LEFT JOIN crm.leads l ON l.id = c.lead_id LEFT JOIN crm.users au ON au.id = c.assigned_agent_id LEFT JOIN crm.teams t ON t.id = c.assigned_team_id LEFT JOIN crm.users cu ON cu.id = c.created_by`;

@@ -197,7 +197,11 @@
       if (!eligible) { showToast('No eligible Leads need Customer profiles.'); return; }
       if (!window.confirm(`Create or match ${eligible} Customer profile${eligible === 1 ? '' : 's'} to the existing Leads? Only ${assignmentCount} currently unassigned Lead${assignmentCount === 1 ? '' : 's'} will be distributed round-robin across these four portals: ${agentNames}. Existing Lead ownership will not change.`)) return;
       const result = await apiFetch('/api/leads/reconcile-customers', { method: 'POST', body: JSON.stringify({ mode: 'all', agentIdentifiers }) });
-      showToast(`${result.data?.createdCount || 0} Customer profile${result.data?.createdCount === 1 ? '' : 's'} created; all Leads preserved.`);
+      const createdCount = Number(result.data?.createdCount || 0);
+      const matchedCount = Number(result.data?.matchedCount || 0);
+      const assignedCount = Number(result.data?.assigned?.length || 0);
+      const alignedCount = Number(result.data?.alignedCount || 0);
+      showToast(`${createdCount + matchedCount} Customer profile${createdCount + matchedCount === 1 ? '' : 's'} matched to Leads; ${assignedCount} unassigned Lead${assignedCount === 1 ? '' : 's'} routed and ${alignedCount} existing owner link${alignedCount === 1 ? '' : 's'} aligned.`);
       await refreshCustomers();
     } catch (error) { showToast(`Unable to reconcile Customer profiles: ${error.message}`); }
   }

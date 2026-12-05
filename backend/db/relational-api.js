@@ -438,7 +438,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const mode = body.mode === 'all' ? 'all' : 'tagged';
       const requestedAgents = body.agent_identifiers ?? body.agentIdentifiers ?? null;
       const result = await repository.reconcileTaggedLeadCustomers(workspaceId, user, { mode, dryRun: body.dry_run === true || body.dryRun === true, agentIdentifiers: Array.isArray(requestedAgents) ? requestedAgents : null });
-      return json(res, 200, { data: result, message: mode === 'all' ? `${result.createdCount || 0} eligible Customer profile${result.createdCount === 1 ? '' : 's'} reconciled; all Lead records preserved.` : `${result.createdCount} missing Customer profile${result.createdCount === 1 ? '' : 's'} reconciled.` });
+      return json(res, 200, { data: result, message: mode === 'all' ? `${(result.createdCount || 0) + (result.matchedCount || 0)} Customer profile${(result.createdCount || 0) + (result.matchedCount || 0) === 1 ? '' : 's'} matched to Leads; ${(result.assigned?.length || 0)} unassigned Leads routed and ${(result.alignedCount || 0)} existing Customer owner links aligned.` : `${result.createdCount} missing Customer profile${result.createdCount === 1 ? '' : 's'} reconciled.` });
     }
 
     if (req.method === 'POST' && pathname === '/api/leads/cleanup-unused') {

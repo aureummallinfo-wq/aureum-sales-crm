@@ -167,6 +167,38 @@ test('full Lead-to-Customer reconciliation preserves Leads and balances only una
   assert.equal(customers.filter(item => [assigned.id, firstUnassigned.id, secondUnassigned.id].includes(item.lead_id)).length, 3);
 });
 
+test('reconciliation routes an unassigned linked Lead and keeps the Customer owner consistent', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql']) {
+    await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations', file), 'utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', ''));
+  }
+  const sql = { query: async (text, params) => (await db.query(text, params)).rows };
+  const repository = createNeonRepository(sql);
+  const [workspace] = await sql.query("INSERT INTO crm.workspaces (name,legacy_id) VALUES ('Consistency test','consistency') RETURNING id");
+  const [team] = await sql.query("INSERT INTO crm.teams (workspace_id,legacy_id,name) VALUES ($1,'team','Team') RETURNING id", [workspace.id]);
+  await sql.query("INSERT INTO crm.users (workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES ($1,'agent-one','agent-one@example.test','Agent One','test','sales_agent',$2), ($1,'agent-two','agent-two@example.test','Agent Two','test','sales_agent',$2), ($1,'manager','manager@example.test','Manager','test','sales_manager',$2)", [workspace.id, team.id]);
+  const manager = { id: 'manager', role: 'super_admin', team_id: 'team', full_name: 'Manager', workspace_id: workspace.id };
+  const lead = await repository.createLead({ workspaceId: workspace.id, actor: manager, lead: { full_name: 'Existing customer owner mismatch', phone: '+923001234799', interested_in: 'Commercial', lead_source: 'Manual Entry', assigned_agent_id: 'agent-one', assigned_team_id: 'team', tags: ['Contacted'] } });
+  const customer = await repository.convertLeadToCustomer(workspace.id, lead.id, manager);
+  assert.ok(customer?.id);
+  await sql.query('UPDATE crm.leads SET assigned_agent_id=NULL, assigned_team_id=NULL WHERE workspace_id=$1 AND legacy_id=$2', [workspace.id, lead.id]);
+  const requestedAgents = ['agent-two@example.test'];
+  const preview = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all', dryRun: true, agentIdentifiers: requestedAgents });
+  assert.equal(preview.eligible, 1);
+  assert.equal(preview.wouldAssign.length, 1);
+  assert.equal(preview.wouldAssign[0].agentId, 'agent-two');
+  const applied = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all', agentIdentifiers: requestedAgents });
+  assert.equal(applied.createdCount, 0);
+  assert.equal(applied.matchedCount, 1);
+  assert.equal(applied.assigned.length, 1);
+  const updatedLead = await repository.getLead(workspace.id, lead.id);
+  const updatedCustomer = await repository.getCustomer(workspace.id, customer.id);
+  assert.equal(updatedLead.assigned_agent_id, 'agent-two');
+  assert.equal(updatedCustomer.assigned_agent_id, 'agent-two');
+  assert.equal(updatedCustomer.lead_id, lead.id);
+});
+
 test('unused Lead cleanup previews and preserves all Meta Leads', async t => {
   const db = new PGlite();
   t.after(() => db.close());
