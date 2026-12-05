@@ -103,11 +103,11 @@ const webhookLogs = [];
 const failedWebhookLeads = [];
 
 const rolePermissions = {
-  super_admin: ['dashboard', 'leads', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'goals', 'agents', 'users', 'my-account', 'change-password', 'settings'],
-  sales_manager: ['dashboard', 'leads', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password'],
+  super_admin: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'goals', 'agents', 'users', 'my-account', 'change-password', 'settings'],
+  sales_manager: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password'],
   sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'my-account', 'change-password'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', 'change-password'],
-  project_manager: ['dashboard', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'my-account', 'change-password']
+  project_manager: ['dashboard', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'my-account', 'change-password']
 };
 
 const dashboardByRole = {
@@ -1668,7 +1668,7 @@ async function handle(req, res) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/leads/my') {
-    const user = requireAuth(req, res);
+    const user = requireRole(req, res, ['sales_agent']);
     if (user) {
       const dateFrom = url.searchParams.get('dateFrom') || '';
       const dateTo = url.searchParams.get('dateTo') || '';

@@ -159,6 +159,29 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   assert.equal(matchedLead.meta_attribution.reconciliation_status, 'linked_existing');
   assert.equal(matchedLead.meta_attribution.form_name, 'Aureum Mall Local');
 
+  const pendingDuplicate = await repo.createMetaLeadStaging(workspace.id, {
+    external_lead_id: 'meta-pending-delete-1',
+    idempotency_key: 'meta-pending-delete-1',
+    full_name: 'Existing Manual Buyer',
+    phone: '+92 300 1112222',
+    email: 'pending-duplicate@example.test'
+  });
+  const confirmedDuplicate = await repo.createMetaLeadStaging(workspace.id, {
+    external_lead_id: 'meta-confirmed-delete-1',
+    idempotency_key: 'meta-confirmed-delete-1',
+    full_name: 'Existing Manual Buyer',
+    phone: '+92 300 1112222',
+    email: 'confirmed-duplicate@example.test'
+  });
+  await repo.updateMetaLeadStaging(workspace.id, confirmedDuplicate.id, actor, { review_status: 'Reviewed', duplicate_review_status: 'Confirmed duplicate' });
+  const deleteResult = await repo.bulkDeleteMetaLeadStaging(workspace.id, [pendingDuplicate.id, confirmedDuplicate.id, matchedStaging.id], actor);
+  assert.deepEqual(deleteResult.deleted, [confirmedDuplicate.id]);
+  assert.ok(deleteResult.skipped.includes(pendingDuplicate.id));
+  assert.ok(deleteResult.skipped.includes(matchedStaging.id));
+  assert.equal(await repo.getMetaLeadStaging(workspace.id, confirmedDuplicate.id), null);
+  assert.ok(await repo.getMetaLeadStaging(workspace.id, pendingDuplicate.id));
+  assert.ok(await repo.getMetaLeadStaging(workspace.id, matchedStaging.id));
+
   const overseasLead = await repo.createLead({ workspaceId: workspace.id, actor, lead: {
     full_name: 'Overseas Buyer',
     phone: '+971 50 123 4567',

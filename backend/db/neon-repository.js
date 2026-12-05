@@ -1324,7 +1324,8 @@ function createNeonRepository(sql) {
     const existing = await sql.query('SELECT id, legacy_id FROM crm.customers WHERE lead_id = $1 AND deleted_at IS NULL LIMIT 1', [leadId]);
     if (existing[0]) return getCustomer(workspace, existing[0].legacy_id || existing[0].id);
     const legacyId = `customer_${crypto.randomUUID()}`;
-    const inserted = await sql.query(`INSERT INTO crm.customers (workspace_id, legacy_id, lead_id, full_name, email, phone, whatsapp_number, customer_status, assigned_agent_id, assigned_team_id, created_by, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) ON CONFLICT (lead_id) DO NOTHING RETURNING id`, [workspace, legacyId, leadId, lead.full_name, lead.email || null, lead.phone || null, lead.whatsapp_number || null, lead.status === 'Closed Won' ? 'Closed Won' : lead.status === 'Hot' ? 'Hot' : lead.status === 'Follow-up' ? 'Follow-up' : 'Active', await resolveUserId(workspace, lead.assigned_agent_id), await resolveTeamId(workspace, lead.assigned_team_id), await resolveUserId(workspace, actor.id), JSON.stringify(lead)]);
+    const customerStatus = statusTags.isValid(lead.status) ? lead.status : 'New';
+    const inserted = await sql.query(`INSERT INTO crm.customers (workspace_id, legacy_id, lead_id, full_name, email, phone, whatsapp_number, customer_status, assigned_agent_id, assigned_team_id, created_by, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) ON CONFLICT (lead_id) DO NOTHING RETURNING id`, [workspace, legacyId, leadId, lead.full_name, lead.email || null, lead.phone || null, lead.whatsapp_number || null, customerStatus, await resolveUserId(workspace, lead.assigned_agent_id), await resolveTeamId(workspace, lead.assigned_team_id), await resolveUserId(workspace, actor.id), JSON.stringify(lead)]);
     if (!inserted[0]) {
       const concurrent = await sql.query('SELECT id, legacy_id FROM crm.customers WHERE lead_id = $1 AND deleted_at IS NULL LIMIT 1', [leadId]);
       return concurrent[0] ? getCustomer(workspace, concurrent[0].legacy_id || concurrent[0].id) : null;
@@ -1356,7 +1357,8 @@ function createNeonRepository(sql) {
     return convertLeadToCustomer(workspace, identifier, actor);
   }
 
-  async function reconcileTaggedLeadCustomers(workspace, actor) {
+  async function reconcileTaggedLeadCustomers(workspace, actor, options = {}) {
+    if (options.mode === 'all') return reconcileLeadCustomers(workspace, actor, options);
     const validTags = await activeCustomerTagSet(workspace);
     const rows = await sql.query(`${leadSelect} WHERE l.workspace_id=$1 AND l.deleted_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM crm.customers c WHERE c.workspace_id=l.workspace_id AND c.lead_id=l.id AND c.deleted_at IS NULL)
@@ -1380,6 +1382,67 @@ function createNeonRepository(sql) {
       }
     }
     return { ...result, createdCount: result.created.length, skippedCount: result.skipped.length, failedCount: result.failed.length };
+  }
+
+  // Reconcile the active operational pipeline without deleting or replacing
+  // Lead records. Existing ownership is preserved; only unassigned eligible
+  // Leads are distributed round-robin across active Sales Agents.
+  async function reconcileLeadCustomers(workspace, actor, { dryRun = false } = {}) {
+    const agents = await sql.query(`SELECT u.id, u.legacy_id, u.full_name, u.team_id,
+        t.legacy_id AS team_legacy_id
+      FROM crm.users u
+      LEFT JOIN crm.teams t ON t.id=u.team_id
+      WHERE u.workspace_id=$1 AND u.role_key='sales_agent'
+        AND u.status='active' AND u.deleted_at IS NULL
+      ORDER BY lower(u.full_name), u.id`, [workspace]);
+    const leads = await sql.query(`SELECT l.id, coalesce(l.legacy_id,l.id::text) AS legacy_id,
+        l.assigned_agent_id, l.assigned_team_id, ls.name AS status,
+        CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END AS tags
+      FROM crm.leads l
+      LEFT JOIN crm.lead_statuses ls ON ls.id=l.status_id
+      WHERE l.workspace_id=$1 AND l.deleted_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM crm.customers c
+          WHERE c.workspace_id=l.workspace_id AND c.lead_id=l.id AND c.deleted_at IS NULL
+        )
+      ORDER BY l.created_at ASC, l.id ASC`, [workspace]);
+    const result = { checked: leads.length, eligible: 0, wouldAssign: [], assigned: [], created: [], skipped: [], failed: [], agents: agents.map(agent => ({ id: agent.legacy_id || agent.id, name: agent.full_name, assigned: 0 })) };
+    if (!agents.length) {
+      result.skipped = leads.map(row => ({ leadId: row.legacy_id, reason: 'No active sales agent available' }));
+      return { ...result, createdCount: 0, skippedCount: result.skipped.length, failedCount: 0, dryRun: Boolean(dryRun) };
+    }
+    let nextAgent = 0;
+    for (const row of leads) {
+      const tags = jsonArray(row.tags) || [];
+      if (statusTags.isTerminal(row.status, tags)) {
+        result.skipped.push({ leadId: row.legacy_id, reason: 'Terminal Lead status' });
+        continue;
+      }
+      result.eligible += 1;
+      let assignedAgent = null;
+      if (!row.assigned_agent_id) {
+        assignedAgent = agents[nextAgent % agents.length];
+        nextAgent += 1;
+        result.wouldAssign.push({ leadId: row.legacy_id, agentId: assignedAgent.legacy_id || assignedAgent.id, agentName: assignedAgent.full_name });
+      }
+      if (dryRun) continue;
+      try {
+        let lead = await getLead(workspace, row.legacy_id);
+        if (!lead) { result.skipped.push({ leadId: row.legacy_id, reason: 'Lead no longer available' }); continue; }
+        if (assignedAgent) {
+          lead = await assignLead(workspace, lead.id, actor, assignedAgent.legacy_id || assignedAgent.id, 'Customer profile reconciliation');
+          if (!lead) throw new Error('Lead assignment failed');
+          const bucket = result.agents.find(item => item.id === (assignedAgent.legacy_id || assignedAgent.id));
+          if (bucket) bucket.assigned += 1;
+          result.assigned.push({ leadId: row.legacy_id, agentId: assignedAgent.legacy_id || assignedAgent.id });
+        }
+        const customer = await convertLeadToCustomer(workspace, lead.id, actor);
+        result.created.push({ leadId: row.legacy_id, customerId: customer?.id || customer?.legacy_id || null });
+      } catch (error) {
+        result.failed.push({ leadId: row.legacy_id, reason: String(error?.message || 'Customer reconciliation failed').slice(0, 240) });
+      }
+    }
+    return { ...result, createdCount: result.created.length, skippedCount: result.skipped.length, failedCount: result.failed.length, dryRun: Boolean(dryRun) };
   }
 
   const customerSelect = `SELECT c.*, l.legacy_id AS lead_id_legacy, l.received_at AS lead_received_at, l.created_at AS lead_created_at, l.metadata AS lead_metadata, l.external_source AS lead_external_source, l.external_lead_id AS lead_external_lead_id, l.idempotency_key AS lead_idempotency_key, au.legacy_id AS assigned_agent_id_legacy, au.full_name AS assigned_agent, t.legacy_id AS assigned_team_id_legacy, cu.legacy_id AS created_by_legacy FROM crm.customers c LEFT JOIN crm.leads l ON l.id = c.lead_id LEFT JOIN crm.users au ON au.id = c.assigned_agent_id LEFT JOIN crm.teams t ON t.id = c.assigned_team_id LEFT JOIN crm.users cu ON cu.id = c.created_by`;
@@ -2382,9 +2445,16 @@ function createNeonRepository(sql) {
   async function bulkDeleteMetaLeadStaging(workspace, identifiers, actor) {
     const ids = [...new Set((Array.isArray(identifiers) ? identifiers : []).map(value => String(value || '').trim()).filter(value => /^[0-9a-f-]{36}$/i.test(value)))];
     if (!ids.length) return { deleted: [], skipped: [] };
-    const rows = await sql.query(`DELETE FROM crm.meta_lead_staging WHERE workspace_id=$1 AND id=ANY($2::uuid[]) AND crm_lead_id IS NULL AND review_status <> 'Sent to CRM' RETURNING id`, [workspace, ids]);
+    const rows = await sql.query(`DELETE FROM crm.meta_lead_staging
+      WHERE workspace_id=$1
+        AND id=ANY($2::uuid[])
+        AND crm_lead_id IS NULL
+        AND review_status <> 'Sent to CRM'
+        AND duplicate_status = 'Duplicate'
+        AND duplicate_review_status IN ('Confirmed duplicate','Merged')
+      RETURNING id`, [workspace, ids]);
     const deleted = rows.map(row => String(row.id));
-    for (const id of deleted) await insertAudit(workspace, actor, 'meta_staging_deleted', 'meta_lead_staging', id, { reason: 'Bulk deleted from Meta Intake' });
+    for (const id of deleted) await insertAudit(workspace, actor, 'meta_staging_deleted', 'meta_lead_staging', id, { reason: 'Confirmed duplicate removed from Meta Intake' });
     return { deleted, skipped: ids.filter(id => !deleted.includes(id)) };
   }
   async function createWebhookConnection(workspace, actor, input) { const legacyId=input.id||`wh_${crypto.randomUUID().slice(0,10)}`;const secretHash=input.secret_hash||hashToken(input.secret||'');const sourcePlatform=String(input.source_platform||input.sourcePlatform||'webhook').toLowerCase();const intakeMode=input.intake_mode||input.intakeMode||(sourcePlatform==='meta'?'staging':'crm');const rows=await sql.query(`INSERT INTO crm.webhook_connections (workspace_id,legacy_id,name,source_platform,source_type,secret_hash,status,intake_mode,field_mappings,default_lead_source,default_lead_status,default_tags,auto_assign_lead,duplicate_check_rule,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12::jsonb,$13,$14,$15) RETURNING ${webhookColumns}`,[workspace,legacyId,input.connection_name||input.connectionName||'Webhook connection',sourcePlatform,input.source_type||input.sourceType||sourcePlatform,secretHash,String(input.status||'inactive').toLowerCase(),intakeMode,JSON.stringify(input.field_mappings||input.fieldMappings||{}),input.default_lead_source||input.defaultLeadSource||null,input.default_lead_status||input.defaultLeadStatus||'New',JSON.stringify(input.default_tags||input.defaultTags||[]),Boolean(input.auto_assign_lead||input.autoAssignLead),input.duplicate_check_rule||input.duplicateCheckRule||'externalLeadId',await resolveUserId(workspace,actor.id)]);const agentId=await resolveUserId(workspace,input.default_assigned_agent||input.defaultAssignedAgent);const teamId=await resolveTeamId(workspace,input.default_assigned_team||input.defaultAssignedTeam);if(agentId||teamId)await sql.query('UPDATE crm.webhook_connections SET default_assigned_agent_id=$1,default_assigned_team_id=$2 WHERE id=$3',[agentId,teamId,rows[0].id]);return getWebhookConnection(workspace,legacyId); }
@@ -2587,7 +2657,7 @@ function createNeonRepository(sql) {
   async function markMessageRead(workspace,user,identifier) { const userId=await resolveUserId(workspace,user.id);await sql.query('INSERT INTO crm.chat_read_receipts (message_id,user_id,read_at) SELECT id,$2,now() FROM crm.chat_messages WHERE workspace_id=$1 AND legacy_id=$3 ON CONFLICT (message_id,user_id) DO UPDATE SET read_at=now()',[workspace,userId,String(identifier)]);return true; }
   async function reportRows(workspace,user) { const agents=await listUsers(workspace,user);const leads=await listLeads({workspaceId:workspace,user});const customers=await listCustomers({workspaceId:workspace,user});const followUps=await listFollowUps({workspaceId:workspace,user});return agents.filter(item=>['sales_agent','sales_manager'].includes(item.role)).map(agent=>{const ls=leads.filter(item=>item.assigned_agent_id===agent.id);const cs=customers.filter(item=>item.assigned_agent_id===agent.id);const fs=followUps.filter(item=>item.assigned_agent_id===agent.id);const closed=ls.filter(item=>item.status==='Closed Won').length;const overdue=fs.filter(item=>item.status==='Overdue').length;const completed=fs.filter(item=>item.status==='Completed').length;const conversion=ls.length?Number((closed/ls.length*100).toFixed(1)):0;const performance=conversion>=20&&overdue<=1?'Excellent':conversion>=12&&overdue<=2?'Good':conversion>0?'Average':'Needs Attention';return {id:agent.id,agentId:agent.id,name:agent.full_name,agentName:agent.full_name,initials:String(agent.full_name||'?').split(/\s+/).map(part=>part[0]).slice(0,2).join('').toUpperCase(),email:agent.email,phone:agent.phone,role:agent.role,agentRole:agent.role==='sales_manager'?'Sales Manager':'Sales Executive',team:agent.team_id||'Unassigned',teamId:agent.team_id,assignedLeads:ls.length,activeLeads:ls.filter(item=>!['Closed Won','Closed Lost','Not Interested'].includes(item.status)).length,contactedLeads:ls.filter(item=>item.status!=='New').length,hotLeads:ls.filter(item=>['Hot','Booking'].includes(item.status)).length,followUpsAssigned:fs.length,followUpsDue:fs.filter(item=>['Pending','Rescheduled'].includes(item.status)).length,followUpsCompleted:completed,overdueFollowUps:overdue,customersHandled:cs.length,closedDeals:closed,lostLeads:ls.filter(item=>['Closed Lost','Lost'].includes(item.status)).length,conversionRate:conversion,conversionRateLabel:`${conversion}%`,performance,status:agent.status,presenceStatus:agent.presence_status||null,lastActivity:agent.last_login_at||agent.last_activity_at||agent.updated_at,lastActivityAt:agent.last_activity_at||agent.updated_at};}); }
 
-return { listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, recordLogin, loginLockStatus, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, reconcileTaggedLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, listChatUsers, listChatChannels, listChatGroups, listChatMessages, listChatAttachments, listChatLinks, createChatLink, directConversation, listDirectConversations, listDirectMessages, createChatGroup, updateChatGroup, updateChatGroupMembers, sendChatMessage, sendDirectMessage, markChatRead, markMessageRead, unreadCounts, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
+return { listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, listChatUsers, listChatChannels, listChatGroups, listChatMessages, listChatAttachments, listChatLinks, createChatLink, directConversation, listDirectConversations, listDirectMessages, createChatGroup, updateChatGroup, updateChatGroupMembers, sendChatMessage, sendDirectMessage, markChatRead, markMessageRead, unreadCounts, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
 }
 
 async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query = {}) {

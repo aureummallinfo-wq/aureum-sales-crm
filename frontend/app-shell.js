@@ -11,11 +11,11 @@ const icon = (name) => `<span class="nav-icon" aria-hidden="true">${icons[name] 
 const routePermissions = {
   dashboard: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   leads: ['SUPER_ADMIN', 'SALES_MANAGER'],
-  'my-leads': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT'],
+  'my-leads': ['SALES_AGENT'],
   'add-lead': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT'],
   customers: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT'],
   'follow-ups': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR'],
-  tasks: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
+  tasks: ['SALES_AGENT', 'HR'],
   'team-chat': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'],
   goals: ['SUPER_ADMIN'],
@@ -28,6 +28,11 @@ const routePermissions = {
   'access-denied': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   settings: ['SUPER_ADMIN']
 };
+const retiredScreensByRole = Object.freeze({
+  SUPER_ADMIN: Object.freeze(['my-leads', 'tasks']),
+  SALES_MANAGER: Object.freeze(['my-leads', 'tasks']),
+  PROJECT_MANAGER: Object.freeze(['tasks'])
+});
 const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', 'team-chat': '/team-chat', reports: '/reports', goals: '/goals', agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
 const screenForPath = Object.fromEntries(Object.entries(routePaths).map(([screen, path]) => [path, screen]));
 screenForPath['/meta-intake'] = 'meta-inbox';
@@ -326,11 +331,11 @@ window.aureumLoadDisplayPreferences = aureumLoadDisplayPreferences;
 
 const roleLabels = { SUPER_ADMIN: 'Super Admin', SALES_MANAGER: 'Sales Manager', SALES_AGENT: 'Sales Executive', HR: 'HR', PROJECT_MANAGER: 'Project Manager' };
 const navByRole = {
-  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['goals', 'Goals', 'chart'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
-  SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
+  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['goals', 'Goals', 'chart'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
+  SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
   SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['my-leads', 'My Leads', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['my-account', 'My Account', 'users']],
   HR: [['dashboard', 'Dashboard', 'dashboard'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']],
-  PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']]
+  PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']]
 };
 const configurableNavigation = [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['goals', 'Goals', 'chart'], ['my-account', 'My Account', 'users']];
 
@@ -357,6 +362,7 @@ function userInitials() {
 
 function canAccess(screen) {
   if (screen === 'team-chat' && !TEAM_COMMUNICATION_ENABLED) return false;
+  if ((retiredScreensByRole[state.role] || []).includes(String(screen || '').toLowerCase())) return false;
   const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
   if (Array.isArray(configured)) {
     const requested = String(screen || '').toLowerCase();

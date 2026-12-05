@@ -26,10 +26,10 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
   function unauthenticated(res) { json(res, 401, { error: 'Authentication required' }); return true; }
   function role(user, roles, res, screen = '') {
     if (!user) { unauthenticated(res); return false; }
-    // Once a Super Admin has saved a personal screen configuration, it is the
-    // source of truth for operational routes rather than the role default.
-    // This makes switching a screen off enforceable, not merely cosmetic.
-    if (screen && normalizeScreenAccess(user.screen_access ?? user.screenAccess) !== null) {
+    // Screen-specific routes must use the same effective access decision as
+    // the SPA. This keeps retired screens blocked even when an old role list
+    // or saved screen_access value still contains the route.
+    if (screen) {
       if (canAccessScreen(user, screen)) return true;
       deny(res); return false;
     }
@@ -303,42 +303,11 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (req.method === 'DELETE' && pathname === '/api/leads/bulk-delete') {
-      if (!role(user, ['super_admin'], res)) return true;
-      const body = await readBodyLimited(req, 100000);
-      const leadIds = [...new Set((Array.isArray(body.lead_ids) ? body.lead_ids : []).map(value => safeText(value, 120)).filter(Boolean))];
-      if (!leadIds.length) return json(res, 422, { error: 'Select at least one lead.' });
-      if (leadIds.length > 250) return json(res, 413, { error: 'Delete up to 250 leads at a time.' });
-      const deleted = [];
-      const skipped = [];
-      for (const identifier of leadIds) {
-        const lead = await repository.getLead(workspaceId, identifier);
-        if (!lead) { skipped.push(identifier); continue; }
-        const result = await repository.deleteLead(workspaceId, lead.id, user);
-        if (result) deleted.push(result.id); else skipped.push(identifier);
-      }
-      return json(res, 200, { data: deleted, meta: { requested: leadIds.length, deleted: deleted.length, skipped: skipped.length } });
+      return json(res, 409, { error: 'Lead records are protected and cannot be deleted. Use assignment, status, or archive workflow instead.' });
     }
 
     if (req.method === 'DELETE' && pathname === '/api/leads/bulk-delete-unassigned') {
-      if (!role(user, ['super_admin'], res)) return true;
-      // This endpoint intentionally targets only the current unassigned scope.
-      // It uses the repository soft-delete path for every row so audit history
-      // and outbox reconciliation are retained; no physical rows are removed.
-      const matching = await repository.listLeads({
-        workspaceId,
-        user: { ...user, role: 'super_admin' },
-        assignment: 'unassigned'
-      });
-      const deleted = [];
-      for (const lead of matching) {
-        if (lead.assigned_agent_id) continue;
-        const result = await repository.deleteLead(workspaceId, lead.id, user);
-        if (result) deleted.push(result.id);
-      }
-      return json(res, 200, {
-        data: deleted,
-        meta: { matched: matching.length, deleted: deleted.length, skipped: matching.length - deleted.length }
-      });
+      return json(res, 409, { error: 'Lead records are protected and cannot be deleted. Use assignment, status, or archive workflow instead.' });
     }
 
     const leadMatch = pathname.match(/^\/api\/leads\/([^/]+)$/);
@@ -351,11 +320,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (req.method === 'DELETE' && leadMatch) {
-      if (!role(user, ['super_admin'], res)) return true;
-      const lead = await repository.getLead(workspaceId, leadMatch[1]);
-      if (!lead) return json(res, 404, { error: 'Lead not found' });
-      const deleted = await repository.deleteLead(workspaceId, lead.id, user);
-      return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Lead not found' });
+      return json(res, 409, { error: 'Lead records are protected and cannot be deleted. Use assignment, status, or archive workflow instead.' });
     }
 
     const leadCustomerMatch = pathname.match(/^\/api\/leads\/([^/]+)\/customer$/);
@@ -469,8 +434,10 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
     if (req.method === 'POST' && pathname === '/api/leads/reconcile-customers') {
       if (!role(user, ['super_admin'], res)) return true;
-      const result = await repository.reconcileTaggedLeadCustomers(workspaceId, user);
-      return json(res, 200, { data: result, message: `${result.createdCount} missing Customer profile${result.createdCount === 1 ? '' : 's'} reconciled.` });
+      const body = await readBody(req);
+      const mode = body.mode === 'all' ? 'all' : 'tagged';
+      const result = await repository.reconcileTaggedLeadCustomers(workspaceId, user, { mode, dryRun: body.dry_run === true || body.dryRun === true });
+      return json(res, 200, { data: result, message: mode === 'all' ? `${result.createdCount || 0} eligible Customer profile${result.createdCount === 1 ? '' : 's'} reconciled; all Lead records preserved.` : `${result.createdCount} missing Customer profile${result.createdCount === 1 ? '' : 's'} reconciled.` });
     }
 
     const leadAction = pathname.match(/^\/api\/leads\/([^/]+)\/(assign|status|notes|tags|activity)$/);
@@ -497,7 +464,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (req.method === 'POST' && pathname === '/api/tasks') {
-      if (!canManageOperationalData(user)) return deny(res);
+      if (!canAccessScreen(user, 'tasks') || !canManageOperationalData(user)) return deny(res);
       const body = await readBody(req);
       const title = safeText(body.title, 160);
       if (!title) return json(res, 422, { error: 'Task title is required.' });
@@ -529,7 +496,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       return task ? json(res, 200, { data: taskView(task) }) : json(res, 422, { error: 'Task update is outside your permitted scope.' });
     }
     if (taskMatch && req.method === 'DELETE') {
-      if (!canManageOperationalData(user)) return deny(res);
+      if (!canAccessScreen(user, 'tasks') || !canManageOperationalData(user)) return deny(res);
       const removed = await repository.deleteTask(workspaceId, companyScopeUser(user), taskMatch[1]);
       return removed ? json(res, 200, { deleted: true }) : json(res, 404, { error: 'Task not found' });
     }

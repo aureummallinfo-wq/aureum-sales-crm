@@ -9,21 +9,29 @@ const ACCESS_CONTROLLED_SCREENS = Object.freeze([
 ]);
 const COMPANY_DATA_ACCESS = 'company-data';
 const ADMIN_ONLY_SCREENS = Object.freeze(['agents', 'users', 'settings', 'access-control']);
+// These screens are intentionally not part of the management portals.  Keep
+// this rule separate from the editable per-user screen configuration so an
+// old saved screen_access value cannot re-enable a retired screen.
+const RETIRED_SCREENS_BY_ROLE = Object.freeze({
+  super_admin: Object.freeze(['my-leads', 'tasks']),
+  sales_manager: Object.freeze(['my-leads', 'tasks']),
+  project_manager: Object.freeze(['tasks'])
+});
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
-  super_admin: [...ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS],
-  sales_manager: ['dashboard', 'leads', 'my-leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'tasks', 'team-chat', 'reports', 'my-account'],
+  super_admin: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
+  sales_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'my-account'],
   sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'team-chat', 'my-account'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account'],
-  project_manager: ['dashboard', 'tasks', 'team-chat', 'reports', 'my-account']
+  project_manager: ['dashboard', 'team-chat', 'reports', 'my-account']
 });
 const ROUTE_PERMISSIONS = Object.freeze({
   dashboard: CRM_ROLES,
   'all-leads': ['super_admin', 'sales_manager'],
-  'my-leads': ['super_admin', 'sales_manager', 'sales_agent'],
+  'my-leads': ['sales_agent'],
   'add-lead': ['super_admin', 'sales_manager', 'sales_agent'],
   customers: ['super_admin', 'sales_manager', 'sales_agent'],
   'follow-ups': ['super_admin', 'sales_manager', 'sales_agent', 'hr'],
-  tasks: CRM_ROLES,
+  tasks: ['sales_agent', 'hr'],
   'team-chat': TEAM_COMMUNICATION_ENABLED ? ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'] : [],
   reports: ['super_admin', 'sales_manager', 'hr', 'project_manager'],
   users: ['super_admin', 'sales_manager'],
@@ -50,7 +58,8 @@ function normalizeScreenAccess(value) {
 }
 function defaultScreenAccess(role) {
   const screens = DEFAULT_SCREEN_ACCESS[normalizedRole(role)] || [];
-  return screens.filter(screen => screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED);
+  const retired = new Set(RETIRED_SCREENS_BY_ROLE[normalizedRole(role)] || []);
+  return screens.filter(screen => !retired.has(screen) && (screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED));
 }
 function effectiveScreenAccess(user) {
   const role = normalizedRole(user?.role);
@@ -59,7 +68,8 @@ function effectiveScreenAccess(user) {
   // record. This prevents an accidental lockout of the workspace owner.
   if (role === 'super_admin') return defaultScreenAccess(role);
   const custom = normalizeScreenAccess(user?.screen_access ?? user?.screenAccess);
-  return custom === null ? defaultScreenAccess(role) : custom.filter(screen => screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED);
+  const retired = new Set(RETIRED_SCREENS_BY_ROLE[role] || []);
+  return custom === null ? defaultScreenAccess(role) : custom.filter(screen => !retired.has(screen) && (screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED));
 }
 function hasCustomScreenAccess(user) { return normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) !== null; }
 function canAccessScreen(user, screen) {
@@ -126,4 +136,4 @@ function validatePhone(value) {
 function validateIsoDate(value) { return /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) && !Number.isNaN(new Date(`${value}T00:00:00Z`).getTime()); }
 function safeText(value, maxLength = 5000) { return String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLength); }
 
-module.exports = { CRM_ROLES, ROUTE_PERMISSIONS, ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS, ADMIN_ONLY_SCREENS, DEFAULT_SCREEN_ACCESS, canAccessRoute, isKnownRole, normalizeScreenAccess, defaultScreenAccess, effectiveScreenAccess, hasCustomScreenAccess, canAccessScreen, operationalScreensForPath, canAccessOperationalRequest, hasCompanyDataAccess, canViewOwnedRecord, validatePasswordPolicy, validateEmail, validatePhone, validateIsoDate, safeText };
+module.exports = { CRM_ROLES, ROUTE_PERMISSIONS, ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS, ADMIN_ONLY_SCREENS, RETIRED_SCREENS_BY_ROLE, DEFAULT_SCREEN_ACCESS, canAccessRoute, isKnownRole, normalizeScreenAccess, defaultScreenAccess, effectiveScreenAccess, hasCustomScreenAccess, canAccessScreen, operationalScreensForPath, canAccessOperationalRequest, hasCompanyDataAccess, canViewOwnedRecord, validatePasswordPolicy, validateEmail, validatePhone, validateIsoDate, safeText };

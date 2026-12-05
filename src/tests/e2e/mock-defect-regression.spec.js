@@ -41,28 +41,12 @@ test('logout revokes only the current local token and a new sign-in still works'
   }
 });
 
-test('local Tasks supports manager assignment, agent completion, reassignment and deletion', async t => {
+test('retired management portals cannot access Tasks while Sales Agents retain task read access', async t => {
   const api = await startApiServer(t);
   const manager = client(api, await api.login('dua@aureum.com'));
   const agent = client(api, await api.login('adan@aureum.com'));
-  const other = client(api, await api.login('saqib@aureum.com', 'Rao@1234'));
-  const task = (await manager('/api/tasks', 'POST', { title: 'Mock task regression', assigned_to: 'usr_003', priority: 'High', due_at: '2099-10-24T14:35' }, 201)).data;
-  assert.equal(task.assignedTo, 'usr_003'); assert.equal(task.dueAt, '2099-10-24T09:35:00.000Z');
-  assert.ok((await agent('/api/tasks')).data.some(row => row.id === task.id));
-  assert.ok((await agent('/api/notifications')).data.some(row => row.related_entity_id === task.id));
-  await other(`/api/tasks/${task.id}`, 'GET', undefined, 404);
-  await agent('/api/tasks', 'POST', { title: 'Forbidden' }, 403);
-  await agent(`/api/tasks/${task.id}`, 'PATCH', { assigned_to: 'usr_004' }, 422);
-  const done = (await agent(`/api/tasks/${task.id}`, 'PATCH', { status: 'Completed' })).data;
-  assert.equal(done.status, 'Completed'); assert.ok(done.completedAt);
-  assert.equal((await agent(`/api/tasks/${task.id}`, 'PATCH', { status: 'Pending' })).data.completedAt, null);
-  await manager(`/api/tasks/${task.id}`, 'PATCH', { assigned_to: 'usr_004' });
-  await agent(`/api/tasks/${task.id}`, 'GET', undefined, 404);
-  assert.equal((await other(`/api/tasks/${task.id}`)).data.assignedTo, 'usr_004');
-  await manager(`/api/tasks/${task.id}`, 'DELETE');
-  await other(`/api/tasks/${task.id}`, 'GET', undefined, 404);
-  await manager('/api/tasks', 'POST', { title: '' }, 422);
-  await manager('/api/tasks', 'POST', { title: 'Invalid date', due_at: 'invalid' }, 422);
-  await manager('/api/tasks', 'POST', { title: 'Invalid owner', assigned_to: 'usr_001' }, 422);
-  await manager('/api/tasks', 'PUT', {}, 405);
+  await manager('/api/tasks', 'GET', undefined, 403);
+  await manager('/api/tasks', 'POST', { title: 'Blocked manager task' }, 403);
+  const tasks = await agent('/api/tasks');
+  assert.ok(Array.isArray(tasks.data));
 });

@@ -24,6 +24,9 @@ test('E2E access control blocks direct API bypasses for each final CRM role', as
   const managerSettings = await api.request('/api/settings', { headers: { cookie: manager } });
   assert.equal(managerSettings.response.status, 403);
 
+  const managerMyLeads = await api.request('/api/leads/my', { headers: { cookie: manager } });
+  assert.equal(managerMyLeads.response.status, 403);
+
   const managerReports = await api.request('/api/reports/summary', { headers: { cookie: manager } });
   assert.equal(managerReports.response.status, 200);
 

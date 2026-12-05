@@ -66,7 +66,7 @@
   const duplicateDecisionResolved = item => item?.duplicate_status === 'Unique' || ['Confirmed duplicate', 'Not a duplicate', 'Merged'].includes(item?.duplicate_review_status);
   const hasBlockingPhoneIssue = item => ['too_long', 'incomplete', 'invalid_format'].includes(item?.phone_validation_status);
   const canBulkSelect = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM' && item.review_status !== 'Rejected' && duplicateDecisionResolved(item) && !hasBlockingPhoneIssue(item));
-  const canBulkDelete = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM');
+  const canBulkDelete = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM' && item.duplicate_status === 'Duplicate' && ['Confirmed duplicate', 'Merged'].includes(item.duplicate_review_status));
   const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER'].includes(String(state.role || '').toUpperCase());
   const metaAssignees = () => (state.leadModule?.agents || []).filter(item => ['Active', 'active', undefined].includes(item.status) && ['sales_agent', 'sales_manager'].includes(item.role));
   const ensureMetaAssignees = () => {
@@ -130,7 +130,8 @@
     const body = busy ? '<div class="empty-state">Checking for Meta intake records…</div>' : data.error ? `<div class="empty-state"><strong>Meta intake could not be loaded</strong><br/>${esc(data.error)}<br/><button class="btn btn-secondary btn-sm" data-meta-intake-reload>Retry</button></div>` : `${metaTable(items)}${pager}`;
     ensureMetaAssignees();
     const selectedCount = selectedMetaIds().size;
-    const deleteSelected = state.role === 'SUPER_ADMIN' ? '<button class="btn btn-danger btn-sm" data-meta-bulk-delete>Delete selected</button>' : '';
+    const deletableSelectedCount = [...selectedMetaIds()].filter(id => (items || []).some(item => String(item.id) === String(id) && canBulkDelete(item))).length;
+    const deleteSelected = state.role === 'SUPER_ADMIN' && deletableSelectedCount ? `<button class="btn btn-danger btn-sm" data-meta-bulk-delete>Delete ${deletableSelectedCount} confirmed duplicate${deletableSelectedCount === 1 ? '' : 's'}</button>` : '';
     const bulkToolbar = selectedCount ? `<div class="meta-bulk-toolbar" role="status"><strong>${selectedCount} selected</strong><label class="meta-bulk-assignment"><span>Assign to</span><select data-meta-bulk-agent aria-label="Assign selected Meta leads">${metaAssigneeOptions()}</select></label><span class="meta-bulk-help">Selected leads will appear in All Leads. Choose an agent to place them directly in that agent’s My Leads.</span><button class="btn btn-gold btn-sm" data-meta-bulk-send>Send to All Leads</button>${deleteSelected}<button class="btn btn-secondary btn-sm" data-meta-clear-selection>Clear selection</button></div>` : '';
     const metricValue = value => busy ? '<span class="kpi-loading" aria-label="Loading">…</span>' : value;
     const loadLabel = busy ? 'Loading' : data.refreshing ? 'Refreshing' : `${items.length} visible`;
@@ -316,7 +317,7 @@
 
   async function bulkDeleteMetaLeads() {
     const ids = [...selectedMetaIds()].filter(id => (state.metaInbox.items || []).some(item => String(item.id) === String(id) && canBulkDelete(item)));
-    if (!ids.length || !window.confirm(`Delete ${ids.length} selected Meta lead${ids.length === 1 ? '' : 's'} from Meta Intake? This cannot be undone.`)) return;
+    if (!ids.length || !window.confirm(`Delete ${ids.length} confirmed duplicate Meta record${ids.length === 1 ? '' : 's'} from Meta Intake? The original CRM Lead will be preserved.`)) return;
     const button = document.querySelector('[data-meta-bulk-delete]');
     if (button) { button.disabled = true; button.textContent = 'Deleting…'; }
     try {

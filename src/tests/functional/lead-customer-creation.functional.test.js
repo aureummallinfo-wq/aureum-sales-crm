@@ -125,6 +125,45 @@ test('all CRM portals create one linked customer from an owned lead', async t =>
   }
 });
 
+test('full Lead-to-Customer reconciliation preserves Leads and balances only unassigned active records', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql']) {
+    await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations', file), 'utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', ''));
+  }
+  const sql = { query: async (text, params) => (await db.query(text, params)).rows };
+  const repository = createNeonRepository(sql);
+  const [workspace] = await sql.query("INSERT INTO crm.workspaces (name,legacy_id) VALUES ('Reconciliation test','reconcile') RETURNING id");
+  const [team] = await sql.query("INSERT INTO crm.teams (workspace_id,legacy_id,name) VALUES ($1,'team','Team') RETURNING id", [workspace.id]);
+  await sql.query("INSERT INTO crm.users (workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES ($1,'agent-one','agent-one@example.test','Agent One','test','sales_agent',$2), ($1,'agent-two','agent-two@example.test','Agent Two','test','sales_agent',$2), ($1,'manager','manager@example.test','Manager','test','sales_manager',$2)", [workspace.id, team.id]);
+  const manager = { id: 'manager', role: 'sales_manager', team_id: 'team', full_name: 'Manager', workspace_id: workspace.id };
+  const create = input => repository.createLead({ workspaceId: workspace.id, actor: manager, lead: { full_name: input.full_name, phone: input.phone, interested_in: 'Commercial', lead_source: 'Manual Entry', status: input.status || 'New', ...(input.assigned_agent_id ? { assigned_agent_id: input.assigned_agent_id, assigned_team_id: 'team' } : {}) } });
+  const assigned = await create({ full_name: 'Already owned', phone: '+923001234701', assigned_agent_id: 'agent-one' });
+  const firstUnassigned = await create({ full_name: 'Unassigned one', phone: '+923001234702' });
+  const secondUnassigned = await create({ full_name: 'Unassigned two', phone: '+923001234703' });
+  const terminal = await create({ full_name: 'Closed opportunity', phone: '+923001234704', status: 'Closed Lost' });
+
+  const preview = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all', dryRun: true });
+  assert.equal(preview.eligible, 3);
+  assert.equal(preview.wouldAssign.length, 2);
+  assert.equal(preview.createdCount, 0);
+  assert.equal((await repository.getLead(workspace.id, firstUnassigned.id)).assigned_agent_id, null);
+
+  const applied = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all' });
+  assert.equal(applied.createdCount, 3);
+  assert.equal(applied.assigned.length, 2);
+  assert.equal(applied.failedCount, 0);
+  assert.ok(applied.assigned.some(item => item.leadId === firstUnassigned.id));
+  assert.ok(applied.assigned.some(item => item.leadId === secondUnassigned.id));
+  assert.equal((await repository.getLead(workspace.id, assigned.id)).assigned_agent_id, 'agent-one');
+  assert.equal((await repository.getLead(workspace.id, terminal.id)).customer_id, null);
+  for (const leadId of [assigned.id, firstUnassigned.id, secondUnassigned.id, terminal.id]) {
+    assert.ok(await repository.getLead(workspace.id, leadId), `Lead ${leadId} must be preserved`);
+  }
+  const customers = await repository.listCustomers({ workspaceId: workspace.id, user: { ...manager, role: 'super_admin' } });
+  assert.equal(customers.filter(item => [assigned.id, firstUnassigned.id, secondUnassigned.id].includes(item.lead_id)).length, 3);
+});
+
 test('PostgreSQL creates the linked customer and pending reminder atomically', async t => {
   const db = new PGlite();
   t.after(() => db.close());

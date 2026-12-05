@@ -116,7 +116,8 @@ test('CRM readiness: Neon-backed authentication, roles, dashboard contracts, and
 
     for (const route of ['/api/leads/my', '/api/customers/my', '/api/follow-ups/my']) {
       const result = await api.request(route, { headers: { cookie: sessions[account.role] } });
-      assertDataArray(result, route);
+      if (route === '/api/leads/my' && account.role !== 'sales_agent') assert.equal(result.response.status, 403, `${account.role} must not access ${route}`);
+      else assertDataArray(result, route);
     }
   }
 
