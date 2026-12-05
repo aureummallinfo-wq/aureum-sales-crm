@@ -19,6 +19,16 @@ function digitsOnly(value) {
   return withoutExtension(value).replace(/\D/g, '');
 }
 
+// Aureum's lead intake is Pakistan-first. Keep missing numbers separate so
+// they are never silently mixed into either client segment.
+function clientTypeForPhone(value) {
+  let digits = digitsOnly(value);
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (!digits) return 'unknown';
+  if (digits.startsWith('92') || digits.startsWith('0') || digits.startsWith('3')) return 'local';
+  return 'international';
+}
+
 function result(raw, status, normalizedPhone, reason) {
   return {
     raw: String(raw ?? '').trim(),
@@ -88,6 +98,7 @@ module.exports = {
   PHONE_STATUS,
   analyzePhone,
   digitsOnly,
+  clientTypeForPhone,
   normalizeIdentityName,
   normalizeIdentityEmail,
   sameSupportingIdentity

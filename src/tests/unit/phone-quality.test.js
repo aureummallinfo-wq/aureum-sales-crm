@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { analyzePhone, PHONE_STATUS, sameSupportingIdentity } = require('../../../backend/phone-quality');
+const { analyzePhone, PHONE_STATUS, clientTypeForPhone, sameSupportingIdentity } = require('../../../backend/phone-quality');
 
 test('normalizes common Pakistani mobile formats to one comparison value', () => {
   for (const value of ['03214151453', '923214151453', '+92 321 4151453', '3214151453']) {
@@ -23,6 +23,14 @@ test('retains valid international E.164-style contacts', () => {
     assert.equal(result.status, PHONE_STATUS.VALID);
     assert.equal(result.normalizedPhone, '+971501234567');
   }
+});
+
+test('classifies local, international, and missing client phone segments', () => {
+  assert.equal(clientTypeForPhone('0300-1234567'), 'local');
+  assert.equal(clientTypeForPhone('+92 300 1234567'), 'local');
+  assert.equal(clientTypeForPhone('0092 300 1234567'), 'local');
+  assert.equal(clientTypeForPhone('+971 50 123 4567'), 'international');
+  assert.equal(clientTypeForPhone(''), 'unknown');
 });
 
 test('requires matching name or email as supporting duplicate identity', () => {

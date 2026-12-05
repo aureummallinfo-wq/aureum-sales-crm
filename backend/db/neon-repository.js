@@ -9,7 +9,7 @@ const { deriveAureumEmail } = require('../user-email');
 const { paginationMeta } = require('../pagination');
 const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
-const { analyzePhone, sameSupportingIdentity } = require('../phone-quality');
+const { analyzePhone, clientTypeForPhone, sameSupportingIdentity } = require('../phone-quality');
 
 function hashToken(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -867,7 +867,7 @@ function createNeonRepository(sql) {
     const assignmentEventType = row.assignment_event_type || metadata.assignment_event_type || null;
     const reassignmentPending = assignmentEventType === 'reassigned' && !row.assignment_acknowledged_at && Boolean(assignedAgentId);
     const needsAction = Boolean(row.assignment_requires_action) && !row.assignment_first_action_at && Boolean(assignedAgentId) && Boolean(row.assignment_matches_owner);
-    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, city: row.city, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, assigned_team_name: row.assigned_team_name || metadata.assigned_team_name || '', created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, assignment_event_type: assignmentEventType, reassignment_pending: reassignmentPending, assignment_acknowledged_at: row.assignment_acknowledged_at || null, needs_action: needsAction, needs_action_since: needsAction ? (row.last_assignment_at || null) : null, first_action_at: row.assignment_first_action_at || null, assignment_source: row.assignment_source || null, last_assignment_at: row.last_assignment_at || null, previous_assigned_agent_id: row.previous_assigned_agent_id || null, previous_assigned_agent: row.previous_assigned_agent || null, assignment_changed_by_id: row.assignment_changed_by_id || null, assignment_changed_by: row.assignment_changed_by || null, reassignment_reason: row.reassignment_reason || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, client_type: clientTypeForPhone(row.phone || row.whatsapp_number), city: row.city, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, assigned_team_name: row.assigned_team_name || metadata.assigned_team_name || '', created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, assignment_event_type: assignmentEventType, reassignment_pending: reassignmentPending, assignment_acknowledged_at: row.assignment_acknowledged_at || null, needs_action: needsAction, needs_action_since: needsAction ? (row.last_assignment_at || null) : null, first_action_at: row.assignment_first_action_at || null, assignment_source: row.assignment_source || null, last_assignment_at: row.last_assignment_at || null, previous_assigned_agent_id: row.previous_assigned_agent_id || null, previous_assigned_agent: row.previous_assigned_agent || null, assignment_changed_by_id: row.assignment_changed_by_id || null, assignment_changed_by: row.assignment_changed_by || null, reassignment_reason: row.reassignment_reason || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function customerRecord(row) {
@@ -884,7 +884,7 @@ function createNeonRepository(sql) {
     const hasRelationalAssignment = Object.prototype.hasOwnProperty.call(row, 'assigned_agent_id_legacy');
     const assignedAgentId = hasRelationalAssignment ? (row.assigned_agent_id_legacy || null) : (metadata.assigned_agent_id || null);
     const assignedAgent = hasRelationalAssignment ? (row.assigned_agent || 'Unassigned') : (row.assigned_agent || metadata.assigned_agent || 'Unassigned');
-    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, meta_raw_payload: metadata.meta_raw_payload || leadMetadata.meta_raw_payload || null, external_lead_id: row.lead_external_lead_id || metadata.external_lead_id || leadMetadata.external_lead_id || null, lifecycle_version: row.lifecycle_version, workspace_id: row.workspace_id, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, customer_status: statusTags.normalize(row.customer_status), assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, lead_received_at: row.lead_received_at || null, lead_created_at: row.lead_created_at || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, meta_raw_payload: metadata.meta_raw_payload || leadMetadata.meta_raw_payload || null, external_lead_id: row.lead_external_lead_id || metadata.external_lead_id || leadMetadata.external_lead_id || null, lifecycle_version: row.lifecycle_version, workspace_id: row.workspace_id, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, client_type: clientTypeForPhone(row.phone || row.whatsapp_number), customer_status: statusTags.normalize(row.customer_status), assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, lead_received_at: row.lead_received_at || null, lead_created_at: row.lead_created_at || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function followUpRecord(row) {
@@ -961,8 +961,16 @@ function createNeonRepository(sql) {
     if (end) { params.push(end); conditions.push(`(${expression}) <= $${params.length}::date`); }
   }
 
-  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, assignment, agentId, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, pagination = null }) {
+  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, pagination = null }) {
     const scoped = await scope(workspace, user, 'l', { allSalesManagerLeads }); const conditions = [...scoped.conditions]; const params = [...scoped.params];
+    const clientTypeExpression = `CASE
+      WHEN nullif(regexp_replace(regexp_replace(coalesce(nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '[^0-9]', '', 'g'), '^00', ''), '') IS NULL THEN 'unknown'
+      WHEN regexp_replace(regexp_replace(coalesce(nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '[^0-9]', '', 'g'), '^00', '') LIKE '92%'
+        OR regexp_replace(regexp_replace(coalesce(nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '[^0-9]', '', 'g'), '^00', '') LIKE '0%'
+        OR regexp_replace(regexp_replace(coalesce(nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '[^0-9]', '', 'g'), '^00', '') LIKE '3%'
+      THEN 'local'
+      ELSE 'international'
+    END`;
     if (status) { params.push(status); conditions.push('ls.name = $' + params.length); }
     if (source) { params.push(source); conditions.push('src.name = $' + params.length); }
     const metaOriginClause = `(lower(coalesce(l.external_source, l.metadata->>'external_source','')) IN ('meta','facebook','instagram') OR jsonb_typeof(l.metadata->'meta_attribution')='object' OR l.metadata ? 'form_id' OR l.metadata ? 'form_name' OR l.metadata ? 'external_lead_id' OR l.metadata ? 'meta_lead_id')`;
@@ -971,6 +979,8 @@ function createNeonRepository(sql) {
     if (origin === 'other') conditions.push(`NOT ${metaOriginClause} AND nullif(trim(coalesce(l.external_source,'')),'') IS NOT NULL`);
     if (interest) { params.push(interest); conditions.push('l.interested_in = $' + params.length); }
     if (priority) { params.push(priority); conditions.push('l.priority = $' + params.length); }
+    if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`${clientTypeExpression} = $${params.length}`); }
+    if (city) { params.push(String(city).trim().toLowerCase()); conditions.push(`lower(btrim(coalesce(l.city,''))) = $${params.length}`); }
     if (assignment === 'assigned') conditions.push('l.assigned_agent_id IS NOT NULL');
     if (assignment === 'unassigned') conditions.push('l.assigned_agent_id IS NULL');
     if (assignment === 'reassigned') conditions.push("assignment.event_type = 'reassigned' AND assignment.acknowledged_at IS NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id");
@@ -1008,6 +1018,8 @@ function createNeonRepository(sql) {
     if (pagination) {
       const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${leadSelect} WHERE ${where}) scoped_leads`, params);
       const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
+      const facetRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(l.city),'') AS city FROM crm.leads l WHERE ${scoped.conditions.join(' AND ')} ORDER BY city NULLS LAST`, scoped.params);
+      meta.filters = { cities: facetRows.map(row => row.city).filter(Boolean), clientTypes: ['local', 'international', 'unknown'] };
       const limit = params.length + 1; const offset = params.length + 2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
       const rows = await sql.query(`${leadSelect} WHERE ${where} ORDER BY ${leadOrder} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params, pagination.pageSize, pagination.offset]);
@@ -1699,13 +1711,22 @@ function createNeonRepository(sql) {
     return { customer, created: Boolean(result), follow_up_id: result?.follow_up_id || null };
   }
 
-  async function listCustomers({ workspaceId: workspace, user, status, source, search, city, interest, priority, agentId, dateFrom = '', dateTo = '', pagination = null }) {
+  async function listCustomers({ workspaceId: workspace, user, status, source, search, city, interest, priority, agentId, clientType, dateFrom = '', dateTo = '', pagination = null }) {
     const scoped = await scope(workspace, user, 'c'); const conditions = [...scoped.conditions]; const params = [...scoped.params];
+    const clientTypeExpression = `CASE
+      WHEN nullif(regexp_replace(regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), ''), '[^0-9]', '', 'g'), '^00', ''), '') IS NULL THEN 'unknown'
+      WHEN regexp_replace(regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), ''), '[^0-9]', '', 'g'), '^00', '') LIKE '92%'
+        OR regexp_replace(regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), ''), '[^0-9]', '', 'g'), '^00', '') LIKE '0%'
+        OR regexp_replace(regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), ''), '[^0-9]', '', 'g'), '^00', '') LIKE '3%'
+      THEN 'local'
+      ELSE 'international'
+    END`;
     if (status) { params.push(status); conditions.push('c.customer_status = $' + params.length); }
     if (source) { params.push(source); conditions.push("coalesce(c.metadata->>'lead_source','') = $" + params.length); }
     if (city) { params.push(city); conditions.push("coalesce(c.metadata->>'city','') = $" + params.length); }
     if (interest) { params.push(interest); conditions.push("coalesce(c.metadata->>'interested_in','') = $" + params.length); }
     if (priority) { params.push(priority); conditions.push("coalesce(c.metadata->>'priority','') = $" + params.length); }
+    if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`${clientTypeExpression} = $${params.length}`); }
     if (agentId) {
       if (agentId === '__unassigned__') conditions.push('c.assigned_agent_id IS NULL');
       else { params.push(await resolveUserId(workspace, agentId)); conditions.push('c.assigned_agent_id = $' + params.length); }
@@ -1716,6 +1737,8 @@ function createNeonRepository(sql) {
     if (pagination) {
       const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${customerSelect} WHERE ${where}) scoped_customers`, params);
       const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
+      const facetRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(c.metadata->>'city'),'') AS city FROM crm.customers c WHERE ${scoped.conditions.join(' AND ')} ORDER BY city NULLS LAST`, scoped.params);
+      meta.filters = { cities: facetRows.map(row => row.city).filter(Boolean), clientTypes: ['local', 'international', 'unknown'] };
       const limit = params.length + 1; const offset = params.length + 2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
       const rows = await sql.query(`${customerSelect} WHERE ${where} ORDER BY c.created_at DESC, c.id DESC LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params, pagination.pageSize, pagination.offset]);
@@ -1914,7 +1937,7 @@ function createNeonRepository(sql) {
     const customer = followUp?.customer_name || followUp?.lead_name || 'Customer';
     const type = followUp?.follow_up_type || 'Follow-up';
     const due = followUp?.due_date ? ` due ${followUp.due_date}${followUp.due_time ? ` at ${followUp.due_time}` : ''}` : '';
-    const copy = eventKey === 'follow_up_overdue' ? `${customer} - ${type} is overdue.` : eventKey === 'follow_up_completed' ? `${customer} - ${type} was completed.` : `${customer} - ${type} scheduled${due}.`;
+    const copy = eventKey === 'follow_up_overdue' ? `${customer} — ${type} is overdue.` : eventKey === 'follow_up_completed' ? `${customer} — ${type} was completed.` : `${customer} — ${type} scheduled${due}.`;
     const title = eventKey === 'follow_up_overdue' ? 'Follow-up overdue' : eventKey === 'follow_up_completed' ? 'Follow-up completed' : 'Follow-up scheduled';
     const notification = await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,$2,$3,$4,'follow_up',$5,$6) ON CONFLICT (user_id,dedupe_key) DO NOTHING RETURNING id`, [userId, eventKey, title, copy, followUpId, `${eventKey}:${followUpId}:${followUp?.due_date}:${followUp?.due_time}`]);
     if (notification[0]) {
@@ -2891,6 +2914,5 @@ async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query =
 function userRecord(row) { const inviteStatus = row.invite_status ? `${String(row.invite_status).slice(0, 1).toUpperCase()}${String(row.invite_status).slice(1)}` : null; return { id: row.legacy_id || row.id, db_id: row.id, workspace_id: row.workspace_id, email: row.email, full_name: row.full_name, phone: row.phone, password_hash: row.password_hash, role: row.role, team_id: row.team_id || null, team_name: row.team_name || null, status: row.status, screen_access: jsonArray(row.screen_access), presence_status: row.presence_status || null, presence_mode: row.presence_mode || null, must_change_password: Boolean(row.must_change_password), invite_status: inviteStatus, has_temporary_password: Boolean(row.must_change_password && ['pending', 'sent'].includes(row.invite_status) && row.temporary_password_expires_at), temporary_password_expires_at: row.must_change_password && ['pending', 'sent'].includes(row.invite_status) ? row.temporary_password_expires_at || null : null, access_email_sent_at: row.invite_status === 'pending' ? null : row.access_email_sent_at || null, last_login_at: row.last_login_at, last_activity_at: row.last_activity_at, created_at: row.created_at, updated_at: row.updated_at }; }
 
 module.exports = { createNeonRepository, hashToken };
-
 
 

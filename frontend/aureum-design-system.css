@@ -2648,18 +2648,6 @@ body:has(.login-page)::-webkit-scrollbar-thumb:hover { background: rgba(198, 161
   .login-form .password-toggle:hover { color: #f0d98b; background: rgba(227, 200, 120, .1); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .login-page *,
-  .login-page *::before,
-  .login-page *::after {
-    scroll-behavior: auto !important;
-    animation-duration: .01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: .01ms !important;
-  }
-}
-
-
 /* Premium CRM navigation refresh */
 .app-shell .sidebar {
   display: flex;

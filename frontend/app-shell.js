@@ -18,7 +18,6 @@ const routePermissions = {
   tasks: ['SALES_AGENT', 'HR'],
   'team-chat': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'],
-
   'meta-inbox': ['SUPER_ADMIN', 'SALES_MANAGER'],
   agents: ['SUPER_ADMIN', 'SALES_MANAGER'],
   users: ['SUPER_ADMIN', 'SALES_MANAGER'],
@@ -234,7 +233,7 @@ const state = {
   ready: false,
   dashboard: { loading: true, error: '', data: null },
   leads: { loading: false, error: '', items: [] },
-  leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', dateRange: 'all', startDate: '', endDate: '' },
+  leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
   leadDetail: null,
   customers: { loading: false, error: '', items: [] },
   followups: { loading: false, error: '', items: [] },
@@ -262,9 +261,9 @@ function clearPortalData() {
   Object.assign(state, {
     dashboard: { loading: false, error: '', data: null },
     leads: collection(), customers: collection(), followups: collection(), agents: collection(),
-    leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', dateRange: 'all', startDate: '', endDate: '' },
+    leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
-    customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', source: '', city: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
+    customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', source: '', city: '', clientType: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
     followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', leadStatus: '', priority: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
     tasks: { ...collection(), users: [], leads: [], customers: [], followUps: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 }, formOpen: false, editing: null },
     users: { ...collection(), teams: [], detail: null, filters: { search: '', role: 'All', status: 'All', inviteStatus: 'All', teamId: 'All', activityStatus: 'All' }, drawer: '' },
@@ -499,8 +498,12 @@ function sidebarNavigationLabel(id, label) {
 function renderSidebarNavigation() {
   ensureSidebarBadges();
   const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
-  const configuredEntries = state.role === 'SUPER_ADMIN' ? navByRole.SUPER_ADMIN : [...configurableNavigation, ...(state.role === 'SALES_MANAGER' ? [['agents', 'Users', 'agents']] : [])];
-  const entries = Array.isArray(configured) ? configuredEntries : (navByRole[state.role] || []);
+  const configuredEntries = state.role === 'SUPER_ADMIN'
+    ? navByRole.SUPER_ADMIN
+    : [...configurableNavigation, ...(state.role === 'SALES_MANAGER' ? [['agents', 'Users', 'agents']] : [])];
+  const entries = Array.isArray(configured)
+    ? configuredEntries
+    : (navByRole[state.role] || []);
   const allowedEntries = entries.filter(([id]) => canAccess(id));
   const renderItem = ([id, label, ico]) => {
     const count = sidebarBadgeCount(id);
@@ -777,6 +780,7 @@ async function loadCustomers(force = false) {
     if (filters.status) query.set('status', filters.status);
     if (filters.source) query.set('source', filters.source);
     if (filters.city) query.set('city', filters.city);
+    if (filters.clientType) query.set('clientType', filters.clientType);
     if (filters.interestedIn) query.set('interest', filters.interestedIn);
     if (filters.priority) query.set('priority', filters.priority);
     if (filters.agentId) query.set('agentId', filters.agentId);
@@ -841,6 +845,8 @@ function render() {
   const content = renderPortalContent();
   app.innerHTML = layout(content);
   bind();
+  window.AureumLeadFilterEnhancer?.();
+  window.AureumCustomerFilterEnhancer?.();
 }
 
 async function logout() {
@@ -1101,6 +1107,8 @@ async function loadLeads(my = false, force = false, options = {}) {
   if (filters.origin) query.set('origin', filters.origin);
   if (filters.interest || filters.propertyType) query.set('interest', filters.interest || filters.propertyType);
   if (filters.priority) query.set('priority', filters.priority);
+  if (filters.clientType) query.set('clientType', filters.clientType);
+  if (filters.city) query.set('city', filters.city);
   const leadDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
   if (leadDate) { query.set('dateFrom', leadDate.start); query.set('dateTo', leadDate.end); }
   if (filters.assignment && (my || ['SUPER_ADMIN', 'SALES_MANAGER'].includes(state.role))) query.set('assignment', filters.assignment);

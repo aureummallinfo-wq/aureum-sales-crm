@@ -9,6 +9,7 @@
   const timelines = constants.timelines || ['Within 30 days', '1–3 months', '3–6 months', 'Exploring', 'Not decided'];
   const priorities = constants.priorities || ['Low', 'Medium', 'High', 'VIP'];
   const leadOrigins = [['meta', 'Meta Lead Ads'], ['manual', 'Manual / CRM'], ['other', 'Other inbound']];
+  const clientTypes = [['local', 'Local'], ['international', 'International'], ['unknown', 'Unknown']];
   const tags = constants.tags || ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","Closed Lost","No Response","Not Interested","Invalid"];
 
   state.leadModule = state.leadModule || { drawerTab: 'overview', notice: '', editing: false, agents: [], teams: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null };
@@ -104,6 +105,7 @@
     return lead?.external_source ? 'other' : 'manual';
   };
   const leadOriginLabel = lead => lead?.lead_origin_label || (leadOrigin(lead) === 'meta' ? 'Meta Lead Ads' : leadOrigin(lead) === 'other' ? 'Other inbound' : 'Manual / CRM');
+  const clientType = lead => String(lead?.client_type || window.AureumClientType?.clientTypeForPhone?.(lead?.phone || lead?.whatsapp_number) || 'unknown').toLowerCase();
   const leadOriginBadge = lead => `<span class="lead-origin-badge lead-origin-${escape(leadOrigin(lead))}">${escape(leadOriginLabel(lead))}</span>`;
   const metaAttribution = lead => lead?.meta_attribution && typeof lead.meta_attribution === 'object' ? lead.meta_attribution : null;
   const metaAttributionView = lead => {
@@ -265,6 +267,8 @@
       const interestFilter = filters.interest || filters.propertyType;
       if (interestFilter && canonicalInterest(lead.interested_in) !== canonicalInterest(interestFilter)) return false;
       if (filters.priority && lead.priority !== filters.priority) return false;
+       if (filters.clientType && clientType(lead) !== filters.clientType) return false;
+       if (filters.city && String(lead.city || '').trim().toLowerCase() !== String(filters.city).trim().toLowerCase()) return false;
       if (filters.agentId && String(lead.assigned_agent_id || '') !== String(filters.agentId)) return false;
       if (filters.assignment === 'assigned' && !isAssigned(lead)) return false;
       if (filters.assignment === 'unassigned' && isAssigned(lead)) return false;
@@ -359,6 +363,12 @@
     const pager = window.AureumPagination?.render(state.leads?.meta || { page: state.leadModule.pagination.page, pageSize: state.leadModule.pagination.pageSize, total: scopeTotal }, 'leads', { busy: Boolean(state.leads?.loading) }) || '';
     const selectedOrigin = state.leadFilters?.origin || '';
     const originOptions = `<option value="">All lead origins</option>${leadOrigins.map(([value, label]) => `<option value="${escape(value)}" ${selectedOrigin === value ? 'selected' : ''}>${escape(label)}</option>`).join('')}`;
+     const selectedClientType = state.leadFilters?.clientType || '';
+     const clientTypeOptions = `<option value="">All client types</option>${clientTypes.map(([value, label]) => `<option value="${escape(value)}" ${selectedClientType === value ? 'selected' : ''}>${escape(label)}</option>`).join('')}`;
+     const facetCities = Array.isArray(state.leads?.meta?.filters?.cities) ? state.leads.meta.filters.cities : [];
+     const pageCities = items.map(item => String(item.city || '').trim()).filter(Boolean);
+     const cityOptions = [...new Set([...facetCities, ...pageCities])].sort((left, right) => left.localeCompare(right));
+     const cityFilterOptions = selectOptions(cityOptions, state.leadFilters?.city || '', 'All cities');
     const page = pageHeader(my ? 'Assigned pipeline' : 'Aureum private registry', my ? 'My leads' : 'All leads', roleCopy(my), `${importAction}<button class="btn btn-secondary" data-leads-reload>Refresh</button>${addAction}`) + `<section class="grid grid-4 lead-summary-grid">${summaryCard('Matching leads', total, scopeDetail)}${!my && isManager() ? summaryCard('Unassigned leads', unassignedOnPage, 'Current page · assign to advisor', unassignedOnPage ? 'warning' : '') : ''}${summaryCard('Hot on this page', hot, 'Current page', hot ? 'hot' : '')}${summaryCard('Follow-up on this page', followUp, 'Current page', followUp ? 'warm' : '')}${summaryCard('Scheduled on this page', due, 'Current page', due ? 'blue' : '')}</section><section class="card table-card lead-registry-card"><div class="lead-registry-head"><div><h2>${my ? 'My leads' : 'All leads registry'}</h2><p>${items.length} records on this page · ${scopeTotal} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SALES_AGENT' ? 'Assigned only' : my ? 'Personal scope' : 'Management scope'}</span></div>${statusTabs(my)}<div class="lead-filter-bar"><label class="lead-search-field"><span aria-hidden="true">⌕</span><input data-leads-search value="${search}" placeholder="Search by name, phone, email, city…" aria-label="Search leads" /></label>${assignmentFilter}${agentFilter}<select class="select" data-leads-origin aria-label="Filter by lead origin">${originOptions}</select><select class="select" data-leads-source aria-label="Filter by source">${selectOptions(sources, state.leadFilters?.source || '', 'All sources')}</select><select class="select" data-leads-interest aria-label="Filter by interest">${selectOptions(propertyTypes, state.leadFilters?.interest || state.leadFilters?.propertyType || '', 'All interests')}</select><select class="select" data-leads-priority aria-label="Filter by priority">${selectOptions(priorities, state.leadFilters?.priority || '', 'All priorities')}</select>${dateFilter}<button class="btn btn-secondary btn-sm" data-leads-reset>Reset</button></div>${bulkToolbar}<div class="table-wrap lead-table-wrap"><table class="lead-data-table"><thead><tr>${tableHeaders}</tr></thead><tbody>${leadTableRows(items, my)}</tbody></table></div>${pager}</section>`;
     return page + renderImportDialog() + renderBulkAssignmentDialog();
   }
@@ -567,7 +577,7 @@
     const tab = event.target.closest('[data-leads-tab]');
     if (tab) { event.preventDefault(); state.leadFilters.status = tab.dataset.leadsTab || ''; state.leadModule.pagination.page = 1; refreshLeads(); return; }
     const reset = event.target.closest('[data-leads-reset]');
-    if (reset) { state.leadFilters = { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', dateRange: 'all', startDate: '', endDate: '' }; state.leadModule.selectedLeadIds = []; state.leadModule.pagination.page = 1; refreshLeads(); return; }
+     if (reset) { state.leadFilters = { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' }; state.leadModule.selectedLeadIds = []; state.leadModule.pagination.page = 1; refreshLeads(); return; }
     const dateApply = event.target.closest('[data-date-apply="leads"]');
     if (dateApply) { state.leadModule.pagination.page = 1; refreshLeads(); return; }
     const action = event.target.closest('[data-leads-action]');
@@ -634,6 +644,8 @@
     if (input.matches('[data-leads-origin]')) state.leadFilters.origin = input.value;
     if (input.matches('[data-leads-interest]') || input.matches('[data-leads-property]')) { state.leadFilters.interest = input.value; state.leadFilters.propertyType = ''; }
     if (input.matches('[data-leads-priority]')) state.leadFilters.priority = input.value;
+     if (input.matches('[data-leads-client-type]')) state.leadFilters.clientType = input.value;
+     if (input.matches('[data-leads-city]')) state.leadFilters.city = input.value;
     if (input.matches('[data-leads-assignment]')) state.leadFilters.assignment = input.value;
     if (input.matches('[data-date-filter="leads"]')) { state.leadFilters.dateRange = input.value; state.leadFilters.startDate = ''; state.leadFilters.endDate = ''; state.leadModule.pagination.page = 1; if (input.value !== 'custom') refreshLeads(); else render(); return; }
     if (input.matches('[data-date-start="leads"]')) state.leadFilters.startDate = input.value;
@@ -641,7 +653,7 @@
     if (input.matches('[data-date-filter="leads"], [data-date-start="leads"], [data-date-end="leads"]')) return;
     if (input.matches('[data-date-apply="leads"]')) { state.leadModule.pagination.page = 1; refreshLeads(); return; }
     if (input.matches('[data-leads-agent]')) { state.leadFilters.agentId = input.value; state.leadModule.pagination.page = 1; refreshLeads(); return; }
-    if (input.matches('[data-leads-source], [data-leads-origin], [data-leads-interest], [data-leads-property], [data-leads-priority], [data-leads-assignment]')) { state.leadModule.pagination.page = 1; refreshLeads(); }
+     if (input.matches('[data-leads-source], [data-leads-origin], [data-leads-interest], [data-leads-property], [data-leads-priority], [data-leads-assignment], [data-leads-client-type], [data-leads-city]')) { state.leadModule.pagination.page = 1; refreshLeads(); }
   });
   document.addEventListener('submit', event => {
     const form = event.target;
@@ -667,5 +679,37 @@
   window.renderAddLead = renderAddLeadModule;
   window.renderLeadDrawer = renderLeadDrawerModule;
   window.loadLeadAgents = loadLeadAgents;
+  window.AureumLeadFilterEnhancer = () => {
+    const source = document.querySelector('[data-leads-source]');
+    const bar = source?.closest('.lead-filter-bar');
+    if (!source || !bar || bar.querySelector('[data-leads-client-type]')) return;
+
+    const makeSelect = (attribute, label, options, selected) => {
+      const select = document.createElement('select');
+      select.className = 'select';
+      select.setAttribute(attribute, '');
+      select.setAttribute('aria-label', label);
+      options.forEach(([value, text]) => {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = text;
+        option.selected = value === selected;
+        select.appendChild(option);
+      });
+      return select;
+    };
+
+    const clientOptions = [['', 'All client types'], ...clientTypes];
+    const cityValues = [...new Set([
+      ...(state.leads?.meta?.filters?.cities || []),
+      ...(state.leads?.items || []).map(item => String(item.city || '').trim()).filter(Boolean)
+    ])].sort((left, right) => left.localeCompare(right));
+    const cityOptions = [['', 'All cities'], ...cityValues.map(city => [city, city])];
+    const clientSelect = makeSelect('data-leads-client-type', 'Filter by client type', clientOptions, state.leadFilters?.clientType || '');
+    const citySelect = makeSelect('data-leads-city', 'Filter by city', cityOptions, state.leadFilters?.city || '');
+    source.insertAdjacentElement('afterend', clientSelect);
+    clientSelect.insertAdjacentElement('afterend', citySelect);
+  };
+  window.AureumLeadFilterEnhancer();
   if (state.authUser && (state.screen === 'add-lead' || state.screen === 'leads')) loadLeadAgents();
 })();
