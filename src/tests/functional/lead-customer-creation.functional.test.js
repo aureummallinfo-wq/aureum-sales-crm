@@ -292,4 +292,3 @@ test('PostgreSQL creates the linked customer and pending reminder atomically', a
   assert.equal((await sql.query('SELECT * FROM crm.follow_ups')).length, 2);
   await assert.rejects(repository.createCustomerFromLead(workspace.id, 'invalid', { ...actor, id: 'colleague' }, schedule), /ownership scope/);
 });
-
