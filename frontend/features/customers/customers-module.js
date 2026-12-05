@@ -187,8 +187,11 @@
   }
   async function reconcileCustomerProfiles() {
     try {
-      const agentIdentifiers = ['rana@aureum.com', 'tayyab@aureum.com', 'saif@aureum.com', 'muhammad.saad@aureum.com'];
-      const agentNames = 'Rana Areeb, Tayyab Rubbani, Saif ur Rahman, Muhammad Saad';
+      // Saif ur Rahman's account is inactive in production. Do not reactivate
+      // an account as a side effect of reconciliation; route only through the
+      // currently active approved portals until an administrator reactivates it.
+      const agentIdentifiers = ['rana@aureum.com', 'tayyab@aureum.com', 'muhammad.saad@aureum.com'];
+      const agentNames = 'Rana Areeb, Tayyab Rubbani, Muhammad Saad';
       const preview = await apiFetch('/api/leads/reconcile-customers', { method: 'POST', body: JSON.stringify({ mode: 'all', dryRun: true, agentIdentifiers }) });
       const data = preview.data || {};
       const eligible = Number(data.eligible || 0);
