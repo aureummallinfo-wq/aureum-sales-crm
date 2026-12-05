@@ -169,7 +169,7 @@ test('full follow-up table retains its fields and Actions dropdown offers only R
   assert.match(drawer, /value="Visit Scheduled"/);
 });
 
-test('follow-up drawer shows existing remarks, activity, and reschedule history', () => {
+test('follow-up drawer keeps remarks and customer history without the removed activity panels', () => {
   const app = screen();
   app.state.followupDetail = {
     data: {
@@ -190,13 +190,13 @@ test('follow-up drawer shows existing remarks, activity, and reschedule history'
   const html = app.drawer();
   assert.match(html, /Notes &amp; remarks|Notes & remarks/);
   assert.match(html, /Previous agent note/);
-  assert.match(html, /Follow-up activity/);
+  assert.doesNotMatch(html, /Follow-up activity/);
   assert.match(html, /Complete customer history/);
   assert.match(html, /Earlier conversation/);
   assert.match(html, /Earlier Agent/);
-  assert.match(html, /Customer requested a later call\./);
-  assert.match(html, /Reschedule history/);
-  assert.match(html, /Moved to 2026-10-21 · 09:47/);
+  assert.doesNotMatch(html, /Customer requested a later call\./);
+  assert.doesNotMatch(html, /Reschedule history/);
+  assert.doesNotMatch(html, /Moved to 2026-10-21 · 09:47/);
 });
 
 test('New Customer Follow-up selects a permitted customer and saves their note, date, time and tag', async () => {
