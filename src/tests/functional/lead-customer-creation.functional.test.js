@@ -164,6 +164,38 @@ test('full Lead-to-Customer reconciliation preserves Leads and balances only una
   assert.equal(customers.filter(item => [assigned.id, firstUnassigned.id, secondUnassigned.id].includes(item.lead_id)).length, 3);
 });
 
+test('unused Lead cleanup previews and preserves all Meta Leads', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql']) {
+    await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations', file), 'utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', ''));
+  }
+  const sql = { query: async (text, params) => (await db.query(text, params)).rows };
+  const repository = createNeonRepository(sql);
+  const [workspace] = await sql.query("INSERT INTO crm.workspaces (name,legacy_id) VALUES ('Cleanup test','cleanup') RETURNING id");
+  const [team] = await sql.query("INSERT INTO crm.teams (workspace_id,legacy_id,name) VALUES ($1,'team','Team') RETURNING id", [workspace.id]);
+  await sql.query("INSERT INTO crm.users (workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES ($1,'manager','manager@example.test','Manager','test','sales_manager',$2), ($1,'agent','agent@example.test','Agent','test','sales_agent',$2)", [workspace.id, team.id]);
+  const manager = { id: 'manager', role: 'super_admin', team_id: 'team', full_name: 'Manager', workspace_id: workspace.id };
+  const create = input => repository.createLead({ workspaceId: workspace.id, actor: manager, lead: { full_name: input.full_name, phone: input.phone, interested_in: 'Commercial', lead_source: input.lead_source || 'Manual Entry', tags: input.tags || [], ...(input.assigned_agent_id ? { assigned_agent_id: input.assigned_agent_id, assigned_team_id: 'team' } : {}) } });
+  const unused = await create({ full_name: 'Unused CRM lead', phone: '+923001235001' });
+  const meta = await create({ full_name: 'Meta lead protected', phone: '+923001235002', lead_source: 'Meta Lead Ads', tags: ['Meta Leads'] });
+  const noted = await create({ full_name: 'Lead with note', phone: '+923001235003' });
+  await repository.addLeadActivity(workspace.id, noted.id, manager, 'Note added', 'Keep this record');
+  const assigned = await create({ full_name: 'Assigned lead', phone: '+923001235004', assigned_agent_id: 'agent' });
+
+  const preview = await repository.cleanupUnusedLeads(workspace.id, manager, { dryRun: true });
+  assert.equal(preview.candidateCount, 1);
+  assert.equal(preview.candidates[0].id, unused.id);
+  assert.equal(preview.deletedCount, 0);
+
+  const applied = await repository.cleanupUnusedLeads(workspace.id, manager);
+  assert.equal(applied.deletedCount, 1);
+  assert.equal((await sql.query('SELECT deleted_at FROM crm.leads WHERE legacy_id=$1', [unused.id]))[0].deleted_at !== null, true);
+  assert.equal((await sql.query('SELECT deleted_at FROM crm.leads WHERE legacy_id=$1', [meta.id]))[0].deleted_at, null);
+  assert.equal((await sql.query('SELECT deleted_at FROM crm.leads WHERE legacy_id=$1', [noted.id]))[0].deleted_at, null);
+  assert.equal((await sql.query('SELECT deleted_at FROM crm.leads WHERE legacy_id=$1', [assigned.id]))[0].deleted_at, null);
+});
+
 test('PostgreSQL creates the linked customer and pending reminder atomically', async t => {
   const db = new PGlite();
   t.after(() => db.close());
@@ -260,3 +292,4 @@ test('PostgreSQL creates the linked customer and pending reminder atomically', a
   assert.equal((await sql.query('SELECT * FROM crm.follow_ups')).length, 2);
   await assert.rejects(repository.createCustomerFromLead(workspace.id, 'invalid', { ...actor, id: 'colleague' }, schedule), /ownership scope/);
 });
+

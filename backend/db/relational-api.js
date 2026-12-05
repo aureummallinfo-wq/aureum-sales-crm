@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 31639)
+Total output lines: 854
+
 const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
 const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess } = require('../security-utils');
@@ -22,7 +25,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const expected = crypto.createHmac('sha256', appReleaseDownloadSecret).update(payload).digest('hex');
     return crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expected, 'hex'));
   }
-  function deny(res, message = 'Access denied — insufficient permission') { json(res, 403, { error: message }); return true; }
+  function deny(res, message = 'Access denied - insufficient permission') { json(res, 403, { error: message }); return true; }
   function unauthenticated(res) { json(res, 401, { error: 'Authentication required' }); return true; }
   function role(user, roles, res, screen = '') {
     if (!user) { unauthenticated(res); return false; }
@@ -79,7 +82,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
   function webhookView(item) {
     if (!item) return null;
     const status = String(item.status || 'inactive').toLowerCase();
-    return { id: item.legacy_id || item.id, connectionName: item.connection_name, sourceType: item.source_type || item.source_platform, sourcePlatform: item.source_platform, intakeMode: item.intake_mode === 'staging' ? 'Staging inbox' : 'Direct to CRM', webhookUrl: `/api/webhooks/leads/${item.legacy_id || item.id}`, secretTokenMasked: '••••••••', status: status === 'active' ? 'Active' : 'Inactive', defaultLeadSource: item.default_lead_source || (item.source_platform === 'meta' ? 'Meta Lead Ads' : 'Webhook'), defaultLeadStatus: item.default_lead_status || 'New', defaultTags: item.default_tags || ['Imported Lead', 'Webhook Lead'], defaultAssignedTeam: item.default_assigned_team_id || null, defaultAssignedAgent: item.default_assigned_agent_id || null, autoAssignLead: Boolean(item.auto_assign_lead), duplicateCheckRule: item.duplicate_check_rule || 'externalLeadId', fieldMappings: item.field_mappings || {}, createdBy: item.created_by, createdAt: item.created_at, updatedAt: item.updated_at, lastReceivedAt: item.last_received_at || null, failedAttempts: item.failed_attempts || 0, unauthorizedAttempts: item.unauthorized_attempts || 0, healthStatus: status === 'active' ? (item.last_received_at ? 'Healthy' : 'No Recent Data') : 'Disabled' };
+    return { id: item.legacy_id || item.id, connectionName: item.connection_name, sourceType: item.source_type || item.source_platform, sourcePlatform: item.source_platform, intakeMode: item.intake_mode === 'staging' ? 'Staging inbox' : 'Direct to CRM', webhookUrl: `/api/webhooks/leads/${item.legacy_id || item.id}`, secretTokenMasked: '', status: status === 'active' ? 'Active' : 'Inactive', defaultLeadSource: item.default_lead_source || (item.source_platform === 'meta' ? 'Meta Lead Ads' : 'Webhook'), defaultLeadStatus: item.default_lead_status || 'New', defaultTags: item.default_tags || ['Imported Lead', 'Webhook Lead'], defaultAssignedTeam: item.default_assigned_team_id || null, defaultAssignedAgent: item.default_assigned_agent_id || null, autoAssignLead: Boolean(item.auto_assign_lead), duplicateCheckRule: item.duplicate_check_rule || 'externalLeadId', fieldMappings: item.field_mappings || {}, createdBy: item.created_by, createdAt: item.created_at, updatedAt: item.updated_at, lastReceivedAt: item.last_received_at || null, failedAttempts: item.failed_attempts || 0, unauthorizedAttempts: item.unauthorized_attempts || 0, healthStatus: status === 'active' ? (item.last_received_at ? 'Healthy' : 'No Recent Data') : 'Disabled' };
   }
 
   function taskView(item) {
@@ -193,7 +196,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
   async function handle(req, res, url, user) {
     const pathname = url.pathname;
-    if (user?.workspace_id && user.workspace_id !== workspaceId) return deny(res,'Access denied — account belongs to another portal.');
+    if (user?.workspace_id && user.workspace_id !== workspaceId) return deny(res,'Access denied - account belongs to another portal.');
     if (user?.must_change_password && !pathname.startsWith('/api/account/') && !pathname.startsWith('/api/auth/')) return json(res, 403, { error: 'Password change required before accessing the workspace.', code: 'PASSWORD_CHANGE_REQUIRED' });
     if (user && !canAccessOperationalRequest(user, pathname, req.method)) return deny(res);
     if (!teamCommunicationEnabled && (pathname === '/api/chat' || pathname.startsWith('/api/chat/'))) return json(res, 410, { error: 'Team Communication has been removed from this CRM.' });
@@ -281,7 +284,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if(req.method!=='PATCH' || !noteId || history)return json(res,405,{error:'Method not allowed'});
       if(!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(noteId))return json(res,404,{error:'Note not found'});
       const body=await readBody(req);
-      if(typeof body.note!=='string' || !body.note.trim() || body.note.length>2000 || !Number.isSafeInteger(body.version) || body.version<1)return json(res,422,{error:'Enter 1–2000 characters and a valid note version.'});
+      if(typeof body.note!=='string' || !body.note.trim() || body.note.length>2000 || !Number.isSafeInteger(body.version) || body.version<1)return json(res,422,{error:'Enter 1-2000 characters and a valid note version.'});
       const result=await repository.editSavedNote(workspaceId,kind,id,noteId,user,{note:body.note,version:body.version});
       return json(res,result.status,result);
     }
@@ -315,7 +318,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!user) return unauthenticated(res);
       const lead = await repository.getLead(workspaceId, leadMatch[1]);
       if (!lead) return json(res, 404, { error: 'Lead not found' });
-      if (!canViewLead(user, lead)) return deny(res, 'Access denied — lead is outside your ownership scope');
+      if (!canViewLead(user, lead)) return deny(res, 'Access denied - lead is outside your ownership scope');
       return json(res, 200, { data: leadView(lead) });
     }
 
@@ -328,7 +331,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!user) return unauthenticated(res);
       const lead = await repository.getLead(workspaceId, leadCustomerMatch[1]);
       if (!lead) return json(res, 404, { error: 'Lead not found' });
-      if (!canViewLead(user, lead)) return deny(res, 'Access denied — lead is outside your ownership scope');
+      if (!canViewLead(user, lead)) return deny(res, 'Access denied - lead is outside your ownership scope');
       const body = await readBody(req);
       try {
         const result = await repository.createCustomerFromLead(workspaceId, lead.id, user, body);
@@ -350,7 +353,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!user) return unauthenticated(res);
       const current = await repository.getLead(workspaceId, leadMatch[1]);
       if (!current) return json(res, 404, { error: 'Lead not found' });
-      if (!canViewLead(user, current)) return deny(res, 'Access denied — lead is outside your ownership scope');
+      if (!canViewLead(user, current)) return deny(res, 'Access denied - lead is outside your ownership scope');
       const body = await readBody(req);
       if (body.email !== undefined && body.email && !validateEmail(body.email)) return json(res, 422, { error: 'Enter a valid email address.' });
       if (body.phone !== undefined && !validatePhone(body.phone)) return json(res, 422, { error: 'Enter a valid phone number.' });
@@ -376,257 +379,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       }
     }
 
-    if (req.method === 'POST' && pathname === '/api/leads/import') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent'], res)) return true;
-      const body = await readBodyLimited(req, 500000);
-      const rows = Array.isArray(body.rows) ? body.rows : [];
-      if (!rows.length) return json(res, 400, { error: 'Add at least one CSV row to import.' });
-      if (rows.length > 250) return json(res, 413, { error: 'Import up to 250 leads at a time.' });
-      const duplicateMode = body.duplicate_mode === 'allow' ? 'allow' : 'skip';
-      const created = []; const skipped = []; const failed = []; const seen = new Set();
-      const value = (row, ...keys) => { for (const key of keys) { if (row?.[key] !== undefined && row?.[key] !== null && String(row[key]).trim()) return row[key]; } return ''; };
-      const allowedStatuses = statusTags.values;
-      for (let index = 0; index < rows.length; index += 1) {
-        const row = rows[index] || {}; const rowNumber = Number(row.__row_number) || index + 2;
-        const fullName = safeText(value(row, 'full_name', 'fullName', 'name'), 120); const phone = safeText(value(row, 'phone', 'phone_number', 'mobile'), 32); const email = safeText(value(row, 'email'), 160).toLowerCase(); const interestedIn = safeText(value(row, 'interested_in', 'interestedIn', 'interest'), 160);
-        if (!fullName || !phone || !interestedIn) { failed.push({ row: rowNumber, error: 'Full name, phone, and interested in are required.' }); continue; }
-        if (!validatePhone(phone) || (email && !validateEmail(email))) { failed.push({ row: rowNumber, error: 'Enter a valid phone number and email address.' }); continue; }
-        const key = `${phone.replace(/\D/g, '')}|${email}`;
-        if (seen.has(key) && duplicateMode === 'skip') { skipped.push({ row: rowNumber, reason: 'Duplicate row in this file.' }); continue; }
-        seen.add(key);
-        const externalLeadId = safeText(value(row, 'external_lead_id', 'meta_lead_id', 'lead_id', 'id'), 160);
-        const duplicate = duplicateMode === 'skip' ? await repository.findLeadDuplicate(workspaceId, { phone, email, externalLeadId }) : null;
-        if (duplicate) { skipped.push({ row: rowNumber, reason: `Matches existing lead ${duplicate.full_name || duplicate.id}.` }); continue; }
-        const requestedAssignedAgentId = safeText(value(row, 'assigned_agent_id', 'assignedAgentId'), 120);
-        // Imports from an advisor account should land in that account's My Leads
-        // view when the CSV leaves ownership blank. Managers get the same
-        // default, while an administrator can intentionally leave a row
-        // unassigned for later routing.
-        const assignToImporter = user.role === 'sales_agent' && !requestedAssignedAgentId;
-        const assignedAgentId = user.role === 'sales_agent' || assignToImporter ? user.id : requestedAssignedAgentId;
-        const assignedAgent = assignedAgentId ? await repository.findUser(workspaceId, assignedAgentId) : null;
-        if ((assignToImporter || user.role === 'sales_agent' || requestedAssignedAgentId) && (!assignedAgent || assignedAgent.status !== 'active' || !['sales_agent', 'sales_manager'].includes(assignedAgent.role) || (user.role === 'sales_manager' && assignedAgent.team_id !== user.team_id) || (user.role === 'sales_agent' && assignedAgent.id !== user.id))) { failed.push({ row: rowNumber, error: 'Assigned agent is outside your permitted scope.' }); continue; }
-        const rawTags = value(row, 'tags', 'tag'); const tags = [...new Set((Array.isArray(rawTags) ? rawTags : String(rawTags || '').split(/[|;]/)).map(tag => safeText(tag, 40)).filter(Boolean))].slice(0, 20);
-        const status = safeText(value(row, 'status') || 'New', 80); const platform = safeText(value(row, 'platform'), 80).toLowerCase(); const lead = { ...row, full_name: fullName, phone, email, whatsapp_number: safeText(value(row, 'whatsapp_number', 'whatsapp') || phone, 32), city: safeText(value(row, 'city'), 80), area: safeText(value(row, 'area'), 80), interested_in: interestedIn, property_type: safeText(value(row, 'property_type', 'propertyType'), 80), budget: safeText(value(row, 'budget'), 80), preferred_location: safeText(value(row, 'preferred_location', 'preferredLocation'), 120), purpose: safeText(value(row, 'purpose'), 80), buying_timeline: safeText(value(row, 'buying_timeline', 'buyingTimeline'), 80), financing_required: ['true', 'yes', '1'].includes(String(value(row, 'financing_required', 'financingRequired')).toLowerCase()), lead_source: safeText(value(row, 'lead_source', 'leadSource') || (platform === 'ig' || platform === 'instagram' ? 'Instagram' : platform === 'fb' || platform === 'facebook' ? 'Facebook' : 'Manual Entry'), 80), status: allowedStatuses.includes(status) ? status : 'New', priority: ['Low', 'Medium', 'High', 'VIP'].includes(value(row, 'priority')) ? value(row, 'priority') : 'Medium', assigned_agent_id: assignedAgent?.id || (assignToImporter ? user.id : null), assigned_team_id: assignedAgent?.team_id || (['sales_agent', 'sales_manager'].includes(user.role) ? user.team_id : null), external_source: externalLeadId ? 'meta' : null, external_lead_id: externalLeadId || null, idempotency_key: externalLeadId || undefined, tags, is_imported: true, imported_from: 'CSV' };
-        try { const item = await repository.createLead({ workspaceId, actor: user, lead }); created.push({ row: rowNumber, id: item.legacy_id || item.id, name: item.full_name }); } catch (error) { failed.push({ row: rowNumber, error: error.code === '23505' ? 'Duplicate lead.' : 'Lead could not be created.' }); }
-      }
-      return json(res, 200, { data: { created, skipped, failed, total: rows.length, imported: created.length, skippedCount: skipped.length, failedCount: failed.length } });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/leads') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent'], res, 'add-lead')) return true;
-      const body = await readBody(req); const fullName = safeText(body.full_name, 120); const phone = safeText(body.phone, 32); const email = safeText(body.email, 160).toLowerCase();
-      if (!fullName || !phone || !safeText(body.interested_in, 160)) return json(res, 400, { error: 'Full name, phone, and interested in are required' });
-      if (!validatePhone(phone) || (email && !validateEmail(email))) return json(res, 422, { error: 'Enter a valid phone number and email address.' });
-      const existingContact = await repository.findExistingContact(workspaceId, { fullName, phone, whatsapp: safeText(body.whatsapp_number, 32), email, externalLeadId: safeText(body.external_lead_id || body.meta_lead_id, 160), formId: safeText(body.form_id, 160) });
-      if (existingContact) {
-        return json(res, 409, { code: 'DUPLICATE_CONTACT', error: existingContact.customer ? `This contact already exists as a Customer assigned to ${existingContact.customer.assigned_agent || 'Unassigned'}.` : `This contact already exists as a Lead assigned to ${existingContact.lead?.assigned_agent || 'Unassigned'}.`, existingCustomer: existingContact.customer ? customerView(existingContact.customer) : null, existingLead: existingContact.lead ? leadView(existingContact.lead) : null });
-      }
-      const requestedAssignedAgentId = safeText(body.assigned_agent_id, 120);
-      const assignedAgentId = user.role === 'sales_agent' ? user.id : requestedAssignedAgentId;
-      const assignedAgent = assignedAgentId ? await repository.findUser(workspaceId, assignedAgentId) : null;
-      if (assignedAgentId && (!assignedAgent || assignedAgent.status !== 'active' || !['sales_agent', 'sales_manager'].includes(assignedAgent.role) || (user.role === 'sales_manager' && assignedAgent.team_id !== user.team_id) || (user.role === 'sales_agent' && assignedAgent.id !== user.id))) return json(res, 422, { error: 'Choose an active advisor from your permitted team.' });
-      if (body.status !== undefined && !statusTags.isValid(body.status)) return json(res,422,{error:'Invalid lead status.'});
-      const tags = Array.isArray(body.tags) ? [...new Set(body.tags.map(tag => safeText(tag, 40)).filter(Boolean))].slice(0, 20) : [];
-      const lead = await repository.createLead({ workspaceId, actor: user, lead: { ...body, full_name: fullName, phone, email, whatsapp_number: safeText(body.whatsapp_number || phone, 32), interested_in: safeText(body.interested_in, 160), lead_source: safeText(body.lead_source || 'Manual Entry', 80), status: safeText(body.status || 'New', 80), priority: ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : 'Medium', assigned_agent_id: assignedAgent?.id || null, assigned_team_id: assignedAgent?.team_id || (user.role === 'sales_manager' ? user.team_id : null), tags } });
-      return json(res, 201, { data: leadView(lead) });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/leads/reconcile-customers') {
-      if (!role(user, ['super_admin'], res)) return true;
-      const body = await readBody(req);
-      const mode = body.mode === 'all' ? 'all' : 'tagged';
-      const result = await repository.reconcileTaggedLeadCustomers(workspaceId, user, { mode, dryRun: body.dry_run === true || body.dryRun === true });
-      return json(res, 200, { data: result, message: mode === 'all' ? `${result.createdCount || 0} eligible Customer profile${result.createdCount === 1 ? '' : 's'} reconciled; all Lead records preserved.` : `${result.createdCount} missing Customer profile${result.createdCount === 1 ? '' : 's'} reconciled.` });
-    }
-
-    const leadAction = pathname.match(/^\/api\/leads\/([^/]+)\/(assign|status|notes|tags|activity)$/);
-    if (leadAction) {
-      if (!user) return unauthenticated(res); const current = await repository.getLead(workspaceId, leadAction[1]); if (!current) return json(res, 404, { error: 'Lead not found' }); if (!canViewLead(user, current)) return deny(res, 'Access denied — lead is outside your ownership scope');
-      const action = leadAction[2];
-      if (req.method === 'GET' && action === 'activity') return json(res, 200, { data: await repository.listLeadActivities(workspaceId, current.id) });
-      if (req.method === 'GET' && action === 'notes') return json(res, 200, { data: (await repository.listLeadActivities(workspaceId, current.id)).filter(item => item.activity_type === 'Note added').map(item => ({ ...item, note: item.description, user_name: item.user_name || item.actor_name || 'Aureum teammate' })) });
-      if (req.method === 'POST' && action === 'activity') { const body = await readBody(req); const activityType = safeText(body.activity_type || body.type, 80); const description = safeText(body.description || activityType, 500); if (!activityType) return json(res, 400, { error: 'Activity type is required' }); const item = await repository.addLeadActivity(workspaceId, current.id, user, activityType, description, body.metadata && typeof body.metadata === 'object' ? body.metadata : {}); return json(res, 201, { data: item }); }
-      if (req.method === 'PATCH' && action === 'assign') { if (!['super_admin', 'sales_manager'].includes(user.role)) return deny(res, 'Only managers can assign leads'); const body = await readBody(req); const lead = await repository.assignLead(workspaceId, current.id, user, body.assigned_agent_id, safeText(body.reassignment_reason || body.reason, 500)); return lead ? json(res, 200, { data: leadView(lead) }) : json(res, 400, { error: 'A valid active advisor from your permitted scope is required' }); }
-      if (req.method === 'PATCH' && action === 'status') { const body = await readBody(req); const lead = await repository.changeLeadStatus(workspaceId, current.id, user, body.status || current.status, body.priority, body.closure_reason); return lead ? json(res, 200, { data: leadView(lead) }) : json(res, 422, { error: 'Invalid lead status.' }); }
-      if (req.method === 'POST' && action === 'notes') { const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) return json(res, 400, { error: 'Note is required' }); try { notePlan(body); } catch(error) { return json(res,422,{error:error.message}); } const item = await repository.addLeadActivity(workspaceId, current.id, user, 'Note added', note, { note_input: body }); return json(res, 201, { data: item }); }
-      if (req.method === 'POST' && action === 'tags') { const body = await readBody(req); const tags = body.tags !== undefined ? normalizeTags(body.tags) : body.tag ? [...normalizeTags(current.tags), safeText(body.tag, 40)] : normalizeTags(current.tags); try { const lead = await repository.updateLead(workspaceId, current.id, user, { tags }); return json(res, 201, { data: leadView(lead) }); } catch (error) { return json(res, 422, { error: error.message || 'Unable to update lead tags' }); } }
-      return json(res, 405, { error: 'Method not allowed' });
-    }
-
-    if (req.method === 'GET' && pathname === '/api/tasks') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'], res, 'tasks')) return true;
-      const paging = paginationRequest(url, res); if (!paging.ok) return true;
-      const result = await repository.listTasks(workspaceId, companyScopeUser(user), { status: url.searchParams.get('status') || '', priority: url.searchParams.get('priority') || '', assignedTo: url.searchParams.get('assignedTo') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
-      const data = paging.value ? result.rows : result;
-      const meta = paging.value ? result.meta : { total: data.length };
-      return json(res, 200, { scope: hasCompanyDataAccess(user) ? 'company' : user.role === 'sales_manager' ? 'team' : 'assigned', data: data.map(taskView), meta });
-    }
-
-    if (req.method === 'POST' && pathname === '/api/tasks') {
-      if (!canAccessScreen(user, 'tasks') || !canManageOperationalData(user)) return deny(res);
-      const body = await readBody(req);
-      const title = safeText(body.title, 160);
-      if (!title) return json(res, 422, { error: 'Task title is required.' });
-      if (body.due_at && Number.isNaN(new Date(body.due_at).getTime())) return json(res, 422, { error: 'Enter a valid due date and time.' });
-      const task = await repository.createTask(workspaceId, user, { ...body, title, description: safeText(body.description, 5000), assigned_to: safeText(body.assigned_to || body.assigned_agent_id, 120) || user.id });
-      return task ? json(res, 201, { data: taskView(task) }) : json(res, 422, { error: 'Choose an active advisor from your permitted scope.' });
-    }
-
-    const taskMatch = pathname.match(/^\/api\/tasks\/([^/]+)$/);
-    if (taskMatch && req.method === 'GET') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'], res, 'tasks')) return true;
-      const task = await repository.getTask(workspaceId, companyScopeUser(user), taskMatch[1]);
-      return task ? json(res, 200, { data: taskView(task) }) : json(res, 404, { error: 'Task not found' });
-    }
-    if (taskMatch && req.method === 'PATCH') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'], res, 'tasks')) return true;
-      const current = await repository.getTask(workspaceId, companyScopeUser(user), taskMatch[1]);
-      if (!current) return json(res, 404, { error: 'Task not found' });
-      const body = await readBody(req);
-      const allowed = ['title', 'description', 'status', 'priority', 'due_at', 'assigned_to', 'assigned_agent_id', 'lead_id', 'customer_id', 'follow_up_id'];
-      const patch = Object.fromEntries(allowed.filter(field => body[field] !== undefined).map(field => [field, field === 'title' ? safeText(body[field], 160) : field === 'description' ? safeText(body[field], 5000) : body[field]]));
-      if (user.role === 'sales_agent') {
-        const agentPatch = Object.fromEntries(Object.entries(patch).filter(([field]) => ['status', 'description'].includes(field)));
-        Object.keys(patch).forEach(field => { if (!['status', 'description'].includes(field)) delete patch[field]; });
-        if (!Object.keys(agentPatch).length) return json(res, 422, { error: 'Agents can update task status or add task context.' });
-      }
-      if (patch.due_at && Number.isNaN(new Date(patch.due_at).getTime())) return json(res, 422, { error: 'Enter a valid due date and time.' });
-      const task = await repository.updateTask(workspaceId, companyScopeUser(user), taskMatch[1], patch);
-      return task ? json(res, 200, { data: taskView(task) }) : json(res, 422, { error: 'Task update is outside your permitted scope.' });
-    }
-    if (taskMatch && req.method === 'DELETE') {
-      if (!canAccessScreen(user, 'tasks') || !canManageOperationalData(user)) return deny(res);
-      const removed = await repository.deleteTask(workspaceId, companyScopeUser(user), taskMatch[1]);
-      return removed ? json(res, 200, { deleted: true }) : json(res, 404, { error: 'Task not found' });
-    }
-
-    if (req.method === 'GET' && (pathname === '/api/customers' || pathname === '/api/customers/my')) {
-      const requestedScreen = pathname.endsWith('/my') ? 'my-leads' : 'customers';
-      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager'], res, requestedScreen)) return true;
-      const paging = paginationRequest(url, res); if (!paging.ok) return true;
-      const result = await repository.listCustomers({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', source: url.searchParams.get('source') || '', search: url.searchParams.get('q') || '', city: url.searchParams.get('city') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', agentId: url.searchParams.get('agentId') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
-      const data = paging.value ? result.rows : result;
-      const meta = paging.value ? result.meta : { total: data.length, page: 1, pageSize: data.length || 25, totalPages: data.length ? 1 : 0, hasNextPage: false, hasPreviousPage: false };
-      return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(customerView), meta });
-    }
-
-    const customerMatch = pathname.match(/^\/api\/customers\/([^/]+)$/);
-    if (customerMatch && req.method === 'GET') { if (!user) return unauthenticated(res); const customer = await repository.getCustomer(workspaceId, customerMatch[1]); if (!customer) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, customer)) return deny(res, 'Access denied — customer is outside your ownership scope'); return json(res, 200, { data: customerView(customer), notes: await repository.listCustomerNotes(workspaceId, customer.id, user), timeline: await repository.listCustomerActivities(workspaceId, customer.id), followUps: (await repository.listCustomerFollowUpHistory(workspaceId, customer.id, user)).map(followUpView) }); }
-    if (customerMatch && req.method === 'DELETE') { if (!role(user, ['super_admin'], res)) return true; const customer = await repository.getCustomer(workspaceId, customerMatch[1]); if (!customer) return json(res, 404, { error: 'Customer not found' }); const deleted = await repository.deleteCustomer(workspaceId, customer.id, user); return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Customer not found' }); }
-    if (customerMatch && req.method === 'PATCH') { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerMatch[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied — customer is outside your ownership scope'); const body = await readBody(req); if (body.email !== undefined && body.email && !validateEmail(String(body.email))) return json(res, 422, { error: 'Enter a valid email address.' }); if (body.phone !== undefined && !validatePhone(String(body.phone))) return json(res, 422, { error: 'Enter a valid phone number.' }); if (body.customer_status !== undefined && !statusTags.isValid(body.customer_status)) return json(res,422,{error:'Invalid customer status.'}); const customer = await repository.updateCustomer(workspaceId, current.id, user, body); return json(res, 200, { data: customerView(customer) }); }
-
-    const customerStatus = pathname.match(/^\/api\/customers\/([^/]+)\/status$/);
-    if (customerStatus && req.method === 'PATCH') { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerStatus[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied — customer is outside your ownership scope'); const body = await readBody(req); const allowed = statusTags.values; if (body.status && (!statusTags.isValid(body.status) || !allowed.includes(body.status))) return json(res, 400, { error: 'Invalid customer status' }); const customer = await repository.changeCustomerStatus(workspaceId, current.id, user, body.status || current.customer_status, body.closure_reason); return json(res, 200, { data: customerView(customer) }); }
-
-    const customerAction = pathname.match(/^\/api\/customers\/([^/]+)\/(notes|timeline|follow-ups)$/);
-    if (customerAction) { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerAction[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied — customer is outside your ownership scope'); const action = customerAction[2]; if (action === 'timeline' && req.method === 'GET') return json(res, 200, { data: await repository.listCustomerActivities(workspaceId, current.id) }); if (action === 'notes' && req.method === 'GET') return json(res, 200, { data: await repository.listCustomerNotes(workspaceId, current.id) }); if (action === 'notes' && req.method === 'POST') { const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) return json(res, 400, { error: 'Note is required' }); try { notePlan(body); } catch(error) { return json(res,422,{error:error.message}); } return json(res, 201, { data: await repository.addCustomerNote(workspaceId, current.id, user, note, body) }); } if (action === 'follow-ups' && req.method === 'GET') return json(res, 200, { data: (await repository.listCustomerFollowUpHistory(workspaceId, current.id, user)).map(followUpView) }); if (action === 'follow-ups' && req.method === 'POST') { const body = await readBody(req); const raw = String(body.due_date || ''); const date = raw.match(/\d{4}-\d{2}-\d{2}/)?.[0] || new Date().toISOString().slice(0, 10); const time = raw.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i); const dueTime = String(body.due_time || (time ? `${String((Number(time[1]) + (time[3]?.toUpperCase() === 'PM' && Number(time[1]) < 12 ? 12 : 0)).toString().padStart(2, '0'))}:${time[2]}` : '10:00')); if (!validateIsoDate(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime)) return json(res, 422, { error: 'A valid due date and time are required.' }); try { validateFollowUpSchedule(date, dueTime); } catch (error) { return json(res, 422, { error: error.message }); } const followUp = await repository.createFollowUp(workspaceId, user, { customer_id: current.id, lead_id: current.lead_id, follow_up_type: body.type || 'General Follow-up', due_date: date, due_time: dueTime, priority: body.priority || 'Medium', notes: body.note || '' }); return json(res, 201, { data: { id: followUp.id, type: body.type || 'Phone call', due_date: body.due_date || date, due_time: dueTime, agent: followUp.assigned_agent, status: followUp.status, note: body.note || '' }, followUp: followUpView(followUp) }); } return json(res, 405, { error: 'Method not allowed' }); }
-
-    if (req.method === 'GET' && (pathname === '/api/follow-ups' || pathname === '/api/follow-ups/my')) {
-      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'hr'], res, 'follow-ups')) return true;
-      const paging = paginationRequest(url, res); if (!paging.ok) return true;
-      const result = await repository.listFollowUps({
-        workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), includeCompleted: true, notify: true,
-        search: url.searchParams.get('q') || '', status: url.searchParams.get('status') || '', dateFilter: url.searchParams.get('date') || '',
-        customStart: url.searchParams.get('customStart') || '', customEnd: url.searchParams.get('customEnd') || '', selectedDate: url.searchParams.get('selectedDate') || '',
-        agentId: url.searchParams.get('agentId') || '', type: url.searchParams.get('type') || '', leadStatus: url.searchParams.get('leadStatus') || '',
-        priority: url.searchParams.get('priority') || '', pagination: paging.value
-      });
-      const data = paging.value ? result.rows : uniqueFollowUps(result);
-      return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(followUpView), ...(paging.value ? { meta: result.meta } : {}) });
-    }
-    if (req.method === 'POST' && pathname === '/api/follow-ups') { if (!user) return unauthenticated(res); if (!canAccessScreen(user, 'follow-ups')) return deny(res); const body = await readBody(req); if (!body.due_date || !body.due_time || !validateIsoDate(body.due_date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res, 400, { error: 'A valid due date and time are required' }); try { validateFollowUpSchedule(body.due_date, body.due_time); } catch (error) { return json(res, 422, { error: error.message }); } const customer=body.customer_id ? await repository.getCustomer(workspaceId,body.customer_id) : null; const lead=body.lead_id ? await repository.getLead(workspaceId,body.lead_id) : null;
-      if ((body.customer_id && !customer) || (body.lead_id && !lead) || (!customer && !lead)) return json(res,400,{error:'A valid customer or lead is required'});
-      if (customer && lead && customer.lead_id !== lead.id) return json(res,422,{error:'The follow-up lead must belong to the selected customer.'});
-      const owner = customer || lead;
-      if (body.assigned_agent_id && body.assigned_agent_id !== owner.assigned_agent_id) return json(res,422,{error:"Follow-ups must belong to the customer's current advisor."});
-      if ((customer && !canView(user,customer)) || (lead && !canViewLead(user,lead))) return deny(res,'Access denied — record is outside your ownership scope');
-      const assigned=await repository.findUser(workspaceId,user.role==='sales_agent' ? user.id : body.assigned_agent_id || customer?.assigned_agent_id || lead?.assigned_agent_id || user.id);
-      if (!assigned || assigned.status!=='active' || (user.role==='sales_manager' && assigned.team_id!==user.team_id)) return json(res,422,{error:'Choose an active advisor from your permitted scope.'});
-      const item = await repository.createFollowUp(workspaceId, user, {...body,assigned_agent_id:assigned.id,assigned_team_id:assigned.team_id}); return item ? json(res, 201, { data: followUpView(item) }) : json(res, 400, { error: 'A valid customer or lead is required' }); }
-    const followUp = pathname.match(/^\/api\/follow-ups\/([^/]+)$/); const followUpAction = pathname.match(/^\/api\/follow-ups\/([^/]+)\/(reschedule|complete|missed|cancel|notes|activity)$/);
-    if (followUp || followUpAction) { if (!user) return unauthenticated(res); if (!canAccessScreen(user, 'follow-ups')) return deny(res); const identifier = (followUp || followUpAction)[1]; const item = await repository.getFollowUp(workspaceId, identifier); if (!item) return json(res, 404, { error: 'Follow-up not found' }); if (followUp && req.method === 'DELETE') { if (!role(user, ['super_admin'], res)) return true; const deleted = await repository.deleteFollowUp(workspaceId, item.id, user); return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Follow-up not found' }); } if (!canView(user, item)) return deny(res, 'Access denied — follow-up is outside your ownership scope'); if (followUp && req.method === 'GET') { const [activity, notes, timeline, followUps] = await Promise.all([repository.listFollowUpActivities(workspaceId, item.id), item.customer_id ? repository.listCustomerNotes(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id ? repository.listCustomerActivities(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id && repository.listCustomerFollowUpHistory ? repository.listCustomerFollowUpHistory(workspaceId, item.customer_id, user) : Promise.resolve([])]); return json(res, 200, { data: followUpView(item), activity, notes, timeline, followUps: followUps.map(followUpView) }); } if (followUp && req.method === 'PATCH') { const body = await readBody(req); if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res,422,{error:'Choose a valid time.'}); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) return json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return json(res, 200, { data: followUpView(await repository.updateFollowUp(workspaceId, item.id, user, body)) }); } const action = followUpAction[2]; if (action === 'activity' && req.method === 'GET') return json(res, 200, { data: await repository.listFollowUpActivities(workspaceId, item.id) }); const body = await readBody(req); if (action === 'notes' && req.method === 'POST') {
-      const note=safeText(body.note,2000); if(!note)return json(res,400,{error:'Note is required'});
-      try { notePlan(body); } catch(error) { return json(res,422,{error:error.message}); }
-      if ((body.customer_contacted === true || body.customer_contacted === 'true') && ['Completed','Cancelled'].includes(item.lifecycle_status || item.status)) return json(res,422,{error:'This follow-up is closed.'});
-      return json(res,201,{data:followUpView(await repository.addFollowUpNote(workspaceId,item.id,user,note,body))});
-    } if (action === 'reschedule' && req.method === 'PATCH') { if (!validateIsoDate(body.due_date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res,422,{error:'Choose a valid date and time.'}); try { validateFollowUpSchedule(body.due_date, body.due_time); } catch (error) { return json(res, 422, { error: error.message }); } return json(res, 200, { data: followUpView(await repository.updateFollowUp(workspaceId, item.id, user, { due_date: body.due_date, due_time: body.due_time, reason: safeText(body.reason,500) })) }); } const statusMap = { complete: 'Completed', missed: 'Missed', cancel: 'Cancelled' }; if (req.method === 'PATCH' && statusMap[action]) return json(res, 200, { data: followUpView(await repository.transitionFollowUp(workspaceId, item.id, user, statusMap[action], body)) }); return json(res, 405, { error: 'Method not allowed' }); }
-
-    if (pathname === '/api/mobile/push-tokens' && (req.method === 'POST' || req.method === 'DELETE')) {
-      if (!user) return unauthenticated(res);
-      const body = await readBody(req);
-      if (req.method === 'POST') {
-        const token = String(body.token || '').trim();
-        if (!token || token.length > 512) return json(res, 422, { error: 'A valid mobile push token is required.' });
-        const device = await repository.registerMobilePushToken(workspaceId, user.id, body);
-        return device ? json(res, 200, { data: device }) : json(res, 422, { error: 'The mobile push token could not be registered.' });
-      }
-      await repository.removeMobilePushToken(workspaceId, user.id, body.token);
-      return json(res, 200, { ok: true });
-    }
-    if (req.method === 'GET' && pathname === '/api/web-push/public-key') return json(res, 200, { publicKey: webPushPublicKey || null });
-    if (pathname === '/api/web-push/subscription' && (req.method === 'POST' || req.method === 'DELETE')) {
-      if (!user) return unauthenticated(res);
-      const body = await readBody(req);
-      const subscription = body.subscription || body;
-      if (req.method === 'POST') {
-        if (!validSubscription(subscription)) return json(res, 422, { error: 'A valid browser push subscription is required.' });
-        const saved = await repository.registerWebPushSubscription(workspaceId, user.id, { subscription, user_agent: req.headers['user-agent'] });
-        return saved ? json(res, 200, { data: saved }) : json(res, 422, { error: 'The browser push subscription could not be saved.' });
-      }
-      await repository.removeWebPushSubscription(workspaceId, user.id, subscription.endpoint);
-      return json(res, 200, { ok: true });
-    }
-    if (req.method === 'GET' && pathname === '/api/notifications') { if (!user) return unauthenticated(res); const data = await repository.listNotifications(workspaceId, user.id); return json(res, 200, { data: data.map(notificationView), unread: data.filter(item => !item.is_read).length }); }
-    const notification = pathname.match(/^\/api\/notifications\/([^/]+)\/read$/); if (notification && req.method === 'PATCH') { if (!user) return unauthenticated(res); await repository.markNotificationRead(workspaceId, user.id, notification[1]); return json(res, 200, { ok: true }); }
-    if (req.method === 'PATCH' && pathname === '/api/notifications/read-all') { if (!user) return unauthenticated(res); await repository.markAllNotificationsRead(workspaceId, user.id); return json(res, 200, { ok: true }); }
-
-    if (req.method === 'GET' && pathname === '/api/account/login-activity') { if (!user) return unauthenticated(res); const data = await repository.loginActivity(workspaceId, user.id); return json(res, 200, { data, timezone: crmTimezone }); }
-    if (req.method === 'POST' && pathname === '/api/account/change-password') {
-      if (!user) return unauthenticated(res);
-      const body = await readBody(req); const current = String(body.currentPassword || body.current_password || ''); const next = String(body.newPassword || body.new_password || ''); const confirm = String(body.confirmPassword || body.confirm_password || '');
-      if (passwordHash(current) !== user.password_hash) return json(res, 400, { error: 'Current password is incorrect.' });
-      if (!passwordPolicySatisfied(next)) return json(res, 400, { error: 'Password does not meet the configured password policy.' });
-      if (next !== confirm) return json(res, 400, { error: 'Passwords do not match.' });
-      if (next === current) return json(res, 400, { error: 'New password must be different from current password.' });
-      const updated = await repository.changePassword(workspaceId, user.id, passwordHash(next));
-      return json(res, 200, { success: true, message: 'Password changed successfully.', mustChangePassword: false, user: userManagementView(updated, updated) });
-    }
-    if (req.method === 'POST' && pathname === '/api/account/force-change-password') { if (!user) return unauthenticated(res); const updated=await repository.updateUser(workspaceId,user.id,{must_change_password:true}); return json(res,200,{success:true,mustChangePassword:true,user:userManagementView(user,updated||user)}); }
-
-    if ((req.method === 'GET' || req.method === 'PATCH') && (pathname === '/api/account/me/profile' || pathname === '/api/account/me')) {
-      if (!user) return unauthenticated(res);
-      if (req.method === 'PATCH') {
-        const body = await readBody(req); const fullName = body.fullName ?? body.full_name; const patch = {};
-        if (fullName !== undefined) patch.full_name = safeText(fullName, 120);
-        if (body.phone !== undefined) { if (!validatePhone(String(body.phone || ''))) return json(res, 422, { error: 'Enter a valid phone number.' }); patch.phone = String(body.phone || '').trim(); }
-        if (!patch.full_name && fullName !== undefined) return json(res, 422, { error: 'Full name is required.' });
-        user = await repository.updateUser(workspaceId, user.id, patch);
-      }
-      return json(res, 200, { user: userManagementView(user, user), timezone: crmTimezone });
-    }
-
-    if (req.method === 'GET' && pathname === '/api/chat/users') { if (!user) return unauthenticated(res); return json(res, 200, { data: await repository.listChatUsers(workspaceId, user) }); }
-    if (req.method === 'POST' && pathname === '/api/chat/attachments') { if (!user) return unauthenticated(res); return json(res, 503, { error: 'Standalone attachment uploads require object storage. Send the attachment with a chat message after storage is configured.' }); }
-    if (req.method === 'GET' && pathname === '/api/chat/channels') { if (!user) return unauthenticated(res); const channels = await repository.listChatChannels(workspaceId, user); const unread=(await repository.unreadCounts(workspaceId,user)).channels;const data=await Promise.all(channels.map(async channel=>{const messages=await repository.listChatMessages(workspaceId,'channel',channel.legacy_id);const last=messages[messages.length-1];return {id:channel.legacy_id,name:channel.name,description:channel.description,visibility:channel.visibility,memberIds:channel.member_ids,memberCount:channel.member_ids.length,unread:unread[channel.legacy_id]||0,lastMessage:last?{messageId:last.id,senderId:last.sender_id,senderName:last.sender?.full_name||last.sender_name,body:last.message_text,messageType:last.message_type,createdAt:last.created_at}:undefined,lastMessageAt:last?.created_at||''};}));return json(res, 200, { data }); }
-    if (req.method === 'GET' && pathname === '/api/chat/groups') { if (!user) return unauthenticated(res); const groups = await repository.listChatGroups(workspaceId, user); const unread=(await repository.unreadCounts(workspaceId,user)).groups;const data=await Promise.all(groups.map(async group=>{const messages=await repository.listChatMessages(workspaceId,'group',group.legacy_id);const last=messages[messages.length-1];return {id:group.legacy_id,groupName:group.group_name,description:group.description,createdBy:group.created_by,memberIds:group.member_ids,isArchived:group.is_archived,createdAt:group.created_at,updatedAt:group.updated_at,canManage:['super_admin','sales_manager'].includes(user.role),unreadCount:unread[group.legacy_id]||0,lastMessage:last?{messageId:last.id,senderId:last.sender_id,senderName:last.sender?.full_name||last.sender_name,body:last.message_text,messageType:last.message_type,createdAt:last.created_at}:undefined,lastMessageAt:last?.created_at||''};}));return json(res, 200, { data }); }
-    if (req.method === 'POST' && pathname === '/api/chat/groups') { if (!role(user, ['super_admin', 'sales_manager'], res)) return true; const body=await readBody(req);const groupName=safeText(body.groupName,100);if(!groupName)return json(res,400,{error:'Group name is required'});const group=await repository.createChatGroup(workspaceId,user,{...body,groupName,group_name:groupName});return json(res,201,{data:{id:group.legacy_id||group.id,groupName:group.group_name,description:group.description,createdBy:user.id,memberIds:group.member_ids||[user.id],isArchived:false},event:'group_created'}); }
-    const groupMatch = pathname.match(/^\/api\/chat\/groups\/([^/]+)$/); if (groupMatch && (req.method === 'GET' || req.method === 'PATCH')) { if (!user) return unauthenticated(res); const groups=await repository.listChatGroups(workspaceId,user);const group=groups.find(item=>item.legacy_id===groupMatch[1]);if(!group)return json(res,404,{error:'Group chat not found'});if(req.method==='PATCH'){if(!['super_admin','sales_manager'].includes(user.role))return deny(res,'You do not have permission to manage this group');const body=await readBody(req);const updated=await repository.updateChatGroup(workspaceId,group.legacy_id,body);return json(res,200,{data:updated,event:'group_updated'})}return json(res,200,{data:group}); }
-    const groupMembers = pathname.match(/^\/api\/chat\/groups\/([^/]+)\/members(?:\/([^/]+))?$/); if(groupMembers){if(!user)return unauthenticated(res);if(!['super_admin','sales_manager'].includes(user.role))return deny(res,'You do not have permission to manage members');const body=req.method==='POST'?await readBody(req):{};const updated=await repository.updateChatGroupMembers(workspaceId,groupMembers[1],body.memberIds,req.method==='DELETE'?groupMembers[2]:null);return updated?json(res,200,{data:updated,event:req.method==='DELETE'?'member_removed':'member_added'}):json(res,404,{error:'Group chat not found'});}
-    const groupArchive = pathname.match(/^\/api\/chat\/groups\/([^/]+)\/archive$/); if(groupArchive&&req.method==='PATCH'){if(!user)return unauthenticated(res);if(!['super_admin','sales_manager'].includes(user.role))return deny(res,'You do not have permission to archive this group');const updated=await repository.updateChatGroup(workspaceId,groupArchive[1],{is_archived:true});return json(res,200,{data:updated,event:'group_archived'});}
-    const groupMessages = pathname.match(/^\/api\/chat\/groups\/([^/]+)\/messages$/); if(groupMessages){if(!user)return unauthenticated(res);if(req.method==='GET'){const data=await repository.listChatMessages(workspaceId,'group',groupMessages[1]);if(url.searchParams.get('markRead')==='1')await repository.markChatRead(workspaceId,user,'group',groupMessages[1]);return json(res,200,{data})}if(req.method==='POST'){const body=await readBodyLimited(req,3000000);const messageText=safeText(body.message_text,4000);if(!messageText&&!body.attachment_name)return json(res,400,{error:'Message text or attachment is required'});const message=await repository.sendChatMessage(workspaceId,user,'group',groupMessages[1],{...body,message_text:messageText});return message?json(res,201,{data:message,event:'message:new'}):json(res,404,{error:'Group chat not found'});}}
-    const channelMessages = pathname.match(/^\/api\/chat\/channels\/([^/]+)\/messages$/); if(channelMessages){if(!user)return unauthenticated(res);if(req.method==='GET'){const data=await repository.listChatMessages(workspaceId,'channel',channelMessages[1]);if(url.searchParams.get('markRead')==='1')await repository.markChatRead(workspaceId,user,'channel',channelMessages[1]);return json(res,200,{data})}if(req.method==='POST'){const body=await readBodyLimited(req,3000000);const messageText=safeText(body.message_text,4000);if(!messageText&&!body.attachment_name)return json(res,400,{error:'Message text or attachment is required'});const message=await repository.sendChatMessage(workspaceId,user,'channel',channelMessages[1],{...body,message_text:messageText});return message?json(res,201,{data:message,event:'message:new'}):json(res,404,{error:'Channel not found'});}}
-    const chatAssets = pathname.match(/^\/api\/chat\/([^/]+)\/(attachments|links)$/); if(chatAssets){if(!user)return unauthenticated(res);const groups=await repository.listChatGroups(workspaceId,user);const channels=await repository.listChatChannels(workspaceId,user);const isGroup=groups.some(item=>item.legacy_id===chatAssets[1]);const isChannel=channels.some(item=>item.legacy_id===chatAssets[1]);if(!isGroup&&!isChannel)return json(res,404,{error:'Chat not found'});if(req.method==='GET')return json(res,200,{data:chatAssets[2]==='attachments'?await repository.listChatAttachments(workspaceId,chatAssets[1]):await repository.listChatLinks(workspaceId,chatAssets[1])});if(req.method==='POST'&&chatAssets[2]==='links'){const body=await readBody(req);const link=await repository.createChatLink(workspaceId,user,chatAssets[1],{...body,kind:isGroup?'group':'channel'});return link?json(res,201,{data:link}):json(res,400,{error:'A valid chat link is required'});}return json(res,405,{error:'Method not allowed'});}
-    const messageRead = pathname.match(/^\/api\/chat\/messages\/([^/]+)\/read$/); if (messageRead && req.method === 'PATCH') { if (!user) return unauthenticated(res); await repository.markMessageRead(workspaceId,user,messageRead[1]); return json(res,200,{ok:true,read_at:new Date().toISOString()}); }
-    if (req.method === 'GET' && pathname === '/api/chat/direct') { if (!user) return unauthenticated(res); return json(res, 200, { data: await repository.listDirectConversations(workspaceId, user) }); }
-    const directMessages = pathname.match(/^\/api\/chat\/direct\/([^/]+)\/messages$/);
-    if (directMessages) { if (!user) return unauthenticated(res); const target=await repository.findUser(workspaceId,directMessages[1]);if(!target)return json(res,404,{error:'User not found'});if(user.role!=='super_admin'&&target.team_id!==user.team_id)return deny(res,'Access denied — direct message scope'); if (req.method === 'GET') return json(res, 200, { data: await repository.listDirectMessages(workspaceId, user, directMessages[1]) }); if (req.method === 'POST') { const body=await readBodyLimited(req,3000000);const messageText=safeText(body.message_text,4000);if(!messageText&&!body.attachment_name)return json(res,400,{error:'Message text or attachment is required'});const message=await repository.sendDirectMessage(workspaceId,user,directMessages[1],{...body,message_text:messageText});return message?json(res,201,{data:message,event:'message:new'}):json(res,404,{error:'Recipient not found'}); } return json(res,405,{error:'Method not allowed'}); }
-    if (req.method === 'GET' && pathname === '/api/chat/unread-counts') { if (!user) return unauthenticated(res); return json(res, 200, { data: await repository.unreadCounts(workspaceId, user) }); }
-
-    if (pathname === '/api/goals/people' && req.method === 'GET') {
-      if (!user) return unauthenticated(res);
-      if (!canAccessScreen(user, 'goals') || !canManageOperationalData(user)) return deny(res);
-      const people = await repository.listUsers(workspaceId, companyScopeUser(user));
+    if (req.method === 'POST' && pathname === '/api/leads/import') …11639 tokens truncated…panyScopeUser(user));
       return json(res, 200, { data: people.filter(person => person.status === 'active').map(person => ({ id: person.id, fullName: person.full_name, role: person.role })) });
     }
     if (pathname === '/api/goals' && req.method === 'GET') {
@@ -680,7 +433,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (req.method === 'GET' && pathname === '/api/users') { if (!role(user, ['super_admin', 'sales_manager'], res)) return true; const query=String(url.searchParams.get('search')||'').toLowerCase();const roleFilter=url.searchParams.get('role')||'';const statusFilter=String(url.searchParams.get('status')||'').toLowerCase();const inviteStatusFilter=String(url.searchParams.get('inviteStatus')||'').toLowerCase();const teamFilter=url.searchParams.get('teamId')||'';const dateFrom=url.searchParams.get('dateFrom')||'';const dateTo=url.searchParams.get('dateTo')||'';let data=await repository.listUsers(workspaceId,user);data=data.filter(item=>(!query||[item.full_name,item.email,item.phone].some(value=>String(value||'').toLowerCase().includes(query)))&&(!roleFilter||item.role===roleFilter)&&(!statusFilter||item.status===statusFilter||item.status===statusFilter.replace(/\s+/g,'_'))&&(!inviteStatusFilter||String(item.invite_status||'Not Sent').toLowerCase()===inviteStatusFilter)&&(!teamFilter||item.team_id===teamFilter)&&dateInRange(item.created_at,dateFrom,dateTo));return json(res, 200, { data: data.map(item => userManagementView(user, item)), teams:(await repository.listTeams(workspaceId)).map(team=>({...team,id:team.legacy_id||team.id})), meta:{total:data.length,page:1,pageSize:data.length||25,totalPages:data.length?1:0}, timezone:crmTimezone }); }
     if (req.method === 'GET' && pathname === '/api/agents') { if (!role(user, ['super_admin', 'sales_manager'], res)) return true; const dateFrom=url.searchParams.get('dateFrom')||'';const dateTo=url.searchParams.get('dateTo')||''; const data = (await repository.listUsers(workspaceId, user)).filter(item => ['sales_agent', 'sales_manager'].includes(item.role) && dateInRange(item.created_at,dateFrom,dateTo)); const rows = await repository.reportRows(workspaceId, user); return json(res, 200, { data: data.map(item => ({ ...publicUser(item), ...(rows.find(row => row.agentId === item.id) || {}), teamId: item.team_id })), timezone:crmTimezone }); }
     const managedRead = pathname.match(/^\/api\/(users|agents)\/([^/]+)(?:\/(leads|follow-ups|customers|activity|audit-log))?$/);
-    if (managedRead && req.method === 'GET') { if (!role(user, ['super_admin', 'sales_manager'], res)) return true; const target=await repository.findUser(workspaceId,managedRead[2]);if(!target)return json(res,404,{error:'User not found'});if(user.role==='sales_manager'&&target.team_id!==user.team_id)return deny(res,'Access denied — user is outside your team');const tab=managedRead[3];if(tab==='leads')return json(res,200,{data:(await repository.listLeads({workspaceId,user:{role:'super_admin'}})).filter(item=>item.assigned_agent_id===target.id).map(leadView)});if(tab==='follow-ups')return json(res,200,{data:(await repository.listFollowUps({workspaceId,user:{role:'super_admin'}})).filter(item=>item.assigned_agent_id===target.id).map(followUpView)});if(tab==='customers')return json(res,200,{data:(await repository.listCustomers({workspaceId,user:{role:'super_admin'}})).filter(item=>item.assigned_agent_id===target.id).map(customerView)});const activity=await repository.userActivity(workspaceId,target.id);if(tab==='activity')return json(res,200,{data:activity});if(tab==='audit-log')return json(res,200,{data:activity,auditLogs:activity});const management=userManagementView(user,target);const auditLogs=activity.map(item=>({...item,createdAt:item.created_at,actorUserId:item.actor_user_id||null,actorName:item.actor_name||'Aureum workspace',action:item.action||item.activity_type,description:item.description||item.action||item.activity_type}));if(managedRead[1]==='agents'){const row=(await repository.reportRows(workspaceId,user)).find(item=>item.agentId===target.id)||{};return json(res,200,{user:management,data:{...publicUser(target),...row,full_name:target.full_name,team:target.team_id||'Unassigned',status:target.status}});}return json(res,200,{user:management,auditLogs,data:management}); }
+    if (managedRead && req.method === 'GET') { if (!role(user, ['super_admin', 'sales_manager'], res)) return true; const target=await repository.findUser(workspaceId,managedRead[2]);if(!target)return json(res,404,{error:'User not found'});if(user.role==='sales_manager'&&target.team_id!==user.team_id)return deny(res,'Access denied - user is outside your team');const tab=managedRead[3];if(tab==='leads')return json(res,200,{data:(await repository.listLeads({workspaceId,user:{role:'super_admin'}})).filter(item=>item.assigned_agent_id===target.id).map(leadView)});if(tab==='follow-ups')return json(res,200,{data:(await repository.listFollowUps({workspaceId,user:{role:'super_admin'}})).filter(item=>item.assigned_agent_id===target.id).map(followUpView)});if(tab==='customers')return json(res,200,{data:(await repository.listCustomers({workspaceId,user:{role:'super_admin'}})).filter(item=>item.assigned_agent_id===target.id).map(customerView)});const activity=await repository.userActivity(workspaceId,target.id);if(tab==='activity')return json(res,200,{data:activity});if(tab==='audit-log')return json(res,200,{data:activity,auditLogs:activity});const management=userManagementView(user,target);const auditLogs=activity.map(item=>({...item,createdAt:item.created_at,actorUserId:item.actor_user_id||null,actorName:item.actor_name||'Aureum workspace',action:item.action||item.activity_type,description:item.description||item.action||item.activity_type}));if(managedRead[1]==='agents'){const row=(await repository.reportRows(workspaceId,user)).find(item=>item.agentId===target.id)||{};return json(res,200,{user:management,data:{...publicUser(target),...row,full_name:target.full_name,team:target.team_id||'Unassigned',status:target.status}});}return json(res,200,{user:management,auditLogs,data:management}); }
     const screenAccessRoute = pathname.match(/^\/api\/users\/([^/]+)\/screen-access$/);
     if (screenAccessRoute && req.method === 'PATCH') {
       if (!role(user, ['super_admin'], res)) return true;
@@ -844,3 +597,4 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
 module.exports = { createRelationalApi };
 const { publicKey: webPushPublicKey, validSubscription } = require('../web-push-notifications');
+
