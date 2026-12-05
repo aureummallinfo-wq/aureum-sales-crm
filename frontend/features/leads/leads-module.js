@@ -286,7 +286,7 @@
   function statusTabs(my) {
     const allLabel = my ? 'All' : 'All Leads';
     const active = state.leadFilters?.status || '';
-    const tabs = [[allLabel, ''], ...primaryStatuses.map(status => [status, status])];
+    const tabs = [[allLabel, ''], ...primaryStatuses.filter(status => status !== 'New').map(status => [status, status])];
     return `<div class="lead-status-tabs" role="tablist">${tabs.map(([label, value]) => `<button class="lead-status-tab ${active === value ? 'active' : ''}" data-leads-tab="${escape(value)}" role="tab" aria-selected="${active === value}">${escape(label)}</button>`).join('')}<details class="lead-more-menu"><summary class="lead-status-tab">More <span aria-hidden="true">⌄</span></summary><div class="lead-more-options">${moreStatuses.map(status => `<button data-leads-tab="${escape(status)}">${escape(status)}</button>`).join('')}</div></details></div>`;
   }
 
