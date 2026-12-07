@@ -503,6 +503,8 @@ tbody tr:hover { background: rgba(239,228,210,.35); }
 .form-help { display: flex; align-items: center; justify-content: space-between; margin: 2px 0 20px; color: var(--muted); font-size: 11px; }
 .checkbox { display: flex; align-items: center; gap: 7px; }
 .checkbox input { accent-color: var(--gold); }
+.user-check.is-disabled { cursor: not-allowed; opacity: 0.62; }
+.user-check.is-disabled input { cursor: not-allowed; }
 .link-gold { color: var(--gold); font-weight: 700; }
 .login-form .btn { width: 100%; min-height: 46px; }
 .demo-note { margin: 20px 0 0; color: var(--muted); font-size: 10px; line-height: 1.6; text-align: center; }
@@ -884,7 +886,14 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 .lead-search-field input { width: 100%; border: 0; outline: 0; background: transparent; font-size: 11px; }
 .lead-table-wrap { border-radius: 0 0 12px 12px; }
 .lead-data-table { min-width: 1180px; }
-.lead-data-table th { white-space: nowrap; }
+.lead-data-table th { padding: 10px 16px; white-space: nowrap; }
+.lead-data-table td { padding: 12px 16px; }
+.lead-data-table td.lead-status-cell { min-width: 220px; max-width: 285px; white-space: normal; vertical-align: top; }
+.lead-data-table td.lead-status-cell .lead-tags { min-width: 0; max-width: 100%; }
+.lead-data-table td.lead-status-cell .needs-action-panel { box-sizing: border-box; flex: 1 1 100%; min-width: 0; width: min(100%, 265px); max-width: 265px; overflow-wrap: anywhere; white-space: normal; }
+.lead-data-table td.lead-status-cell .person-meta { line-height: 1.4; white-space: normal; }
+.lead-data-table td.lead-actions-cell { width: 92px; min-width: 92px; padding-right: 14px; padding-left: 14px; vertical-align: top; white-space: nowrap; }
+.lead-data-table td.lead-actions-cell .lead-action-menu { display: inline-block; }
 .lead-data-table tbody tr[data-lead-module-row], .customer-data-table tbody tr[data-customer-module-row] { cursor: pointer; }
 .lead-data-table tbody tr[data-lead-module-row]:hover, .customer-data-table tbody tr[data-customer-module-row]:hover { background: #fffaf0; }
 .lead-data-table tbody tr[data-lead-module-row]:focus-visible, .customer-data-table tbody tr[data-customer-module-row]:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }

@@ -108,7 +108,9 @@ const rolePermissions = {
   sales_manager: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password'],
   sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'my-account', 'change-password'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', 'change-password'],
-  project_manager: ['dashboard', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'my-account', 'change-password']
+  // Project Managers use the same operational workspace as Sales Managers;
+  // their identity remains distinct, but screens and team data scope match.
+  project_manager: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password']
 };
 
 const dashboardByRole = {
@@ -147,7 +149,7 @@ const dashboardByRole = {
   }
 };
 dashboardByRole.hr = { ...dashboardByRole.sales_agent, scopeLabel: 'People operations overview' };
-dashboardByRole.project_manager = { ...dashboardByRole.super_admin, scopeLabel: 'Company-wide operations' };
+dashboardByRole.project_manager = { ...dashboardByRole.sales_manager, scopeLabel: 'Sales team operations' };
 
 function passwordHash(password, salt = 'aureum-local-demo') {
   return crypto.scryptSync(password, salt, 64).toString('hex');
@@ -1098,7 +1100,10 @@ function requireAuth(req, res) {
   if (!user) { json(res, 401, { error: 'Authentication required' }); return null; }
   const passwordChangeExempt = req.url.startsWith('/api/auth/') || req.url.startsWith('/api/account/');
   if (user.must_change_password && !passwordChangeExempt) { addActivityLog(user.id, 'security', req.url.split('?')[0], 'password_change_required', 'Workspace access was blocked until the account password is changed.'); json(res, 403, { error: 'Password change required before accessing the workspace.', code: 'PASSWORD_CHANGE_REQUIRED' }); return null; }
-  return user;
+  // Operational routes use the Sales Manager policy for Project Managers.
+  // Keep the authenticated session/user payload unchanged; only this local
+  // policy view is normalized for legacy in-memory handlers.
+  return user.role === 'project_manager' ? { ...user, role: 'sales_manager' } : user;
 }
 
 function requireRole(req, res, allowedRoles) {
@@ -1366,7 +1371,10 @@ async function handle(req, res) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/auth/me') {
-    const user = requireAuth(req, res);
+    // Keep the canonical role in the session response. Project Manager policy
+    // normalization is only for legacy operational handlers below; the SPA
+    // must still know that this is a Project Manager account.
+    const user = currentUser(req) || requireAuth(req, res);
     if (user) json(res, 200, { user: publicUser(user), permissions: effectiveScreenAccess(user) });
     return;
   }
@@ -2326,6 +2334,8 @@ async function handle(req, res) {
       const status = url.searchParams.get('status');
       const type = url.searchParams.get('type');
       const priority = url.searchParams.get('priority');
+      const clientType = url.searchParams.get('clientType');
+      const city = url.searchParams.get('city');
       const date = url.searchParams.get('date');
       const customStart = url.searchParams.get('customStart') || '';
       const customEnd = url.searchParams.get('customEnd') || '';
@@ -2336,6 +2346,9 @@ async function handle(req, res) {
       if (status) data = data.filter(item => displayStatus(item) === status);
       if (type) data = data.filter(item => item.follow_up_type === type);
       if (priority) data = data.filter(item => item.priority === priority);
+      const followUpContact = item => customers.find(customer => customer.id === item.customer_id || (!item.customer_id && customer.lead_id === item.lead_id)) || {};
+      if (clientType) data = data.filter(item => clientTypeForPhone(followUpContact(item).phone || followUpContact(item).whatsapp_number) === clientType);
+      if (city) data = data.filter(item => String(followUpContact(item).city || '').trim().toLowerCase() === String(city).trim().toLowerCase());
       if (q) data = data.filter(item => [item.customer_name, item.customer_phone, item.assigned_agent, item.notes].some(value => String(value || '').toLowerCase().includes(q)));
       if (date === 'overdue') data = data.filter(item => item.status === 'Overdue');
       if (selectedDate) data = data.filter(item => item.due_date === selectedDate);

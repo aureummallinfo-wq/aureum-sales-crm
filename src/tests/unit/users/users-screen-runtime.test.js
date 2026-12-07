@@ -13,6 +13,14 @@ test('Users route renders the user-management workspace and loads all user roles
   assert.match(source, /\['agents', 'access-control'\]\.includes\(state\.screen\)\) loadUsers\(\)/);
 });
 
+test('screen access lists Users while keeping it role-protected', () => {
+  assert.match(source, /\['users', 'Users', 'Role-protected user management and team access'\]/);
+  assert.match(source, /const USER_MANAGEMENT_ROLES = Object\.freeze\(\['super_admin', 'sales_manager'\]\)/);
+  assert.match(source, /id === 'users'/);
+  assert.match(source, /disabled/);
+  assert.match(source, /Users, Settings, and Access Control remain role-protected/);
+});
+
 test('HR can load the Reports workspace promised by its navigation', () => {
   assert.match(source, /\['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'\]\.includes\(state\.role\)/);
 });

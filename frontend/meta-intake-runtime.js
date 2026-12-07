@@ -67,13 +67,22 @@
   const hasBlockingPhoneIssue = item => ['too_long', 'incomplete', 'invalid_format'].includes(item?.phone_validation_status);
   const canBulkSelect = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM' && item.review_status !== 'Rejected' && duplicateDecisionResolved(item) && !hasBlockingPhoneIssue(item));
   const canBulkDelete = item => Boolean(item && !item.crm_lead_id && item.review_status !== 'Sent to CRM' && item.duplicate_status === 'Duplicate' && ['Confirmed duplicate', 'Merged'].includes(item.duplicate_review_status));
-  const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER'].includes(String(state.role || '').toUpperCase());
+const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(String(state.role || '').toUpperCase());
   const metaAssignees = () => (state.leadModule?.agents || []).filter(item => ['Active', 'active', undefined].includes(item.status) && ['sales_agent', 'sales_manager'].includes(item.role));
   const ensureMetaAssignees = () => {
     if (!canImportHistoricalMeta() || state.leadModule?.agentsLoaded || state.leadModule?.agentsLoading) return;
     window.loadLeadAgents?.();
   };
   const metaAssigneeOptions = () => `<option value="">Keep current queue / unassigned</option>${metaAssignees().map(agent => `<option value="${esc(agent.id)}" ${String(state.metaInbox.bulkAgentId || '') === String(agent.id) ? 'selected' : ''}>${esc(agent.full_name || agent.fullName || agent.name)}${agent.team_name ? ` · ${esc(agent.team_name)}` : ''}</option>`).join('')}`;
+
+  const metaCityOptions = () => {
+    const filters = state.metaInbox.filters || {};
+    const summaryCities = Array.isArray(state.metaInbox.summary?.cities) ? state.metaInbox.summary.cities : [];
+    const itemCities = (state.metaInbox.items || []).map(item => String(item.city || '').trim()).filter(Boolean);
+    const cities = [...new Map([...summaryCities, ...itemCities].map(city => [String(city).toLowerCase(), String(city)])).values()]
+      .sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }));
+    return `<select class="select" data-meta-intake-city aria-label="Filter by city"><option value="">All cities</option>${cities.map(city => `<option value="${esc(city)}" ${String(filters.city || '').toLowerCase() === city.toLowerCase() ? 'selected' : ''}>${esc(city)}</option>`).join('')}</select>`;
+  };
 
   function metaFilters() {
     const filters = state.metaInbox.filters || {};
@@ -83,6 +92,8 @@
       <select class="select" data-meta-intake-status aria-label="Meta intake status"><option value="">All review statuses</option>${statusOptions.map(item => `<option value="${item}" ${filters.status === item ? 'selected' : ''}>${item}</option>`).join('')}</select>
       <select class="select" data-meta-intake-quality aria-label="Meta intake data quality"><option value="">All data quality</option><option value="duplicate" ${filters.quality === 'duplicate' ? 'selected' : ''}>Duplicate leads</option><option value="possible_duplicate" ${filters.quality === 'possible_duplicate' ? 'selected' : ''}>Possible duplicates</option><option value="invalid_phone" ${filters.quality === 'invalid_phone' ? 'selected' : ''}>Invalid phone numbers</option><option value="unique" ${filters.quality === 'unique' ? 'selected' : ''}>Unique valid leads</option></select>
       <select class="select" data-meta-intake-interest aria-label="Interested property"><option value="">All interests</option>${['Studio', '1-Bed Apartment', '2-Bed Apartment', 'Commercial Shop', 'Corporate Office', 'Food Court Space'].map(item => `<option value="${esc(item)}" ${filters.interest === item ? 'selected' : ''}>${esc(item)}</option>`).join('')}</select>
+      <select class="select" data-meta-intake-client-type aria-label="Filter by client type"><option value="">All client types</option><option value="local" ${filters.clientType === 'local' ? 'selected' : ''}>Local</option><option value="international" ${filters.clientType === 'international' ? 'selected' : ''}>International</option><option value="unknown" ${filters.clientType === 'unknown' ? 'selected' : ''}>Unknown</option></select>
+      ${metaCityOptions()}
       <input class="select" data-meta-intake-from type="date" value="${esc(filters.dateFrom || '')}" aria-label="Meta intake date from" />
       <input class="select" data-meta-intake-to type="date" value="${esc(filters.dateTo || '')}" aria-label="Meta intake date to" />
       <button class="btn btn-secondary btn-sm" data-meta-intake-clear>Clear</button>
@@ -343,10 +354,10 @@
     document.querySelectorAll('[data-meta-bulk-delete]').forEach(element => element.addEventListener('click', bulkDeleteMetaLeads));
     document.querySelectorAll('[data-meta-clear-selection]').forEach(element => element.addEventListener('click', () => { state.metaInbox.selectedIds = []; render(); }));
     document.querySelectorAll('[data-meta-intake-reload]').forEach(element => element.addEventListener('click', () => loadMetaIntake(true)));
-    document.querySelectorAll('[data-meta-intake-clear]').forEach(element => element.addEventListener('click', () => { state.metaInbox.filters = { q: '', status: '', source: '', interest: '', quality: '', dateFrom: '', dateTo: '' }; state.metaInbox.pagination.page = 1; loadMetaIntake(); }));
+    document.querySelectorAll('[data-meta-intake-clear]').forEach(element => element.addEventListener('click', () => { state.metaInbox.filters = { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', dateFrom: '', dateTo: '' }; state.metaInbox.pagination.page = 1; loadMetaIntake(); }));
     const search = document.querySelector('[data-meta-intake-search]'); if (search) search.addEventListener('input', event => { const snapshot = window.AureumSearch?.capture?.(event.target); state.metaInbox.filters.q = event.target.value; state.metaInbox.pagination.page = 1; render(); window.AureumSearch?.restore?.('[data-meta-intake-search]', snapshot); window.clearTimeout(state.metaInbox.searchTimer); state.metaInbox.searchTimer = window.setTimeout(() => loadMetaIntake(), 300); });
     const bindFilter = (selector, key) => { const element = document.querySelector(selector); if (element) element.addEventListener('change', event => { state.metaInbox.filters[key] = event.target.value; state.metaInbox.pagination.page = 1; loadMetaIntake(); }); };
-    bindFilter('[data-meta-intake-source]', 'source'); bindFilter('[data-meta-intake-status]', 'status'); bindFilter('[data-meta-intake-quality]', 'quality'); bindFilter('[data-meta-intake-interest]', 'interest'); bindFilter('[data-meta-intake-from]', 'dateFrom'); bindFilter('[data-meta-intake-to]', 'dateTo');
+    bindFilter('[data-meta-intake-source]', 'source'); bindFilter('[data-meta-intake-status]', 'status'); bindFilter('[data-meta-intake-quality]', 'quality'); bindFilter('[data-meta-intake-interest]', 'interest'); bindFilter('[data-meta-intake-client-type]', 'clientType'); bindFilter('[data-meta-intake-city]', 'city'); bindFilter('[data-meta-intake-from]', 'dateFrom'); bindFilter('[data-meta-intake-to]', 'dateTo');
     const form = document.querySelector('#meta-staging-review-form'); if (form) form.addEventListener('submit', async event => { event.preventDefault(); try { const data = Object.fromEntries(new FormData(form).entries()); if (data.outcome) data.feedback_status = 'Ready for Meta'; const result = await apiFetch(`/api/meta/staging/${encodeURIComponent(state.metaInbox.selected.id)}`, { method: 'PATCH', body: JSON.stringify(data) }); state.metaInbox.selected = result.data; showToast('Meta intake review saved'); await loadMetaIntake(); } catch (error) { showToast(error.message); } });
     document.querySelectorAll('[data-meta-duplicate-decision]').forEach(button => button.addEventListener('click', async () => { try { const result = await apiFetch(`/api/meta/staging/${encodeURIComponent(state.metaInbox.selected.id)}`, { method: 'PATCH', body: JSON.stringify({ duplicate_review_status: button.dataset.metaDuplicateDecision }) }); state.metaInbox.selected = result.data; showToast(button.dataset.metaDuplicateDecision === 'Not a duplicate' ? 'Marked as a separate lead' : 'Duplicate confirmed'); await loadMetaIntake(); } catch (error) { showToast(error.message); } }));
     document.querySelectorAll('[data-meta-original-lead]').forEach(button => button.addEventListener('click', () => { state.drawer = null; navigate('leads'); openLead(button.dataset.metaOriginalLead); }));

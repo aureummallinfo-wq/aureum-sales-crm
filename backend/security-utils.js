@@ -15,26 +15,30 @@ const ADMIN_ONLY_SCREENS = Object.freeze(['agents', 'users', 'settings', 'access
 const RETIRED_SCREENS_BY_ROLE = Object.freeze({
   super_admin: Object.freeze(['my-leads', 'tasks']),
   sales_manager: Object.freeze(['my-leads', 'tasks']),
-  project_manager: Object.freeze(['tasks'])
+  project_manager: Object.freeze(['my-leads', 'tasks'])
 });
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
   super_admin: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
   sales_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'my-account'],
   sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'team-chat', 'my-account'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account'],
-  project_manager: ['dashboard', 'team-chat', 'reports', 'my-account']
+  // Project Managers operate the same sales workspace as Sales Managers.
+  // Keep this role distinct for reporting/identity, but give it the same
+  // operational screens and team-scoped data rules.
+  project_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'my-account']
 });
 const ROUTE_PERMISSIONS = Object.freeze({
   dashboard: CRM_ROLES,
-  'all-leads': ['super_admin', 'sales_manager'],
+  'all-leads': ['super_admin', 'sales_manager', 'project_manager'],
+  'meta-inbox': ['super_admin', 'sales_manager', 'project_manager'],
   'my-leads': ['sales_agent'],
-  'add-lead': ['super_admin', 'sales_manager', 'sales_agent'],
-  customers: ['super_admin', 'sales_manager', 'sales_agent'],
-  'follow-ups': ['super_admin', 'sales_manager', 'sales_agent', 'hr'],
+  'add-lead': ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
+  customers: ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
+  'follow-ups': ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'],
   tasks: ['sales_agent', 'hr'],
   'team-chat': TEAM_COMMUNICATION_ENABLED ? ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'] : [],
   reports: ['super_admin', 'sales_manager', 'hr', 'project_manager'],
-  users: ['super_admin', 'sales_manager'],
+  users: ['super_admin', 'sales_manager', 'project_manager'],
   settings: ['super_admin'],
   'my-account': CRM_ROLES,
   'change-password': CRM_ROLES,
@@ -45,6 +49,7 @@ function canAccessRoute(role, route) { return Boolean(ROUTE_PERMISSIONS[route]?.
 function isKnownRole(role) { return CRM_ROLES.includes(role); }
 
 function normalizedRole(role) { return String(role || '').trim().toLowerCase(); }
+function isSalesManagerScopeRole(role) { return ['sales_manager', 'project_manager'].includes(normalizedRole(role)); }
 function normalizeScreenAccess(value) {
   if (value === undefined || value === null || value === '') return null;
   let source = value;
@@ -110,7 +115,7 @@ function canViewOwnedRecord(user, record, ownerField = 'assigned_agent_id', team
   if (!user || !record || !isKnownRole(role)) return false;
   if (user.workspace_id && record.workspace_id && user.workspace_id !== record.workspace_id) return false;
   if (hasCompanyDataAccess(user)) return true;
-  if (role === 'sales_manager') return Boolean(user.team_id && record[teamField] === user.team_id);
+  if (isSalesManagerScopeRole(role)) return Boolean(user.team_id && record[teamField] === user.team_id);
   return Boolean(user.id && record[ownerField] === user.id);
 }
 function validatePasswordPolicy(password, minimumLength = 8) {
@@ -136,4 +141,4 @@ function validatePhone(value) {
 function validateIsoDate(value) { return /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) && !Number.isNaN(new Date(`${value}T00:00:00Z`).getTime()); }
 function safeText(value, maxLength = 5000) { return String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLength); }
 
-module.exports = { CRM_ROLES, ROUTE_PERMISSIONS, ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS, ADMIN_ONLY_SCREENS, RETIRED_SCREENS_BY_ROLE, DEFAULT_SCREEN_ACCESS, canAccessRoute, isKnownRole, normalizeScreenAccess, defaultScreenAccess, effectiveScreenAccess, hasCustomScreenAccess, canAccessScreen, operationalScreensForPath, canAccessOperationalRequest, hasCompanyDataAccess, canViewOwnedRecord, validatePasswordPolicy, validateEmail, validatePhone, validateIsoDate, safeText };
+module.exports = { CRM_ROLES, ROUTE_PERMISSIONS, ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS, ADMIN_ONLY_SCREENS, RETIRED_SCREENS_BY_ROLE, DEFAULT_SCREEN_ACCESS, canAccessRoute, isKnownRole, normalizeScreenAccess, defaultScreenAccess, effectiveScreenAccess, hasCustomScreenAccess, canAccessScreen, operationalScreensForPath, canAccessOperationalRequest, hasCompanyDataAccess, isSalesManagerScopeRole, canViewOwnedRecord, validatePasswordPolicy, validateEmail, validatePhone, validateIsoDate, safeText };

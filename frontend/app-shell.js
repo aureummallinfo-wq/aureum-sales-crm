@@ -10,17 +10,17 @@ const icon = (name) => `<span class="nav-icon" aria-hidden="true">${icons[name] 
 
 const routePermissions = {
   dashboard: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
-  leads: ['SUPER_ADMIN', 'SALES_MANAGER'],
+  leads: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
   'my-leads': ['SALES_AGENT'],
-  'add-lead': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT'],
-  customers: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT'],
-  'follow-ups': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR'],
+  'add-lead': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
+  customers: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
+  'follow-ups': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   tasks: ['SALES_AGENT', 'HR'],
   'team-chat': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'],
-  'meta-inbox': ['SUPER_ADMIN', 'SALES_MANAGER'],
-  agents: ['SUPER_ADMIN', 'SALES_MANAGER'],
-  users: ['SUPER_ADMIN', 'SALES_MANAGER'],
+  'meta-inbox': ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
+  agents: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
+  users: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
   'access-control': ['SUPER_ADMIN'],
   'my-account': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   'change-password': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
@@ -30,7 +30,7 @@ const routePermissions = {
 const retiredScreensByRole = Object.freeze({
   SUPER_ADMIN: Object.freeze(['my-leads', 'tasks']),
   SALES_MANAGER: Object.freeze(['my-leads', 'tasks']),
-  PROJECT_MANAGER: Object.freeze(['tasks'])
+  PROJECT_MANAGER: Object.freeze(['my-leads', 'tasks'])
 });
 const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', 'team-chat': '/team-chat', reports: '/reports', agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
 const screenForPath = Object.fromEntries(Object.entries(routePaths).map(([screen, path]) => [path, screen]));
@@ -248,7 +248,7 @@ const state = {
   deniedPath: '',
   drawer: null,
   followupPrefill: null,
-  metaInbox: { loading: false, refreshing: false, checking: false, retrying: false, retryToken: 0, requestToken: 0, lastLoadedAt: 0, lastCheckedAt: 0, version: '', error: '', items: [], selected: null, selectedIds: [], summary: null, meta: { page: 1, pageSize: 25, total: 0, totalPages: 0 }, pagination: { page: 1, pageSize: 25 }, filters: { q: '', status: '', source: '', interest: '', quality: '', formId: '', dateFrom: '', dateTo: '' } },
+  metaInbox: { loading: false, refreshing: false, checking: false, retrying: false, retryToken: 0, requestToken: 0, lastLoadedAt: 0, lastCheckedAt: 0, version: '', error: '', items: [], selected: null, selectedIds: [], summary: null, meta: { page: 1, pageSize: 25, total: 0, totalPages: 0 }, pagination: { page: 1, pageSize: 25 }, filters: { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', formId: '', dateFrom: '', dateTo: '' } },
   selectedChannel: 'Sales Team',
   toast: ''
 };
@@ -264,7 +264,7 @@ function clearPortalData() {
     leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
     customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', source: '', city: '', clientType: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
-    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', leadStatus: '', priority: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
+    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', leadStatus: '', priority: '', clientType: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
     tasks: { ...collection(), users: [], leads: [], customers: [], followUps: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 }, formOpen: false, editing: null },
     users: { ...collection(), teams: [], detail: null, filters: { search: '', role: 'All', status: 'All', inviteStatus: 'All', teamId: 'All', activityStatus: 'All' }, drawer: '' },
     account: { loading: false, error: '', data: null },
@@ -328,12 +328,13 @@ async function aureumLoadDisplayPreferences() {
 window.aureumLoadDisplayPreferences = aureumLoadDisplayPreferences;
 
 const roleLabels = { SUPER_ADMIN: 'Super Admin', SALES_MANAGER: 'Sales Manager', SALES_AGENT: 'Sales Executive', HR: 'HR', PROJECT_MANAGER: 'Project Manager' };
+const isSalesManagerRole = role => ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(String(role || '').toUpperCase());
 const navByRole = {
   SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
   SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
   SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['my-leads', 'My Leads', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['my-account', 'My Account', 'users']],
   HR: [['dashboard', 'Dashboard', 'dashboard'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']],
-  PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']]
+  PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']]
 };
 const configurableNavigation = [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']];
 
@@ -500,7 +501,7 @@ function renderSidebarNavigation() {
   const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
   const configuredEntries = state.role === 'SUPER_ADMIN'
     ? navByRole.SUPER_ADMIN
-    : [...configurableNavigation, ...(state.role === 'SALES_MANAGER' ? [['agents', 'Users', 'agents']] : [])];
+    : [...configurableNavigation, ...(isSalesManagerRole(state.role) ? [['agents', 'Users', 'agents']] : [])];
   const entries = Array.isArray(configured)
     ? configuredEntries
     : (navByRole[state.role] || []);
@@ -914,6 +915,8 @@ async function loadFollowups(force = false) {
     if (moduleState.type) query.set('type', moduleState.type);
     if (moduleState.leadStatus) query.set('leadStatus', moduleState.leadStatus);
     if (moduleState.priority) query.set('priority', moduleState.priority);
+    if (moduleState.clientType) query.set('clientType', moduleState.clientType);
+    if (moduleState.city) query.set('city', moduleState.city);
     const queryString = [...query].map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
     const endpoint = `${state.role === 'SALES_AGENT' ? '/api/follow-ups/my' : '/api/follow-ups'}?${queryString}`;
     const result = await apiFetch(endpoint, { cacheTtl: 15 * 1000, force });
@@ -1070,7 +1073,7 @@ function renderDashboard() {
   if (state.dashboard.error && !data) return pageHeader('Aureum Mall & Residences', 'Dashboard unavailable', 'The workspace could not load the latest metrics.') + `<div class="card empty-state"><strong>${state.dashboard.error}</strong><button class="btn btn-secondary" data-reload-dashboard>Retry</button></div>`;
   const summary = data?.summary || {};
   const isAgent = state.role === 'SALES_AGENT';
-  const actions = isAgent ? '<button class="btn btn-secondary" data-screen="my-leads">My leads </button><button class="btn btn-gold" data-screen="follow-ups">View follow-ups</button>' : `<button class="btn btn-secondary" data-screen="reports">View reports ${icons.arrow}</button><button class="btn btn-gold" data-screen="${state.role === 'SALES_MANAGER' ? 'add-lead' : 'leads'}">${state.role === 'SALES_MANAGER' ? '+ Add new lead' : 'View all leads'}</button>`;
+  const actions = isAgent ? '<button class="btn btn-secondary" data-screen="my-leads">My leads </button><button class="btn btn-gold" data-screen="follow-ups">View follow-ups</button>' : `<button class="btn btn-secondary" data-screen="reports">View reports ${icons.arrow}</button><button class="btn btn-gold" data-screen="${isSalesManagerRole(state.role) ? 'add-lead' : 'leads'}">${isSalesManagerRole(state.role) ? '+ Add new lead' : 'View all leads'}</button>`;
   const inflow = data?.leadInflow || [];
   const maxInflow = Math.max(...inflow, 1);
   const recent = (data?.recentLeads || []).map(item => ({ name: item.name, initials: item.initials, meta: `${item.source} � ${item.created}`, interest: item.interest, budget: '', source: item.source, agent: item.agent, status: item.status, next: item.created, contacted: item.created }));
@@ -1111,8 +1114,8 @@ async function loadLeads(my = false, force = false, options = {}) {
   if (filters.city) query.set('city', filters.city);
   const leadDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
   if (leadDate) { query.set('dateFrom', leadDate.start); query.set('dateTo', leadDate.end); }
-  if (filters.assignment && (my || ['SUPER_ADMIN', 'SALES_MANAGER'].includes(state.role))) query.set('assignment', filters.assignment);
-  if (!my && ['SUPER_ADMIN', 'SALES_MANAGER'].includes(state.role) && filters.agentId) query.set('agentId', filters.agentId);
+  if (filters.assignment && (my || ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role))) query.set('assignment', filters.assignment);
+  if (!my && ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role) && filters.agentId) query.set('agentId', filters.agentId);
   const endpoint = `${my ? '/api/leads/my' : '/api/leads'}?${query}`;
   try {
     const result = await apiFetch(endpoint, { cacheTtl: 30 * 1000, force });

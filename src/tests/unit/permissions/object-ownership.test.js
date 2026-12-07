@@ -11,5 +11,7 @@ test('object ownership checks deny cross-agent and cross-team IDOR attempts', ()
   assert.equal(canViewOwnedRecord(users.agentA, teamLead), false);
   assert.equal(canViewOwnedRecord(users.managerA, teamLead), true);
   assert.equal(canViewOwnedRecord(users.managerA, otherTeamLead), false);
+  assert.equal(canViewOwnedRecord(users.projectManagerA, teamLead), true);
+  assert.equal(canViewOwnedRecord(users.projectManagerA, otherTeamLead), false);
   assert.equal(canViewOwnedRecord(users.superAdmin, otherTeamLead), true);
 });

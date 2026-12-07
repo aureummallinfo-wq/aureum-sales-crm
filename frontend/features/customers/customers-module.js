@@ -127,7 +127,7 @@
     const due = items.filter(hasScheduledFollowUp).length;
     const booking = items.filter(customer => customerStatus(customer) === 'Negotiation').length;
     const closed = items.filter(customer => customerStatus(customer) === 'Closed Won').length;
-    const scopeDetail = state.role === 'SALES_AGENT' ? 'Matching assigned records' : state.role === 'SALES_MANAGER' ? 'Matching team records' : 'Matching company records';
+    const scopeDetail = state.role === 'SALES_AGENT' ? 'Matching assigned records' : ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role) ? 'Matching team records' : 'Matching company records';
      const cityOptions = [...new Set([...(state.customers?.meta?.filters?.cities || []), ...all.map(customer => customer.city).filter(Boolean)])].sort();
     const clientTypeOptions = `<option value="">All client types</option><option value="local" ${state.customerModule.filters?.clientType === 'local' ? 'selected' : ''}>Local</option><option value="international" ${state.customerModule.filters?.clientType === 'international' ? 'selected' : ''}>International</option><option value="unknown" ${state.customerModule.filters?.clientType === 'unknown' ? 'selected' : ''}>Unknown</option>`;
     const agentFilter = customerAgentFilterOptions(all);
@@ -290,6 +290,16 @@
     });
   }
 
+  // Project Managers share the Sales Manager customer registry scope. Keep
+  // the identity in session state, but render the manager-scoped copy and
+  // actions used by the shared sales workspace.
+  const renderCustomersForRole = renderCustomersModule;
+  renderCustomersModule = function renderCustomersWithManagerScope() {
+    if (state.role !== 'PROJECT_MANAGER') return renderCustomersForRole();
+    const previousRole = state.role;
+    state.role = 'SALES_MANAGER';
+    try { return renderCustomersForRole(); } finally { state.role = previousRole; }
+  };
   window.renderCustomers = renderCustomersModule;
   window.renderCustomerDrawer = renderCustomerDrawerModule;
   window.AureumCustomerFilterEnhancer = () => {

@@ -22,10 +22,16 @@ function digitsOnly(value) {
 // Aureum's lead intake is Pakistan-first. Keep missing numbers separate so
 // they are never silently mixed into either client segment.
 function clientTypeForPhone(value) {
-  let digits = digitsOnly(value);
+  const raw = withoutExtension(value);
+  const explicitInternational = raw.startsWith('+') || /^00/.test(raw);
+  let digits = digitsOnly(raw);
   if (digits.startsWith('00')) digits = digits.slice(2);
   if (!digits) return 'unknown';
-  if (digits.startsWith('92') || digits.startsWith('0') || digits.startsWith('3')) return 'local';
+  if (digits.startsWith('92') || digits.startsWith('0')) return 'local';
+  // A bare Pakistani mobile number is commonly submitted without +92. Do
+  // not apply that fallback to explicitly international numbers such as
+  // +33..., +39..., or +346..., which also begin with the digit 3.
+  if (!explicitInternational && /^3\d{9}$/.test(digits)) return 'local';
   return 'international';
 }
 

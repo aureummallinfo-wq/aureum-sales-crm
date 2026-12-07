@@ -24,7 +24,10 @@ const dashboardRoleConfig = {
   SALES_MANAGER: { role: 'sales_manager', scope: 'team', scopeLabel: 'Team data', welcome: 'Welcome back, Sales Manager', welcomeCopy: 'Monitor team leads, follow-ups, users, and sales progress.', quickActions: [['add-lead', 'Add New Lead'], ['leads', 'View All Leads'], ['follow-ups', 'View Follow-ups'], ['reports', 'View Reports'], ['agents', 'View Users']] },
   SALES_AGENT: { role: 'sales_agent', scope: 'own', scopeLabel: 'My data only', welcome: 'Welcome back, Sales Executive', welcomeCopy: 'Manage your assigned leads, customers, and follow-ups for today.', quickActions: [['add-lead', 'Add New Lead'], ['my-leads', 'View My Leads'], ['follow-ups', 'View Follow-ups'], ['customers', 'Open Customers']] },
   HR: { role: 'hr', scope: 'people', scopeLabel: 'People operations overview', welcome: 'Welcome back, HR', welcomeCopy: 'Coordinate internal tasks and staff support without accessing sales records.', quickActions: [['tasks', 'Open Tasks'], ['my-account', 'My Account']] },
-  PROJECT_MANAGER: { role: 'project_manager', scope: 'company', scopeLabel: 'Company-wide operations', welcome: 'Welcome back, Project Manager', welcomeCopy: 'Monitor company reporting and operational tasks.', quickActions: [['reports', 'View Reports'], ['tasks', 'Open Tasks'], ['my-account', 'My Account']] }
+  // Project Managers use the same operational dashboard scope as Sales
+  // Managers. The role identity stays distinct for audit/reporting, while
+  // the visible pipeline is limited to the assigned sales team.
+  PROJECT_MANAGER: { role: 'project_manager', scope: 'team', scopeLabel: 'Team data', welcome: 'Welcome back, Project Manager', welcomeCopy: 'Monitor team leads, follow-ups, users, and sales progress.', quickActions: [['add-lead', 'Add New Lead'], ['leads', 'View All Leads'], ['follow-ups', 'View Follow-ups'], ['reports', 'View Reports'], ['agents', 'View Users']] }
 };
 
 function dashboardRole() { return dashboardRoleConfig[state.role] || dashboardRoleConfig.SALES_AGENT; }
@@ -79,14 +82,14 @@ function dashboardSummaryKpis(summary, role) {
     ['my-customers', 'My Customers', summary.myCustomers ?? summary.activeCustomers, 'Assigned relationships', 'success'],
     ['my-closed-deals', 'My Closed Deals', summary.myClosedDeals ?? summary.closedDeals, 'Won opportunities', 'gold']
   ] : [
-    ['total-leads', role === 'SALES_MANAGER' ? 'Team Leads' : 'Total Leads', summary.totalLeads, role === 'SALES_MANAGER' ? 'Visible team pipeline' : 'All active CRM leads', 'gold'],
-    ['new-leads', role === 'SALES_MANAGER' ? 'New Team Leads' : 'New Leads', summary.newLeads, 'Current intake', 'default'],
-    ['hot-leads', role === 'SALES_MANAGER' ? 'Hot Team Leads' : 'Hot Leads', summary.hotLeads, 'High purchase intent', 'warning'],
-    ['follow-ups-due', role === 'SALES_MANAGER' ? 'Team Follow-ups Due' : 'Follow-ups Due', summary.followUpsDue, 'Scheduled touchpoints', 'default'],
-    ['overdue-follow-ups', role === 'SALES_MANAGER' ? 'Team Overdue Follow-ups' : 'Overdue Follow-ups', summary.overdueFollowUps, 'Action required', 'danger'],
-    ['active-customers', role === 'SALES_MANAGER' ? 'Team Customers' : 'Total Customers', summary.totalCustomers ?? summary.activeCustomers, 'All customer records', 'success'],
-    ['closed-deals', role === 'SALES_MANAGER' ? 'Team Closed Deals' : 'Closed Deals', summary.closedDeals, summary.bookingVolume || 'Won opportunities', 'gold'],
-    ['conversion-rate', role === 'SALES_MANAGER' ? 'Team Conversion Rate' : 'Conversion Rate', `${dashboardNumber(summary.conversionRate).toFixed(1)}%`, 'Pipeline efficiency', 'success']
+    ['total-leads', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Leads' : 'Total Leads', summary.totalLeads, ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Visible team pipeline' : 'All active CRM leads', 'gold'],
+    ['new-leads', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'New Team Leads' : 'New Leads', summary.newLeads, 'Current intake', 'default'],
+    ['hot-leads', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Hot Team Leads' : 'Hot Leads', summary.hotLeads, 'High purchase intent', 'warning'],
+    ['follow-ups-due', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Follow-ups Due' : 'Follow-ups Due', summary.followUpsDue, 'Scheduled touchpoints', 'default'],
+    ['overdue-follow-ups', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Overdue Follow-ups' : 'Overdue Follow-ups', summary.overdueFollowUps, 'Action required', 'danger'],
+    ['active-customers', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Customers' : 'Total Customers', summary.totalCustomers ?? summary.activeCustomers, 'All customer records', 'success'],
+    ['closed-deals', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Closed Deals' : 'Closed Deals', summary.closedDeals, summary.bookingVolume || 'Won opportunities', 'gold'],
+    ['conversion-rate', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Conversion Rate' : 'Conversion Rate', `${dashboardNumber(summary.conversionRate).toFixed(1)}%`, 'Pipeline efficiency', 'success']
   ];
   return cards.map(([id, title, value, subtitle, variant], index) => { const [screen, filter = ''] = dashboardKpiTarget(id, role); return `<article class="dashboard-stat-card dashboard-stat-${variant}" data-dashboard-kpi="${id}" data-dashboard-kpi-screen="${screen}" data-dashboard-kpi-filter="${filter}" role="button" tabindex="0" aria-label="Open ${dashboardEscape(title)}"><div class="dashboard-stat-icon">${['◈', '✦', '◷', '!', '♢', '✓', '◆', '%'][index % 8]}</div><div><div class="dashboard-stat-title">${title}</div><div class="dashboard-stat-value">${dashboardEscape(value ?? '—')}</div><div class="dashboard-stat-subtitle">${dashboardEscape(subtitle)}</div></div></article>`; }).join('');
 }

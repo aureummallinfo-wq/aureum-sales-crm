@@ -1,6 +1,6 @@
 const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
-const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess } = require('../security-utils');
+const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess, isSalesManagerScopeRole } = require('../security-utils');
 const { deriveAureumEmail } = require('../user-email');
 const { notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
 const { parsePagination, PaginationValidationError } = require('../pagination');
@@ -37,7 +37,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     deny(res); return false;
   }
   function companyScopeUser(user) { return hasCompanyDataAccess(user) ? { ...user, role: 'super_admin' } : user; }
-  function canManageOperationalData(user) { return Boolean(user && (['super_admin', 'sales_manager'].includes(user.role) || hasCompanyDataAccess(user))); }
+  function canManageOperationalData(user) { return Boolean(user && (isSalesManagerScopeRole(user.role) || user.role === 'super_admin' || hasCompanyDataAccess(user))); }
   function dateInRange(value, dateFrom, dateTo) {
     const raw = String(value || '');
     const valid = item => /^\d{4}-\d{2}-\d{2}$/.test(String(item || ''));
@@ -205,6 +205,11 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
   async function handle(req, res, url, user) {
     const pathname = url.pathname;
+    // Project Managers use the same operational data contract as Sales
+    // Managers: team-scoped leads, customers, follow-ups, Meta intake, and
+    // assignment actions. Preserve the authenticated identity and team while
+    // normalizing only the policy role used by the repository and route guards.
+    if (user?.role === 'project_manager') user = { ...user, role: 'sales_manager' };
     if (user?.workspace_id && user.workspace_id !== workspaceId) return deny(res,'Access denied — account belongs to another portal.');
     if (user?.must_change_password && !pathname.startsWith('/api/account/') && !pathname.startsWith('/api/auth/')) return json(res, 403, { error: 'Password change required before accessing the workspace.', code: 'PASSWORD_CHANGE_REQUIRED' });
     if (user && !canAccessOperationalRequest(user, pathname, req.method)) return deny(res);
@@ -274,7 +279,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
     if (req.method === 'GET' && (pathname === '/api/leads' || pathname === '/api/leads/my')) {
       const requestedScreen = pathname.endsWith('/my') ? 'my-leads' : 'leads';
-      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager'], res, requestedScreen)) return true;
+      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'project_manager'], res, requestedScreen)) return true;
       const paging = paginationRequest(url, res); if (!paging.ok) return true;
       const result = await repository.listLeads({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', search: url.searchParams.get('q') || '', source: url.searchParams.get('source') || '', origin: url.searchParams.get('origin') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', assignment: url.searchParams.get('assignment') || '', agentId: url.searchParams.get('agentId') || '', imported: url.searchParams.get('imported') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
       const data = paging.value ? result.rows : result;
@@ -299,7 +304,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (req.method === 'PATCH' && pathname === '/api/leads/bulk-assign') {
-      if (!role(user, ['super_admin', 'sales_manager'], res)) return true;
+      if (!role(user, ['super_admin', 'sales_manager', 'project_manager'], res)) return true;
       const body = await readBodyLimited(req, 100000);
       const leadIds = [...new Set((Array.isArray(body.lead_ids) ? body.lead_ids : []).map(value => safeText(value, 120)).filter(Boolean))];
       const assignedAgent = safeText(body.assigned_agent_id, 120);
@@ -556,7 +561,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         search: url.searchParams.get('q') || '', status: url.searchParams.get('status') || '', dateFilter: url.searchParams.get('date') || '',
         customStart: url.searchParams.get('customStart') || '', customEnd: url.searchParams.get('customEnd') || '', selectedDate: url.searchParams.get('selectedDate') || '',
         agentId: url.searchParams.get('agentId') || '', type: url.searchParams.get('type') || '', leadStatus: url.searchParams.get('leadStatus') || '',
-        priority: url.searchParams.get('priority') || '', pagination: paging.value
+        priority: url.searchParams.get('priority') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', pagination: paging.value
       });
       const data = paging.value ? result.rows : uniqueFollowUps(result);
       return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(followUpView), ...(paging.value ? { meta: result.meta } : {}) });
@@ -787,7 +792,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
     if (pathname === '/api/meta/staging' || pathname.startsWith('/api/meta/staging/')) {
       if (!role(user, ['super_admin', 'sales_manager'], res, 'meta-inbox')) return true;
-      const metaFilters = { status: url.searchParams.get('status') || '', formId: url.searchParams.get('formId') || '', source: url.searchParams.get('source') || '', interest: url.searchParams.get('interest') || '', quality: url.searchParams.get('quality') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '' };
+      const metaFilters = { status: url.searchParams.get('status') || '', formId: url.searchParams.get('formId') || '', source: url.searchParams.get('source') || '', interest: url.searchParams.get('interest') || '', quality: url.searchParams.get('quality') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '' };
       if (req.method === 'GET' && pathname === '/api/meta/staging/version') return json(res, 200, { data: await repository.getMetaLeadStagingVersion(workspaceId, metaFilters) });
       if (req.method === 'GET' && pathname === '/api/meta/staging') {
         const page = Math.max(1, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1);

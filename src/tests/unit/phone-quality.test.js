@@ -30,6 +30,8 @@ test('classifies local, international, and missing client phone segments', () =>
   assert.equal(clientTypeForPhone('+92 300 1234567'), 'local');
   assert.equal(clientTypeForPhone('0092 300 1234567'), 'local');
   assert.equal(clientTypeForPhone('+971 50 123 4567'), 'international');
+  assert.equal(clientTypeForPhone('+33 6 12 34 56 78'), 'international');
+  assert.equal(clientTypeForPhone('+39 333 1234567'), 'international');
   assert.equal(clientTypeForPhone(''), 'unknown');
 });
 
