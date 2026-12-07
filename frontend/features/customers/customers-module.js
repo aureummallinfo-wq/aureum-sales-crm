@@ -57,12 +57,56 @@
     return customer?.meta_attribution && typeof customer.meta_attribution === 'object' ? customer.meta_attribution : null;
   }
 
+  function customerAttributionValue(customer, meta, ...keys) {
+    for (const source of [customer, meta]) {
+      for (const key of keys) {
+        const value = source?.[key];
+        if (value !== undefined && value !== null && String(value).trim() !== '') return value;
+      }
+    }
+    return '';
+  }
+
+  function formatCustomerAttributionDate(value) {
+    const raw = String(value || '').trim();
+    if (!raw) return '';
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return raw;
+    const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Karachi', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }).formatToParts(date);
+    const part = type => parts.find(item => item.type === type)?.value || '';
+    return `${part('day')} ${part('month')} ${part('year')}, ${part('hour')}:${part('minute')} ${part('dayPeriod').toUpperCase()} PKT`;
+  }
+
   function customerMetaAttributionView(customer) {
     const meta = customerMetaAttribution(customer);
     if (!meta) return '';
     const raw = customer?.meta_raw_payload && typeof customer.meta_raw_payload === 'object' ? customer.meta_raw_payload : null;
-    const item = (label, key) => meta[key] ? detailItem(label, meta[key]) : '';
-    return `<div class="drawer-section meta-attribution-section"><div class="drawer-section-label">Meta attribution & reconciliation</div><div class="detail-grid">${item('Meta Lead ID', 'external_lead_id')}${item('Form', 'form_name')}${item('Form ID', 'form_id')}${item('Campaign', 'campaign_name')}${item('Campaign ID', 'campaign_id')}${item('Ad set', 'adset_name')}${item('Ad set ID', 'adset_id')}${item('Ad', 'ad_name')}${item('Ad ID', 'ad_id')}${item('Source / platform', 'source') || item('Platform', 'platform')}${item('Received via', 'ingested_via')}${item('Match method', 'match_method')}${item('Reconciliation', 'reconciliation_status')}</div>${raw && Object.keys(raw).length ? `<details class="meta-raw-payload"><summary>View original Meta payload</summary><pre>${escape(JSON.stringify(raw, null, 2))}</pre></details>` : ''}</div>`;
+    const item = (label, value) => value !== undefined && value !== null && String(value).trim() !== '' ? detailItem(label, value) : '';
+    const mainItems = [
+      item('Lead source', customerAttributionValue(customer, meta, 'lead_source', 'source_label', 'source', 'platform')),
+      item('Lead origin', customer.lead_origin_label || (customer.lead_origin === 'meta' || meta.source || meta.platform ? 'Meta Lead Ads' : 'Manual / CRM')),
+      item('Campaign', customerAttributionValue(customer, meta, 'campaign_name', 'campaignName')),
+      item('Ad set', customerAttributionValue(customer, meta, 'adset_name', 'ad_set_name', 'adsetName')),
+      item('Form', customerAttributionValue(customer, meta, 'form_name', 'formName')),
+      item('Ad', customerAttributionValue(customer, meta, 'ad_name', 'adName')),
+      item('Submitted at', formatCustomerAttributionDate(customerAttributionValue(customer, meta, 'submitted_at', 'submittedAt', 'received_at', 'receivedAt', 'lead_received_at', 'created_time', 'created_at')))
+    ].join('');
+    const technicalItems = [
+      item('Campaign ID', customerAttributionValue(customer, meta, 'campaign_id', 'campaignId')),
+      item('Ad set ID', customerAttributionValue(customer, meta, 'adset_id', 'ad_set_id', 'adsetId')),
+      item('Form ID', customerAttributionValue(customer, meta, 'form_id', 'formId')),
+      item('Ad ID', customerAttributionValue(customer, meta, 'ad_id', 'adId')),
+      item('Meta Lead ID', customerAttributionValue(customer, meta, 'external_lead_id', 'meta_lead_id', 'metaLeadId')),
+      item('Source channel', customerAttributionValue(customer, meta, 'source_channel', 'sourceChannel')),
+      item('Platform', customerAttributionValue(customer, meta, 'platform')),
+      item('Page ID', customerAttributionValue(customer, meta, 'page_id', 'pageId')),
+      item('Received via', customerAttributionValue(customer, meta, 'ingested_via', 'received_via')),
+      item('Match method', customerAttributionValue(customer, meta, 'match_method', 'matchMethod')),
+      item('Reconciliation', customerAttributionValue(customer, meta, 'reconciliation_status', 'reconciliationStatus'))
+    ].join('');
+    const hasRawPayload = Boolean(raw && Object.keys(raw).length);
+    const technicalDetails = technicalItems || hasRawPayload ? `<details class="meta-technical-details"><summary>Technical details</summary>${technicalItems ? `<div class="detail-grid">${technicalItems}</div>` : ''}${hasRawPayload ? `<details class="meta-raw-payload"><summary>View original Meta payload</summary><pre>${escape(JSON.stringify(raw, null, 2))}</pre></details>` : ''}</details>` : '';
+    return `<div class="drawer-section meta-attribution-section"><div class="drawer-section-label">Attribution</div><div class="detail-grid">${mainItems}</div>${technicalDetails}</div>`;
   }
 
   function visibleCustomers() {

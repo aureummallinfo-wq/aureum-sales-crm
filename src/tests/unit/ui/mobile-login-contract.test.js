@@ -10,7 +10,7 @@ test('mobile login viewport supports safe areas and keyboard resizing', () => {
   const html = read('frontend/index.html');
   assert.match(html, /viewport-fit=cover/);
   assert.match(html, /interactive-widget=resizes-content/);
-  assert.match(html, /aureum-design-system\.css\?v=20261207-lead-attribution-panel/);
+  assert.match(html, /aureum-design-system\.css\?v=20261205-followup-sidebar-redesign/);
   assert.match(html, /ui-foundation\.js\?v=20261203-claude-login/);
   assert.match(html, /app-shell\.js\?v=20261205-client-filters/);
 });
