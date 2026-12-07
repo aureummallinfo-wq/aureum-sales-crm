@@ -26,5 +26,11 @@ test('CRM exposes a stable Meta versus manual lead origin contract', () => {
   assert.match(leads, /primaryStatuses\.filter\(status => status !== 'New'\)/);
   assert.match(css, /\.lead-origin-meta/);
   assert.match(index, /aureum-design-system\.css\?v=20261207-lead-attribution-panel/);
-  assert.match(index, /features\/leads\/leads-module\.js\?v=20261207-lead-attribution-panel/);
+  assert.match(leads, /item\('Source channel'/);
+  assert.match(leads, /item\('Campaign ID'/);
+  assert.match(leads, /item\('Ad set ID'/);
+  assert.match(leads, /item\('Meta Lead ID'/);
+  assert.match(leads, /formatLeadAttributionDate/);
+  assert.match(index, /features\/leads\/leads-module\.js\?v=20261207-lead-attribution-main-fields/);
+  assert.match(index, /features\/customers\/customers-module\.js\?v=20261207-attribution-main-fields/);
 });

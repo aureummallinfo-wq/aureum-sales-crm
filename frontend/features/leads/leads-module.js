@@ -134,19 +134,19 @@
     const mainItems = [
       item('Lead source', leadAttributionValue(lead, meta, 'lead_source', 'source_label', 'source', 'platform')),
       item('Lead origin', leadOriginLabel(lead)),
+      item('Source channel', leadAttributionValue(lead, meta, 'source_channel', 'sourceChannel')),
       item('Campaign', leadAttributionValue(lead, meta, 'campaign_name', 'campaignName')),
+      item('Campaign ID', leadAttributionValue(lead, meta, 'campaign_id', 'campaignId')),
       item('Ad set', leadAttributionValue(lead, meta, 'adset_name', 'ad_set_name', 'adsetName')),
+      item('Ad set ID', leadAttributionValue(lead, meta, 'adset_id', 'ad_set_id', 'adsetId')),
       item('Form', leadAttributionValue(lead, meta, 'form_name', 'formName')),
       item('Ad', leadAttributionValue(lead, meta, 'ad_name', 'adName')),
+      item('Meta Lead ID', leadAttributionValue(lead, meta, 'external_lead_id', 'meta_lead_id', 'metaLeadId')),
       item('Submitted at', formatLeadAttributionDate(leadAttributionValue(lead, meta, 'submitted_at', 'submittedAt', 'received_at', 'receivedAt', 'created_time', 'created_at')))
     ].join('');
     const technicalItems = [
-      item('Campaign ID', leadAttributionValue(lead, meta, 'campaign_id', 'campaignId')),
-      item('Ad set ID', leadAttributionValue(lead, meta, 'adset_id', 'ad_set_id', 'adsetId')),
       item('Form ID', leadAttributionValue(lead, meta, 'form_id', 'formId')),
       item('Ad ID', leadAttributionValue(lead, meta, 'ad_id', 'adId')),
-      item('Meta Lead ID', leadAttributionValue(lead, meta, 'external_lead_id', 'meta_lead_id', 'metaLeadId')),
-      item('Source channel', leadAttributionValue(lead, meta, 'source_channel', 'sourceChannel')),
       item('Platform', leadAttributionValue(lead, meta, 'platform')),
       item('Page ID', leadAttributionValue(lead, meta, 'page_id', 'pageId')),
       item('Received via', leadAttributionValue(lead, meta, 'ingested_via', 'received_via')),
@@ -429,7 +429,7 @@
     return pageHeader('Pipeline intake', 'Add new lead', 'Capture a complete customer inquiry once, then keep ownership and next action clear.', `<button class="btn btn-secondary" data-screen="${returnScreen}">Cancel</button>`) + `<form id="lead-create-form" class="lead-create-form"><section class="card card-pad lead-form-section"><div class="lead-form-section-head"><div><span class="eyebrow">01 · Customer information</span><h2>Who is the customer?</h2><p>Use the primary contact details the advisor will use for the first conversation.</p></div><span class="badge badge-neutral">Required fields marked *</span></div><div class="form-grid">${formField('Full name', 'full_name', '<input name="full_name" required placeholder="e.g. Ahmed Khan" />', false, true)}${formField('Phone number', 'phone', '<input name="phone" required placeholder="03xx-xxxxxxx" />', false, true)}${formField('WhatsApp number', 'whatsapp_number', '<input name="whatsapp_number" placeholder="Same as phone if blank" />')}${formField('Email address', 'email', '<input name="email" type="email" placeholder="customer@example.com" />')}${formField('City', 'city', '<input name="city" placeholder="Lahore" />')}${formField('Area / locality', 'area', '<input name="area" placeholder="DHA, Gulberg…" />')}${formField('Preferred contact method', 'preferred_contact_method', '<select name="preferred_contact_method"><option>Phone call</option><option>WhatsApp</option><option>Email</option></select>')}</div></section><section class="card card-pad lead-form-section"><div class="lead-form-section-head"><div><span class="eyebrow">02 · Requirement information</span><h2>What are they looking for?</h2><p>Capture enough intent to route the lead to the right Aureum conversation.</p></div></div><div class="form-grid">${interestedInField}${otherInterestField('lead-interested_in_other')}${formField('Budget', 'budget', '<input name="budget" placeholder="PKR 25M" />')}${formField('Preferred location', 'preferred_location', '<input name="preferred_location" placeholder="Sector C, Mall Commercial Hub…" />')}${formField('Purpose', 'purpose', `<select name="purpose">${selectOptions(purposes, '', 'Choose a purpose')}</select>`)}</div></section><section class="card card-pad lead-form-section"><div class="lead-form-section-head"><div><span class="eyebrow">03 · CRM information</span><h2>How should Aureum work it?</h2><p>Set the pipeline context, ownership, and next follow-up at intake. A valid CRM tag creates the linked Customer only when a sales agent is assigned.</p></div></div><div class="form-grid">${formField('Lead source', 'lead_source', `<select name="lead_source">${selectOptions(sources, 'Manual Entry')}</select>`)}${formField('Priority', 'priority', `<select name="priority">${selectOptions(priorities, 'Medium')}</select>`)}${formField('Initial status', 'status', `<select name="status">${selectOptions(allStatuses, 'New')}</select>`)}${assignmentField}${formField('Next follow-up', 'next_follow_up_at', '<input name="next_follow_up_at" type="datetime-local" />')}${formField('Status tags', 'tags', multiTagField([]))}${formField('Internal notes', 'initial_note', '<textarea name="initial_note" rows="4" placeholder="Context for the assigned advisor…"></textarea>', true)}</div></section><div class="lead-form-actions"><span>Leads are stored in the protected CRM registry.</span><div><button class="btn btn-secondary" type="button" data-screen="${returnScreen}">Cancel</button><button class="btn btn-secondary" type="submit" name="save_mode" value="another">Save & add another</button><button class="btn btn-gold" type="submit" name="save_mode" value="close">Save lead</button></div></div></form>`;
   }
 
-  function detailItem(label, value) { return `<div><div class="detail-label">${escape(label)}</div><div class="detail-value">${escape(valueOf({ value }, 'value'))}</div></div>`; }
+  function detailItem(label, value) { const normalized = ['Next follow-up', 'Last contacted'].includes(label) ? formatLeadAttributionDate(value) : value; return `<div><div class="detail-label">${escape(label)}</div><div class="detail-value">${escape(valueOf({ value: normalized }, 'value'))}</div></div>`; }
 
   function renderCreateCustomerForm(lead) {
     const schedule = Boolean(state.leadModule.creatingCustomer?.schedule);

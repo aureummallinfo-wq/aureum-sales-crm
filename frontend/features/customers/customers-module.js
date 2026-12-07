@@ -85,19 +85,19 @@
     const mainItems = [
       item('Lead source', customerAttributionValue(customer, meta, 'lead_source', 'source_label', 'source', 'platform')),
       item('Lead origin', customer.lead_origin_label || (customer.lead_origin === 'meta' || meta.source || meta.platform ? 'Meta Lead Ads' : 'Manual / CRM')),
+      item('Source channel', customerAttributionValue(customer, meta, 'source_channel', 'sourceChannel')),
       item('Campaign', customerAttributionValue(customer, meta, 'campaign_name', 'campaignName')),
+      item('Campaign ID', customerAttributionValue(customer, meta, 'campaign_id', 'campaignId')),
       item('Ad set', customerAttributionValue(customer, meta, 'adset_name', 'ad_set_name', 'adsetName')),
+      item('Ad set ID', customerAttributionValue(customer, meta, 'adset_id', 'ad_set_id', 'adsetId')),
       item('Form', customerAttributionValue(customer, meta, 'form_name', 'formName')),
       item('Ad', customerAttributionValue(customer, meta, 'ad_name', 'adName')),
+      item('Meta Lead ID', customerAttributionValue(customer, meta, 'external_lead_id', 'meta_lead_id', 'metaLeadId')),
       item('Submitted at', formatCustomerAttributionDate(customerAttributionValue(customer, meta, 'submitted_at', 'submittedAt', 'received_at', 'receivedAt', 'lead_received_at', 'created_time', 'created_at')))
     ].join('');
     const technicalItems = [
-      item('Campaign ID', customerAttributionValue(customer, meta, 'campaign_id', 'campaignId')),
-      item('Ad set ID', customerAttributionValue(customer, meta, 'adset_id', 'ad_set_id', 'adsetId')),
       item('Form ID', customerAttributionValue(customer, meta, 'form_id', 'formId')),
       item('Ad ID', customerAttributionValue(customer, meta, 'ad_id', 'adId')),
-      item('Meta Lead ID', customerAttributionValue(customer, meta, 'external_lead_id', 'meta_lead_id', 'metaLeadId')),
-      item('Source channel', customerAttributionValue(customer, meta, 'source_channel', 'sourceChannel')),
       item('Platform', customerAttributionValue(customer, meta, 'platform')),
       item('Page ID', customerAttributionValue(customer, meta, 'page_id', 'pageId')),
       item('Received via', customerAttributionValue(customer, meta, 'ingested_via', 'received_via')),
@@ -181,7 +181,7 @@
     return pageHeader('Client relationships', 'Customers', state.role === 'SALES_AGENT' ? 'Work only the customer relationships assigned to your advisor account.' : state.role === 'SALES_MANAGER' ? 'Review the team customer book, activity, and next commercial action.' : 'Review the complete Aureum customer book, activity, and next commercial action.', `${reconcileAction}<button class="btn btn-secondary" data-customer-module-export>Export CSV</button><button class="btn btn-secondary" data-customer-module-reload>Refresh</button><button class="btn btn-secondary" data-screen="${state.role === 'SALES_AGENT' ? 'my-leads' : 'leads'}">Open leads</button>`) + `<section class="grid grid-4 customer-summary-grid">${summaryCard('Matching Customers', matchingTotal, scopeDetail)}${summaryCard('Active on this page', active, 'Current page', 'green')}${summaryCard('Hot on this page', hot, 'Current page', hot ? 'hot' : '')}${summaryCard('Follow-ups on this page', due, 'Current page', due ? 'warm' : '')}${summaryCard('Negotiation on this page', booking, 'Current page', booking ? 'booking' : '')}${summaryCard('Closed on this page', closed, 'Current page', 'green')}</section><section class="card table-card customer-registry-card"><div class="customer-registry-head"><div><h2>Customer registry</h2><p>${items.length} records on this page · ${matchingTotal} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SUPER_ADMIN' ? 'Company scope' : state.role === 'SALES_MANAGER' ? 'Team scope' : 'Assigned only'}</span></div>${customerStatusTabs()}<div class="customer-filter-bar"><label class="customer-search-field"><span aria-hidden="true">⌕</span><input data-customer-module-search value="${escape(state.customerModule.filters?.search || '')}" placeholder="Search name, phone, WhatsApp, email…" aria-label="Search customers" /></label><select class="select" data-customer-module-source aria-label="Filter by source">${selectOptions(sources, state.customerModule.filters?.source || '', 'All sources')}</select><select class="select" data-customer-module-city aria-label="Filter by city">${selectOptions(cityOptions, state.customerModule.filters?.city || '', 'All cities')}</select><select class="select" data-customer-module-client-type aria-label="Filter by client type">${clientTypeOptions}</select><select class="select" data-customer-module-interest aria-label="Filter by interest">${selectOptions(interests, state.customerModule.filters?.interestedIn || '', 'All interests')}</select><select class="select" data-customer-module-priority aria-label="Filter by priority">${selectOptions(priorities, state.customerModule.filters?.priority || '', 'All priorities')}</select>${agentFilter}${dateFilter}<button class="btn btn-secondary btn-sm" data-customer-module-reset>Reset</button></div><div class="table-wrap customer-table-wrap"><table class="customer-data-table"><thead><tr><th>Customer name</th><th>Phone / WhatsApp</th><th>Email</th><th>City</th><th>Interested in</th><th>Budget</th><th>Assigned agent</th><th>Status / tags</th><th>Last activity</th><th>Next follow-up</th><th>Actions</th></tr></thead><tbody>${tableRows(items)}</tbody></table></div>${pager}</section>`;
   }
 
-  function detailItem(label, value) { return `<div><div class="detail-label">${escape(label)}</div><div class="detail-value">${escape(value ?? '—')}</div></div>`; }
+  function detailItem(label, value) { const normalized = ['Last contacted', 'Next follow-up', 'Created date'].includes(label) ? formatCustomerAttributionDate(value) : value; return `<div><div class="detail-label">${escape(label)}</div><div class="detail-value">${escape(normalized ?? '-')}</div></div>`; }
   function editValue(customer, key) { return escape(customer?.[key] ?? ''); }
   function renderCustomerEditForm(customer) {
     const selectedTags = normalizeTags(customer.tags || customer.tag);
