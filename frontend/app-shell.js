@@ -302,7 +302,7 @@ Object.defineProperty(state, 'authUser', {
    of truth after sign-in. These helpers are intentionally available to every screen
    so dates and times never drift between modules. */
 const AUREUM_PREFERENCE_KEY = 'aureum.crm.preferences.v1';
-const AUREUM_DEFAULT_PREFERENCES = Object.freeze({ theme: 'light', date_format: 'DD MMM YYYY', time_format: '12-hour', timezone: 'Asia/Karachi' });
+const AUREUM_DEFAULT_PREFERENCES = Object.freeze({ theme: 'light', compact_mode: false, sidebar_collapsed: false, date_format: 'DD MMM YYYY', time_format: '12-hour', timezone: 'Asia/Karachi' });
 function aureumReadLocalPreferences() { try { const value = JSON.parse(localStorage.getItem(AUREUM_PREFERENCE_KEY) || '{}'); return { ...AUREUM_DEFAULT_PREFERENCES, ...value }; } catch (_) { return { ...AUREUM_DEFAULT_PREFERENCES }; } }
 function aureumValidPreferences(value = {}) { const next = { ...AUREUM_DEFAULT_PREFERENCES, ...value }; if (!['light', 'dark', 'system'].includes(next.theme)) next.theme = AUREUM_DEFAULT_PREFERENCES.theme; if (!['DD MMM YYYY', 'MMM DD, YYYY', 'YYYY-MM-DD'].includes(next.date_format)) next.date_format = AUREUM_DEFAULT_PREFERENCES.date_format; if (!['12-hour', '24-hour'].includes(next.time_format)) next.time_format = AUREUM_DEFAULT_PREFERENCES.time_format; next.timezone = 'Asia/Karachi'; return next; }
 function aureumApplyTheme(theme) { const selected = ['light', 'dark', 'system'].includes(theme) ? theme : 'light'; const dark = selected === 'dark' || (selected === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches); document.documentElement.dataset.theme = dark ? 'dark' : 'light'; document.documentElement.style.colorScheme = dark ? 'dark' : 'light'; document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0d141b' : '#f7f1e7'); }
@@ -313,7 +313,9 @@ function aureumFormatDate(value) { const parts = aureumDateParts(value); if (!pa
 function aureumFormatTime(value) { const date = value instanceof Date ? value : new Date(value); if (Number.isNaN(date.getTime())) return 'Not available'; const pref = aureumAccountPreferences(); return new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Karachi', hour: 'numeric', minute: '2-digit', hour12: pref.time_format === '12-hour' }).format(date); }
 function aureumFormatDateTime(value) { const date = value instanceof Date ? value : new Date(value); if (Number.isNaN(date.getTime())) return 'Not available'; return `${aureumFormatDate(date)}, ${aureumFormatTime(date)}`; }
 window.AureumPreferences = { key: AUREUM_PREFERENCE_KEY, defaults: AUREUM_DEFAULT_PREFERENCES, read: aureumReadLocalPreferences, applyTheme: aureumApplyTheme, saveLocal: aureumSetLocalPreferences, formatDate: aureumFormatDate, formatTime: aureumFormatTime, formatDateTime: aureumFormatDateTime };
-const localAureumPreferences = aureumReadLocalPreferences(); aureumApplyTheme(localAureumPreferences.theme);
+const localAureumPreferences = aureumReadLocalPreferences();
+state.sidebarCollapsed = Boolean(localAureumPreferences.sidebar_collapsed);
+aureumApplyTheme(localAureumPreferences.theme);
 if (window.matchMedia) window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', () => { const current = aureumReadLocalPreferences(); if (current.theme === 'system') aureumApplyTheme('system'); });
 async function aureumLoadDisplayPreferences() {
   if (!state.authUser) return;
@@ -322,10 +324,46 @@ async function aureumLoadDisplayPreferences() {
     const appearanceData = { theme: 'light', compact_mode: false, sidebar_collapsed: false, ...(appearance.data || {}) };
     const displayData = { language: 'English', timezone: 'Asia/Karachi', date_format: 'DD MMM YYYY', time_format: '12-hour', ...(display.data || {}) };
     state.account = { ...(state.account || {}), preferences: { ...(state.account?.preferences || {}), appearance: appearanceData, display: displayData } };
+    state.sidebarCollapsed = Boolean(appearanceData.sidebar_collapsed);
     window.AureumPreferences.saveLocal({ ...window.AureumPreferences.read(), ...appearanceData, ...displayData });
   } catch (_) { /* the local defaults keep the first render safe when preferences are unavailable */ }
 }
 window.aureumLoadDisplayPreferences = aureumLoadDisplayPreferences;
+
+function renderSidebarCollapseToggle() {
+  const collapsed = Boolean(state.sidebarCollapsed);
+  const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
+  return `<button type="button" class="sidebar-collapse-toggle" data-sidebar-collapse-toggle aria-label="${label}" aria-pressed="${collapsed}" title="${label}"><span aria-hidden="true">${collapsed ? '&#8250;' : '&#8249;'}</span></button>`;
+}
+
+function setSidebarCollapsed(value) {
+  const next = Boolean(value);
+  state.sidebarCollapsed = next;
+  const local = window.AureumPreferences?.read?.() || {};
+  window.AureumPreferences?.saveLocal?.({ ...local, sidebar_collapsed: next });
+  if (state.account?.preferences) state.account.preferences.appearance = { ...(state.account.preferences.appearance || {}), sidebar_collapsed: next };
+  render();
+  if (!state.authUser) return;
+  apiFetch('/api/account/preferences/appearance', { method: 'PATCH', body: JSON.stringify({ sidebar_collapsed: next }) })
+    .then(result => {
+      if (result?.data && state.account?.preferences) state.account.preferences.appearance = { ...state.account.preferences.appearance, ...result.data };
+      window.AureumPreferences?.saveLocal?.({ ...(window.AureumPreferences.read?.() || {}), ...(result?.data || {}) });
+    })
+    .catch(() => showToast('Sidebar preference could not be saved.'));
+}
+
+function toggleSidebarCollapsed() {
+  if (window.matchMedia?.('(max-width: 850px)').matches) return;
+  setSidebarCollapsed(!state.sidebarCollapsed);
+}
+
+function syncSidebarCollapsedDom() {
+  const shell = document.querySelector('.app-shell');
+  if (!shell) return;
+  shell.classList.toggle('sidebar-collapsed', Boolean(state.sidebarCollapsed));
+  const sidebar = shell.querySelector('.sidebar');
+  if (sidebar && !sidebar.querySelector('[data-sidebar-collapse-toggle]')) sidebar.insertAdjacentHTML('afterbegin', renderSidebarCollapseToggle());
+}
 
 const roleLabels = { SUPER_ADMIN: 'Super Admin', SALES_MANAGER: 'Sales Manager', SALES_AGENT: 'Sales Executive', HR: 'HR', PROJECT_MANAGER: 'Project Manager' };
 const isSalesManagerRole = role => ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(String(role || '').toUpperCase());
@@ -626,7 +664,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { en
 function layout(content) {
   const nav = renderSidebarNavigation();
   const userMenu = state.userMenu ? `<div class="user-menu"><div class="user-menu-name">${state.authUser.full_name}</div><div class="user-menu-role">${roleLabels[state.role]} � ${state.authUser.email}</div><button class="user-menu-link" type="button" data-screen="my-account">My Account</button><button class="user-menu-link" type="button" data-screen="change-password">Change Password</button><button class="user-menu-link user-menu-signout" type="button" data-logout>Sign out</button></div>` : '';
-  return `<div class="app-shell"><aside class="sidebar"><div class="brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside><div class="main"><header class="topbar"><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast">${state.toast}</div>` : ''}</div>`;
+  return `<div class="app-shell${state.sidebarCollapsed ? ' sidebar-collapsed' : ''}"><aside class="sidebar">${renderSidebarCollapseToggle()}<div class="brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside><div class="main"><header class="topbar"><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast">${state.toast}</div>` : ''}</div>`;
 }
 
 function screenLabel(screen) { return ({dashboard: 'Dashboard', leads: 'All Leads', 'my-leads': 'My Leads', 'meta-inbox': 'Meta Intake', 'add-lead': 'Add New Lead', customers: 'Customers', 'follow-ups': 'Follow-ups', tasks: 'Tasks', 'team-chat': 'Team Chat', reports: 'Reports', agents: 'Users', users: 'Users', 'my-account': 'My Account', 'change-password': 'Change Password', 'access-denied': 'Access Denied', settings: 'Settings', unauthorized: 'Access Denied'})[screen] || 'Dashboard'; }
@@ -842,9 +880,10 @@ function render() {
   if (state.startupError) { app.innerHTML = renderPortalStartupError(); return; }
   if (!state.authUser || state.screen === 'login') { app.innerHTML = renderLogin(); bind(); return; }
   if (state.screen !== 'unauthorized' && !canAccess(state.screen)) { state.deniedPath = state.screen; state.screen = 'unauthorized'; }
-  if (state.screen === 'unauthorized') { app.innerHTML = layout(renderAccessDenied()); bind(); return; }
+  if (state.screen === 'unauthorized') { app.innerHTML = layout(renderAccessDenied()); syncSidebarCollapsedDom(); bind(); return; }
   const content = renderPortalContent();
   app.innerHTML = layout(content);
+  syncSidebarCollapsedDom();
   bind();
   window.AureumLeadFilterEnhancer?.();
   window.AureumCustomerFilterEnhancer?.();
@@ -997,6 +1036,7 @@ function navigate(screen) {
 }
 
 function baseBind() {
+  document.querySelectorAll('[data-sidebar-collapse-toggle]').forEach(el => el.addEventListener('click', toggleSidebarCollapsed));
   document.querySelectorAll('[data-screen]').forEach(el => el.addEventListener('click', () => navigate(el.dataset.screen)));
   document.querySelectorAll('[data-drawer]').forEach(el => el.addEventListener('click', () => { state.drawer = el.dataset.drawer; state.drawerName = el.dataset.name || ''; render(); }));
   document.querySelectorAll('[data-close-drawer]').forEach(el => el.addEventListener('click', () => { state.drawer = null; state.followupMode = ''; render(); }));
