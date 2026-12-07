@@ -2812,3 +2812,85 @@ body:has(.login-page)::-webkit-scrollbar-thumb:hover { background: rgba(198, 161
     transition-duration: .01ms !important;
   }
 }
+
+
+/* Lead details · campaign attribution */
+.app-shell .lead-attribution-card {
+  display: block;
+  overflow: hidden;
+  margin: 16px 0;
+  padding: 0;
+  border: 1px solid rgba(198, 161, 91, .34);
+  border-radius: 14px;
+  background: linear-gradient(135deg, rgba(198, 161, 91, .09), transparent 58%), var(--paper);
+}
+.app-shell .lead-attribution-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 15px 16px 13px;
+  border-bottom: 1px solid var(--line);
+}
+.app-shell .lead-attribution-eyebrow {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--gold);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .15em;
+  text-transform: uppercase;
+}
+.app-shell .lead-attribution-header h3 {
+  margin: 0;
+  color: var(--ink);
+  font-family: "Playfair Display", serif;
+  font-size: 17px;
+}
+.app-shell .lead-attribution-header p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.45;
+}
+.app-shell .lead-attribution-badge {
+  flex: 0 0 auto;
+  padding: 6px 9px;
+  border: 1px solid rgba(198, 161, 91, .28);
+  border-radius: 999px;
+  background: var(--cream);
+  color: var(--ink);
+  font-size: 9px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.app-shell .lead-attribution-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+  padding: 15px 16px 16px;
+}
+.app-shell .lead-attribution-grid > div { min-width: 0; }
+.app-shell .lead-attribution-grid .detail-value {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.app-shell .lead-attribution-empty {
+  margin: 0;
+  padding: 0 16px 16px;
+  color: var(--muted);
+  font-size: 10px;
+}
+html[data-theme="dark"] .app-shell .lead-attribution-card {
+  border-color: rgba(227, 200, 120, .28);
+  background: linear-gradient(135deg, rgba(227, 200, 120, .08), transparent 58%), var(--paper);
+}
+html[data-theme="dark"] .app-shell .lead-attribution-badge {
+  border-color: rgba(227, 200, 120, .3);
+  background: var(--paper);
+  color: var(--ink);
+}
+@media (max-width: 560px) {
+  .app-shell .lead-attribution-header { align-items: flex-start; flex-direction: column; }
+  .app-shell .lead-attribution-grid { grid-template-columns: 1fr; }
+  .app-shell .lead-attribution-badge { align-self: flex-start; }
+}

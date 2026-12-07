@@ -109,11 +109,59 @@
   const leadOriginBadge = lead => `<span class="lead-origin-badge lead-origin-${escape(leadOrigin(lead))}">${escape(leadOriginLabel(lead))}</span>`;
   const metaAttribution = lead => lead?.meta_attribution && typeof lead.meta_attribution === 'object' ? lead.meta_attribution : null;
   const metaAttributionView = lead => {
-    const meta = metaAttribution(lead);
-    if (!meta) return '';
+    const meta = metaAttribution(lead) || {};
+    const metadata = lead?.metadata && typeof lead.metadata === 'object' ? lead.metadata : {};
+    const nested = metadata.meta_attribution && typeof metadata.meta_attribution === 'object' ? metadata.meta_attribution : {};
     const raw = lead?.meta_raw_payload && typeof lead.meta_raw_payload === 'object' ? lead.meta_raw_payload : null;
-    const item = (label, key) => meta[key] ? detailItem(label, meta[key]) : '';
-    return `<div class="drawer-section meta-attribution-section"><div class="drawer-section-label">Meta attribution & reconciliation</div><div class="detail-grid">${item('Meta Lead ID', 'external_lead_id')}${item('Form', 'form_name')}${item('Form ID', 'form_id')}${item('Campaign', 'campaign_name')}${item('Campaign ID', 'campaign_id')}${item('Ad set', 'adset_name')}${item('Ad set ID', 'adset_id')}${item('Ad', 'ad_name')}${item('Ad ID', 'ad_id')}${item('Source / platform', 'source') || item('Platform', 'platform')}${item('Received via', 'ingested_via')}${item('Match method', 'match_method')}${item('Reconciliation', 'reconciliation_status')}</div>${raw && Object.keys(raw).length ? `<details class="meta-raw-payload"><summary>View original Meta payload</summary><pre>${escape(JSON.stringify(raw, null, 2))}</pre></details>` : ''}</div>`;
+    const rawData = raw?.data && typeof raw.data === 'object' ? raw.data : {};
+    const sources = [meta, nested, metadata, lead, rawData, raw || {}];
+    const read = (...keys) => {
+      for (const source of sources) {
+        for (const key of keys) {
+          const value = source?.[key];
+          if ((typeof value === 'string' || typeof value === 'number') && String(value).trim()) return String(value).trim();
+        }
+      }
+      return '';
+    };
+    const isMeta = leadOrigin(lead) === 'meta' || Boolean(lead?.is_meta_lead || read('external_lead_id', 'meta_lead_id', 'leadgen_id', 'form_id', 'form_name'));
+    const source = read('source_label', 'source') || String(lead?.lead_source || leadOriginLabel(lead));
+    const platform = read('platform') || (isMeta ? 'Meta' : '');
+    const item = (label, value) => detailItem(label, value || 'Not recorded');
+    const common = [
+      item('Lead source', source),
+      item('Lead origin', leadOriginLabel(lead)),
+      item('Platform', platform || 'Not recorded'),
+      ...(read('source_channel') ? [item('Source channel', read('source_channel'))] : []),
+      ...(read('source_medium', 'medium') ? [item('Source medium', read('source_medium', 'medium'))] : [])
+    ].join('');
+    const metaFields = [
+      ['Campaign', read('campaign_name', 'campaignName')],
+      ['Campaign ID', read('campaign_id', 'campaignId')],
+      ['Ad set', read('adset_name', 'ad_set_name', 'adsetName', 'adSetName')],
+      ['Ad set ID', read('adset_id', 'ad_set_id', 'adsetId', 'adSetId')],
+      ['Form', read('form_name', 'source_form_name', 'formName')],
+      ['Form ID', read('form_id', 'formId')],
+      ['Ad', read('ad_name', 'adName')],
+      ['Ad ID', read('ad_id', 'adId')],
+      ['Meta Lead ID', read('external_lead_id', 'meta_lead_id', 'leadgen_id', 'lead_id')],
+      ['Page ID', read('page_id', 'pageId')],
+      ['Received via', read('ingested_via', 'ingest_source')],
+      ['Submitted at', read('received_at', 'submitted_at', 'created_time')],
+      ['Match method', read('match_method')],
+      ['Reconciliation', read('reconciliation_status')]
+    ];
+    const metaDetails = metaFields.map(([label, value]) => item(label, value)).join('');
+    const manualDetails = [read('received_at', 'submitted_at', 'created_time') ? item('Received at', read('received_at', 'submitted_at', 'created_time')) : ''].join('');
+    const payloadView = isMeta && raw && Object.keys(raw).length
+      ? '<details class="meta-raw-payload"><summary>View original Meta payload</summary><pre>' + escape(JSON.stringify(raw, null, 2)) + '</pre></details>'
+      : '';
+    return '<section class="drawer-section lead-attribution-card' + (isMeta ? ' is-meta' : ' is-manual') + '" aria-label="Lead source attribution">' +
+      '<div class="lead-attribution-header"><div><span class="lead-attribution-eyebrow">ATTRIBUTION</span><h3>' + (isMeta ? 'Campaign details' : 'Lead source details') + '</h3><p>' + (isMeta ? 'Campaign, ad set, form and platform information captured for this lead.' : 'Source and channel information recorded for this lead.') + '</p></div><span class="lead-attribution-badge">' + escape(leadOriginLabel(lead)) + '</span></div>' +
+      '<div class="detail-grid lead-attribution-grid">' + common + (isMeta ? metaDetails : manualDetails) + '</div>' +
+      (isMeta ? '' : '<p class="lead-attribution-empty">No Meta campaign attribution is attached to this lead.</p>') +
+      payloadView +
+      '</section>';
   };
   const ownerLabel = lead => [lead?.assigned_team_name || lead?.team_name || '', lead?.assigned_agent || lead?.agent || 'Unassigned'].filter(Boolean).join(' · ') || 'Unassigned';
   const isAssigned = lead => Boolean(lead?.assigned_agent_id || lead?.assigned_to || lead?.agent_id || (lead?.assigned_agent && !/^unassigned$/i.test(String(lead.assigned_agent).trim())));
