@@ -14,6 +14,7 @@ test('Page 1 merges live Closed Lost statuses and tags without deleting history'
   await db.exec(load('008_customer_statuses.sql'));
   await db.exec(load('012_opportunity_closure.sql'));
   await db.exec(load('016_closed_won_followup_lifecycle.sql'));
+  await db.exec(load('017_staff_positions.sql'));
 
   const [workspace] = await query("INSERT INTO crm.workspaces (name, legacy_id) VALUES ('Merge test', 'merge-test') RETURNING id");
   const [team] = await query("INSERT INTO crm.teams (workspace_id, legacy_id, name) VALUES ($1, 'sales', 'Sales') RETURNING id", [workspace.id]);
@@ -56,4 +57,15 @@ test('Page 1 merges live Closed Lost statuses and tags without deleting history'
   const [liveCounts] = await query("SELECT (SELECT count(*) FROM crm.leads l JOIN crm.lead_statuses s ON s.id=l.status_id WHERE l.deleted_at IS NULL AND s.name='Closed Lost') AS leads, (SELECT count(*) FROM crm.customers WHERE deleted_at IS NULL AND customer_status='Closed Lost') AS customers");
   assert.equal(Number(liveCounts.leads), 0);
   assert.equal(Number(liveCounts.customers), 0);
+
+  const [projectManager] = await query("INSERT INTO crm.users (workspace_id, legacy_id, email, full_name, password_hash, role_key, team_id) VALUES ($1, 'pm', 'pm@test', 'Project Manager', 'test', 'project_manager', $2) RETURNING id", [workspace.id, team.id]);
+  const [sameTeamLead] = await query("INSERT INTO crm.leads (workspace_id, legacy_id, full_name, status_id, assigned_agent_id, assigned_team_id) VALUES ($1, 'pm-lead', 'PM team lead', (SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name='New'), $2, $3) RETURNING id", [workspace.id, user.id, team.id]);
+  const [otherTeam] = await query("INSERT INTO crm.teams (workspace_id, legacy_id, name) VALUES ($1, 'other-sales', 'Other sales') RETURNING id", [workspace.id]);
+  const [otherLead] = await query("INSERT INTO crm.leads (workspace_id, legacy_id, full_name, status_id, assigned_agent_id, assigned_team_id) VALUES ($1, 'other-lead', 'Other team lead', (SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name='New'), $2, $3) RETURNING id", [workspace.id, user.id, otherTeam.id]);
+  const [allowed] = await query("SELECT crm.transition_opportunity($1,$2,$3,'Not Interested','No interest','{}'::jsonb,'lead') AS changed", [workspace.id, sameTeamLead.id, projectManager.id]);
+  assert.equal(allowed.changed, true);
+  await assert.rejects(
+    query("SELECT crm.transition_opportunity($1,$2,$3,'Not Interested','No interest','{}'::jsonb,'lead')", [workspace.id, otherLead.id, projectManager.id]),
+    /outside your ownership scope/
+  );
 });

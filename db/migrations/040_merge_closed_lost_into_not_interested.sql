@@ -330,7 +330,7 @@ BEGIN
   SELECT * INTO old FROM crm.leads WHERE id=l AND workspace_id=w AND deleted_at IS NULL FOR UPDATE;
   SELECT * INTO who FROM crm.users WHERE id=actor AND workspace_id=w AND deleted_at IS NULL AND status='active';
   IF old.id IS NULL OR who.id IS NULL OR NOT coalesce((who.role_key='super_admin'
-    OR (who.role_key='sales_manager' AND who.team_id=old.assigned_team_id)
+    OR (who.role_key IN ('sales_manager','project_manager') AND who.team_id=old.assigned_team_id)
     OR (who.role_key='sales_agent' AND who.id=old.assigned_agent_id)),false) THEN
     RAISE EXCEPTION 'Opportunity is outside your ownership scope';
   END IF;
