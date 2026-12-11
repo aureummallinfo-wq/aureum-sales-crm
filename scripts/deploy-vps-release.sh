@@ -290,7 +290,7 @@ backup_database() {
       AUREUM_VERIFIED_BACKUP_MANIFEST_PATH="$manifest_path" \
       bash -c "$restore_command" || die 'Custom backup restore verification failed; no migration was started.'
   else
-    test -x "$release_dir/scripts/verify-vps-postgres-restore.sh" || die 'The reviewed restore-drill script is unavailable.'
+    test -f "$release_dir/scripts/verify-vps-postgres-restore.sh" || die 'The reviewed restore-drill script is unavailable.'
     bash "$release_dir/scripts/verify-vps-postgres-restore.sh" "$dump_path" "$manifest_path" "$rehearsal_image" || die 'The exact pre-migration backup failed its isolated restore or candidate migration rehearsal.'
   fi
   echo 'Exact pre-migration backup and isolated restore drill verified.'

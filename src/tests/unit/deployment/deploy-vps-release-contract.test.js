@@ -129,6 +129,7 @@ test('every pre-migration backup must publish exact paths and pass an isolated r
   assert.match(script, /\n      dump_path\)/);
   assert.match(script, /\n      manifest_path\)/);
   assert.match(script, /verify-vps-postgres-restore\.sh" "\$dump_path" "\$manifest_path"/);
+  assert.match(script, /test -f "\$release_dir\/scripts\/verify-vps-postgres-restore\.sh"/);
   assert.match(script, /exact pre-migration backup failed its isolated restore or candidate migration rehearsal/i);
   const restore = script.indexOf('verify-vps-postgres-restore.sh" "$dump_path" "$manifest_path"');
   const firstApply = script.indexOf('run_gate --apply');
