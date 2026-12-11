@@ -111,6 +111,8 @@ The candidate receives runtime settings through a temporary mode-0600 env file; 
 - `--baseline-through=NNN` and `--apply` use a bounded advisory-lock wait (10 seconds by default, configurable from 1–60000 ms with `AUREUM_SCHEMA_LOCK_TIMEOUT_MS`) and fail without changing the ledger if the lock cannot be acquired.
 - `--require-current` is read-only and exits non-zero unless the baseline exists, ledger names and checksums match local files, nothing is pending, and every required object/invariant exists.
 
+Production recorded the original hash of migration 002 before later commits added columns to that source file. Migrations 023, 035, 036, and 037 own those later columns. The gate accepts only the exact recorded 002 hash paired with the exact reviewed current file hash and verifies the later columns; any other 002 content or ledger hash still fails. Migrations 027 and 028 retain their original trailing blank lines so their recorded hashes match without an exception. Do not rewrite applied ledger rows.
+
 `014_edit_saved_notes.sql` also adds `note_id` to the metadata of historical activities that match exactly one note. `015_meta_crm_feedback.sql` copies Meta lead IDs from lead metadata into `external_lead_id` without changing `updated_at`.
 
 For databases already migrated through `012_opportunity_closure.sql`, apply

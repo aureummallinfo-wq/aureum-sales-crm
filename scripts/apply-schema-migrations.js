@@ -49,8 +49,12 @@ const REQUIRED_OBJECTS = [
   ['014_edit_saved_notes.sql', 'function', 'crm.edit_saved_note(uuid,text,uuid,uuid,uuid,integer,text)'],
   ['015_meta_crm_feedback.sql', 'column', 'outbox_events', 'claimed_at'],
   ['022_android_app_releases.sql', 'table', 'crm.app_releases'],
+  ['023_lead_received_at.sql', 'column', 'leads', 'received_at'],
   ['035_goal_workspace_access.sql', 'column', 'users', 'screen_access'],
   ['035_goal_workspace_access.sql', 'table', 'crm.goals'],
+  ['036_lead_reassignment_acknowledgement.sql', 'column', 'lead_assignment_history', 'event_type'],
+  ['036_lead_reassignment_acknowledgement.sql', 'column', 'lead_assignment_history', 'reassignment_reason'],
+  ['036_lead_reassignment_acknowledgement.sql', 'column', 'lead_assignment_history', 'acknowledged_at'],
   ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'requires_action'],
   ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'first_action_at'],
   ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'assignment_source'],
@@ -75,6 +79,16 @@ const REQUIRED_INVARIANTS = [
   }
 ];
 const COUNTED_TABLES = ['leads', 'customers', 'lead_notes', 'customer_notes', 'lead_activities', 'customer_activities', 'follow_ups'];
+// Migration 002 was extended in source after the original file had already
+// been applied in production. Those additions are owned by later migrations
+// 023, 035, 036, and 037. Accept only this exact historical ledger/source
+// pair; any other checksum change still blocks the release.
+const ACCEPTED_HISTORICAL_CHECKSUMS = new Map([
+  ['002_production_crm_schema.sql', {
+    recorded: 'fe501b00d1c718cedf5713a5a107c609af1a9f4aa447bf1ce1255782d440acbc',
+    current: '4c0068e260861e021390d8077cab1ff022c220638a736dd53d11ac90c45edce1'
+  }]
+]);
 
 function migrationFiles() {
   return fs.readdirSync(migrationsDir).filter(name => /^\d{3}_[\w-]+\.sql$/.test(name)).sort();
@@ -101,6 +115,11 @@ async function ensureLedger(client) {
 
 function checksum(name) {
   return crypto.createHash('sha256').update(fs.readFileSync(path.join(migrationsDir, name))).digest('hex');
+}
+
+function acceptedHistoricalChecksum(name, recorded) {
+  const known = ACCEPTED_HISTORICAL_CHECKSUMS.get(name);
+  return Boolean(known && recorded === known.recorded && checksum(name) === known.current);
 }
 
 async function readLedger(client) {
@@ -150,11 +169,13 @@ async function status(client) {
   const localFiles = new Set(files);
   const currentLedger = await readLedger(client);
   const applied = files.filter(name => currentLedger.entries.has(name));
+  const acceptedHistorical = applied.filter(name => acceptedHistoricalChecksum(name, currentLedger.entries.get(name)));
   return {
     baselined: currentLedger.entries.size > 0,
     applied,
     pending: files.filter(name => !currentLedger.entries.has(name)),
-    checksumMismatches: applied.filter(name => currentLedger.entries.get(name) !== checksum(name)),
+    acceptedHistorical,
+    checksumMismatches: applied.filter(name => currentLedger.entries.get(name) !== checksum(name) && !acceptedHistorical.includes(name)),
     unknownApplied: [...currentLedger.entries.keys()].filter(name => !localFiles.has(name)).sort(),
     missingObjects: await checkObjects(client),
     missingInvariants: await checkInvariants(client)

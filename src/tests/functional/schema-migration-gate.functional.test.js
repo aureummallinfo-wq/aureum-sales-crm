@@ -124,6 +124,19 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
     assert.deepEqual(disabled, []);
   });
 
+  await t.test('production 002 historical checksum is accepted only for the exact reviewed file', async () => {
+    const name = '002_production_crm_schema.sql';
+    const current = (await db.query('SELECT checksum FROM crm.schema_migrations WHERE name=$1', [name])).rows[0].checksum;
+    await db.query('UPDATE crm.schema_migrations SET checksum=$1 WHERE name=$2', ['fe501b00d1c718cedf5713a5a107c609af1a9f4aa447bf1ce1255782d440acbc', name]);
+    const accepted = await gate('--require-current');
+    assert.equal(accepted.exit, 0);
+    assert.deepEqual(accepted.body.acceptedHistorical, [name]);
+    assert.deepEqual(accepted.body.checksumMismatches, []);
+    await db.query('UPDATE crm.schema_migrations SET checksum=$1 WHERE name=$2', ['unrecognized-history', name]);
+    assert.equal((await gate('--require-current')).exit, 5);
+    await db.query('UPDATE crm.schema_migrations SET checksum=$1 WHERE name=$2', [current, name]);
+  });
+
   await t.test('checksum and unknown-file drift are reported safely and block writes', async () => {
     const migration = '042_manager_coaching_actions.sql';
     const original = (await db.query('SELECT checksum FROM crm.schema_migrations WHERE name=$1', [migration])).rows[0].checksum;
