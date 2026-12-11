@@ -8,7 +8,7 @@ const {
   operationalScreensForPath
 } = require('../../../../backend/security-utils');
 
-test('a Super Admin can grant an HR user operational screens without granting administration', () => {
+test('a Super Admin can grant an HR user operational screens without granting administration or company-wide data', () => {
   const hr = {
     id: 'usr_hr',
     role: 'hr',
@@ -20,7 +20,15 @@ test('a Super Admin can grant an HR user operational screens without granting ad
   assert.equal(canAccessScreen(hr, 'goals'), true);
   assert.equal(canAccessScreen(hr, 'users'), false);
   assert.equal(canAccessScreen(hr, 'settings'), false);
-  assert.equal(hasCompanyDataAccess(hr), true);
+  assert.equal(hasCompanyDataAccess(hr), false);
+});
+
+test('saved company-data access never elevates team-scoped manager roles', () => {
+  const salesManager = { id: 'usr_manager', role: 'sales_manager', team_id: 'team-a', screen_access: ['dashboard', 'reports', 'company-data'] };
+  const projectManager = { id: 'usr_project', role: 'project_manager', team_id: 'team-a', screen_access: ['dashboard', 'reports', 'company-data'] };
+
+  assert.equal(hasCompanyDataAccess(salesManager), false);
+  assert.equal(hasCompanyDataAccess(projectManager), false);
 });
 
 test('a saved screen selection replaces the role default and blocks direct operational requests', () => {

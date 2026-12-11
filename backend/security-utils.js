@@ -74,7 +74,8 @@ function effectiveScreenAccess(user) {
   if (role === 'super_admin') return defaultScreenAccess(role);
   const custom = normalizeScreenAccess(user?.screen_access ?? user?.screenAccess);
   const retired = new Set(RETIRED_SCREENS_BY_ROLE[role] || []);
-  return custom === null ? defaultScreenAccess(role) : custom.filter(screen => !retired.has(screen) && (screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED));
+  const selected = custom === null ? defaultScreenAccess(role) : custom;
+  return selected.filter(screen => screen !== COMPANY_DATA_ACCESS && !retired.has(screen) && (screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED));
 }
 function hasCustomScreenAccess(user) { return normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) !== null; }
 function canAccessScreen(user, screen) {
@@ -108,7 +109,7 @@ function canAccessOperationalRequest(user, pathname, method) {
   return !screens.length || screens.some(screen => canAccessScreen(user, screen));
 }
 function hasCompanyDataAccess(user) {
-  return normalizedRole(user?.role) === 'super_admin' || effectiveScreenAccess(user).includes(COMPANY_DATA_ACCESS);
+  return normalizedRole(user?.role) === 'super_admin';
 }
 function canViewOwnedRecord(user, record, ownerField = 'assigned_agent_id', teamField = 'assigned_team_id') {
   const role = normalizedRole(user?.role);

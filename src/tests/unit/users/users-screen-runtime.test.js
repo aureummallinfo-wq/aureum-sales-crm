@@ -15,10 +15,17 @@ test('Users route renders the user-management workspace and loads all user roles
 
 test('screen access lists Users while keeping it role-protected', () => {
   assert.match(source, /\['users', 'Users', 'Role-protected user management and team access'\]/);
-  assert.match(source, /const USER_MANAGEMENT_ROLES = Object\.freeze\(\['super_admin', 'sales_manager'\]\)/);
+  assert.match(source, /const USER_MANAGEMENT_ROLES = Object\.freeze\(\['super_admin', 'sales_manager', 'project_manager'\]\)/);
   assert.match(source, /id === 'users'/);
   assert.match(source, /disabled/);
   assert.match(source, /Users, Settings, and Access Control remain role-protected/);
+});
+
+test('Project Manager uses the Sales Manager team scope without changing its session role', () => {
+  assert.match(source, /const isSalesManagerScopeRole = role => \['SALES_MANAGER', 'PROJECT_MANAGER'\]/);
+  assert.match(source, /isSalesManagerScopeRole\(state\.role\) \? 'Team scope' : 'Company scope'/);
+  assert.match(source, /<select name="role" \$\{isSalesManagerScopeRole\(state\.role\) \? 'disabled' : ''\}>/);
+  assert.doesNotMatch(source, /state\.role = 'SALES_MANAGER'/);
 });
 
 test('HR can load the Reports workspace promised by its navigation', () => {
