@@ -206,8 +206,8 @@ preflight_disk_space 'after the image build'
 restart_name="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$container_name")"
 restart_maximum="$(docker inspect -f '{{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$container_name")"
 create_args=(--name "$candidate_name" --network host --env-file "$runtime_env_file")
-create_args+=(--mount type=bind,source=/opt/aureum-sales-crm/android-releases,target=/var/lib/aureum/releases/android)
-create_args+=(--mount type=bind,source=/opt/aureum-sales-crm/data,target=/data)
+create_args+=(--mount 'type=bind,source=/opt/aureum-sales-crm/android-releases,target=/var/lib/aureum/releases/android')
+create_args+=(--mount 'type=bind,source=/opt/aureum-sales-crm/data,target=/data')
 case "$restart_name" in
   ''|no) test "$restart_maximum" = 0 || die 'Unsupported retry count for restart policy no.' ;;
   always|unless-stopped) test "$restart_maximum" = 0 || die "Unsupported retry count for restart policy ${restart_name}."; create_args+=(--restart "$restart_name") ;;

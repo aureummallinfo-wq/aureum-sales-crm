@@ -88,7 +88,7 @@ test('candidate preserves only the two reviewed production bind mounts', () => {
     ['/opt/aureum-sales-crm/data', '/data']
   ]) {
     assert.match(script, new RegExp(`Source":"${source}","Target":"${target}"`));
-    assert.ok(script.includes(`--mount type=bind,source=${source},target=${target}`));
+    assert.ok(script.includes(`--mount 'type=bind,source=${source},target=${target}'`));
   }
   assert.match(script, /test "\$current_host_config" = "\$candidate_host_config"/);
   const parity = script.indexOf('assert_supported_container_config "$current_image_id"');
