@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           release_tree="$(mktemp -d)"
-          trap 'rm -rf -- "$release_tree"' EXIT
+          trap 'chmod -R u+w "$release_tree" 2>/dev/null || true; rm -rf -- "$release_tree"' EXIT
           release_dir="/opt/aureum-sales-crm/releases/${GITHUB_SHA}"
           stage_dir="/opt/aureum-sales-crm/releases/.incoming-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           git archive "$GITHUB_SHA" | tar -xf - -C "$release_tree"
