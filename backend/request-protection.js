@@ -96,6 +96,7 @@ function createNeonRateStore(sql, { now = Date.now, onCleanupError = () => {} } 
 function ratePolicy(req, pathname, user, limits = {}) {
   if (pathname === '/api/auth/login') return { name: 'login', limit: limits.login || 30, identity: 'ip' };
   if (/^\/api\/webhooks\/leads\/[^/]+$/.test(pathname)) return { name: `webhook:${pathname.split('/').pop()}`, limit: limits.webhook || 120, identity: 'ip' };
+  if (pathname === '/api/chatbot/events') return { name: 'chatbot:events', limit: limits.webhook || 120, identity: 'ip' };
   if (!user) return { name: 'anonymous', limit: 120, identity: 'ip' };
   if (/(?:^|\/)(?:import|export|import-preview)(?:\/|$)/.test(pathname)) return { name: 'bulk', limit: limits.bulk || 10, identity: 'user' };
   return ['GET', 'HEAD'].includes(req.method)

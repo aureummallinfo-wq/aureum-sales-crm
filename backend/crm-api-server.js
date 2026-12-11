@@ -21,6 +21,7 @@ const { deriveAureumEmail } = require('./user-email');
 const { sendExpoPushMessages } = require('./push-notifications');
 const { publicKey: webPushPublicKey, validSubscription, sendWebPushMessages } = require('./web-push-notifications');
 const appReleaseStorage = require('./app-release-storage');
+const { ChatbotEventError, readRawBodyLimited, receiveChatbotEvent } = require('./chatbot-events');
 
 const PORT = Number(process.env.PORT || 4173);
 const ROOT = path.resolve(__dirname, '..');
@@ -1197,6 +1198,25 @@ async function handle(req, res) {
   } catch {
     const retryAfter = Math.max(1, Math.ceil((databaseRetryAt - Date.now()) / 1000));
     json(res, 503, { error: 'The database is temporarily unavailable. Please try again shortly.', code: 'DATABASE_UNAVAILABLE' }, { 'Retry-After': String(retryAfter) });
+    return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/chatbot/events') {
+    req.__aureumRelationalHandled = true;
+    if (!await enforceRequestBudget(req, res, url, null)) return;
+    try {
+      const rawBody = await readRawBodyLimited(req);
+      const result = await receiveChatbotEvent({
+        rawBody, headers: req.headers, sql: NEON_SQL, crmWorkspaceId: NEON_WORKSPACE_ID
+      });
+      json(res, 200, result);
+    } catch (error) {
+      if (error instanceof ChatbotEventError) {
+        json(res, error.status, { error: 'Chatbot event rejected.', code: error.code });
+      } else {
+        console.error('CRM chatbot event failed:', { requestId: req.__aureumRequestId, code: error.code || error.name });
+        json(res, 503, { error: 'Chatbot lead could not be confirmed.', code: 'CHATBOT_RECEIVER_UNAVAILABLE' });
+      }
+    }
     return;
   }
   const isPublicWebhook = req.method === 'POST' && /^\/api\/webhooks\/leads\/[^/]+$/.test(url.pathname);
