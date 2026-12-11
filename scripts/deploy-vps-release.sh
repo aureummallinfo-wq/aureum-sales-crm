@@ -218,12 +218,16 @@ assert_supported_container_config "$current_image_id"
 
 run_gate() { docker run --rm --network host --env-file "$gate_env_file" "$image_name" node scripts/apply-schema-migrations.js "$@"; }
 backup_database() {
+  local rehearsal_image="${1:-}"
   local backup_command="${AUREUM_DB_BACKUP_COMMAND:-}"
   local restore_command="${AUREUM_DB_RESTORE_VERIFY_COMMAND:-}"
   local line='' key='' value='' dump_path='' manifest_path=''
   local dump_seen=0 manifest_seen=0
   backup_result_file="$(mktemp)"
   chmod 600 "$backup_result_file"
+  if [[ -n "$rehearsal_image" && -n "$backup_command" ]]; then
+    die 'A custom database backup cannot bypass the isolated candidate migration rehearsal.'
+  fi
   if [[ -n "$backup_command" ]]; then
     test -n "$restore_command" || die 'A custom database backup command requires AUREUM_DB_RESTORE_VERIFY_COMMAND; migration is blocked without paired restore proof.'
     AUREUM_DB_BACKUP_RESULT_FILE="$backup_result_file" bash -c "$backup_command" || die 'Custom database backup failed; no migration was started.'
@@ -258,7 +262,7 @@ backup_database() {
       bash -c "$restore_command" || die 'Custom backup restore verification failed; no migration was started.'
   else
     test -x "$release_dir/scripts/verify-vps-postgres-restore.sh" || die 'The reviewed restore-drill script is unavailable.'
-    bash "$release_dir/scripts/verify-vps-postgres-restore.sh" "$dump_path" "$manifest_path" || die 'The exact pre-migration backup failed its isolated restore drill.'
+    bash "$release_dir/scripts/verify-vps-postgres-restore.sh" "$dump_path" "$manifest_path" "$rehearsal_image" || die 'The exact pre-migration backup failed its isolated restore or candidate migration rehearsal.'
   fi
   echo 'Exact pre-migration backup and isolated restore drill verified.'
 }
@@ -278,6 +282,12 @@ case "$migration_mode" in
     case "$gate_status" in
       0) echo 'Database schema is current; no write freeze is needed for migration.' ;;
       3)
+        # Rehearse the candidate against a fresh, consistent production dump
+        # while the live container is still serving. A failure cannot cause
+        # downtime or alter the production database.
+        backup_database "$image_name"
+        rm -f -- "$backup_result_file"
+        backup_result_file=''
         require_write_freeze_ack
         stop_current_for_change
         backup_database

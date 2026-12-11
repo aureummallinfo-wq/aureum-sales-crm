@@ -3,6 +3,7 @@ set -Eeuo pipefail
 
 dump_input="${1:-}"
 manifest_input="${2:-}"
+migration_image="${3:-}"
 postgres_image="${AUREUM_RESTORE_DRILL_POSTGRES_IMAGE:-postgres:16-alpine}"
 restore_user='aureum_restore_drill'
 restore_db='aureum_restore_drill'
@@ -44,6 +45,7 @@ resource_prefix="aureum-crm-restore-drill-${run_id}"
 container_name="${resource_prefix}-pg"
 network_name="${resource_prefix}-net"
 restore_password="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+stage_env_file=''
 
 safe_resource_name() {
   [[ "$1" =~ ^aureum-crm-restore-drill-[0-9]{8}T[0-9]{6}Z-[0-9]+-[a-f0-9]{8}-(pg|net)$ ]]
@@ -52,6 +54,7 @@ safe_resource_name() {
 cleanup() {
   local status=$?
   set +e
+  if [[ -n "$stage_env_file" && -f "$stage_env_file" && ! -L "$stage_env_file" ]]; then rm -f -- "$stage_env_file"; fi
 
   if safe_resource_name "$container_name" && docker inspect "$container_name" >/dev/null 2>&1; then
     local purpose container_run_id
@@ -171,6 +174,35 @@ latest_migration="$(docker exec --env "PGPASSWORD=${restore_password}" "$contain
   psql --host 127.0.0.1 --username "$restore_user" --dbname "$restore_db" \
   --set ON_ERROR_STOP=1 --tuples-only --no-align \
   --command 'SELECT name FROM crm.schema_migrations ORDER BY name DESC LIMIT 1;')"
+
+if [[ -n "$migration_image" ]]; then
+  [[ "$migration_image" =~ ^[A-Za-z0-9][A-Za-z0-9._/:@-]*$ ]] || die 'The rehearsal image reference is unsafe.'
+  docker image inspect "$migration_image" >/dev/null 2>&1 || die 'The exact candidate image is unavailable for migration rehearsal.'
+  staging_url="postgresql://${restore_user}:${restore_password}@${container_name}:5432/${restore_db}"
+  umask 077
+  stage_env_file="$(mktemp)"
+  chmod 600 "$stage_env_file"
+  printf 'DATABASE_URL_UNPOOLED=%s\n' "$staging_url" > "$stage_env_file"
+  docker run --rm --network "$network_name" \
+    --env-file "$stage_env_file" \
+    "$migration_image" node scripts/apply-schema-migrations.js --apply \
+    || die 'Candidate migrations failed on the isolated production-data restore.'
+  docker run --rm --network "$network_name" \
+    --env-file "$stage_env_file" \
+    "$migration_image" node scripts/apply-schema-migrations.js --require-current \
+    || die 'Candidate schema checks failed after the isolated migration rehearsal.'
+  summary_after="$(docker exec --env "PGPASSWORD=${restore_password}" "$container_name" \
+    psql --host 127.0.0.1 --username "$restore_user" --dbname "$restore_db" \
+    --set ON_ERROR_STOP=1 --tuples-only --no-align --field-separator='=' --command "$summary_sql")"
+  [[ "$(echo "$summary" | awk -F= '$1 != "schema_migrations"')" == \
+     "$(echo "$summary_after" | awk -F= '$1 != "schema_migrations"')" ]] \
+    || die 'Business row counts changed during isolated migration rehearsal.'
+  latest_after="$(docker exec --env "PGPASSWORD=${restore_password}" "$container_name" \
+    psql --host 127.0.0.1 --username "$restore_user" --dbname "$restore_db" \
+    --set ON_ERROR_STOP=1 --tuples-only --no-align \
+    --command 'SELECT name FROM crm.schema_migrations ORDER BY name DESC LIMIT 1;')"
+  echo "Isolated candidate migration rehearsal passed through ${latest_after}; business row counts preserved."
+fi
 
 sha256sum "$dump_path"
 echo 'Restore-drill aggregate counts:'

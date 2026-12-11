@@ -10,7 +10,10 @@ test('restore drill is isolated from production containers and connection string
   assert.match(source, /docker network create --internal/);
   assert.match(source, /--network none/);
   assert.match(source, /source=\$\{dump_path\},destination=\/restore-source\.dump,readonly/);
-  assert.doesNotMatch(source, /DATABASE_URL/);
+  assert.match(source, /staging_url="postgresql:\/\/\$\{restore_user\}:\$\{restore_password\}@\$\{container_name\}:5432\/\$\{restore_db\}"/);
+  assert.match(source, /printf 'DATABASE_URL_UNPOOLED=%s\\n' "\$staging_url" > "\$stage_env_file"/);
+  assert.match(source, /--env-file "\$stage_env_file"/);
+  assert.doesNotMatch(source, /docker inspect.*aureum-sales-crm/);
   assert.doesNotMatch(source, /aureum-sales-crm/);
   assert.doesNotMatch(source, /aureum-postgres/);
   assert.doesNotMatch(source, /(?:^|\s)(?:-p|--publish)(?:\s|=)/m);

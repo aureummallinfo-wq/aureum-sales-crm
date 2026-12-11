@@ -100,10 +100,13 @@ test('every pre-migration backup must publish exact paths and pass an isolated r
   assert.match(script, /\n      dump_path\)/);
   assert.match(script, /\n      manifest_path\)/);
   assert.match(script, /verify-vps-postgres-restore\.sh" "\$dump_path" "\$manifest_path"/);
-  assert.match(script, /exact pre-migration backup failed its isolated restore drill/i);
+  assert.match(script, /exact pre-migration backup failed its isolated restore or candidate migration rehearsal/i);
   const restore = script.indexOf('verify-vps-postgres-restore.sh" "$dump_path" "$manifest_path"');
   const firstApply = script.indexOf('run_gate --apply');
   assert.ok(restore !== -1 && firstApply !== -1 && restore < firstApply);
+  const rehearsal = script.indexOf('backup_database "$image_name"');
+  const pause = script.indexOf('stop_current_for_change', rehearsal);
+  assert.ok(rehearsal !== -1 && pause > rehearsal, 'candidate migration rehearsal must precede the live write pause');
   assert.match(script, /A custom database backup command requires AUREUM_DB_RESTORE_VERIFY_COMMAND/);
   assert.match(script, /AUREUM_VERIFIED_BACKUP_PATH="\$dump_path"/);
   assert.match(script, /AUREUM_VERIFIED_BACKUP_MANIFEST_PATH="\$manifest_path"/);
