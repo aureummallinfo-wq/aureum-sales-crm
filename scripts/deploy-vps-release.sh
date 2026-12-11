@@ -135,7 +135,11 @@ assert_supported_container_config() {
   local field='' current_value='' candidate_value=''
   network_mode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container_name")"
   test "$network_mode" = host || die "Unsupported existing network mode: ${network_mode}"
-  test "$(docker inspect -f '{{json .Mounts}}' "$container_name")" = '[]' || die 'Existing mounts are not part of deployment contract v1; refusing to drop or reinterpret them.'
+  # The live CRM stores uploads and Android releases in these two host paths.
+  # Require the exact Docker mount configuration before reproducing it below.
+  local expected_mounts='[{"Type":"bind","Source":"/opt/aureum-sales-crm/android-releases","Target":"/var/lib/aureum/releases/android"},{"Type":"bind","Source":"/opt/aureum-sales-crm/data","Target":"/data"}]'
+  test "$(docker inspect -f '{{json .HostConfig.Binds}}' "$container_name")" = null || die 'Unexpected legacy bind configuration; refusing to reinterpret mounts.'
+  test "$(docker inspect -f '{{json .HostConfig.Mounts}}' "$container_name")" = "$expected_mounts" || die 'Existing mounts differ from the reviewed two-path contract.'
   assert_image_defaults "$container_name" "$current_image_id"
   assert_image_defaults "$candidate_name" "$built_image_id"
   current_host_config="$(docker inspect -f '{{json .HostConfig}}' "$container_name")"
@@ -202,6 +206,8 @@ preflight_disk_space 'after the image build'
 restart_name="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$container_name")"
 restart_maximum="$(docker inspect -f '{{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$container_name")"
 create_args=(--name "$candidate_name" --network host --env-file "$runtime_env_file")
+create_args+=(--mount type=bind,source=/opt/aureum-sales-crm/android-releases,target=/var/lib/aureum/releases/android)
+create_args+=(--mount type=bind,source=/opt/aureum-sales-crm/data,target=/data)
 case "$restart_name" in
   ''|no) test "$restart_maximum" = 0 || die 'Unsupported retry count for restart policy no.' ;;
   always|unless-stopped) test "$restart_maximum" = 0 || die "Unsupported retry count for restart policy ${restart_name}."; create_args+=(--restart "$restart_name") ;;
@@ -215,6 +221,11 @@ esac
 docker create "${create_args[@]}" "$image_name" >/dev/null
 candidate_created=1
 assert_supported_container_config "$current_image_id"
+
+if [[ "${AUREUM_PREFLIGHT_ONLY:-0}" = 1 ]]; then
+  echo 'Candidate image and runtime configuration parity passed; live CRM was not changed.'
+  exit 0
+fi
 
 run_gate() { docker run --rm --network host --env-file "$gate_env_file" "$image_name" node scripts/apply-schema-migrations.js "$@"; }
 backup_database() {

@@ -79,6 +79,24 @@ test('preflight and candidate parity fail before the live container changes', ()
   for (const field of ['Entrypoint', 'Cmd', 'Healthcheck', 'Labels', 'StopSignal']) assert.match(script, new RegExp(`\\b${field}\\b`));
 });
 
+test('candidate preserves only the two reviewed production bind mounts', () => {
+  const script = read('scripts/deploy-vps-release.sh');
+  assert.match(script, /existing mounts differ from the reviewed two-path contract/i);
+  assert.match(script, /HostConfig\.Binds/);
+  for (const [source, target] of [
+    ['/opt/aureum-sales-crm/android-releases', '/var/lib/aureum/releases/android'],
+    ['/opt/aureum-sales-crm/data', '/data']
+  ]) {
+    assert.match(script, new RegExp(`Source":"${source}","Target":"${target}"`));
+    assert.ok(script.includes(`--mount type=bind,source=${source},target=${target}`));
+  }
+  assert.match(script, /test "\$current_host_config" = "\$candidate_host_config"/);
+  const parity = script.indexOf('assert_supported_container_config "$current_image_id"');
+  const preview = script.indexOf('AUREUM_PREFLIGHT_ONLY', parity);
+  const migration = script.indexOf('run_gate() {', parity);
+  assert.ok(parity < preview && preview < migration, 'preflight returns before migration or cutover');
+});
+
 test('rollback is armed immediately before stop and disarmed only after readiness', () => {
   const script = read('scripts/deploy-vps-release.sh');
   assert.match(script, /cutover_armed=1\n  trap rollback_on_exit EXIT\n  docker stop "\$container_name"/);
