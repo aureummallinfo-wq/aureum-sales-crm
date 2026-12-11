@@ -11,7 +11,7 @@ const migration = file => fs.readFileSync(path.join(__dirname, '../../../db/migr
 
 test('Meta lead IDs survive intake and reach n8n with status changes, without free text', async t => {
   const db = new PGlite(); t.after(() => db.close());
-  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '004_crm_integration_metadata.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '015_meta_crm_feedback.sql', '023_lead_received_at.sql', '027_meta_lead_staging.sql', '028_meta_lead_attribution.sql', '029_meta_lead_final_fields.sql', '038_meta_duplicate_phone_quality.sql']) await db.exec(migration(file));
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '004_crm_integration_metadata.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '015_meta_crm_feedback.sql', '023_lead_received_at.sql', '027_meta_lead_staging.sql', '028_meta_lead_attribution.sql', '029_meta_lead_final_fields.sql', '034_meta_lead_notifications.sql', '038_meta_duplicate_phone_quality.sql']) await db.exec(migration(file));
   const sql = { query: async (text, params) => (await db.query(text, params)).rows };
   const repo = createNeonRepository(sql);
   const [w] = await sql.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Meta feedback test','meta') RETURNING id");
@@ -35,12 +35,14 @@ test('Meta lead IDs survive intake and reach n8n with status changes, without fr
     assert.equal(row.external_lead_id, metaLeadId);
     assert.equal(row.received_at.toISOString(), '2026-11-21T01:14:21.000Z');
     assert.equal((await sql.query("SELECT count(*)::int AS n FROM crm.outbox_events WHERE event_type='lead_created'"))[0].n, 1);
+    assert.equal((await sql.query("SELECT count(*)::int AS n FROM crm.notifications WHERE user_id=(SELECT id FROM crm.users WHERE legacy_id='super_admin') AND event_key='new_lead_received'"))[0].n, 1);
   });
 
   await t.test('a retry with a new idempotency key matches the same Meta lead ID', async () => {
     const result = await intake({ external_lead_id: metaLeadId, idempotency_key: 'second' });
     assert.equal(result.duplicate, true);
     assert.equal((await sql.query('SELECT count(*)::int AS n FROM crm.leads WHERE external_lead_id=$1', [metaLeadId]))[0].n, 1);
+    assert.equal((await sql.query("SELECT count(*)::int AS n FROM crm.notifications WHERE event_key='new_lead_received'"))[0].n, 1);
   });
 
   await t.test('webhook intake repairs a missing source catalog row', async () => {

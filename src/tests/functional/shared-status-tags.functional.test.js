@@ -34,14 +34,14 @@ test('multiple status tags synchronize the follow-up, lead and customer and reje
   await request(`/api/customers/${customer.id}/status`, 'PATCH', { status: 'Qualified' });
   assert.equal((await request(`/api/leads/${lead.id}`)).body.data.status, 'Qualified');
   await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'Not Interested' });
-  assert.equal((await request(`/api/customers/${customer.id}`)).body.data.customer_status, 'Closed Lost');
+  assert.equal((await request(`/api/customers/${customer.id}`)).body.data.customer_status, 'Not Interested');
   const invalid = await request(`/api/customers/${customer.id}/notes`, 'POST', { note: 'Do not save.', next_followup_days: 'none', followup_tag: 'VIP' });
   assert.equal(invalid.response.status, 422);
-  assert.equal((await request(`/api/leads/${lead.id}`)).body.data.status, 'Closed Lost');
-  assert.equal((await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'Closed Lost' })).response.status, 200);
+  assert.equal((await request(`/api/leads/${lead.id}`)).body.data.status, 'Not Interested');
+  assert.equal((await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'Closed Lost' })).response.status, 422);
   const updated = await request(`/api/customers/${customer.id}`, 'PATCH', { tags: policy.values });
   assert.equal(updated.response.status, 200);
-  assert.equal((await request(`/api/leads/${lead.id}`)).body.data.status,'Closed Lost');
+  assert.equal((await request(`/api/leads/${lead.id}`)).body.data.status,'Not Interested');
   assert.equal((await request(`/api/follow-ups/${reminder.id}`)).body.data.status,'Cancelled');
   assert.equal((await request('/api/follow-ups/my')).body.data.some(item=>item.id===reminder.id),false);
   await request(`/api/leads/${lead.id}`, 'PATCH', { tags: ['Cold', 'No Response'] });
@@ -62,6 +62,9 @@ test('status migration preserves original labels and retires old definitions wit
   await db.exec(migration('009_shared_crm_status_tags.sql'));
   await db.exec(migration('009_shared_crm_status_tags.sql'));
   await db.exec(migration('011_expand_crm_status_tags.sql'));
+  await db.exec(migration('012_opportunity_closure.sql'));
+  await db.exec(migration('016_closed_won_followup_lifecycle.sql'));
+  await db.exec(migration('040_merge_closed_lost_into_not_interested.sql'));
   const leads = (await db.query('SELECT l.metadata,s.name FROM crm.leads l JOIN crm.lead_statuses s ON s.id=l.status_id')).rows;
   assert.equal(leads.length, 1);
   assert.equal(leads[0].name, 'Not Interested');
@@ -74,5 +77,5 @@ test('status migration preserves original labels and retires old definitions wit
     const rows = (await db.query(`SELECT name FROM crm.${table} WHERE is_active=true ORDER BY array_position($1::text[],name)`, [policy.values])).rows;
     assert.deepEqual(rows.map(item => item.name), policy.values);
   }
-  assert.equal((await db.query('SELECT is_active FROM crm.lead_statuses WHERE id=$1', [old.id])).rows[0].is_active, true);
+  assert.equal((await db.query('SELECT is_active FROM crm.lead_statuses WHERE id=$1', [old.id])).rows[0].is_active, false);
 });

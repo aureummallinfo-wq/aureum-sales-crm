@@ -25,7 +25,7 @@ test('CRM exposes a stable Meta versus manual lead origin contract', () => {
   assert.match(leads, /lead-origin-badge/);
   assert.match(leads, /primaryStatuses\.filter\(status => status !== 'New'\)/);
   assert.match(css, /\.lead-origin-meta/);
-  assert.match(index, /aureum-design-system\.css\?v=20261207-lead-attribution-panel/);
+  assert.match(index, /aureum-design-system\.css\?v=20261209-report-figma-complete/);
   assert.match(leads, /item\('Source channel'/);
   assert.match(leads, /item\('Campaign ID'/);
   assert.match(leads, /item\('Ad set ID'/);

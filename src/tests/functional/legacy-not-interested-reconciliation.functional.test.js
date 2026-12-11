@@ -8,7 +8,7 @@ const { createNeonRepository } = require('../../../backend/db/neon-repository');
 test('legacy Not Interested opportunities remain in Customers and leave active Follow-ups', async t => {
   const db = new PGlite();
   t.after(() => db.close());
-  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '012_opportunity_closure.sql']) {
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '008_customer_statuses.sql', '012_opportunity_closure.sql']) {
     await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations', file), 'utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', ''));
   }
 
@@ -40,13 +40,15 @@ test('legacy Not Interested opportunities remain in Customers and leave active F
   await sql.query(`UPDATE crm.customers SET customer_status='Not Interested',metadata='{"tags":["Not Interested","Follow-up"]}'::jsonb WHERE id=$1`, [customer.id]);
 
   await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations/013_reconcile_legacy_not_interested.sql'), 'utf8'));
+  await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations/016_closed_won_followup_lifecycle.sql'), 'utf8'));
+  await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations/040_merge_closed_lost_into_not_interested.sql'), 'utf8'));
 
   await t.test('canonicalizes the status and cancels only the closed opportunity reminder', async () => {
-    assert.equal((await repo.getLead(workspace.id, 'legacy-lead')).status, 'Closed Lost');
+    assert.equal((await repo.getLead(workspace.id, 'legacy-lead')).status, 'Not Interested');
     const savedCustomer = await repo.getCustomer(workspace.id, 'legacy-customer');
-    assert.equal(savedCustomer.customer_status, 'Closed Lost');
+    assert.equal(savedCustomer.customer_status, 'Not Interested');
     assert.equal(savedCustomer.next_follow_up_at, null);
-    assert.equal((await repo.listCustomers({ workspaceId: workspace.id, user: actor, status: 'Closed Lost' })).length, 1);
+    assert.equal((await repo.listCustomers({ workspaceId: workspace.id, user: actor, status: 'Not Interested' })).length, 1);
     assert.equal((await repo.listFollowUps({ workspaceId: workspace.id, user: actor })).length, 0);
     assert.equal((await repo.listCustomerFollowUpHistory(workspace.id, 'legacy-customer', actor)).length, 1);
 

@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const policy = require('../../../../frontend/shared/crm-status-tags');
 const { notePlan } = require('../../../../backend/followup-workflow');
 const root = path.resolve(__dirname, '../../../..');
-const expected = ['New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking', 'Closed Won', 'Closed Lost', 'No Response', 'Not Interested', 'Invalid'];
+const expected = ['New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking', 'Closed Won', 'No Response', 'Not Interested', 'Invalid'];
 const expectedTags = ['New', 'Contacted', 'Qualified', 'Cold', 'Follow-up', 'Visit Scheduled', 'Negotiation', 'Closed Won', 'No Response', 'Not Interested', 'Invalid'];
 
 test('lead, customer, report and follow-up forms expose exactly the approved status tags', () => {
@@ -19,7 +19,8 @@ test('lead, customer, report and follow-up forms expose exactly the approved sta
   for (const values of [policy.tagValues, window.AureumLeadConstants.tags, window.AureumCustomerConstants.tags]) assert.deepEqual(Array.from(values), expectedTags);
   const form = window.AureumFollowUpNoteUI.scheduleFields({ tag: 'VIP' });
   assert.match(form, /Status tags<select[^>]*multiple/);
-  assert.deepEqual([...form.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]), expectedTags);
+  const statusOptions = form.match(/Status tags<select[^>]*>([\s\S]*?)<\/select>/)?.[1] || '';
+  assert.deepEqual([...statusOptions.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]), expectedTags);
   assert.match(form, /value="Follow-up" selected/);
   const multiple = window.AureumFollowUpNoteUI.scheduleFields({ selectedTags: ['Qualified', 'Follow-up', 'Visit Scheduled'] });
   for (const tag of ['Qualified', 'Follow-up', 'Visit Scheduled']) assert.ok(multiple.includes(`value="${tag}" selected`));
@@ -32,7 +33,7 @@ test('workflow validates status tags and replaces a previous status without eras
   assert.deepEqual(policy.withStatus(['Imported Lead', 'Hot', 'VIP'], 'Negotiation'), ['Imported Lead', 'Hot', 'VIP', 'Negotiation']);
   assert.deepEqual(policy.withStatus(['Imported Lead', 'New'], ['Qualified', 'Follow-up', 'Visit Scheduled']), ['Imported Lead', 'Qualified', 'Follow-up', 'Visit Scheduled']);
   assert.deepEqual(notePlan({ followup_tag: ['Qualified', 'Follow-up'], next_followup_days: 'none' }).tags, ['Qualified', 'Follow-up']);
-  assert.equal(policy.normalize('Closed Lost'), 'Closed Lost');
+  assert.equal(policy.normalize('Closed Lost'), 'Not Interested');
   assert.equal(policy.normalize('Booking'), 'Booking');
   assert.equal(policy.normalize('Active'), 'New');
   assert.equal(policy.isTerminal('Closed Won', []), true);

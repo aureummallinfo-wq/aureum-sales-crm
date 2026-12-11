@@ -1,9 +1,14 @@
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const path = require('node:path');
 const net = require('node:net');
 const http = require('node:http');
 
 const ROOT = path.resolve(__dirname, '../../..');
+
+function createFixturePassword() {
+  return `Qa!${crypto.randomBytes(18).toString('base64url')}1a`;
+}
 
 function wait(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -92,6 +97,7 @@ async function startApiServer(t, { env = {} } = {}) {
 
   async function login(identifier, password) {
     const defaultPasswords = {
+      'saqib@aureum.com': 'Rao@1234',
       'waqas@aureum.com': 'Waqas@123',
       'dua@aureum.com': 'Rana@123',
       'adan@aureum.com': 'Rehman@123'
@@ -109,4 +115,4 @@ async function startApiServer(t, { env = {} } = {}) {
   return { base, request, rawRequest, login, output: () => output };
 }
 
-module.exports = { ROOT, startApiServer };
+module.exports = { ROOT, startApiServer, createFixturePassword };

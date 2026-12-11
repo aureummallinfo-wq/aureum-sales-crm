@@ -4,7 +4,7 @@ const canonicalLeadSources = leadConstants.sources || ['Website', 'WhatsApp', 'F
 const canonicalPriorities = leadConstants.priorities || ['Low', 'Medium', 'High', 'VIP'];
 
 window.AureumCustomerConstants = {
-  statuses: window.AureumCRMStatusTags?.values || ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","Closed Lost","No Response","Not Interested","Invalid"],
+  statuses: window.AureumCRMStatusTags?.values || ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"],
   // Customers and Leads must expose the same vocabulary. These values are
   // read from the lead constants when available because both screens filter
   // the same underlying CRM fields.

@@ -6,10 +6,10 @@
 // consolidation, status renames, reconciliation), so re-running them on every
 // release would keep changing live records.
 //
-//   --status                 list applied/pending files and check required objects (default)
+//   --status                 read-only list of applied/pending files, drift and required checks (default)
 //   --baseline-through=NNN   one-time: record files up to NNN as already applied, without running them
 //   --apply [--through=NNN]  apply pending files in order, each in its own transaction
-//   --require-current        exit 1 unless nothing is pending and every required object exists
+//   --require-current        read-only; fail unless the ledger and required schema are current
 //
 // Output is limited to file names, schema checks and aggregate row counts.
 const crypto = require('node:crypto');
@@ -19,10 +19,19 @@ const { createPostgresSql } = require('../backend/db/sql-client');
 
 const EXIT_PENDING = 3;
 const EXIT_NO_BASELINE = 4;
+const EXIT_LEDGER_DRIFT = 5;
 const migrationsDir = path.resolve(__dirname, '..', 'db', 'migrations');
 const args = process.argv.slice(2);
 const flag = name => args.includes(`--${name}`);
-const option = name => (args.find(arg => arg.startsWith(`--${name}=`)) || '').split('=')[1] || '';
+const optionArgument = name => args.find(arg => arg === `--${name}` || arg.startsWith(`--${name}=`));
+
+function migrationNumberOption(name) {
+  const argument = optionArgument(name);
+  if (!argument) return '';
+  const value = argument.slice(`--${name}=`.length);
+  if (!/^\d{3}$/.test(value)) throw new Error(`--${name} needs exactly three digits, for example 014.`);
+  return value;
+}
 
 // Objects the deployed code queries directly, with the file that creates them.
 const REQUIRED_OBJECTS = [
@@ -44,7 +53,26 @@ const REQUIRED_OBJECTS = [
   ['035_goal_workspace_access.sql', 'table', 'crm.goals'],
   ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'requires_action'],
   ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'first_action_at'],
-  ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'assignment_source']
+  ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'assignment_source'],
+  ['040_merge_closed_lost_into_not_interested.sql', 'function', 'crm.transition_opportunity(uuid,uuid,uuid,text,text,jsonb,text)'],
+  ['042_manager_coaching_actions.sql', 'table', 'crm.manager_coaching_actions'],
+  ['042_manager_coaching_actions.sql', 'table', 'crm.manager_coaching_action_events']
+];
+const REQUIRED_INVARIANTS = [
+  {
+    source: '041_canonical_not_interested_notifications.sql',
+    label: 'canonical Not Interested notification definition is active and legacy definitions are inactive',
+    table: 'crm.notification_definitions',
+    query: `SELECT (
+      EXISTS (
+        SELECT 1 FROM crm.notification_definitions
+        WHERE event_key = 'opportunity_not_interested' AND is_active = true
+      ) AND NOT EXISTS (
+        SELECT 1 FROM crm.notification_definitions
+        WHERE event_key IN ('deal_closed_lost', 'opportunity_closed_lost') AND is_active = true
+      )
+    ) AS present`
+  }
 ];
 const COUNTED_TABLES = ['leads', 'customers', 'lead_notes', 'customer_notes', 'lead_activities', 'customer_activities', 'follow_ups'];
 
@@ -75,9 +103,11 @@ function checksum(name) {
   return crypto.createHash('sha256').update(fs.readFileSync(path.join(migrationsDir, name))).digest('hex');
 }
 
-async function ledger(client) {
-  const { rows } = await client.query('SELECT name FROM crm.schema_migrations');
-  return new Set(rows.map(row => row.name));
+async function readLedger(client) {
+  const exists = (await client.query("SELECT to_regclass('crm.schema_migrations') IS NOT NULL AS present")).rows[0].present;
+  if (!exists) return { exists: false, entries: new Map() };
+  const { rows } = await client.query('SELECT name, checksum FROM crm.schema_migrations ORDER BY name');
+  return { exists: true, entries: new Map(rows.map(row => [row.name, row.checksum])) };
 }
 
 async function checkObjects(client, through = '') {
@@ -89,6 +119,17 @@ async function checkObjects(client, through = '') {
     else if (kind === 'table') present = (await client.query('SELECT to_regclass($1) IS NOT NULL AS present', [name])).rows[0].present;
     else present = (await client.query('SELECT to_regprocedure($1) IS NOT NULL AS present', [name])).rows[0].present;
     if (!present) missing.push(`${kind} ${column ? `crm.${name}.${column}` : name} (from ${source})`);
+  }
+  return missing;
+}
+
+async function checkInvariants(client, through = '') {
+  const missing = [];
+  for (const invariant of REQUIRED_INVARIANTS) {
+    if (through && invariant.source.slice(0, 3) > through) continue;
+    const tableExists = (await client.query('SELECT to_regclass($1) IS NOT NULL AS present', [invariant.table])).rows[0].present;
+    const present = tableExists && (await client.query(invariant.query)).rows[0].present;
+    if (!present) missing.push(`${invariant.label} (from ${invariant.source})`);
   }
   return missing;
 }
@@ -105,27 +146,56 @@ async function counts(client) {
 }
 
 async function status(client) {
-  const applied = await ledger(client);
   const files = migrationFiles();
-  return { baselined: applied.size > 0, applied: files.filter(name => applied.has(name)), pending: files.filter(name => !applied.has(name)), missingObjects: await checkObjects(client) };
+  const localFiles = new Set(files);
+  const currentLedger = await readLedger(client);
+  const applied = files.filter(name => currentLedger.entries.has(name));
+  return {
+    baselined: currentLedger.entries.size > 0,
+    applied,
+    pending: files.filter(name => !currentLedger.entries.has(name)),
+    checksumMismatches: applied.filter(name => currentLedger.entries.get(name) !== checksum(name)),
+    unknownApplied: [...currentLedger.entries.keys()].filter(name => !localFiles.has(name)).sort(),
+    missingObjects: await checkObjects(client),
+    missingInvariants: await checkInvariants(client)
+  };
+}
+
+function hasLedgerDrift(current) {
+  return current.checksumMismatches.length > 0 || current.unknownApplied.length > 0;
 }
 
 async function baseline(client, through) {
-  if (!/^\d{3}$/.test(through)) throw new Error('--baseline-through needs a three-digit migration number, for example 013.');
-  if ((await ledger(client)).size) throw new Error('crm.schema_migrations already has entries; a baseline can only be recorded once.');
+  if ((await readLedger(client)).entries.size) throw new Error('crm.schema_migrations already has entries; a baseline can only be recorded once.');
   const files = migrationFiles().filter(name => name.slice(0, 3) <= through);
   if (!files.length || files[files.length - 1].slice(0, 3) !== through) throw new Error(`No migration file exists for baseline ${through}.`);
   const missing = await checkObjects(client, through);
-  if (missing.length) throw new Error(`Cannot baseline through ${through}; required objects are missing: ${missing.join('; ')}`);
+  const missingInvariants = await checkInvariants(client, through);
+  if (missing.length || missingInvariants.length) {
+    throw new Error(`Cannot baseline through ${through}; required checks failed: ${[...missing, ...missingInvariants].join('; ')}`);
+  }
   await client.query('BEGIN');
-  for (const name of files) await client.query('INSERT INTO crm.schema_migrations (name, checksum, baseline) VALUES ($1, $2, true)', [name, checksum(name)]);
-  await client.query('COMMIT');
+  try {
+    for (const name of files) await client.query('INSERT INTO crm.schema_migrations (name, checksum, baseline) VALUES ($1, $2, true)', [name, checksum(name)]);
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  }
   return files;
 }
 
 async function apply(client, through) {
   const before = await status(client);
   if (!before.baselined) return { error: 'No baseline recorded. On an existing database run --baseline-through=NNN once with the last migration already applied.', exit: EXIT_NO_BASELINE };
+  if (hasLedgerDrift(before)) {
+    return {
+      error: 'Migration ledger drift detected; no migration was applied.',
+      checksumMismatches: before.checksumMismatches,
+      unknownApplied: before.unknownApplied,
+      exit: EXIT_LEDGER_DRIFT
+    };
+  }
   const files = before.pending.filter(name => !through || name.slice(0, 3) <= through);
   const countsBefore = await counts(client);
   const applied = [];
@@ -144,29 +214,56 @@ async function apply(client, through) {
   return { applied, countsBefore, countsAfter: await counts(client) };
 }
 
+function lockTimeoutMs() {
+  const raw = String(process.env.AUREUM_SCHEMA_LOCK_TIMEOUT_MS || '10000');
+  if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 60000) {
+    throw new Error('AUREUM_SCHEMA_LOCK_TIMEOUT_MS must be an integer from 1 through 60000.');
+  }
+  return Number(raw);
+}
+
+async function acquireMigrationLock(client) {
+  const timeout = lockTimeoutMs();
+  const deadline = Date.now() + timeout;
+  while (true) {
+    const locked = (await client.query("SELECT pg_try_advisory_lock(hashtext('aureum_schema_migrations')) AS locked")).rows[0].locked;
+    if (locked) return;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new Error(`Could not acquire the schema migration lock within ${timeout}ms.`);
+    await new Promise(resolve => setTimeout(resolve, Math.min(100, remaining)));
+  }
+}
+
 (async () => {
   const pool = createPostgresSql(connectionString()).pool;
   const client = await pool.connect();
+  let locked = false;
   try {
-    await client.query("SELECT pg_advisory_lock(hashtext('aureum_schema_migrations'))");
-    await ensureLedger(client);
-    if (option('baseline-through')) {
-      console.log(JSON.stringify({ baselined: await baseline(client, option('baseline-through')) }));
+    const baselineThrough = migrationNumberOption('baseline-through');
+    const through = migrationNumberOption('through');
+    if (baselineThrough || flag('apply')) {
+      await acquireMigrationLock(client);
+      locked = true;
+    }
+    if (baselineThrough) {
+      await ensureLedger(client);
+      console.log(JSON.stringify({ baselined: await baseline(client, baselineThrough) }));
       return;
     }
     if (flag('apply')) {
-      const result = await apply(client, option('through'));
+      const result = await apply(client, through);
       console.log(JSON.stringify(result));
       if (result.exit) process.exitCode = result.exit;
       return;
     }
     const current = await status(client);
     console.log(JSON.stringify({ ...current, counts: await counts(client) }));
-    if (flag('require-current')) process.exitCode = current.pending.length || current.missingObjects.length ? 1 : 0;
-    else if (!current.baselined) process.exitCode = EXIT_NO_BASELINE;
+    if (!current.baselined) process.exitCode = EXIT_NO_BASELINE;
+    else if (hasLedgerDrift(current)) process.exitCode = EXIT_LEDGER_DRIFT;
+    else if (flag('require-current')) process.exitCode = current.pending.length || current.missingObjects.length || current.missingInvariants.length ? 1 : 0;
     else if (current.pending.length) process.exitCode = EXIT_PENDING;
   } finally {
-    await client.query("SELECT pg_advisory_unlock(hashtext('aureum_schema_migrations'))").catch(() => {});
+    if (locked) await client.query("SELECT pg_advisory_unlock(hashtext('aureum_schema_migrations'))").catch(() => {});
     client.release();
     await pool.end();
   }

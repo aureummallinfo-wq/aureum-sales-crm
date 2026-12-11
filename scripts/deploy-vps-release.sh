@@ -1,174 +1,317 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-release_dir="${1:?release directory is required}"
-release_sha="${2:?release commit is required}"
+release_dir="${1:-}"
+release_sha="${2:-}"
+die() { echo "deploy-vps-release: $*" >&2; exit 1; }
+[[ "$release_sha" =~ ^[0-9a-f]{40}$ ]] || die 'Release commit must be a full 40-character lowercase hexadecimal SHA.'
+test -n "$release_dir" || die 'Release directory is required.'
+
 container_name="${AUREUM_CONTAINER_NAME:-aureum-sales-crm}"
 health_url="${AUREUM_HEALTH_URL:-http://127.0.0.1:4173/api/health/ready}"
 image_name="${AUREUM_IMAGE_NAME:-aureum-sales-crm}:${release_sha}"
 candidate_name="${container_name}.candidate-${release_sha:0:12}"
 backup_name="${container_name}.previous"
-migration_mode="${AUREUM_MIGRATION_MODE:-apply}"
+migration_mode="${AUREUM_MIGRATION_MODE:-require-current}"
+manifest_sha="${AUREUM_RELEASE_MANIFEST_SHA256:-}"
+maintenance_ack="${AUREUM_MAINTENANCE_ACKNOWLEDGEMENT:-}"
+minimum_free_kb="${AUREUM_MIN_FREE_KB:-5242880}"
+runtime_env_file=''
+gate_env_file=''
+actual_manifest_file=''
+backup_result_file=''
+built_image_id=''
+candidate_created=0
+cutover_armed=0
+current_stopped=0
 
-die() {
-  echo "deploy-vps-release: $*" >&2
-  exit 1
-}
-
-command -v docker >/dev/null 2>&1 || die 'Docker is not available to the deploy user.'
-test -d "$release_dir" || die "Release directory does not exist: $release_dir"
-docker inspect "$container_name" >/dev/null 2>&1 || die "Existing container not found: $container_name"
-
-network_mode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container_name")"
-restart_policy="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$container_name")"
-container_user="$(docker inspect -f '{{.Config.User}}' "$container_name")"
-working_dir="$(docker inspect -f '{{.Config.WorkingDir}}' "$container_name")"
-
-# The current VPS deployment uses host networking. Refuse an unfamiliar
-# networking mode rather than silently dropping port or network settings.
-test "$network_mode" = host || die "Unsupported existing network mode: $network_mode"
-
-mapfile -t env_values < <(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container_name")
-mapfile -t mount_values < <(docker inspect -f '{{range .Mounts}}{{.Type}}|{{.Source}}|{{.Destination}}|{{.RW}}{{"\n"}}{{end}}' "$container_name")
-mapfile -t entrypoint_values < <(docker inspect -f '{{range .Config.Entrypoint}}{{println .}}{{end}}' "$container_name")
-mapfile -t command_values < <(docker inspect -f '{{range .Config.Cmd}}{{println .}}{{end}}' "$container_name")
-
-docker build \
-  --label "org.opencontainers.image.revision=${release_sha}" \
-  --tag "$image_name" \
-  "$release_dir"
-
-# Schema gate: the release's code must not serve traffic against an older schema.
-# It runs in the new image with the live container's environment, applies only
-# migrations not yet recorded in crm.schema_migrations, and needs a backup first.
-gate_args=(--rm --network "$network_mode")
-for env_value in "${env_values[@]}"; do
-  [[ -n "$env_value" ]] && gate_args+=(--env "$env_value")
+for command_name in awk cat chmod cmp curl df docker find mktemp sha256sum sort xargs; do
+  command -v "$command_name" >/dev/null 2>&1 || die "Required command is unavailable: ${command_name}"
 done
-run_gate() {
-  docker run "${gate_args[@]}" "$image_name" node scripts/apply-schema-migrations.js "$@"
+
+remove_owned_candidate() {
+  local candidate_image=''
+  if (( candidate_created == 0 )) || ! docker inspect "$candidate_name" >/dev/null 2>&1; then return 0; fi
+  candidate_image="$(docker inspect -f '{{.Image}}' "$candidate_name" 2>/dev/null || true)"
+  if [[ -n "$built_image_id" && "$candidate_image" = "$built_image_id" ]]; then
+    docker rm -f "$candidate_name" >/dev/null 2>&1 || true
+  else
+    echo "deploy-vps-release: refusing to remove unexpected container ${candidate_name}; manual review is required." >&2
+  fi
 }
 
+cleanup_files() {
+  local path=''
+  for path in "$runtime_env_file" "$gate_env_file" "$actual_manifest_file" "$backup_result_file"; do [[ -z "$path" ]] || rm -f -- "$path"; done
+}
+
+cleanup_on_exit() {
+  local status=$?
+  trap - EXIT
+  set +e
+  remove_owned_candidate
+  cleanup_files
+  exit "$status"
+}
+
+rollback_release() {
+  local active_image=''
+  echo 'deploy-vps-release: deployment failed after the write freeze; restoring the previous container.' >&2
+  if docker inspect "$backup_name" >/dev/null 2>&1; then
+    if docker inspect "$container_name" >/dev/null 2>&1; then
+      active_image="$(docker inspect -f '{{.Image}}' "$container_name" 2>/dev/null || true)"
+      if [[ -n "$built_image_id" && "$active_image" = "$built_image_id" ]]; then
+        docker rm -f "$container_name" >/dev/null 2>&1 || true
+      else
+        echo "deploy-vps-release: refusing to remove unexpected container ${container_name}; previous container remains ${backup_name}." >&2
+        return 1
+      fi
+    fi
+    if ! docker inspect "$container_name" >/dev/null 2>&1; then docker rename "$backup_name" "$container_name" >/dev/null 2>&1 || true; fi
+  fi
+  if docker inspect "$container_name" >/dev/null 2>&1; then docker start "$container_name" >/dev/null 2>&1 || true; fi
+  remove_owned_candidate
+}
+
+rollback_on_exit() {
+  local status=$?
+  trap - EXIT
+  set +e
+  if (( cutover_armed == 1 )); then rollback_release; fi
+  cleanup_files
+  exit "$status"
+}
+
+trap cleanup_on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+validate_release_source() {
+  local marker_path="${release_dir}/.aureum-release-sha"
+  local manifest_path="${release_dir}/.aureum-release-manifest.sha256"
+  local observed_manifest_sha='' special_path='' writable_path=''
+  test -d "$release_dir" || die "Release directory does not exist: ${release_dir}"
+  [[ "$manifest_sha" =~ ^[0-9a-f]{64}$ ]] || die 'AUREUM_RELEASE_MANIFEST_SHA256 must be the trusted 64-character SHA-256 produced by CI.'
+  test -f "$marker_path" || die 'Release SHA marker is missing.'
+  test -f "$manifest_path" || die 'Release content manifest is missing.'
+  test "$(cat "$marker_path")" = "$release_sha" || die 'Release SHA marker does not match the requested commit.'
+  special_path="$(find "$release_dir" ! -type d ! -type f -print -quit)"
+  test -z "$special_path" || die 'Release tree contains a symlink or another unsupported non-regular path.'
+  writable_path="$(find "$release_dir" -perm /0222 -print -quit)"
+  test -z "$writable_path" || die 'Release tree is writable; CI releases must be immutable before deployment.'
+  observed_manifest_sha="$(sha256sum "$manifest_path" | awk '{print $1}')"
+  test "$observed_manifest_sha" = "$manifest_sha" || die 'Release manifest checksum does not match the trusted CI checksum.'
+  actual_manifest_file="$(mktemp)"
+  chmod 600 "$actual_manifest_file"
+  (cd "$release_dir"; find . -type f ! -path './.aureum-release-manifest.sha256' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$actual_manifest_file"
+  cmp -s "$manifest_path" "$actual_manifest_file" || die 'Release tree differs from the immutable CI manifest (missing, changed, or extra file).'
+  (cd "$release_dir"; sha256sum --check --strict .aureum-release-manifest.sha256 >/dev/null) || die 'At least one release file failed its SHA-256 check.'
+}
+
+preflight_disk_space() {
+  local stage="$1" docker_root='' available_kb=''
+  [[ "$minimum_free_kb" =~ ^[1-9][0-9]*$ ]] || die 'AUREUM_MIN_FREE_KB must be a positive integer.'
+  docker_root="$(docker info --format '{{.DockerRootDir}}')"
+  test -n "$docker_root" || die 'Docker root directory could not be determined.'
+  available_kb="$(df -Pk "$docker_root" | awk 'END {print $4}')"
+  [[ "$available_kb" =~ ^[0-9]+$ ]] || die "Could not determine Docker disk space ${stage}."
+  (( available_kb >= minimum_free_kb )) || die "Insufficient Docker disk space ${stage}: ${available_kb} KiB available, ${minimum_free_kb} KiB required."
+}
+
+image_config_value() { docker image inspect -f "{{json .Config.$2}}" "$1"; }
+container_config_value() { docker inspect -f "{{json .Config.$2}}" "$1"; }
+
+assert_image_defaults() {
+  local name="$1" image_id="$2" field='' from_container='' from_image=''
+  for field in Entrypoint Cmd Healthcheck Labels StopSignal User WorkingDir ExposedPorts Volumes Shell; do
+    from_container="$(container_config_value "$name" "$field")"
+    from_image="$(image_config_value "$image_id" "$field")"
+    test "$from_container" = "$from_image" || die "Unsupported runtime override in Config.${field}; deployment cannot reproduce it safely."
+  done
+}
+
+assert_supported_container_config() {
+  local current_image_id="$1" network_mode='' current_host_config='' candidate_host_config=''
+  local field='' current_value='' candidate_value=''
+  network_mode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container_name")"
+  test "$network_mode" = host || die "Unsupported existing network mode: ${network_mode}"
+  test "$(docker inspect -f '{{json .Mounts}}' "$container_name")" = '[]' || die 'Existing mounts are not part of deployment contract v1; refusing to drop or reinterpret them.'
+  assert_image_defaults "$container_name" "$current_image_id"
+  assert_image_defaults "$candidate_name" "$built_image_id"
+  current_host_config="$(docker inspect -f '{{json .HostConfig}}' "$container_name")"
+  candidate_host_config="$(docker inspect -f '{{json .HostConfig}}' "$candidate_name")"
+  test "$current_host_config" = "$candidate_host_config" || die 'Current HostConfig contains an unsupported security, resource, log, restart, mount, network, or runtime setting; candidate parity failed closed.'
+  for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr; do
+    current_value="$(container_config_value "$container_name" "$field")"
+    candidate_value="$(container_config_value "$candidate_name" "$field")"
+    test "$current_value" = "$candidate_value" || die "Candidate does not reproduce supported runtime Config.${field}."
+  done
+}
+
+write_runtime_env_files() {
+  local env_line='' env_key='' have_database_url=0
+  declare -A seen_env=()
+  umask 077
+  runtime_env_file="$(mktemp)"
+  gate_env_file="$(mktemp)"
+  chmod 600 "$runtime_env_file" "$gate_env_file"
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container_name" > "$runtime_env_file"
+  while IFS= read -r env_line || [[ -n "$env_line" ]]; do
+    [[ "$env_line" != *$'\r'* && "$env_line" != *$'\n'* && "$env_line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || die 'Current container has an environment entry that cannot be represented safely in a Docker env file.'
+    env_key="${env_line%%=*}"
+    [[ -z "${seen_env[$env_key]+present}" ]] || die "Current container has duplicate environment key ${env_key}; refusing ambiguous configuration."
+    seen_env["$env_key"]=1
+    case "$env_line" in
+      DATABASE_URL=?*|DATABASE_URL_UNPOOLED=?*) have_database_url=1; printf '%s\n' "$env_line" >> "$gate_env_file" ;;
+      AUREUM_SCHEMA_LOCK_TIMEOUT_MS=*) printf '%s\n' "$env_line" >> "$gate_env_file" ;;
+    esac
+  done < "$runtime_env_file"
+  (( have_database_url == 1 )) || die 'Current container has no non-empty DATABASE_URL_UNPOOLED or DATABASE_URL for the schema gate.'
+}
+
+require_write_freeze_ack() {
+  local expected="writes-paused:${release_sha}"
+  test "$maintenance_ack" = "$expected" || die "Pending migrations require AUREUM_MAINTENANCE_ACKNOWLEDGEMENT=${expected}."
+}
+
+stop_current_for_change() {
+  if (( current_stopped == 1 )); then return 0; fi
+  cutover_armed=1
+  trap rollback_on_exit EXIT
+  docker stop "$container_name" >/dev/null
+  current_stopped=1
+}
+
+validate_release_source
+docker info >/dev/null 2>&1 || die 'Docker daemon is not available to the deploy user.'
+preflight_disk_space 'before the image build'
+docker inspect "$container_name" >/dev/null 2>&1 || die "Existing container not found: ${container_name}"
+test "$(docker inspect -f '{{.State.Running}}' "$container_name")" = true || die 'Existing CRM container must be running before deployment.'
+! docker inspect "$candidate_name" >/dev/null 2>&1 || die "Candidate container already exists: ${candidate_name}"
+! docker inspect "$backup_name" >/dev/null 2>&1 || die "Previous container already exists: ${backup_name}; review it before deploying."
+current_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
+docker image inspect "$current_image_id" >/dev/null 2>&1 || die 'Existing container image is unavailable for configuration verification.'
+write_runtime_env_files
+
+docker build --label "org.opencontainers.image.revision=${release_sha}" --tag "$image_name" "$release_dir"
+built_image_id="$(docker image inspect -f '{{.Id}}' "$image_name")"
+test -n "$built_image_id" || die 'Built image could not be inspected.'
+test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_name")" = "$release_sha" || die 'Built image revision label does not match the requested release SHA.'
+preflight_disk_space 'after the image build'
+
+restart_name="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$container_name")"
+restart_maximum="$(docker inspect -f '{{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$container_name")"
+create_args=(--name "$candidate_name" --network host --env-file "$runtime_env_file")
+case "$restart_name" in
+  ''|no) test "$restart_maximum" = 0 || die 'Unsupported retry count for restart policy no.' ;;
+  always|unless-stopped) test "$restart_maximum" = 0 || die "Unsupported retry count for restart policy ${restart_name}."; create_args+=(--restart "$restart_name") ;;
+  on-failure)
+    [[ "$restart_maximum" =~ ^[0-9]+$ ]] || die 'Invalid on-failure restart retry count.'
+    restart_spec='on-failure'; (( restart_maximum == 0 )) || restart_spec+=":${restart_maximum}"
+    create_args+=(--restart "$restart_spec")
+    ;;
+  *) die "Unsupported restart policy: ${restart_name}" ;;
+esac
+docker create "${create_args[@]}" "$image_name" >/dev/null
+candidate_created=1
+assert_supported_container_config "$current_image_id"
+
+run_gate() { docker run --rm --network host --env-file "$gate_env_file" "$image_name" node scripts/apply-schema-migrations.js "$@"; }
 backup_database() {
   local backup_command="${AUREUM_DB_BACKUP_COMMAND:-}"
-  if [[ -z "$backup_command" && -x "$release_dir/scripts/backup-vps-postgres.sh" ]]; then
-    backup_command="bash '$release_dir/scripts/backup-vps-postgres.sh' '$container_name'"
+  local restore_command="${AUREUM_DB_RESTORE_VERIFY_COMMAND:-}"
+  local line='' key='' value='' dump_path='' manifest_path=''
+  local dump_seen=0 manifest_seen=0
+  backup_result_file="$(mktemp)"
+  chmod 600 "$backup_result_file"
+  if [[ -n "$backup_command" ]]; then
+    test -n "$restore_command" || die 'A custom database backup command requires AUREUM_DB_RESTORE_VERIFY_COMMAND; migration is blocked without paired restore proof.'
+    AUREUM_DB_BACKUP_RESULT_FILE="$backup_result_file" bash -c "$backup_command" || die 'Custom database backup failed; no migration was started.'
+  else
+    test -x "$release_dir/scripts/backup-vps-postgres.sh" || die 'Migrations are pending but the reviewed backup script is unavailable.'
+    AUREUM_DB_BACKUP_RESULT_FILE="$backup_result_file" bash "$release_dir/scripts/backup-vps-postgres.sh" "$container_name" || die 'Database backup failed; no migration was started.'
   fi
-  test -n "$backup_command" || die 'Migrations are pending but no database backup command is available.'
-  bash -c "$backup_command" || die 'Database backup failed; nothing was migrated.'
-}
-
-backup_and_apply() {
-  backup_database
-  run_gate --apply || die 'Schema migration failed; the running container was not changed.'
+  test -s "$backup_result_file" || die 'Database backup did not publish its exact dump and manifest paths.'
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" == *=* && "$line" != *$'\r'* && "$line" != *$'\n'* ]] || die 'Database backup returned an invalid result record.'
+    key="${line%%=*}"
+    value="${line#*=}"
+    case "$key" in
+      dump_path)
+        (( dump_seen == 0 )) || die 'Database backup returned duplicate dump paths.'
+        dump_path="$value"; dump_seen=1
+        ;;
+      manifest_path)
+        (( manifest_seen == 0 )) || die 'Database backup returned duplicate manifest paths.'
+        manifest_path="$value"; manifest_seen=1
+        ;;
+      *) die 'Database backup returned an unsupported result key.' ;;
+    esac
+  done < "$backup_result_file"
+  (( dump_seen == 1 && manifest_seen == 1 )) || die 'Database backup result must contain one dump path and one manifest path.'
+  [[ "$dump_path" = /* && "$manifest_path" = /* ]] || die 'Database backup result paths must be absolute.'
+  [[ ! -L "$dump_path" && -f "$dump_path" && -s "$dump_path" ]] || die 'Database backup result does not identify a non-empty regular dump.'
+  [[ ! -L "$manifest_path" && -f "$manifest_path" && -s "$manifest_path" ]] || die 'Database backup result does not identify a non-empty regular checksum manifest.'
+  if [[ -n "$backup_command" ]]; then
+    AUREUM_VERIFIED_BACKUP_PATH="$dump_path" \
+      AUREUM_VERIFIED_BACKUP_MANIFEST_PATH="$manifest_path" \
+      bash -c "$restore_command" || die 'Custom backup restore verification failed; no migration was started.'
+  else
+    test -x "$release_dir/scripts/verify-vps-postgres-restore.sh" || die 'The reviewed restore-drill script is unavailable.'
+    bash "$release_dir/scripts/verify-vps-postgres-restore.sh" "$dump_path" "$manifest_path" || die 'The exact pre-migration backup failed its isolated restore drill.'
+  fi
+  echo 'Exact pre-migration backup and isolated restore drill verified.'
 }
 
 gate_status=0
 run_gate --status || gate_status=$?
-if [[ "$migration_mode" = require-current ]]; then
-  case "$gate_status" in
-    0)
-      echo 'Database schema is current; migration-free deployment may continue.'
-      ;;
-    3)
-      die 'Database migrations are pending. Migration-free deployment stopped before changing the running container.'
-      ;;
-    4)
-      die 'The database has no recorded migration baseline. Migration-free deployment stopped before changing the running container.'
-      ;;
-    *)
-      die "Schema status check failed (exit ${gate_status})."
-      ;;
-  esac
-elif [[ "$migration_mode" = apply ]]; then
-  case "$gate_status" in
-    0)
-      echo 'Database schema is current.'
-      ;;
-    3)
-      backup_and_apply
-      ;;
-    4)
-      test -n "${AUREUM_SCHEMA_BASELINE_THROUGH:-}" || die 'The database has no migration baseline. Set AUREUM_SCHEMA_BASELINE_THROUGH only after confirming the existing schema.'
-      backup_database
-      run_gate "--baseline-through=${AUREUM_SCHEMA_BASELINE_THROUGH}" || die 'The existing schema did not pass the baseline verification; nothing was migrated.'
-      run_gate --apply || die 'Schema migration failed; the running container was not changed.'
-      ;;
-    *)
-      die "Schema status check failed (exit ${gate_status})."
-      ;;
-  esac
-else
-  die "Unsupported AUREUM_MIGRATION_MODE: ${migration_mode}"
-fi
-run_gate --require-current || die 'Schema verification failed; the running container was not changed.'
-
-docker rm -f "$candidate_name" >/dev/null 2>&1 || true
-docker rm -f "$backup_name" >/dev/null 2>&1 || true
-
-create_args=(--name "$candidate_name" --network "$network_mode")
-case "$restart_policy" in
-  always|unless-stopped|on-failure)
-    create_args+=(--restart "$restart_policy")
+case "$migration_mode" in
+  require-current)
+    case "$gate_status" in
+      0) echo 'Database schema is current; migration-free deployment may continue.' ;;
+      3) die 'Database migrations are pending. Deployment stopped before changing the running container.' ;;
+      4) die 'The database has no recorded migration baseline. Deployment stopped before changing the running container.' ;;
+      *) die "Schema status check failed (exit ${gate_status})." ;;
+    esac
     ;;
-  '')
+  apply)
+    case "$gate_status" in
+      0) echo 'Database schema is current; no write freeze is needed for migration.' ;;
+      3)
+        require_write_freeze_ack
+        stop_current_for_change
+        backup_database
+        run_gate --apply || die 'Schema migration failed while writes were paused.'
+        ;;
+      4)
+        test -n "${AUREUM_SCHEMA_BASELINE_THROUGH:-}" || die 'The database has no migration baseline. Set AUREUM_SCHEMA_BASELINE_THROUGH only after confirming the existing schema.'
+        require_write_freeze_ack
+        stop_current_for_change
+        backup_database
+        run_gate "--baseline-through=${AUREUM_SCHEMA_BASELINE_THROUGH}" || die 'The existing schema did not pass baseline verification.'
+        run_gate --apply || die 'Schema migration failed while writes were paused.'
+        ;;
+      *) die "Schema status check failed (exit ${gate_status})." ;;
+    esac
     ;;
-  *)
-    die "Unsupported restart policy: $restart_policy"
-    ;;
+  *) die "Unsupported AUREUM_MIGRATION_MODE: ${migration_mode}" ;;
 esac
+run_gate --require-current || die 'Schema verification failed; the candidate was not promoted.'
 
-if [[ -n "$container_user" ]]; then
-  create_args+=(--user "$container_user")
-fi
-if [[ -n "$working_dir" ]]; then
-  create_args+=(--workdir "$working_dir")
-fi
-
-for env_value in "${env_values[@]}"; do
-  [[ -n "$env_value" ]] && create_args+=(--env "$env_value")
-done
-
-for mount_value in "${mount_values[@]}"; do
-  IFS='|' read -r mount_type mount_source mount_destination mount_rw <<< "$mount_value"
-  [[ -n "$mount_source" && -n "$mount_destination" ]] || continue
-  mount_spec="type=${mount_type},source=${mount_source},destination=${mount_destination}"
-  [[ "$mount_rw" == true ]] || mount_spec+=',readonly'
-  create_args+=(--mount "$mount_spec")
-done
-
-if ((${#entrypoint_values[@]} > 0)); then
-  create_args+=(--entrypoint "${entrypoint_values[0]}")
-fi
-
-docker create "${create_args[@]}" "$image_name" "${command_values[@]}" >/dev/null
-
-rollback() {
-  docker rm -f "$container_name" >/dev/null 2>&1 || true
-  docker rm -f "$candidate_name" >/dev/null 2>&1 || true
-  if docker inspect "$backup_name" >/dev/null 2>&1; then
-    docker rename "$backup_name" "$container_name" >/dev/null 2>&1 || true
-    docker start "$container_name" >/dev/null 2>&1 || true
-  fi
-}
-
-docker stop "$container_name" >/dev/null
+stop_current_for_change
 docker rename "$container_name" "$backup_name"
 docker rename "$candidate_name" "$container_name"
 docker start "$container_name" >/dev/null
-
 healthy=0
 for _ in {1..30}; do
-  if curl --fail --silent --show-error --max-time 3 "$health_url" >/dev/null 2>&1; then
-    healthy=1
-    break
-  fi
+  if curl --fail --silent --show-error --max-time 3 "$health_url" >/dev/null 2>&1; then healthy=1; break; fi
   sleep 2
 done
+test "$healthy" = 1 || die 'New container failed readiness.'
 
-if [[ "$healthy" != 1 ]]; then
-  rollback
-  die "New container failed readiness; the previous container was restored."
-fi
-
+# Readiness is the only point at which rollback protection may be disarmed.
+cutover_armed=0
+trap cleanup_on_exit EXIT
+candidate_created=0
+docker rm "$backup_name" >/dev/null 2>&1 || echo "deploy-vps-release: warning: healthy release is active, but ${backup_name} could not be removed." >&2
 echo "CRM deployed: ${release_sha}"

@@ -8,6 +8,7 @@ state.notificationHydrated = false;
 state.notificationPollTimer = state.notificationPollTimer || null;
 state.notificationLoading = null;
 state.mobileSidebarOpen = state.mobileSidebarOpen || false;
+let mobileSidebarPreviousBodyOverflow9 = null;
 
 const aureumGoals68Render = render;
 const aureumGoals68Bind = bind;
@@ -63,7 +64,7 @@ function layout9(content) {
 
 function notificationScreen9(item) {
   if (item?.event_type === 'new_lead_received' && item?.related_entity_type === 'meta_lead_staging') return 'meta-inbox';
-  const routes = { follow_up_due: 'follow-ups', follow_up_overdue: 'follow-ups', follow_up_completed: 'follow-ups', task_assigned: 'tasks', new_lead_assigned: 'leads', new_lead_received: 'leads', lead_status_changed: 'leads', customer_note_added: 'customers', user_added: 'agents', deal_closed_won: 'reports', deal_closed_lost: 'reports' };
+  const routes = { follow_up_due: 'follow-ups', follow_up_overdue: 'follow-ups', follow_up_completed: 'follow-ups', task_assigned: 'tasks', new_lead_assigned: 'leads', new_lead_received: 'leads', lead_status_changed: 'leads', opportunity_not_interested: 'leads', customer_note_added: 'customers', user_added: 'agents', deal_closed_won: 'reports', deal_closed_lost: 'leads', opportunity_closed_lost: 'leads' };
   return routes[item?.event_type] || 'dashboard';
 }
 
@@ -148,6 +149,31 @@ function closeMobileSidebar9(event) {
   state.mobileSidebarOpen = false;
   state.chatRightInfoOpen = false;
   render();
+  focusMobileSidebarControl9('[data-mobile-sidebar-toggle]');
+}
+
+function syncMobileSidebarBodyScroll9() {
+  const bodyStyle = document.body?.style;
+  if (!bodyStyle) return;
+  if (!state.authUser) state.mobileSidebarOpen = false;
+  if (state.mobileSidebarOpen) {
+    if (mobileSidebarPreviousBodyOverflow9 === null) mobileSidebarPreviousBodyOverflow9 = bodyStyle.overflow || '';
+    bodyStyle.overflow = 'hidden';
+    return;
+  }
+  if (mobileSidebarPreviousBodyOverflow9 === null) return;
+  bodyStyle.overflow = mobileSidebarPreviousBodyOverflow9;
+  mobileSidebarPreviousBodyOverflow9 = null;
+}
+
+function focusMobileSidebarControl9(selector) {
+  const control = document.querySelector(selector);
+  if (control && typeof control.focus === 'function') control.focus();
+}
+
+function handleMobileSidebarKeydown9(event) {
+  if (event.key !== 'Escape' || !state.mobileSidebarOpen) return;
+  closeMobileSidebar9(event);
 }
 
 function bindMobileSidebarControls9() {
@@ -163,6 +189,7 @@ function bindMobileSidebar9() {
   if (state.mobileSidebarEventsBound) return;
   state.mobileSidebarEventsBound = true;
   document.addEventListener('click', handleMobileSidebarClick9, true);
+  document.addEventListener('keydown', handleMobileSidebarKeydown9);
 }
 
 function handleMobileSidebarClick9(event) {
@@ -175,6 +202,7 @@ function handleMobileSidebarClick9(event) {
   const navigationTarget = closest('.sidebar [data-screen]');
   if (navigationTarget) {
     state.mobileSidebarOpen = false;
+    syncMobileSidebarBodyScroll9();
     return;
   }
 
@@ -194,6 +222,7 @@ function handleMobileSidebarClick9(event) {
     state.chatRightInfoOpen = false;
   }
   render();
+  if (opening) focusMobileSidebarControl9('[data-mobile-sidebar-close]');
 }
 
 // Register before the first asynchronous boot/render so the close control works on every screen.
@@ -203,6 +232,6 @@ layout = layout9;
 renderSettings = renderSettings9;
 navigate = function navigateGoals9(screen) { state.mobileSidebarOpen = false; if (screen === 'settings' && !canAccess(screen)) { state.deniedPath = screen; state.screen = 'unauthorized'; state.drawer = null; render(); return; } aureumGoals68Navigate(screen); if (screen === 'settings') loadSettings9(); };
 bind = function bindGoals9() { aureumGoals68Bind(); bindSettings9(); bindNotifications9(); bindMobileSidebar9(); };
-render = function renderGoals9() { aureumGoals68Render(); };
+render = function renderGoals9() { aureumGoals68Render(); syncMobileSidebarBodyScroll9(); };
 boot = async function bootGoals9() { await window.aureumFinalBoot(); await loadNotifications9(); ensureNotificationPolling9(); if (state.authUser && state.screen === 'settings') await loadSettings9(); };
 boot();

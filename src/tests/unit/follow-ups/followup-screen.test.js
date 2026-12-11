@@ -14,15 +14,17 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
   const listeners = {};
   const requests = [];
   const opened = [];
+  const copied = [];
   let searchInput;
   const document = {
     addEventListener(type, listener) { (listeners[type] ||= []).push(listener); },
     querySelector(selector) { return selector === '[data-followup-module-search]' ? searchInput : null; }
   };
   const state = { role: 'SALES_AGENT', followups: { items }, ready: false };
-  const window = {};
+  const window = { navigator: { clipboard: { writeText: async value => { copied.push(value); } } } };
   const context = vm.createContext({
     window, document, state, Date: Clock, setInterval: () => {},
+    navigator: window.navigator,
     openFollowup: id => { opened.push(id); state.drawer = 'followup'; },
     apiFetch: async (endpoint, options) => { requests.push({ endpoint, ...options }); return { data: {} }; },
     showToast: () => {},
@@ -51,7 +53,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
   }
   window.AureumFollowUpRuntime.render();
   return {
-    state, requests, opened, window, document,
+    state, requests, opened, copied, window, document,
     render: window.AureumFollowUpRuntime.render,
     drawer: window.renderFollowupDrawer,
     canAutoRefresh: window.AureumFollowUpRuntime.canAutoRefresh,
@@ -67,6 +69,54 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       const button = { dataset: { followupModuleAction: action, followupId: id } };
       const row = { dataset: { followupModuleOpen: id } };
       for (const listener of listeners.click) listener({ preventDefault() {}, target: { closest: selector => selector === '[data-followup-module-action]' ? button : selector === '[data-followup-module-open]' ? row : null } });
+    },
+    changeSort(key) {
+      const select = { value: key, matches: selector => selector === '[data-followup-module-sort]' };
+      for (const listener of listeners.change) listener({ target: select });
+    },
+    toggleSortDirection() {
+      const button = { dataset: { followupModuleSortDirection: '' } };
+      for (const listener of listeners.click) listener({ preventDefault() {}, target: { closest: selector => selector === '[data-followup-module-sort-direction]' ? button : null } });
+    },
+    clickDrawerView(view) {
+      const button = { dataset: { followupModuleDrawerView: view } };
+      for (const listener of listeners.click) listener({ preventDefault() {}, target: { closest: selector => selector === '[data-followup-module-drawer-view]' ? button : null } });
+    },
+    clickAddTask(id) {
+      const button = { dataset: { followupModuleAddTask: id } };
+      const row = { dataset: { followupModuleOpen: id } };
+      for (const listener of listeners.click) listener({ preventDefault() {}, stopPropagation() {}, target: { closest: selector => selector === '[data-followup-module-add-task]' ? button : selector === '[data-followup-module-open]' ? row : null } });
+    },
+    async clickCopy(phone) {
+      const button = { dataset: { followupModuleCopyPhone: '', phone } };
+      await Promise.all(listeners.click.map(listener => listener({ preventDefault() {}, stopPropagation() {}, target: { closest: selector => selector === '[data-followup-module-copy-phone]' ? button : null } })));
+    },
+    clickTemplate(channel, initial = {}) {
+      const typeSelect = { value: initial.taskType || 'Call' };
+      const subtypeSelect = { value: initial.taskSubtype || 'Connected', innerHTML: '' };
+      const channelSelect = { value: initial.taskChannel || '', innerHTML: '' };
+      const channelField = { hidden: true };
+      const outcomeSelect = { value: initial.taskOutcome || 'Connected', innerHTML: '' };
+      const legacyTypeInput = { value: initial.type || 'Call' };
+      const legacyFollowUpTypeInput = { value: initial.followUpType || 'Call' };
+      const textarea = { value: '', dataset: {}, focus() { this.focused = true; } };
+      const fields = {
+        '[data-followup-task-type]': typeSelect,
+        '[data-followup-task-subtype]': subtypeSelect,
+        '[data-followup-task-channel]': channelSelect,
+        '[data-followup-task-channel-field]': channelField,
+        '[data-followup-task-outcome]': outcomeSelect,
+        '[data-followup-legacy-type]': legacyTypeInput,
+        '[data-followup-legacy-follow-up-type]': legacyFollowUpTypeInput,
+        'textarea[name="note"]': textarea
+      };
+      const form = { querySelector: selector => fields[selector] || null };
+      const button = {
+        dataset: { followupNoteTemplate: channel, template: window.AureumFollowUpConstants.noteTemplates[channel] },
+        closest: selector => selector === 'form' ? form : selector === '[data-followup-note-template]' ? button : null
+      };
+      for (const listener of listeners.click) listener({ target: button });
+      return { typeSelect, subtypeSelect, channelSelect, channelField, outcomeSelect, legacyTypeInput, legacyFollowUpTypeInput, textarea };
     },
     async submit(id, values) {
       const button = { disabled: false };
@@ -86,7 +136,21 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
   };
 }
 
-const reminder = (id, due_date) => ({ id, customer: id, status: 'Pending', due_date, due_time: '10:00' });
+const reminder = (id, due_date) => ({
+  id,
+  customer: id,
+  phone: '0300-1234567',
+  type: 'Call',
+  follow_up_type: 'Call',
+  agent: 'Adnan Agent',
+  assigned_agent: 'Adnan Agent',
+  status: 'Pending',
+  notes: 'Customer asked for a call back.',
+  last_activity_description: 'Customer asked for a call back.',
+  last_activity_at: '2026-10-18T08:00:00Z',
+  due_date,
+  due_time: '10:00'
+});
 
 test('Tomorrow shows the scheduled next Pakistan date, including month and year rollover', () => {
   for (const [now, today, tomorrow] of [
@@ -97,8 +161,8 @@ test('Tomorrow shows the scheduled next Pakistan date, including month and year 
     const app = screen(now, [reminder('due-today', today), reminder('due-tomorrow', tomorrow)]);
     app.state.followupModule.date = 'tomorrow';
     const html = app.render();
-    assert.match(html, /Schedule follow-up for due-tomorrow/);
-    assert.doesNotMatch(html, /Schedule follow-up for due-today/);
+    assert.match(html, /Open tasks for due-tomorrow/);
+    assert.doesNotMatch(html, /Open tasks for due-today/);
   }
 });
 
@@ -136,45 +200,132 @@ test('search keeps keyboard focus and selection while filtering customer rows', 
   const input = app.search('Ahmed', 2, 4, 'backward');
   assert.equal(input.focused, true);
   assert.deepEqual(input.selection, [2, 4, 'backward']);
-  assert.match(app.render(), /Schedule follow-up for Ahmed Khan/);
-  assert.doesNotMatch(app.render(), /Schedule follow-up for Sara Malik/);
+  assert.match(app.render(), /Open tasks for Ahmed Khan/);
+  assert.doesNotMatch(app.render(), /Open tasks for Sara Malik/);
 });
 
-test('full follow-up table retains its fields and Actions dropdown offers only Reschedule and Add note', () => {
-  const app = screen(undefined, [reminder('customer-followup', '2026-10-18')]);
+test('approved follow-up table exposes the final columns, masked number actions, sorting and Add New Task', async () => {
+  const app = screen(undefined, [
+    { ...reminder('Zulu Customer', '2026-10-20'), id: 'zulu', phone: '0300-1234567' },
+    { ...reminder('Alpha Customer', '2026-10-21'), id: 'alpha', phone: '0311-7654321' }
+  ]);
+  let html = app.render();
+  const headings = [...html.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)]
+    .map(match => match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
+  assert.deepEqual(headings, ['Name', 'Number', 'Recent Task', 'Next Pending Task', 'Last Activity Date', 'Status', 'Last Activity', 'Assigned Agent', 'Add New Task']);
+
+  const sortControl = html.match(/<select\b[^>]*data-followup-module-sort[\s\S]*?<\/select>/)?.[0];
+  assert.ok(sortControl, 'table must expose its sort state and control');
+  for (const [key, label] of [['name', 'Name'], ['lastActivityDate', 'Last Activity Date'], ['status', 'Status']]) {
+    assert.match(sortControl, new RegExp(`value="${key}"[^>]*>${label}<`));
+  }
+  assert.match(html, /data-followup-module-sort-direction/);
+
+  const phoneCell = html.match(/<td\b[^>]*data-followup-phone[^>]*>[\s\S]*?<\/td>/)?.[0];
+  assert.ok(phoneCell, 'Number cell must expose a stable accessibility contract');
+  assert.match(phoneCell, /data-followup-phone-mask/);
+  assert.match(phoneCell, /class="[^"]*followup-phone-info/);
+  assert.match(phoneCell, /data-followup-module-copy-phone/);
+  assert.match(phoneCell, /data-phone="0300-1234567"/);
+  const maskedText = phoneCell.match(/data-followup-phone-mask[^>]*>([^<]+)</)?.[1];
+  assert.ok(maskedText && maskedText !== '0300-1234567', 'full phone must not be visible in the table');
+  assert.match(html, /data-followup-module-add-task="alpha"/);
+  await app.clickCopy('0300-1234567');
+  assert.deepEqual(app.copied, ['0300-1234567']);
+
+  app.changeSort('name');
+  html = app.render();
+  assert.ok(html.indexOf('Alpha Customer') < html.indexOf('Zulu Customer'), 'Name selection sorts ascending');
+  app.toggleSortDirection();
+  html = app.render();
+  assert.ok(html.indexOf('Zulu Customer') < html.indexOf('Alpha Customer'), 'direction control sorts descending');
+
+  app.state.followupDetail = { data: reminder('Alpha Customer', '2026-10-21') };
+  app.clickAddTask('alpha');
+  assert.deepEqual(app.opened, ['alpha']);
+});
+
+test('international number masks preserve the complete E.164 calling code', () => {
+  const app = screen(undefined, [
+    { ...reminder('UAE Customer', '2026-10-20'), phone: '+971501234567' },
+    { ...reminder('Pakistan Customer', '2026-10-20'), phone: '+923001234567' }
+  ]);
   const html = app.render();
-  assert.deepEqual([...html.matchAll(/<th>([^<]+)<\/th>/g)].map(match => match[1]), ['Customer', 'Phone / WhatsApp', 'Type', 'Assigned agent', 'Status tags', 'Due date', 'Due time', 'Priority', 'Status', 'Last activity', 'Actions']);
-  const menu = html.match(/<details class="followup-action-menu">.*?<\/details>/s)?.[0];
-  assert.ok(menu);
-  assert.deepEqual([...menu.matchAll(/data-followup-module-action="([^"]+)"/g)].map(match => match[1]), ['reschedule', 'note']);
-  app.clickMenu('customer-followup');
-  assert.equal(app.opened.length, 0, 'opening Actions must not open the row editor');
-  assert.match(html, /data-followup-module-action="reschedule"/);
-  assert.match(html, /data-followup-module-action="note"/);
-  assert.doesNotMatch(html, /data-followup-module-action="(?:edit|cancel|done|call|whatsapp)"/);
-  app.state.followupDetail = { data: reminder('customer-followup', '2026-10-18') };
-  app.clickAction('note', 'customer-followup');
-  assert.deepEqual(app.opened, ['customer-followup']);
-  let drawer = app.drawer();
-  assert.match(drawer, /id="followup-module-note-form"/);
-  assert.match(drawer, /name="next_followup_days" value="none"/);
-  assert.doesNotMatch(drawer, /name="next_due_date"|name="next_due_time"|name="followup_tag"/);
-  app.clickAction('reschedule', 'customer-followup');
-  drawer = app.drawer();
-  assert.match(drawer, /id="followup-module-reschedule-form"/);
-  assert.match(drawer, /name="next_due_date" type="date" value="2026-10-19"/);
-  assert.match(drawer, /name="next_due_time" type="time" value="18:00"/);
-  for (const option of ['30', '60', 'today', 'tomorrow']) assert.match(drawer, new RegExp(`data-followup-quick="${option}"`));
-  assert.match(drawer, /value="Follow-up" selected/);
-  assert.match(drawer, /value="Visit Scheduled"/);
+  assert.match(html, /data-followup-phone-mask>\+971/);
+  assert.match(html, /data-followup-phone-mask>\+92/);
 });
 
-test('follow-up drawer keeps remarks and customer history without the removed activity panels', () => {
+test('date and overdue filters use the final labels and canonical task taxonomy', () => {
+  const app = screen();
+  const dateLabels = app.window.AureumFollowUpConstants.dateFilters.map(option => option[1]);
+  assert.deepEqual(Array.from(dateLabels), ['All dates', 'Today', 'Yesterday', 'Tomorrow', 'Overdue', 'Custom range']);
+  assert.ok(!dateLabels.some(label => /Today.*Pending/i.test(label)), 'Today Pending must stay removed');
+  assert.deepEqual(Array.from(app.window.AureumFollowUpConstants.taskTypes, type => type.label), ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups']);
+  assert.ok(app.window.AureumFollowUpConstants.taskTypes.every(type => type.legacyValues.length), 'each canonical task must map to existing API values');
+  assert.deepEqual(Array.from(app.window.AureumFollowUpConstants.taskTypes.find(type => type.label === 'Call').subtypes), ['Not Answered', 'Busy', 'Wrong Number', 'Connected']);
+  assert.deepEqual(Array.from(app.window.AureumFollowUpConstants.taskTypes.find(type => type.label === 'Call').outcomes), ['Not Answered', 'Busy', 'Wrong Number', 'Connected']);
+  assert.deepEqual(Array.from(app.window.AureumFollowUpConstants.taskTypes.find(type => type.label === 'Meet client').outcomes), ['Customer unavailable', 'Visit completed', 'Customer no-show', 'Not Interested']);
+  assert.deepEqual(Object.keys(app.window.AureumFollowUpConstants.noteTemplates), ['WhatsApp', 'SMS', 'Email', 'Catalogue']);
+  assert.ok(Object.values(app.window.AureumFollowUpConstants.noteTemplates).every(template => template.includes('Sale Remarks:')));
+
+  app.state.followupModule.date = 'overdue';
+  const html = app.render();
+  const overdueFilter = html.match(/<select\b[^>]*data-followup-module-overdue-type[\s\S]*?<\/select>/)?.[0];
+  assert.ok(overdueFilter, 'Overdue task type must be a separate filter');
+  for (const label of ['Arrange meeting', 'Meet client', 'Follow-ups']) assert.match(overdueFilter, new RegExp(`>${label}<`));
+  for (const label of ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups']) assert.match(html, new RegExp(`>${label}<`));
+});
+
+test('a predefined message template atomically aligns canonical and legacy channel fields', () => {
+  const app = screen();
+  for (const channel of ['WhatsApp', 'SMS', 'Email', 'Catalogue']) {
+    const fields = app.clickTemplate(channel);
+    assert.equal(fields.typeSelect.value, 'Message', channel);
+    assert.equal(fields.subtypeSelect.value, channel, channel);
+    assert.equal(fields.channelSelect.value, channel, channel);
+    assert.equal(fields.channelField.hidden, false, channel);
+    assert.equal(fields.legacyTypeInput.value, channel === 'Catalogue' ? 'Catalogue sent' : channel, channel);
+    assert.equal(fields.legacyFollowUpTypeInput.value, channel === 'Catalogue' ? 'Catalogue sent' : channel, channel);
+    assert.equal(fields.textarea.value, app.window.AureumFollowUpConstants.noteTemplates[channel], channel);
+    assert.equal(fields.textarea.focused, true, channel);
+  }
+});
+
+test('empty states explain the active date and overdue task context', () => {
+  const app = screen();
+  app.state.followupModule.date = 'yesterday';
+  let html = app.render();
+  assert.match(html, /class="empty-state followup-context-empty"/);
+  assert.match(html, /No follow-ups for yesterday\./);
+
+  app.state.followupModule.date = 'overdue';
+  app.state.followupModule.overdueType = 'Arrange meeting';
+  html = app.render();
+  assert.match(html, /No overdue arrange meeting tasks\./);
+});
+
+test('overdue Follow-ups is the catch-all outside the two meeting categories', () => {
+  const task = (id, type) => ({ ...reminder(id, '2026-10-18'), type, follow_up_type: type });
+  const app = screen(undefined, [
+    task('call-task', 'Call'), task('message-task', 'WhatsApp'), task('arrange-task', 'Booking Follow-up'),
+    task('meet-task', 'Site Visit Reminder'), task('general-task', 'General Follow-up')
+  ]);
+  app.state.followupModule.date = 'overdue';
+  app.state.followupModule.overdueType = 'Follow-ups';
+  const html = app.render();
+  for (const id of ['call-task', 'message-task', 'general-task']) assert.match(html, new RegExp(`Open tasks for ${id}`));
+  for (const id of ['arrange-task', 'meet-task']) assert.doesNotMatch(html, new RegExp(`Open tasks for ${id}`));
+});
+
+test('follow-up drawer defaults to Task with Recent above Next Pending, keeps full History separate, and omits removed activity panels', () => {
   const app = screen();
   app.state.followupDetail = {
     data: {
       ...reminder('customer-followup', '2026-10-18'),
       customer_id: 'customer',
+      type: 'General Follow-up',
+      follow_up_type: 'General Follow-up',
+      manager_remarks: 'Manager priority note',
       notes: 'Latest customer remark',
       last_activity_by: 'Adnan Agent',
       reschedule_history: [{ fromDate: '2026-10-18', fromTime: '10:00', toDate: '2026-10-21', toTime: '09:47', reason: 'Customer requested a later call.' }]
@@ -187,16 +338,42 @@ test('follow-up drawer keeps remarks and customer history without the removed ac
     ]
   };
   app.state.drawer = 'followup';
-  const html = app.drawer();
-  assert.match(html, /Notes &amp; remarks|Notes & remarks/);
-  assert.match(html, /Previous agent note/);
+  let html = app.drawer();
+  assert.match(html, /data-followup-module-drawer-view="task"/);
+  assert.match(html, /data-followup-module-drawer-view="history"/);
+  assert.ok(html.indexOf('Recent Task') < html.indexOf('Next Pending Task'));
+  const recentTaskMarkup = html.slice(html.indexOf('Recent Task'), html.indexOf('Next Pending Task'));
+  assert.doesNotMatch(recentTaskMarkup, /<time|2026-\d{2}-\d{2}/, 'Recent Task must not repeat an activity date/time');
+  assert.doesNotMatch(html, /Complete customer history/);
+  assert.match(html, /id="followup-module-reschedule-form"/);
+  for (const label of ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups']) assert.match(html, new RegExp(`>${label}<`));
+  assert.match(html, /name="follow_up_type" value="General Follow-up" data-followup-legacy-follow-up-type/);
+  for (const channel of ['WhatsApp', 'SMS', 'Email', 'Catalogue']) assert.match(html, new RegExp(channel));
+  assert.match(html, /Sale Remarks:/);
+  assert.match(html, /Manager priority note/);
   assert.doesNotMatch(html, /Follow-up activity/);
+  assert.doesNotMatch(html, /name="manager_remarks"/, 'sales agents must not edit manager remarks');
+
+  app.state.role = 'SALES_MANAGER';
+  html = app.drawer();
+  assert.match(html, /name="manager_remarks"/, 'sales managers may add manager remarks');
+  app.state.role = 'PROJECT_MANAGER';
+  html = app.drawer();
+  assert.match(html, /name="manager_remarks"/, 'project managers share the team-scoped manager remarks contract');
+  app.state.role = 'SALES_AGENT';
+  html = app.drawer();
+  assert.doesNotMatch(html, /name="manager_remarks"/, 'sales agents remain unable to edit manager remarks');
+
+  app.clickDrawerView('history');
+  html = app.drawer();
   assert.match(html, /Complete customer history/);
+  assert.match(html, /Previous agent note/);
   assert.match(html, /Earlier conversation/);
   assert.match(html, /Earlier Agent/);
   assert.doesNotMatch(html, /Customer requested a later call\./);
   assert.doesNotMatch(html, /Reschedule history/);
   assert.doesNotMatch(html, /Moved to 2026-10-21 · 09:47/);
+  assert.doesNotMatch(html, /id="followup-module-reschedule-form"/);
 });
 
 test('New Customer Follow-up selects a permitted customer and saves their note, date, time and tag', async () => {
@@ -258,6 +435,30 @@ test('rescheduling and adding notes submit the intended workflow payload and clo
   app.state.followupDetail.data.lifecycle_status = 'Completed';
   await app.submit('followup-module-reschedule-form', reschedule);
   assert.equal(app.requests[2].endpoint, '/api/customers/customer/notes');
+});
+
+test('next task submission preserves legacy type fields and sends canonical task metadata', async () => {
+  const app = screen();
+  app.state.role = 'SALES_MANAGER';
+  app.state.followupDetail = { data: { ...reminder('followup', '2026-10-18'), customer_id: 'customer' } };
+  app.state.drawer = 'followup';
+  const task = {
+    note: 'WhatsApp message sent.\nSale Remarks: Customer requested the catalogue.',
+    customer_contacted: 'true',
+    next_followup_days: 'custom',
+    next_due_date: '2026-10-20',
+    next_due_time: '14:30',
+    followup_tag: 'Follow-up',
+    type: 'WhatsApp',
+    follow_up_type: 'WhatsApp',
+    task_type: 'Message',
+    task_subtype: 'WhatsApp',
+    task_channel: 'WhatsApp',
+    task_outcome: 'Customer replied',
+    manager_remarks: 'Prioritize a response before noon.'
+  };
+  await app.submit('followup-module-reschedule-form', task);
+  assert.deepEqual(JSON.parse(app.requests[0].body), { ...task, followup_tags: ['Follow-up'] });
 });
 
 test('background refresh cannot replace a follow-up form while an agent is typing or saving', () => {

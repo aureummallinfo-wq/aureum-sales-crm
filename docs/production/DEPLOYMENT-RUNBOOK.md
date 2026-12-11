@@ -27,16 +27,15 @@ BLOB_READ_WRITE_TOKEN        # object storage for standalone chat uploads
 
 ```powershell
 pnpm install
-pnpm db:migrate:dry
-pnpm db:migrate
 pnpm check
 pnpm test
 pnpm qa
-pnpm outbox:process
 pnpm start
 ```
 
-The first API request initializes the database and must report `Aureum CRM connected to VPS PostgreSQL`. An unauthenticated `GET /api/auth/me` returns 401 when initialization succeeds; a 200 response from a page such as `/follow-ups` only confirms that the app shell can load. The outbox command intentionally does nothing until `N8N_WEBHOOK_URL` is configured.
+`pnpm db:migrate:dry` and `pnpm db:migrate` may be used only against an isolated disposable local database. Verify that `DATABASE_URL` does not reference the VPS before running them. Staging and production must use the guarded schema ledger through `scripts/deploy-vps-release.sh` and `scripts/apply-schema-migrations.js`.
+
+The first API request initializes the database and must report `Aureum CRM connected to VPS PostgreSQL`. An unauthenticated `GET /api/auth/me` returns 401 when initialization succeeds; a 200 response from a page such as `/follow-ups` only confirms that the app shell can load. Do not include `pnpm outbox:process` in normal release verification: it may deliver queued events when webhook settings are present. Run it only with an explicitly isolated test database and a non-production test endpoint.
 
 ## Database startup failures
 
@@ -65,11 +64,39 @@ Each screen renders inside an error boundary; inactive screens are not evaluated
 
 Use `GET /api/health/live` for process liveness (no database dependency) and `GET /api/health/ready` for initialization plus a fresh database query. Readiness returns only service status, not account data. `X-Request-Id` identifies failed API requests in sanitized runtime logs. External monitoring, alert destinations, firewall settings, backups and restore drills still require deployment/account configuration.
 
+## Backup creation safeguards
+
+`scripts/backup-vps-postgres.sh` writes only inside `AUREUM_DB_BACKUP_APPROVED_ROOT` (default `/opt/aureum-sales-crm/backups`). `AUREUM_DB_BACKUP_DIR` may select that directory or one of its descendants. The script rejects broad roots after normalization, path traversal, symlink components or outputs, mount-delimiter/control characters, and existing output names. It never deletes older backups; retention and off-host replication remain separate, explicitly approved operations.
+
+Before dumping, the script queries `pg_database_size`, then requires free space equal to the database size multiplied by `AUREUM_DB_BACKUP_SAFETY_PERCENT` (default 150%) plus `AUREUM_DB_BACKUP_RESERVE_BYTES` (default 536870912, or 512 MiB). The live connection string is passed through a mode-0600 temporary environment file that is removed by an exit trap, rather than placed in Docker's command-line arguments.
+
+The dump is written as a same-directory `.partial` file, checked with `pg_restore --list`, synced, and atomically renamed without overwriting an existing file. Its mode is 0600. A matching `.sha256` manifest is also written, synced, and atomically renamed; a failed run removes only files created for that exact attempt. For guarded deployment, the caller may create an empty, caller-owned mode-0600 file and pass its absolute path in `AUREUM_DB_BACKUP_RESULT_FILE`. The backup script then publishes only `dump_path` and `manifest_path` into that file, allowing the deployer to verify the exact artifacts without parsing console output.
+
+The default client image is `postgres:16-alpine`, matching the production PostgreSQL major version. For production, set `AUREUM_PGDUMP_IMAGE` to a reviewed PostgreSQL 16 image pinned by immutable digest, for example `registry.example/postgres:16-alpine@sha256:<reviewed-digest>`, and pre-pull that exact image before the maintenance window. The script refuses an unpinned `latest` tag.
+
+## Backup restore drill
+
+After `scripts/backup-vps-postgres.sh` creates a custom-format dump, verify the dump and its adjacent SHA-256 manifest before approving migrations:
+
+```bash
+bash scripts/verify-vps-postgres-restore.sh \
+  /opt/aureum-sales-crm/backups/aureum-crm-YYYYMMDDTHHMMSSZ.dump \
+  /opt/aureum-sales-crm/backups/aureum-crm-YYYYMMDDTHHMMSSZ.dump.sha256
+```
+
+The manifest argument is optional only when the adjacent `<dump>.sha256` filename is used. The command first requires one entry containing the freshly computed SHA-256 and exact supplied dump filename; alternate, absolute, or traversal targets fail closed. It does not read `DATABASE_URL` or inspect the live CRM/PostgreSQL containers. It validates the archive without network access, creates a uniquely named internal Docker network and disposable PostgreSQL 16 container with no published ports, restores with `--no-owner --no-acl`, verifies the migration ledger and core CRM tables, and prints aggregate counts only. On exit it removes only its exact label-verified resources and deletes the disposable container's anonymous PostgreSQL data volume so restored CRM data is not retained. Keep the verified dump and checksum outside the release directory according to the backup-retention policy.
+
 ## VPS deployment sequence
 
+CI transfers a read-only release tree with a full-SHA marker and a canonical SHA-256 manifest. The manifest checksum travels separately to `scripts/deploy-vps-release.sh`; changed, missing, extra, writable, symlinked, or otherwise unverified release paths fail before the image build. The deployer also requires at least `AUREUM_MIN_FREE_KB` on Docker's root filesystem before and after the build and verifies the built image revision label.
+
+For a release marked `[migrate-vps]`, set the protected production environment variable `AUREUM_MAINTENANCE_ACKNOWLEDGEMENT` to `writes-paused:<full-release-sha>`. This acknowledgement is independent of the commit marker. When migrations are pending, the deployer stops the CRM container before backup, baseline, or apply, keeping application writes paused. Remove or rotate the acknowledgement after the release.
+
+The candidate receives runtime settings through a temporary mode-0600 env file; the migration gate receives only `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, and optional `AUREUM_SCHEMA_LOCK_TIMEOUT_MS`. Before stopping the live container, deployment requires exact current/candidate `HostConfig` parity and rejects runtime overrides of image-owned entrypoint, command, healthcheck, labels, stop signal, user, working directory, ports, volumes, or shell. Thus unsupported mounts, security options, resource limits, logging, restart, port, device, DNS, or related settings fail closed rather than being silently dropped. Rollback protection is armed immediately before the first stop and remains armed until readiness succeeds.
+
 1. Build a Docker image from the reviewed Git commit and tag it with that commit SHA.
-2. Take a PostgreSQL backup before changing the running service.
-3. Apply migrations with `scripts/apply-schema-migrations.js` using the direct PostgreSQL connection; do not run schema changes from a request handler. `scripts/deploy-vps-release.sh` does this automatically in the new image before switching containers. It uses `AUREUM_DB_BACKUP_COMMAND` when configured, otherwise `scripts/backup-vps-postgres.sh` creates and validates a custom-format PostgreSQL dump in `/opt/aureum-sales-crm/backups` before any baseline or migration is recorded.
+2. Take a PostgreSQL backup before changing the running service and pass it through `scripts/verify-vps-postgres-restore.sh`.
+3. Apply migrations with `scripts/apply-schema-migrations.js` using the direct PostgreSQL connection; do not run schema changes from a request handler. `scripts/deploy-vps-release.sh` does this automatically in the new image before switching containers. By default, it uses `scripts/backup-vps-postgres.sh`, receives the exact dump/manifest paths through a private result file, and runs `scripts/verify-vps-postgres-restore.sh` against those exact artifacts before any baseline or migration is recorded. A custom `AUREUM_DB_BACKUP_COMMAND` is rejected unless it also publishes the same two result keys and is paired with `AUREUM_DB_RESTORE_VERIFY_COMMAND`; that verifier receives `AUREUM_VERIFIED_BACKUP_PATH` and `AUREUM_VERIFIED_BACKUP_MANIFEST_PATH` and must succeed before migration can continue.
    Never run `pnpm db:migrate` against production: it re-runs every migration, including files that rewrite records, and upserts the legacy `aureum_crm_state` snapshot over live data. It is disabled when `NODE_ENV=production`.
 4. Recreate the CRM container with the explicit production environment, including `AUREUM_DATABASE_DRIVER=postgres` and `DATABASE_URL`.
 5. Verify `/api/health/ready`, login, role boundaries, `/api/reports`, `/api/settings/webhooks`, and a signed public webhook request against the production URL.
@@ -79,18 +106,51 @@ Use `GET /api/health/live` for process liveness (no database dependency) and `GE
 
 `crm.schema_migrations` records which files have run. An existing database needs a one-time baseline naming the last migration it already has, for example after confirming 013 is present: `node scripts/apply-schema-migrations.js --baseline-through=013`. The command refuses to record the baseline when a required object from that range is missing. Automated VPS deployment performs the same guarded baseline only when `AUREUM_SCHEMA_BASELINE_THROUGH` is explicitly set. Then:
 
-- `--status` lists applied and pending files, required objects that are missing, and aggregate row counts (no record contents). Exit code 3 means files are pending; 4 means no baseline.
-- `--apply` applies pending files in order, each in its own transaction, and prints row counts before and after. `--through=014` stops after that file.
-- `--require-current` exits non-zero unless nothing is pending and every required object exists.
+- `--status` is read-only, including when the ledger does not exist. It lists applied and pending files, checksum/unknown-file drift, required objects and invariants that are missing, and aggregate row counts (no record contents). Exit code 3 means files are pending, 4 means no baseline, and 5 means ledger drift.
+- `--apply` refuses checksum drift or ledger entries whose local migration file is missing, then applies pending files in order, each in its own transaction, and prints row counts before and after. `--through=014` stops after that file; the value must be exactly three digits.
+- `--baseline-through=NNN` and `--apply` use a bounded advisory-lock wait (10 seconds by default, configurable from 1–60000 ms with `AUREUM_SCHEMA_LOCK_TIMEOUT_MS`) and fail without changing the ledger if the lock cannot be acquired.
+- `--require-current` is read-only and exits non-zero unless the baseline exists, ledger names and checksums match local files, nothing is pending, and every required object/invariant exists.
 
 `014_edit_saved_notes.sql` also adds `note_id` to the metadata of historical activities that match exactly one note. `015_meta_crm_feedback.sql` copies Meta lead IDs from lead metadata into `external_lead_id` without changing `updated_at`.
 
 For databases already migrated through `012_opportunity_closure.sql`, apply
-`013_reconcile_legacy_not_interested.sql` in the same release. It is idempotent:
-legacy Not Interested opportunities are canonicalized to Closed Lost,
-their active reminders are cancelled, and the customer, completed history, notes,
-and audit records remain searchable. It does not create a new database or delete
-customer records.
+the pending reconciliation migrations in order. Migration
+`013_reconcile_legacy_not_interested.sql` documents the older legacy
+reconciliation; `040_merge_closed_lost_into_not_interested.sql` is the current
+Page 1 cutover. It is transactional and idempotent at the release gate: live
+Closed Lost statuses and tags are canonicalized to Not Interested, terminal
+reminders are cancelled without deletion, and customers, completed history,
+notes, activities, and audit records remain searchable. The legacy Closed Lost
+status row remains inactive for historical foreign-key references.
+
+Page 2 is `041_canonical_not_interested_notifications.sql`. Apply it only after
+Page 1. It activates the canonical `opportunity_not_interested` notification,
+deactivates legacy Closed Lost notification definitions without deleting their
+history, and seeds the new preference for existing users. The migration itself
+creates no notification rows and sends no browser/mobile rings. New lead intake
+now sends the existing `new_lead_received` event to the in-app feed plus the
+configured browser/mobile push channels, while Follow-up reminders retain their
+existing dedupe keys and push delivery. A live Not Interested transition sends
+one canonical outcome notification per permitted recipient; repeated saves are
+idempotent and old notification history is rendered as Not Interested.
+
+After deployment, verify these release checks:
+
+```sql
+SELECT event_key, is_active
+FROM crm.notification_definitions
+WHERE event_key IN ('opportunity_not_interested', 'deal_closed_lost', 'opportunity_closed_lost');
+
+SELECT count(*) AS legacy_live_notifications
+FROM crm.notifications
+WHERE event_key IN ('deal_closed_lost', 'opportunity_closed_lost');
+```
+
+The second query is a history count, not a deletion target. Verify the CRM
+bell feed shows those records as Not Interested, then test one Meta intake lead,
+one All Leads/browser subscription, and one Follow-up reminder with a registered
+mobile token. Confirm one in-app row and one push delivery per event, then retry
+the same intake or refresh the same screen and confirm no duplicate ring.
 
 Vercel may continue to create previews for feature branches. Preview deployments must use an isolated database and must never share the production VPS credentials.
 

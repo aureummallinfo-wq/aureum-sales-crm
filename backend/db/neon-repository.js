@@ -10,6 +10,8 @@ const { paginationMeta } = require('../pagination');
 const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
 const { analyzePhone, clientTypeForPhone, sameSupportingIdentity } = require('../phone-quality');
+const { transitionCoachingAction } = require('../manager-coaching');
+const { canonicalTaskType, taskTypeAliases, taskContext, assertManagerRemarksAccess, metadataForTask } = require('../followup-task-contract');
 
 function hashToken(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -151,7 +153,10 @@ function valueArray(value) {
 function normalizeTags(value) {
   const source = Array.isArray(value) ? value : String(value || '').split(/[|;,]/);
   const seen = new Set();
-  return source.map(item => String(item || '').trim()).filter(Boolean).filter(item => { const key = item.toLowerCase(); if (seen.has(key)) return false; seen.add(key); return true; }).slice(0, 20);
+  return source.map(item => {
+    const text = String(item || '').trim();
+    return text.toLowerCase().replaceAll('_', ' ') === 'closed lost' ? 'Not Interested' : text;
+  }).filter(Boolean).filter(item => { const key = item.toLowerCase(); if (seen.has(key)) return false; seen.add(key); return true; }).slice(0, 20);
 }
 
 function localDateParts(value) {
@@ -627,6 +632,26 @@ function createNeonRepository(sql) {
       ORDER BY u.full_name, hour`, [workspace, startDate, endDate, agentIdentifiers, timezone]);
   }
 
+  async function reportActivities(workspace, { startDate, endDate, timezone = 'Asia/Karachi', agentIds = [] } = {}) {
+    const agentIdentifiers = [...new Set(agentIds.map(identifier => String(identifier || '').trim()).filter(Boolean))];
+    if (!agentIdentifiers.length) return [];
+    return sql.query(`SELECT a.id::text AS id,
+        coalesce(l.legacy_id, l.id::text) AS lead_id,
+        coalesce(u.legacy_id, u.id::text) AS agent_id,
+        u.full_name AS agent_name,
+        a.activity_type,
+        a.description,
+        a.metadata,
+        a.created_at
+      FROM crm.lead_activities a
+      JOIN crm.leads l ON l.id = a.lead_id AND l.workspace_id = $1 AND l.deleted_at IS NULL
+      JOIN crm.users u ON u.id = a.actor_user_id AND u.workspace_id = $1
+      WHERE (u.legacy_id = ANY($4::text[]) OR u.id::text = ANY($4::text[]))
+        AND a.created_at >= (($2::date::timestamp) AT TIME ZONE $5::text)
+        AND a.created_at < ((($3::date + 1)::timestamp) AT TIME ZONE $5::text)
+      ORDER BY a.created_at ASC, a.id ASC`, [workspace, startDate, endDate, agentIdentifiers, timezone]);
+  }
+
   async function accountPreferences(workspace, userIdentifier) {
     const userId = await resolveUserId(workspace, userIdentifier); if (!userId) return {};
     const rows = await sql.query('SELECT preference_key, preference_value FROM crm.user_preferences WHERE user_id = $1', [userId]);
@@ -859,6 +884,7 @@ function createNeonRepository(sql) {
 
   function leadRecord(row) {
     const metadata = valueObject(row.metadata);
+    metadata.tags = normalizeTags(metadata.tags);
     const metaAttribution = metaAttributionRecord({ ...metadata, ...row, meta_attribution: metadata.meta_attribution });
     const leadOrigin = leadOriginRecord({ metadata, externalSource: row.external_source, metaAttribution });
     const hasRelationalAssignment = Object.prototype.hasOwnProperty.call(row, 'assigned_agent_id_legacy');
@@ -872,6 +898,7 @@ function createNeonRepository(sql) {
 
   function customerRecord(row) {
     const metadata = valueObject(row.metadata);
+    metadata.tags = normalizeTags(metadata.tags);
     const leadMetadata = valueObject(row.lead_metadata);
     const metaAttribution = metaAttributionRecord({
       ...leadMetadata,
@@ -891,7 +918,7 @@ function createNeonRepository(sql) {
     const metadata = valueObject(row.metadata); const parts = localDateParts(row.due_at);
     // Backward-compatible alias for legacy metadata/status formatting.
     parts.due_time = parts.time;
-    return { ...metadata, lifecycle_version: row.lifecycle_version, followup_tags: Array.isArray(row.relationship_tags) ? row.relationship_tags.filter(statusTags.isValidTag) : metadata.followup_tags || (metadata.followup_tag ? [metadata.followup_tag] : []), workspace_id: row.workspace_id, cancelled_by_closure: row.cancelled_by_closure, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, customer_id: row.customer_id_legacy || metadata.customer_id || null, customer_name: row.customer_name || row.lead_name || metadata.customer_name || metadata.lead_name || null, lead_name: row.lead_name || metadata.lead_name || null, phone: row.customer_phone || row.lead_phone || metadata.phone || metadata.customer_phone || null, customer_phone: row.customer_phone || row.lead_phone || metadata.customer_phone || null, city: row.followup_city || metadata.city || '', client_type: row.client_type || metadata.client_type || 'unknown', lead_status: statusTags.normalize(row.lead_status || metadata.lead_status), follow_up_type: row.follow_up_type, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.time, priority: row.priority, lifecycle_status: row.status, status: displayStatus({ ...metadata, status: row.status, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.due_time }), last_activity_at: row.relationship_activity_at || metadata.last_activity_at || row.updated_at, last_activity_description: row.relationship_activity_description || metadata.last_activity_description || row.notes || '', last_activity_by: row.relationship_activity_by || metadata.last_activity_by || '', notes: row.notes, completed_at: row.completed_at, assigned_agent_id: row.assigned_agent_id_legacy || metadata.assigned_agent_id || null, assigned_agent: row.assigned_agent || metadata.assigned_agent || 'Unassigned', assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, lifecycle_version: row.lifecycle_version, followup_tags: Array.isArray(row.relationship_tags) ? row.relationship_tags.filter(statusTags.isValidTag) : metadata.followup_tags || (metadata.followup_tag ? [metadata.followup_tag] : []), workspace_id: row.workspace_id, cancelled_by_closure: row.cancelled_by_closure, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, customer_id: row.customer_id_legacy || metadata.customer_id || null, customer_name: row.customer_name || row.lead_name || metadata.customer_name || metadata.lead_name || null, lead_name: row.lead_name || metadata.lead_name || null, phone: row.customer_phone || row.lead_phone || metadata.phone || metadata.customer_phone || null, customer_phone: row.customer_phone || row.lead_phone || metadata.customer_phone || null, city: row.followup_city || metadata.city || '', client_type: row.client_type || metadata.client_type || 'unknown', lead_status: statusTags.normalize(row.lead_status || metadata.lead_status), follow_up_type: canonicalTaskType(row.follow_up_type, row.follow_up_type || 'Follow-ups'), due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.time, priority: row.priority, lifecycle_status: row.status, status: displayStatus({ ...metadata, status: row.status, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.due_time }), last_activity_at: row.relationship_activity_at || metadata.last_activity_at || row.updated_at, last_activity_description: row.relationship_activity_description || metadata.last_activity_description || row.notes || '', last_activity_by: row.relationship_activity_by || metadata.last_activity_by || '', notes: row.notes, completed_at: row.completed_at, assigned_agent_id: row.assigned_agent_id_legacy || metadata.assigned_agent_id || null, assigned_agent: row.assigned_agent || metadata.assigned_agent || 'Unassigned', assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function taskRecord(row) {
@@ -1196,16 +1223,18 @@ function createNeonRepository(sql) {
   async function transitionOpportunity(workspace, identifier, actor, status, reason, details = {}, origin = 'lead') {
     const current = await getLead(workspace,identifier);
     if (!current || !canViewOwnedRecord(actor,current)) throw new Error('Opportunity is outside your ownership scope.');
-    await sql.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)',[workspace,await resolveLeadId(workspace,identifier),await resolveUserId(workspace,actor.id),status,reason || 'Not Interested',JSON.stringify(details),origin]);
-    return getLead(workspace,identifier);
+    const transitioned = await sql.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)',[workspace,await resolveLeadId(workspace,identifier),await resolveUserId(workspace,actor.id),status,reason || 'Not Interested',JSON.stringify(details),origin]);
+    const result = await getLead(workspace,identifier);
+    if (transitioned[0]?.transition_opportunity === true && result?.status === 'Not Interested') await createOpportunityNotInterestedNotifications(workspace, await resolveLeadId(workspace, identifier), result, actor);
+    return result;
   }
 
   async function updateLead(workspace, identifier, actor, patch) {
     const before = await getLead(workspace,identifier);
     if (closureRequested(patch,before) || patch.status !== undefined) {
       // Persist form edits and the lifecycle command together.
-      const result=await transitionOpportunity(workspace,identifier,actor,closureRequested(patch,before) ? 'Closed Lost' : patch.status,patch.closure_reason,patch);
-      if (!before.lifecycle_version && !['Closed Lost','Not Interested'].includes(result.status) && (patch.tags !== undefined || patch.next_follow_up_at !== undefined)) await syncLeadFollowUpTag(workspace,actor,result);
+      const result=await transitionOpportunity(workspace,identifier,actor,closureRequested(patch,before) ? 'Not Interested' : patch.status,patch.closure_reason,patch);
+      if (!before.lifecycle_version && !['Not Interested'].includes(result.status) && (patch.tags !== undefined || patch.next_follow_up_at !== undefined)) await syncLeadFollowUpTag(workspace,actor,result);
       await ensureTaggedLeadCustomer(workspace, identifier, actor, patch.tags !== undefined ? patch : null, result);
       await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_status_updated');
       return getLead(workspace, identifier);
@@ -1493,6 +1522,7 @@ function createNeonRepository(sql) {
       const requestedTerminal = terminalStatusFromTags(input.followup_tags ?? input.followup_tag);
       if(closed && !requestedTerminal && input.next_followup_days && input.next_followup_days !== 'none') throw new Error('Reactivate this opportunity before scheduling a follow-up.');
       const plan = notePlan(closed && !requestedTerminal ? {...input,next_followup_days:'none'} : input);
+      assertManagerRemarksAccess(plan, actor);
       if (plan.terminal_status) {
         await transitionOpportunity(workspace,identifier,actor,plan.terminal_status,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'lead');
         const saved = await pipeline.saveNote(workspace,actor,{leadId:id,note:description,plan:{...plan,tag:undefined,tags:[],schedule:null}});
@@ -1758,7 +1788,7 @@ function createNeonRepository(sql) {
   async function updateCustomer(workspace, identifier, actor, patch) {
     const before=await getCustomer(workspace,identifier);
     if (closureRequested(patch,before) || patch.customer_status !== undefined) {
-      await transitionOpportunity(workspace,before.lead_id,actor,closureRequested(patch,before) ? 'Closed Lost' : patch.customer_status,patch.closure_reason,patch,'customer');
+      await transitionOpportunity(workspace,before.lead_id,actor,closureRequested(patch,before) ? 'Not Interested' : patch.customer_status,patch.closure_reason,patch,'customer');
       await markLeadAssignmentActioned(workspace, before.lead_id, actor, 'customer_status_updated');
       return getCustomer(workspace,identifier);
     } const id = await resolveCustomerId(workspace, identifier); if (!id) return null; const current = await getCustomer(workspace, identifier); const fields=[]; const params=[]; const assign=(column,value)=>{params.push(value);fields.push(`${column} = $${params.length}`)}; for(const column of ['full_name','phone','whatsapp_number','email']) if(patch[column]!==undefined)assign(column,patch[column]); if(patch.customer_status!==undefined)assign('customer_status',patch.customer_status); if(Object.keys(patch).some(key=>!['full_name','phone','whatsapp_number','email','customer_status'].includes(key))) { const metadata = Object.fromEntries(Object.entries(patch).filter(([key])=>['city','area','preferred_contact_method','interested_in','property_type','budget','preferred_location','purpose','buying_timeline','financing_required','lead_source','priority','tags'].includes(key))); if (patch.tags !== undefined) metadata.tags = normalizeTags(patch.tags); params.push(JSON.stringify(metadata));fields.push(`metadata=metadata || $${params.length}::jsonb`); } if(fields.length){params.push(id);await sql.query(`UPDATE crm.customers SET ${fields.join(',')},updated_at=now() WHERE id=$${params.length}`,params)} if (patch.customer_status !== undefined) await sql.query('UPDATE crm.leads SET status_id=(SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name=$2 LIMIT 1),updated_at=now() WHERE workspace_id=$1 AND id=(SELECT lead_id FROM crm.customers WHERE id=$3) AND deleted_at IS NULL',[workspace,patch.customer_status,id]); if (patch.tags !== undefined) await sql.query("UPDATE crm.leads SET metadata=jsonb_set(metadata,'{tags}',$3::jsonb,true),updated_at=now() WHERE workspace_id=$1 AND id=(SELECT lead_id FROM crm.customers WHERE id=$2) AND deleted_at IS NULL",[workspace,id,JSON.stringify(normalizeTags(patch.tags))]); await pipeline.recordActivity(workspace,actor,{customerId:id,type:patch.tags !== undefined ? 'Tags updated' : 'Customer updated',description:patch.tags !== undefined ? `Tags: ${normalizeTags(patch.tags).join(', ') || 'None'}` : 'Customer details updated.'}); await insertAudit(workspace,actor,'customer_updated','customer',id,patch); await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_updated'); return getCustomer(workspace,identifier); }
@@ -1794,10 +1824,11 @@ function createNeonRepository(sql) {
   async function addCustomerNote(workspace, identifier, actor, note, input = {}) {
     const id = await resolveCustomerId(workspace,identifier); if (!id) return null;
     const current=await getCustomer(workspace,identifier);
-    const closed=['Closed Lost','Not Interested'].includes(current.customer_status);
+    const closed=['Not Interested'].includes(current.customer_status);
     const requestedTerminal = terminalStatusFromTags(input.followup_tags ?? input.followup_tag);
     if (closed && !requestedTerminal && input.next_followup_days && input.next_followup_days !== 'none') throw new Error('Reactivate this opportunity before scheduling a follow-up.');
     const plan = notePlan(closed && !requestedTerminal ? {...input,next_followup_days:'none'} : input);
+    assertManagerRemarksAccess(plan, actor);
     const terminalStatus = plan.terminal_status || terminalStatusFromTags(plan.tags);
     if (!terminalStatus) { const saved = await pipeline.saveNote(workspace,actor,{customerId:id,note,plan}); await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_note_added'); return saved; }
     await transitionOpportunity(workspace,current.lead_id,actor,terminalStatus,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'customer');
@@ -1809,6 +1840,9 @@ function createNeonRepository(sql) {
   async function addFollowUpNote(workspace, identifier, actor, note, input = {}) {
     const item = await getFollowUp(workspace,identifier); if (!item) return null;
     const plan = notePlan(input);
+    // Reject protected remarks before the terminal lifecycle function can
+    // close the opportunity or enqueue its Not Interested notification.
+    assertManagerRemarksAccess(plan, actor);
     if (plan.contacted && ['Completed','Cancelled'].includes(item.lifecycle_status)) throw new Error('This follow-up is closed. Schedule a new follow-up from the customer profile.');
     const terminalStatus = plan.terminal_status || terminalStatusFromTags(plan.tags);
     const leadId = await resolveLeadId(workspace,item.lead_id);
@@ -1853,13 +1887,16 @@ function createNeonRepository(sql) {
     LEFT JOIN crm.teams t ON t.id=f.assigned_team_id AND t.workspace_id=f.workspace_id
     LEFT JOIN crm.users cu ON cu.id=f.created_by AND cu.workspace_id=f.workspace_id`;
 
-  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, customerId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', leadStatus = '', priority = '', clientType = '', city = '', pagination = null }) {
+  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, customerId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', overdueTask = '', leadStatus = '', priority = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
     if (customStart && customEnd && customEnd < customStart) [customStart, customEnd] = [customEnd, customStart];
     if (!user || (user.workspace_id && user.workspace_id !== workspace)) return pagination ? { rows: [], meta: paginationMeta(pagination, 0) } : [];
+    const normalizedSortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(sortKey) ? sortKey : 'dueDate';
+    const normalizedSortDirection = sortDirection === 'desc' ? 'desc' : 'asc';
+    const directionSql = normalizedSortDirection.toUpperCase();
     const { conditions, params } = await scope(workspace, user, 'f');
     if (customerId) { params.push(await resolveCustomerId(workspace, customerId)); conditions.push(`c.id=$${params.length}`); }
     if (!includeHistory) {
-      conditions.push("f.cancelled_by_closure=false AND coalesce(c.customer_status,'') NOT IN ('Closed Won','Closed Lost','Not Interested') AND coalesce(ls.name,'') NOT IN ('Closed Won','Closed Lost','Not Interested')");
+      conditions.push("f.cancelled_by_closure=false AND coalesce(c.customer_status,'') NOT IN ('Closed Won','Not Interested') AND coalesce(ls.name,'') NOT IN ('Closed Won','Not Interested')");
       // Legacy rows may have a terminal outcome stored only as a tag. They
       // must not remain visible as active reminders while the repair
       // migration catches up with their canonical lifecycle state.
@@ -1867,18 +1904,26 @@ function createNeonRepository(sql) {
         SELECT 1 FROM jsonb_array_elements(
           CASE WHEN jsonb_typeof(c.metadata->'tags')='array' THEN c.metadata->'tags' ELSE '[]'::jsonb END
         ) tag
-        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','closed lost','not interested')
+        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','not interested')
       ) AND NOT EXISTS (
         SELECT 1 FROM jsonb_array_elements(
           CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END
         ) tag
-        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','closed lost','not interested')
+        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','not interested')
       )`);
       conditions.push("coalesce(f.metadata->>'consolidated_into','') = ''");
     }
     if (!includeCompleted) conditions.push("f.status NOT IN ('Completed','Cancelled')");
     if (agentId) { params.push(await resolveUserId(workspace, agentId)); conditions.push(`f.assigned_agent_id=$${params.length}`); }
     if (type) { params.push(type); conditions.push(`f.follow_up_type=$${params.length}`); }
+    if (taskType) {
+      const canonical = canonicalTaskType(taskType);
+      const aliases = taskTypeAliases(taskType);
+      if (canonical && aliases.length) {
+        params.push(aliases, canonical.toLowerCase());
+        conditions.push(`(lower(f.follow_up_type)=ANY($${params.length - 1}::text[]) OR lower(coalesce(f.metadata->>'task_type',''))=$${params.length})`);
+      }
+    }
     if (leadStatus) { params.push(leadStatus); conditions.push(`ls.name=$${params.length}`); }
     if (priority) { params.push(priority); conditions.push(`f.priority=$${params.length}`); }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`(${clientTypeSqlFromPhone("regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '^=', '')")} = $${params.length})`); }
@@ -1887,6 +1932,7 @@ function createNeonRepository(sql) {
     const localDate = "(f.due_at AT TIME ZONE 'Asia/Karachi')::date"; const today = "(now() AT TIME ZONE 'Asia/Karachi')::date";
     if (selectedDate) { params.push(selectedDate); conditions.push(`${localDate}=$${params.length}::date`); }
     else if (dateFilter === 'today') conditions.push(`${localDate}=${today}`);
+    else if (dateFilter === 'yesterday') conditions.push(`${localDate}=${today}-1`);
     else if (dateFilter === 'tomorrow') conditions.push(`${localDate}=${today}+1`);
     else if (dateFilter === 'week') conditions.push(`${localDate}>=${today} AND ${localDate}<${today}+7`);
     else if (dateFilter === 'month') conditions.push(`date_trunc('month', ${localDate})=date_trunc('month', ${today})`);
@@ -1894,6 +1940,19 @@ function createNeonRepository(sql) {
     else if (dateFilter === 'custom') {
       if (customStart) { params.push(customStart); conditions.push(`${localDate}>=$${params.length}::date`); }
       if (customEnd) { params.push(customEnd); conditions.push(`${localDate}<=$${params.length}::date`); }
+    }
+    if (dateFilter === 'overdue' && overdueTask) {
+      const canonical = canonicalTaskType(overdueTask);
+      const arrangeAliases = taskTypeAliases('Arrange meeting');
+      const meetAliases = taskTypeAliases('Meet client');
+      if (canonical === 'Arrange meeting' || canonical === 'Meet client') {
+        const aliases = canonical === 'Arrange meeting' ? arrangeAliases : meetAliases;
+        params.push(aliases, canonical.toLowerCase());
+        conditions.push(`(lower(f.follow_up_type)=ANY($${params.length - 1}::text[]) OR lower(coalesce(f.metadata->>'task_type',''))=$${params.length})`);
+      } else if (canonical === 'Follow-ups') {
+        params.push([...new Set([...arrangeAliases, ...meetAliases])]);
+        conditions.push(`lower(coalesce(f.follow_up_type,''))<>ALL($${params.length}::text[]) AND lower(coalesce(f.metadata->>'task_type','')) NOT IN ('arrange meeting','meet client')`);
+      }
     }
     if (status) {
       if (status === 'Overdue') conditions.push(`f.status NOT IN ('Completed','Cancelled') AND f.completed_at IS NULL AND f.due_at < now()`);
@@ -1906,6 +1965,23 @@ function createNeonRepository(sql) {
       ORDER BY customer_db_id, CASE WHEN ${open} THEN 0 ELSE 1 END,
       CASE WHEN ${open} THEN due_at END ASC NULLS LAST,
       CASE WHEN NOT ${open} THEN updated_at END DESC NULLS LAST, id DESC`;
+    const statusSortSql = `CASE
+      WHEN status NOT IN ('Completed','Cancelled') AND completed_at IS NULL AND due_at < now() THEN 0
+      WHEN status='Pending' THEN 1
+      WHEN lower(coalesce(metadata->>'outcome',''))='contacted' OR status='Contacted' THEN 2
+      WHEN status='Rescheduled' THEN 3
+      WHEN status='Missed' THEN 4
+      WHEN status='Completed' THEN 5
+      WHEN status='Cancelled' THEN 6
+      ELSE 99 END`;
+    const sortSql = {
+      dueDate: 'due_at',
+      lastActivityDate: "coalesce(nullif(relationship_activity_at,''), updated_at::text)",
+      status: statusSortSql,
+      assignedAgent: "lower(coalesce(assigned_agent,''))",
+      name: "lower(coalesce(customer_name,lead_name,''))"
+    }[normalizedSortKey];
+    const orderSql = `${sortSql} ${directionSql} NULLS LAST, lower(coalesce(customer_name,lead_name,'')) ${directionSql}, id ${directionSql}`;
     if (pagination) {
       const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${uniqueSql}) unique_followups`, params);
       const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
@@ -1913,7 +1989,7 @@ function createNeonRepository(sql) {
       meta.filters = { cities: facetRows.map(row => row.city).filter(Boolean), clientTypes: ['local', 'international', 'unknown'] };
       const limit=params.length+1; const offset=params.length+2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
-      const rows = await sql.query(`SELECT * FROM (${uniqueSql}) unique_followups ORDER BY due_at ASC, id DESC LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params,pagination.pageSize,pagination.offset]);
+      const rows = await sql.query(`SELECT * FROM (${uniqueSql}) unique_followups ORDER BY ${orderSql} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params,pagination.pageSize,pagination.offset]);
       const records = rows.map(followUpRecord);
       for (let index = 0; index < (notify ? records.length : 0); index += 1) {
         const record = records[index];
@@ -1926,6 +2002,22 @@ function createNeonRepository(sql) {
     const rows = await sql.query(`${followUpSelect} WHERE ${where} ORDER BY f.due_at ASC`, params);
     const records = rows.map(followUpRecord);
     const visibleRecords = includeHistory ? records : uniqueFollowUps(records);
+    const statusOrder = { Overdue: 0, Pending: 1, Contacted: 2, Rescheduled: 3, Missed: 4, Completed: 5, Cancelled: 6 };
+    const comparable = record => {
+      if (normalizedSortKey === 'lastActivityDate') return Date.parse(record.last_activity_at || record.updated_at || '') || 0;
+      if (normalizedSortKey === 'status') return statusOrder[record.status] ?? 99;
+      if (normalizedSortKey === 'assignedAgent') return String(record.assigned_agent || '').toLowerCase();
+      if (normalizedSortKey === 'name') return String(record.customer_name || record.lead_name || '').toLowerCase();
+      return `${record.due_date || ''} ${record.due_time || ''}`;
+    };
+    visibleRecords.sort((left, right) => {
+      const a = comparable(left); const b = comparable(right);
+      if (a < b) return normalizedSortDirection === 'desc' ? 1 : -1;
+      if (a > b) return normalizedSortDirection === 'desc' ? -1 : 1;
+      const nameOrder = String(left.customer_name || left.lead_name || '').localeCompare(String(right.customer_name || right.lead_name || ''), undefined, { sensitivity: 'base' });
+      if (nameOrder) return normalizedSortDirection === 'desc' ? -nameOrder : nameOrder;
+      return String(left.id).localeCompare(String(right.id)) * (normalizedSortDirection === 'desc' ? -1 : 1);
+    });
     for (const record of notify ? visibleRecords : []) {
       if (['Completed','Cancelled'].includes(record.lifecycle_status)) continue;
       const row = rows.find(item => (item.legacy_id || item.id) === record.id);
@@ -1982,7 +2074,42 @@ function createNeonRepository(sql) {
       try { personal = await sql.query("SELECT preference_value->>$2 AS enabled FROM crm.user_preferences WHERE user_id=$1 AND preference_key='notifications' LIMIT 1", [userId, 'new_lead_received']); } catch (error) { if (!(error?.code === '42P01' && String(error.message || '').includes('user_preferences'))) throw error; }
       if (personal[0]?.enabled === 'false') continue;
       const assignment = assignedAgentId ? `assigned to ${lead.assigned_agent || 'an advisor'}` : 'currently unassigned';
-      await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,'new_lead_received',$2,$3,$4,$5,$6) ON CONFLICT (user_id,dedupe_key) DO NOTHING`, [userId, 'New lead received', `${lead.full_name || 'A new lead'} received from ${source}; ${assignment}.`, relatedEntityType, leadDbId, dedupeKey]);
+      const message = `${lead.full_name || 'A new lead'} received from ${source}; ${assignment}.`;
+      const notification = await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,'new_lead_received',$2,$3,$4,$5,$6) ON CONFLICT (user_id,dedupe_key) DO NOTHING RETURNING id`, [userId, 'New lead received', message, relatedEntityType, leadDbId, dedupeKey]);
+      if (notification[0]) {
+        const devices = await listMobilePushTokens(workspace, userId);
+        const route = '/(tabs)/leads';
+        sendExpoPushMessages(devices.map(device => ({ to: device.token, title: 'New lead received', body: message, data: { route, notificationId: notification[0].id, entityId: leadDbId } }))).catch(error => console.error('Mobile push delivery failed:', error.message));
+        const subscriptions = await listWebPushSubscriptions(workspace, userId);
+        sendWebPushMessages(subscriptions, { title: 'New lead received', body: message, priority: 'high', data: { route: relatedEntityType === 'meta_lead_staging' ? '/meta-inbox' : '/leads', notificationId: notification[0].id, entityId: leadDbId } }).catch(error => console.error('Browser push delivery failed:', error.message));
+      }
+    }
+  }
+
+  async function createOpportunityNotInterestedNotifications(workspace, leadDbId, lead, actor) {
+    if (!leadDbId || !lead) return;
+    const definition = await sql.query("SELECT event_key FROM crm.notification_definitions WHERE event_key='opportunity_not_interested' AND is_active=true LIMIT 1");
+    if (!definition[0]) return;
+    const recipients = new Set();
+    const assignedId = await resolveUserId(workspace, lead.assigned_agent_id);
+    if (assignedId) recipients.add(assignedId);
+    const teamId = await resolveTeamId(workspace, lead.assigned_team_id);
+    const managerRows = await sql.query("SELECT id FROM crm.users WHERE workspace_id=$1 AND status='active' AND deleted_at IS NULL AND (role_key='super_admin' OR (role_key='sales_manager' AND ($2::uuid IS NULL OR team_id=$2)))", [workspace, teamId]);
+    managerRows.forEach(row => recipients.add(row.id));
+    const dedupeKey = `opportunity_not_interested:${leadDbId}:${lead.lifecycle_version || 1}`;
+    for (const userId of recipients) {
+      const setting = await sql.query("SELECT in_app_enabled FROM crm.notification_settings WHERE user_id=$1 AND event_key='opportunity_not_interested' LIMIT 1", [userId]);
+      if (setting[0]?.in_app_enabled === false) continue;
+      let personal = [];
+      try { personal = await sql.query("SELECT preference_value->>'opportunity_not_interested' AS enabled FROM crm.user_preferences WHERE user_id=$1 AND preference_key='notifications' LIMIT 1", [userId]); } catch (error) { if (!(error?.code === '42P01' && String(error.message || '').includes('user_preferences'))) throw error; }
+      if (personal[0]?.enabled === 'false') continue;
+      const message = `${lead.full_name || 'A lead'} was marked Not Interested${actor?.full_name ? ` by ${actor.full_name}` : ''}.`;
+      const notification = await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,'opportunity_not_interested',$2,$3,'lead',$4,$5) ON CONFLICT (user_id,dedupe_key) DO NOTHING RETURNING id`, [userId, 'Lead marked Not Interested', message, leadDbId, dedupeKey]);
+      if (!notification[0]) continue;
+      const devices = await listMobilePushTokens(workspace, userId);
+      sendExpoPushMessages(devices.map(device => ({ to: device.token, title: 'Lead marked Not Interested', body: message, data: { route: '/(tabs)/leads', notificationId: notification[0].id, entityId: leadDbId } }))).catch(error => console.error('Mobile push delivery failed:', error.message));
+      const subscriptions = await listWebPushSubscriptions(workspace, userId);
+      sendWebPushMessages(subscriptions, { title: 'Lead marked Not Interested', body: message, priority: 'high', data: { route: '/leads', notificationId: notification[0].id, entityId: leadDbId } }).catch(error => console.error('Browser push delivery failed:', error.message));
     }
   }
 
@@ -2005,6 +2132,13 @@ function createNeonRepository(sql) {
 
   async function createFollowUp(workspace, actor, input) {
     if (!actor || (actor.workspace_id && actor.workspace_id !== workspace)) return null;
+    const task = taskContext(input);
+    assertManagerRemarksAccess(task, actor);
+    input = {
+      ...input,
+      ...metadataForTask(task),
+      follow_up_type: task.next_task_type || canonicalTaskType(input.follow_up_type || input.type, 'Follow-ups')
+    };
     let customer = input.customer_id ? await getCustomer(workspace, input.customer_id) : null;
     const lead = input.lead_id ? await getLead(workspace, input.lead_id) : null;
     if ((input.customer_id && !customer) || (input.lead_id && !lead)) return null;
@@ -2052,7 +2186,7 @@ function createNeonRepository(sql) {
     await pipeline.consolidate(workspace,actor,followUpId);
     await insertAudit(workspace,actor,'follow_up_created','follow_up',followUpId,input);
     await enqueueOutbox(workspace,'follow_up_created','follow_up',followUpId,{legacy_id:legacyId});
-    await pipeline.recordActivity(workspace,actor,{leadId,customerId,type:'Follow-up scheduled',description:input.notes || `Next contact: ${input.due_date} at ${input.due_time}.`});
+    await pipeline.recordActivity(workspace,actor,{leadId,customerId,type:'Follow-up scheduled',description:input.notes || `Next contact: ${input.due_date} at ${input.due_time}.`,metadata:metadataForTask(task)});
     await pipeline.refreshNextAction(workspace,leadId,customerId);
     const created = await getFollowUp(workspace,legacyId);
     await createFollowUpNotification(workspace,followUpId,agentId,'follow_up_due',created);
@@ -2063,9 +2197,12 @@ function createNeonRepository(sql) {
   async function updateFollowUp(workspace, identifier, actor, patch) {
     const id=await resolveFollowUpId(workspace,identifier); if(!id)return null;
     const current=await getFollowUp(workspace,identifier); if (!current || !canViewOwnedRecord(actor,current)) return null;
+    const task = taskContext(patch);
+    assertManagerRemarksAccess(task, actor);
+    const taskMetadata = metadataForTask(task);
     const fields=[];const params=[];const assign=(column,value)=>{params.push(value);fields.push(`${column}=$${params.length}`)};
-    const metadata={ ...current };
-    if(patch.follow_up_type!==undefined)assign('follow_up_type',patch.follow_up_type);
+    const metadata={ ...current, ...taskMetadata };
+    if(task.next_task_type)assign('follow_up_type',task.next_task_type);
     if(patch.due_date!==undefined||patch.due_time!==undefined){
       metadata.due_date=patch.due_date||current.due_date; metadata.due_time=patch.due_time||current.due_time;
       const dueAt=new Date(`${metadata.due_date}T${metadata.due_time}:00+05:00`).toISOString();
@@ -2077,11 +2214,11 @@ function createNeonRepository(sql) {
     }
     if(patch.priority!==undefined)assign('priority',patch.priority);
     if(patch.notes!==undefined)assign('notes',patch.notes);
-    const summary=activitySummary('Follow-up updated',patch.notes||patch.reason||'Follow-up details updated.',actor);
+    const summary={...activitySummary('Follow-up updated',patch.notes||patch.reason||'Follow-up details updated.',actor),...taskMetadata};
     assign('metadata',JSON.stringify({...metadata,...summary}));
     params.push(id);await sql.query(`UPDATE crm.follow_ups SET ${fields.join(',')},updated_at=now() WHERE id=$${params.length}`,params);
-    await sql.query('INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description) VALUES ($1,$2,$3,$4)',[id,await resolveUserId(workspace,actor.id),'Follow-up updated',summary.last_activity_description]);
-    await pipeline.recordActivity(workspace,actor,{leadId:await resolveLeadId(workspace,current.lead_id),customerId:await resolveCustomerId(workspace,current.customer_id),type:summary.last_activity_type,description:summary.last_activity_description});
+    await sql.query('INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)',[id,await resolveUserId(workspace,actor.id),'Follow-up updated',summary.last_activity_description,JSON.stringify(taskMetadata)]);
+    await pipeline.recordActivity(workspace,actor,{leadId:await resolveLeadId(workspace,current.lead_id),customerId:await resolveCustomerId(workspace,current.customer_id),type:summary.last_activity_type,description:summary.last_activity_description,metadata:taskMetadata});
     await pipeline.refreshNextAction(workspace,await resolveLeadId(workspace,current.lead_id),await resolveCustomerId(workspace,current.customer_id));
     await sql.query("UPDATE crm.notifications SET is_read=true WHERE related_entity_id=$1 AND event_key='follow_up_overdue'",[id]);
     await insertAudit(workspace,actor,'follow_up_updated','follow_up',id,patch);
@@ -2091,7 +2228,7 @@ function createNeonRepository(sql) {
 
   async function deleteFollowUp(workspace, identifier, actor) { const id=await resolveFollowUpId(workspace, identifier); if (!id) return null; const rows = await sql.query('UPDATE crm.follow_ups SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, legacy_id', [id]); if (!rows[0]) return null; await insertAudit(workspace, actor, 'follow_up_deleted', 'follow_up', id, { legacy_id: rows[0].legacy_id }); return { id: rows[0].legacy_id || rows[0].id }; }
   async function transitionFollowUp(workspace, identifier, actor, status, patch={}) { const id=await resolveFollowUpId(workspace,identifier);if(!id)return null;const actorId=await resolveUserId(workspace,actor.id);const old=await sql.query('SELECT status,assigned_agent_id FROM crm.follow_ups WHERE id=$1',[id]);await sql.query('UPDATE crm.follow_ups SET status=$1,completed_at=$2,notes=coalesce($3,notes),updated_at=now() WHERE id=$4',[status,status==='Completed'?new Date().toISOString():null,patch.completion_note||patch.note||null,id]);await sql.query('INSERT INTO crm.follow_up_status_history (follow_up_id,from_status,to_status,changed_by) VALUES ($1,$2,$3,$4)',[id,old[0]?.status||null,status,actorId]);await sql.query('INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)',[id,actorId,`Follow-up ${status.toLowerCase()}`,patch.reason||patch.note||`Follow-up marked as ${status}.`,JSON.stringify(patch)]);await enqueueOutbox(workspace,'follow_up_status_changed','follow_up',id,{status});const item = await getFollowUp(workspace,identifier); const lid=await resolveLeadId(workspace,item.lead_id); const cid=await resolveCustomerId(workspace,item.customer_id); await pipeline.recordActivity(workspace,actor,{leadId:lid,customerId:cid,type:`Follow-up ${status.toLowerCase()}`,description:patch.completion_note||patch.reason||patch.note||`Follow-up marked ${status}.`}); await pipeline.refreshNextAction(workspace,lid,cid); await sql.query("UPDATE crm.notifications SET is_read=true WHERE related_entity_id=$1 AND event_key='follow_up_overdue'",[id]); await markLeadAssignmentActioned(workspace, item.lead_id, actor, `follow_up_${status.toLowerCase()}`); const updated = await getFollowUp(workspace,identifier);if(status==='Completed') await createFollowUpNotification(workspace,id,old[0]?.assigned_agent_id,'follow_up_completed',updated);return updated; }
-  async function listFollowUpActivities(workspace, identifier) { const id=await resolveFollowUpId(workspace,identifier);if(!id)return[];return sql.query(`SELECT a.id,a.activity_type,a.description,u.legacy_id AS user_id,u.full_name AS user_name,a.created_at FROM crm.follow_up_activities a LEFT JOIN crm.users u ON u.id=a.actor_user_id WHERE a.follow_up_id=$1 ORDER BY a.created_at DESC`,[id]); }
+  async function listFollowUpActivities(workspace, identifier) { const id=await resolveFollowUpId(workspace,identifier);if(!id)return[];return sql.query(`SELECT a.id,a.activity_type,a.description,a.metadata,u.legacy_id AS user_id,u.full_name AS user_name,a.created_at FROM crm.follow_up_activities a LEFT JOIN crm.users u ON u.id=a.actor_user_id WHERE a.follow_up_id=$1 ORDER BY a.created_at DESC`,[id]); }
   async function listCustomerFollowUps(workspace, identifier, user = {role:'super_admin',workspace_id:workspace}) { return listFollowUps({workspaceId:workspace,user,customerId:identifier}); }
   async function listCustomerFollowUpHistory(workspace, identifier, user = {role:'super_admin',workspace_id:workspace}) { return listFollowUps({workspaceId:workspace,user,customerId:identifier,includeHistory:true,notify:false}); }
 
@@ -2333,10 +2470,10 @@ function createNeonRepository(sql) {
     return getGoal(workspace, { ...actor, role: 'super_admin' }, identifier);
   }
 
-  async function listNotifications(workspace, userIdentifier) { const userId=await resolveUserId(workspace,userIdentifier);if(!userId)return[];return sql.query(`SELECT n.id,n.event_key AS event_type,n.title,n.message,n.related_entity_type,n.related_entity_id,n.dedupe_key,n.is_read,n.read_at,n.created_at FROM crm.notifications n WHERE n.user_id=$1
+  async function listNotifications(workspace, userIdentifier) { const userId=await resolveUserId(workspace,userIdentifier);if(!userId)return[];const rows=await sql.query(`SELECT n.id,n.event_key AS event_type,n.title,n.message,n.related_entity_type,n.related_entity_id,n.dedupe_key,n.is_read,n.read_at,n.created_at FROM crm.notifications n WHERE n.user_id=$1
       AND (n.related_entity_type IS DISTINCT FROM 'follow_up' OR EXISTS (
         ${followUpSelect} WHERE f.id=n.related_entity_id AND f.workspace_id=$2 AND f.deleted_at IS NULL AND f.assigned_agent_id=$1 AND (n.event_key NOT IN ('follow_up_due','follow_up_overdue') OR (f.cancelled_by_closure=false AND f.status NOT IN ('Completed','Cancelled')))
-      )) ORDER BY n.created_at DESC`,[userId,workspace]); }
+      )) ORDER BY n.created_at DESC`,[userId,workspace]);return rows.map(item => ['deal_closed_lost','opportunity_closed_lost'].includes(item.event_type) ? {...item,event_type:'opportunity_not_interested',title:'Lead marked Not Interested',message:String(item.message||'').replace(/closed lost/gi,'Not Interested')} : item); }
   async function markNotificationRead(workspace,userIdentifier,identifier) { const userId=await resolveUserId(workspace,userIdentifier);await sql.query('UPDATE crm.notifications SET is_read=true,read_at=now() WHERE user_id=$1 AND (id::text=$2 OR dedupe_key=$2)',[userId,String(identifier)]);return true; }
   async function markAllNotificationsRead(workspace,userIdentifier) { const userId=await resolveUserId(workspace,userIdentifier);await sql.query('UPDATE crm.notifications SET is_read=true,read_at=now() WHERE user_id=$1 AND is_read=false',[userId]);return true; }
   const webhookColumns = 'id,legacy_id,name AS connection_name,source_platform,source_type,secret_hash,status,intake_mode,field_mappings,default_lead_source,default_lead_status,default_tags,default_assigned_team_id,default_assigned_agent_id,auto_assign_lead,duplicate_check_rule,failed_attempts,unauthorized_attempts,last_received_at,created_by,created_at,updated_at';
@@ -2897,9 +3034,121 @@ function createNeonRepository(sql) {
   async function sendChatMessage(workspace, actor, kind, identifier, input) { const table=kind==='group'?'crm.chat_groups':'crm.chat_channels';const rows=await sql.query(`SELECT id FROM ${table} WHERE workspace_id=$1 AND legacy_id=$2 LIMIT 1`,[workspace,identifier]);if(!rows[0])return null;const senderId=await resolveUserId(workspace,actor.id);const legacyId=`msg_${crypto.randomUUID().replace(/-/g,'')}`;const field=kind==='group'?'group_id':'channel_id';const objectUrl=input.attachment_url||input.attachment_content||null;const hasAttachment=Boolean(input.attachment_name);const messageType=hasAttachment?'attachment':input.message_type||'text';const inserted=await sql.query(`INSERT INTO crm.chat_messages (workspace_id,legacy_id,${field},sender_id,message_type,message_text) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id,legacy_id,message_type,message_text,created_at`,[workspace,legacyId,rows[0].id,senderId,messageType,input.message_text||null]);if(hasAttachment)await sql.query('INSERT INTO crm.chat_attachments (message_id,uploaded_by,file_name,file_type,file_size,object_url) VALUES ($1,$2,$3,$4,$5,$6)',[inserted[0].id,senderId,input.attachment_name,input.attachment_mime||null,input.attachment_size||null,objectUrl||'']);await enqueueOutbox(workspace,'chat_message_created','chat_message',inserted[0].id,{channel_id:kind==='channel'?identifier:null,group_id:kind==='group'?identifier:null});return {...inserted[0],id:inserted[0].legacy_id,sender_id:actor.id,group_id:kind==='group'?identifier:undefined,channel_id:kind==='channel'?identifier:undefined,attachment_name:input.attachment_name||'',attachment_url:objectUrl||'',attachment_mime:input.attachment_mime||'',attachment_size:input.attachment_size||0}; }
   async function markChatRead(workspace,user,kind,identifier) { const table=kind==='group'?'crm.chat_groups':'crm.chat_channels';const parent=await sql.query(`SELECT id FROM ${table} WHERE workspace_id=$1 AND legacy_id=$2`,[workspace,identifier]);if(!parent[0])return;const field=kind==='group'?'group_id':'channel_id';const messages=await sql.query(`SELECT id FROM crm.chat_messages WHERE workspace_id=$1 AND ${field}=$2`,[workspace,parent[0].id]);const userId=await resolveUserId(workspace,user.id);for(const item of messages)await sql.query('INSERT INTO crm.chat_read_receipts (message_id,user_id,read_at) VALUES ($1,$2,now()) ON CONFLICT (message_id,user_id) DO UPDATE SET read_at=now()',[item.id,userId]);}
   async function markMessageRead(workspace,user,identifier) { const userId=await resolveUserId(workspace,user.id);await sql.query('INSERT INTO crm.chat_read_receipts (message_id,user_id,read_at) SELECT id,$2,now() FROM crm.chat_messages WHERE workspace_id=$1 AND legacy_id=$3 ON CONFLICT (message_id,user_id) DO UPDATE SET read_at=now()',[workspace,userId,String(identifier)]);return true; }
-  async function reportRows(workspace,user) { const agents=await listUsers(workspace,user);const leads=await listLeads({workspaceId:workspace,user});const customers=await listCustomers({workspaceId:workspace,user});const followUps=await listFollowUps({workspaceId:workspace,user});return agents.filter(item=>['sales_agent','sales_manager'].includes(item.role)).map(agent=>{const ls=leads.filter(item=>item.assigned_agent_id===agent.id);const cs=customers.filter(item=>item.assigned_agent_id===agent.id);const fs=followUps.filter(item=>item.assigned_agent_id===agent.id);const closed=ls.filter(item=>item.status==='Closed Won').length;const overdue=fs.filter(item=>item.status==='Overdue').length;const completed=fs.filter(item=>item.status==='Completed').length;const conversion=ls.length?Number((closed/ls.length*100).toFixed(1)):0;const performance=conversion>=20&&overdue<=1?'Excellent':conversion>=12&&overdue<=2?'Good':conversion>0?'Average':'Needs Attention';return {id:agent.id,agentId:agent.id,name:agent.full_name,agentName:agent.full_name,initials:String(agent.full_name||'?').split(/\s+/).map(part=>part[0]).slice(0,2).join('').toUpperCase(),email:agent.email,phone:agent.phone,role:agent.role,agentRole:agent.role==='sales_manager'?'Sales Manager':'Sales Executive',team:agent.team_id||'Unassigned',teamId:agent.team_id,assignedLeads:ls.length,activeLeads:ls.filter(item=>!['Closed Won','Closed Lost','Not Interested'].includes(item.status)).length,contactedLeads:ls.filter(item=>item.status!=='New').length,hotLeads:ls.filter(item=>['Hot','Booking'].includes(item.status)).length,followUpsAssigned:fs.length,followUpsDue:fs.filter(item=>['Pending','Rescheduled'].includes(item.status)).length,followUpsCompleted:completed,overdueFollowUps:overdue,customersHandled:cs.length,closedDeals:closed,lostLeads:ls.filter(item=>['Closed Lost','Lost'].includes(item.status)).length,conversionRate:conversion,conversionRateLabel:`${conversion}%`,performance,status:agent.status,presenceStatus:agent.presence_status||null,lastActivity:agent.last_login_at||agent.last_activity_at||agent.updated_at,lastActivityAt:agent.last_activity_at||agent.updated_at};}); }
+  async function reportRows(workspace,user) { const agents=await listUsers(workspace,user);const leads=await listLeads({workspaceId:workspace,user});const customers=await listCustomers({workspaceId:workspace,user});const followUps=await listFollowUps({workspaceId:workspace,user});return agents.filter(item=>['sales_agent','sales_manager'].includes(item.role)).map(agent=>{const ls=leads.filter(item=>item.assigned_agent_id===agent.id);const cs=customers.filter(item=>item.assigned_agent_id===agent.id);const fs=followUps.filter(item=>item.assigned_agent_id===agent.id);const closed=ls.filter(item=>item.status==='Closed Won').length;const overdue=fs.filter(item=>item.status==='Overdue').length;const completed=fs.filter(item=>item.status==='Completed').length;const conversion=ls.length?Number((closed/ls.length*100).toFixed(1)):0;const performance=conversion>=20&&overdue<=1?'Excellent':conversion>=12&&overdue<=2?'Good':conversion>0?'Average':'Needs Attention';return {id:agent.id,agentId:agent.id,name:agent.full_name,agentName:agent.full_name,initials:String(agent.full_name||'?').split(/\s+/).map(part=>part[0]).slice(0,2).join('').toUpperCase(),email:agent.email,phone:agent.phone,role:agent.role,agentRole:agent.role==='sales_manager'?'Sales Manager':'Sales Executive',team:agent.team_id||'Unassigned',teamId:agent.team_id,assignedLeads:ls.length,activeLeads:ls.filter(item=>!['Closed Won','Not Interested'].includes(item.status)).length,contactedLeads:ls.filter(item=>item.status!=='New').length,hotLeads:ls.filter(item=>['Hot','Booking'].includes(item.status)).length,followUpsAssigned:fs.length,followUpsDue:fs.filter(item=>['Pending','Rescheduled'].includes(item.status)).length,followUpsCompleted:completed,overdueFollowUps:overdue,customersHandled:cs.length,closedDeals:closed,lostLeads:ls.filter(item=>item.status==='Not Interested').length,conversionRate:conversion,conversionRateLabel:`${conversion}%`,performance,status:agent.status,presenceStatus:agent.presence_status||null,lastActivity:agent.last_login_at||agent.last_activity_at||agent.updated_at,lastActivityAt:agent.last_activity_at||agent.updated_at};}); }
 
-return { listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, listChatUsers, listChatChannels, listChatGroups, listChatMessages, listChatAttachments, listChatLinks, createChatLink, directConversation, listDirectConversations, listDirectMessages, createChatGroup, updateChatGroup, updateChatGroupMembers, sendChatMessage, sendDirectMessage, markChatRead, markMessageRead, unreadCounts, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
+  async function listManagerCoachingActions(workspace, actor, filters = {}) {
+    const actorId = await resolveUserId(workspace, actor.id);
+    if (!actorId) return [];
+    const agentId = filters.agentId ? await resolveUserId(workspace, filters.agentId) : null;
+    const actorTeamId = actor.role === 'super_admin' ? null : await resolveTeamId(workspace, actor.team_id);
+    const rows = await sql.query(
+      `SELECT a.id,a.report_snapshot_id,a.metric_key,a.metric_value,a.action_text,a.priority,a.due_date,
+              CASE WHEN a.status <> 'completed' AND a.due_date < (now() AT TIME ZONE 'Asia/Karachi')::date THEN 'overdue' ELSE a.status END AS status,
+              a.agent_acknowledged_at,a.agent_acknowledgement,a.completed_at,a.created_at,a.updated_at,
+              m.legacy_id AS manager_id,m.full_name AS manager_name,u.legacy_id AS agent_id,u.full_name AS agent_name,
+              u.team_id AS agent_team_id,
+              coalesce((SELECT json_agg(json_build_object('eventType',e.event_type,'note',e.note,'createdAt',e.created_at,'actorName',actor.full_name) ORDER BY e.created_at DESC)
+                          FROM crm.manager_coaching_action_events e LEFT JOIN crm.users actor ON actor.id=e.actor_user_id
+                         WHERE e.action_id=a.id),'[]'::json) AS history
+         FROM crm.manager_coaching_actions a
+         JOIN crm.users m ON m.id=a.manager_user_id
+         JOIN crm.users u ON u.id=a.agent_user_id
+        WHERE a.workspace_id=$1 AND a.deleted_at IS NULL
+          AND ($2::uuid IS NULL OR u.id=$2::uuid)
+          AND ($3::text='super_admin' OR ($3::text IN ('sales_manager','project_manager') AND u.team_id=$4) OR ($3::text='sales_agent' AND u.id=$5))
+          AND ($6::text IS NULL OR (CASE WHEN a.status <> 'completed' AND a.due_date < (now() AT TIME ZONE 'Asia/Karachi')::date THEN 'overdue' ELSE a.status END)=$6)
+        ORDER BY CASE WHEN a.status='completed' THEN 1 ELSE 0 END,a.due_date ASC,a.created_at DESC
+        LIMIT 250`,
+      [workspace, agentId, actor.role, actorTeamId, actorId, filters.status || null],
+    );
+    return rows;
+  }
+
+  async function createManagerCoachingAction(workspace, actor, input) {
+    const managerId = await resolveUserId(workspace, actor.id);
+    const agentId = await resolveUserId(workspace, input.agentId);
+    const actorTeamId = actor.role === 'super_admin' ? null : await resolveTeamId(workspace, actor.team_id);
+    if (!managerId || !agentId) throw new Error('Manager or agent was not found in this workspace.');
+    return repositoryTransaction(async tx => {
+      const allowed = await tx.query(
+        `SELECT id,legacy_id,full_name,team_id FROM crm.users
+          WHERE id=$1 AND workspace_id=$2 AND deleted_at IS NULL
+            AND role_key IN ('sales_agent','sales_manager') AND status='active'
+            AND ($3::text='super_admin' OR team_id=$4)
+          LIMIT 1`,
+        [agentId, workspace, actor.role, actorTeamId],
+      );
+      if (!allowed[0]) throw new Error('Agent is outside your permitted team or is inactive.');
+      const inserted = await tx.query(
+        `INSERT INTO crm.manager_coaching_actions
+           (workspace_id,manager_user_id,agent_user_id,report_snapshot_id,metric_key,metric_value,action_text,priority,due_date)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9::date)
+         RETURNING id,report_snapshot_id,metric_key,metric_value,action_text,priority,due_date,status,created_at,updated_at`,
+        [workspace, managerId, agentId, input.reportSnapshotId, input.metricKey, JSON.stringify(input.metricValue), input.actionText, input.priority, input.dueDate],
+      );
+      const action = inserted[0];
+      await tx.query(
+        `INSERT INTO crm.manager_coaching_action_events (action_id,actor_user_id,event_type,after_data)
+         VALUES ($1,$2,'created',$3::jsonb)`,
+        [action.id, managerId, JSON.stringify({ status: action.status, priority: action.priority, due_date: action.due_date, metric_key: action.metric_key })],
+      );
+      await tx.query(
+        `INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key)
+         SELECT $1,'manager_coaching_action_assigned','New manager coaching action',$2,'manager_coaching_action',$3,$4
+          WHERE coalesce((SELECT in_app_enabled FROM crm.notification_settings WHERE user_id=$1 AND event_key='manager_coaching_action_assigned' LIMIT 1),true)
+         ON CONFLICT (user_id,dedupe_key) DO NOTHING`,
+        [agentId, `${actor.full_name || 'Your manager'} assigned a ${input.priority} priority action due ${input.dueDate}.`, action.id, `coaching-action:${action.id}`],
+      );
+      return { ...action, agent_id: allowed[0].legacy_id, agent_name: allowed[0].full_name, agent_team_id: allowed[0].team_id, manager_id: actor.id, manager_name: actor.full_name };
+    });
+  }
+
+  async function updateManagerCoachingAction(workspace, actor, actionId, update) {
+    const actorId = await resolveUserId(workspace, actor.id);
+    const actorTeamId = actor.role === 'super_admin' ? null : await resolveTeamId(workspace, actor.team_id);
+    if (!actorId) return null;
+    return repositoryTransaction(async tx => {
+      const target = await tx.query(
+        `SELECT a.*,u.legacy_id AS agent_id,u.full_name AS agent_name,u.team_id AS agent_team_id
+           FROM crm.manager_coaching_actions a JOIN crm.users u ON u.id=a.agent_user_id
+          WHERE a.workspace_id=$1 AND a.id::text=$2 AND a.deleted_at IS NULL
+          LIMIT 1 FOR UPDATE OF a`,
+        [workspace, String(actionId)],
+      );
+      if (!target[0]) return null;
+      const row = target[0];
+      const isAgent = actor.role === 'sales_agent' && String(row.agent_id) === String(actor.id);
+      const isManager = actor.role === 'super_admin' || (['sales_manager', 'project_manager'].includes(actor.role) && String(row.agent_team_id) === String(actorTeamId));
+      if (!isAgent && !isManager) return null;
+      if (update.acknowledge) {
+        if (!isAgent) throw new Error('Only the assigned agent can acknowledge this action.');
+        const note = String(update.acknowledgement || '').trim();
+        const saved = await tx.query(
+          `UPDATE crm.manager_coaching_actions SET agent_acknowledged_at=coalesce(agent_acknowledged_at,now()),
+             agent_acknowledgement=$3,updated_at=now() WHERE workspace_id=$1 AND id=$2
+           RETURNING id,status,agent_acknowledged_at,agent_acknowledgement,updated_at`,
+          [workspace, row.id, note || null],
+        );
+        await tx.query(`INSERT INTO crm.manager_coaching_action_events (action_id,actor_user_id,event_type,note,after_data) VALUES ($1,$2,'acknowledged',$3,$4::jsonb)`, [row.id, actorId, note || null, JSON.stringify({ acknowledged: true })]);
+        return { ...row, ...saved[0] };
+      }
+      if (!isManager) throw new Error('Only a manager can change coaching action status.');
+      const nextStatus = transitionCoachingAction(row, update.status, actor.role);
+      const saved = await tx.query(
+        `UPDATE crm.manager_coaching_actions SET status=$3,
+           completed_at=CASE WHEN $3='completed' THEN coalesce(completed_at,now()) ELSE NULL END,
+           completed_by=CASE WHEN $3='completed' THEN $4::uuid ELSE NULL END,updated_at=now()
+         WHERE workspace_id=$1 AND id=$2
+         RETURNING id,status,completed_at,updated_at`,
+        [workspace, row.id, nextStatus, actorId],
+      );
+      const eventType = nextStatus === 'completed' ? 'completed' : nextStatus === 'in_progress' ? 'started' : nextStatus === 'pending' && row.status === 'completed' ? 'reopened' : 'edited';
+      await tx.query(`INSERT INTO crm.manager_coaching_action_events (action_id,actor_user_id,event_type,before_data,after_data) VALUES ($1,$2,$3,$4::jsonb,$5::jsonb)`, [row.id, actorId, eventType, JSON.stringify({ status: row.status }), JSON.stringify({ status: nextStatus })]);
+      return { ...row, ...saved[0] };
+    });
+  }
+
+  return { listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, listChatUsers, listChatChannels, listChatGroups, listChatMessages, listChatAttachments, listChatLinks, createChatLink, directConversation, listDirectConversations, listDirectMessages, createChatGroup, updateChatGroup, updateChatGroupMembers, sendChatMessage, sendDirectMessage, markChatRead, markMessageRead, unreadCounts, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
 }
 
 async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query = {}) {

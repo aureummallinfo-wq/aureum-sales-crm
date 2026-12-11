@@ -20,9 +20,9 @@ test('Sales Manager and Sales Agent closure propagates across API screens withou
     const summaryBefore=(await request('/api/dashboard/summary?dateRange=custom&startDate=2020-01-01&endDate=2100-01-01')).body.data;
     const endpoint=login.startsWith('dua') ? `/api/customers/${customer.id}/status` : `/api/leads/${lead.id}/status`;
     assert.equal((await request(endpoint,'PATCH',{status:'Not Interested',closure_reason:'No longer buying'})).response.status,200);
-    assert.equal((await request(`/api/leads/${lead.id}`)).body.data.status,'Closed Lost');
+    assert.equal((await request(`/api/leads/${lead.id}`)).body.data.status,'Not Interested');
     const profile=(await request(`/api/customers/${customer.id}`)).body;
-    assert.equal(profile.data.customer_status,'Closed Lost');
+    assert.equal(profile.data.customer_status,'Not Interested');
     assert.ok(profile.followUps.some(f=>f.id===before.id && f.status==='Cancelled'));
     assert.equal((await request('/api/follow-ups/my')).body.data.some(f=>f.lead_id===lead.id),false);
     const summaryAfter=(await request('/api/dashboard/summary?dateRange=custom&startDate=2020-01-01&endDate=2100-01-01')).body.data;

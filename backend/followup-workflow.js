@@ -1,5 +1,6 @@
 const dates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const statusTags = require('../frontend/shared/crm-status-tags');
+const { taskContext } = require('./followup-task-contract');
 
 function validateFollowUpSchedule(dueDate, dueTime, now = new Date()) {
   const instant = dates.toInstant(dueDate, dueTime);
@@ -15,10 +16,11 @@ function notePlan(input = {}, now = new Date()) {
   const rawTags = input.followup_tags ?? input.followup_tag;
   const tags = [...new Set((Array.isArray(rawTags) ? rawTags : rawTags == null || rawTags === '' ? [] : [rawTags]))];
   if (tags.some(tag => !statusTags.isValidTag(tag))) throw new Error('Choose valid CRM status tags.');
-  const details = { contacted, ...(tags.length ? { tag: tags[0], tags } : {}) };
+  const task = taskContext(input);
+  const details = { contacted, ...task, ...(tags.length ? { tag: tags[0], tags } : {}) };
   // A terminal outcome is a lifecycle command, not a reminder label. Never
   // validate or carry a next-contact date for a terminal selection.
-  const terminalStatus = terminalStatusFromTags(tags);
+  const terminalStatus = task.task_outcome === 'Not Interested' ? 'Not Interested' : terminalStatusFromTags(tags);
   if (terminalStatus) return { ...details, terminal_status: terminalStatus, schedule: null };
   const choice = String(input.next_followup_days ?? '2');
   if (choice === 'none') return { ...details, schedule: null };
@@ -44,8 +46,7 @@ function terminalStatusFromTags(tags) {
   const normalized = (Array.isArray(tags) ? tags : [])
     .map(tag => String(tag || '').trim().toLowerCase().replaceAll('_', ' '));
   if (normalized.includes('closed won')) return 'Closed Won';
-  if (normalized.includes('closed lost')) return 'Closed Lost';
-  if (normalized.includes('not interested')) return 'Not Interested';
+  if (normalized.includes('closed lost') || normalized.includes('not interested')) return 'Not Interested';
   return null;
 }
 

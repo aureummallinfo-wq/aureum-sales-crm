@@ -190,7 +190,7 @@ test('terminal follow-up tags close the opportunity and cancel the reminder', as
     const saved = await repository.addFollowUpNote(workspace.id,followupLegacy,actor,`Outcome: ${tag}`,{customer_contacted:true,next_followup_days:'custom',next_due_date:'2000-01-01',next_due_time:'00:00',followup_tag:tag});
     assert.equal(saved.lifecycle_status,'Cancelled');
     assert.equal(saved.cancelled_by_closure,true);
-    const expected = tag === 'Closed Won' ? 'Closed Won' : 'Closed Lost';
+    const expected = tag === 'Closed Won' ? 'Closed Won' : 'Not Interested';
     assert.equal((await repository.getLead(workspace.id,legacy)).status,expected);
     assert.equal((await repository.getCustomer(workspace.id,customerLegacy)).customer_status,expected);
     assert.equal((await repository.getCustomer(workspace.id,customerLegacy)).next_follow_up_at,null);
