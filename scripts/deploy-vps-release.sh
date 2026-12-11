@@ -123,7 +123,7 @@ container_config_value() { docker inspect -f "{{json .Config.$2}}" "$1"; }
 
 assert_image_defaults() {
   local name="$1" image_id="$2" field='' from_container='' from_image=''
-  for field in Entrypoint Cmd Healthcheck Labels StopSignal User WorkingDir ExposedPorts Volumes Shell; do
+  for field in Entrypoint Healthcheck Labels StopSignal User WorkingDir ExposedPorts Volumes Shell; do
     from_container="$(container_config_value "$name" "$field")"
     from_image="$(image_config_value "$image_id" "$field")"
     test "$from_container" = "$from_image" || die "Unsupported runtime override in Config.${field}; deployment cannot reproduce it safely."
@@ -135,11 +135,21 @@ assert_supported_container_config() {
   local field='' current_value='' candidate_value=''
   network_mode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container_name")"
   test "$network_mode" = host || die "Unsupported existing network mode: ${network_mode}"
-  test "$(docker inspect -f '{{json .Mounts}}' "$container_name")" = '[]' || die 'Existing mounts are not part of deployment contract v1; refusing to drop or reinterpret them.'
+  # The live CRM stores uploads and Android releases in these two host paths.
+  # Require the exact Docker mount configuration before reproducing it below.
+  local expected_mounts='[{"Type":"bind","Source":"/opt/aureum-sales-crm/android-releases","Target":"/var/lib/aureum/releases/android"},{"Type":"bind","Source":"/opt/aureum-sales-crm/data","Target":"/data"}]'
+  test "$(docker inspect -f '{{json .HostConfig.Binds}}' "$container_name")" = null || die 'Unexpected legacy bind configuration; refusing to reinterpret mounts.'
+  test "$(docker inspect -f '{{json .HostConfig.Mounts}}' "$container_name")" = "$expected_mounts" || die 'Existing mounts differ from the reviewed two-path contract.'
   assert_image_defaults "$container_name" "$current_image_id"
   assert_image_defaults "$candidate_name" "$built_image_id"
   current_host_config="$(docker inspect -f '{{json .HostConfig}}' "$container_name")"
   candidate_host_config="$(docker inspect -f '{{json .HostConfig}}' "$candidate_name")"
+  # Docker records the old container's default as null and CLI-created
+  # containers as false. Both leave the OOM killer enabled. Normalize only
+  # this exact default representation before comparing every other setting.
+  test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$container_name")" = null || die 'Unexpected live OOM-killer setting.'
+  test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$candidate_name")" = false || die 'Unexpected candidate OOM-killer setting.'
+  current_host_config="${current_host_config/\"OomKillDisable\":null/\"OomKillDisable\":false}"
   test "$current_host_config" = "$candidate_host_config" || die 'Current HostConfig contains an unsupported security, resource, log, restart, mount, network, or runtime setting; candidate parity failed closed.'
   for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr; do
     current_value="$(container_config_value "$container_name" "$field")"
@@ -155,7 +165,9 @@ write_runtime_env_files() {
   runtime_env_file="$(mktemp)"
   gate_env_file="$(mktemp)"
   chmod 600 "$runtime_env_file" "$gate_env_file"
-  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container_name" > "$runtime_env_file"
+  # Docker inspect adds a final blank line after the range template. Remove only
+  # that serializer artifact; empty entries inside the list still fail below.
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container_name" | sed '${/^$/d;}' > "$runtime_env_file"
   while IFS= read -r env_line || [[ -n "$env_line" ]]; do
     [[ "$env_line" != *$'\r'* && "$env_line" != *$'\n'* && "$env_line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || die 'Current container has an environment entry that cannot be represented safely in a Docker env file.'
     env_key="${env_line%%=*}"
@@ -193,15 +205,27 @@ current_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
 docker image inspect "$current_image_id" >/dev/null 2>&1 || die 'Existing container image is unavailable for configuration verification.'
 write_runtime_env_files
 
+# The existing container was started with 54 empty trailing command arguments.
+# Reproduce this exact, inert override while rejecting any other command shape.
+test "$(image_config_value "$current_image_id" Cmd)" = '["node","backend/crm-api-server.js"]' || die 'Unexpected current image command.'
+legacy_cmd='["node","backend/crm-api-server.js"'
+candidate_cmd=(node backend/crm-api-server.js)
+for ((i=0; i<54; i++)); do legacy_cmd+=',""'; candidate_cmd+=(''); done
+legacy_cmd+=']'
+test "$(container_config_value "$container_name" Cmd)" = "$legacy_cmd" || die 'Unsupported current command override.'
+
 docker build --label "org.opencontainers.image.revision=${release_sha}" --tag "$image_name" "$release_dir"
 built_image_id="$(docker image inspect -f '{{.Id}}' "$image_name")"
 test -n "$built_image_id" || die 'Built image could not be inspected.'
 test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_name")" = "$release_sha" || die 'Built image revision label does not match the requested release SHA.'
+test "$(image_config_value "$built_image_id" Cmd)" = '["node","backend/crm-api-server.js"]' || die 'Unexpected candidate image command.'
 preflight_disk_space 'after the image build'
 
 restart_name="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$container_name")"
 restart_maximum="$(docker inspect -f '{{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$container_name")"
 create_args=(--name "$candidate_name" --network host --env-file "$runtime_env_file")
+create_args+=(--mount 'type=bind,source=/opt/aureum-sales-crm/android-releases,target=/var/lib/aureum/releases/android')
+create_args+=(--mount 'type=bind,source=/opt/aureum-sales-crm/data,target=/data')
 case "$restart_name" in
   ''|no) test "$restart_maximum" = 0 || die 'Unsupported retry count for restart policy no.' ;;
   always|unless-stopped) test "$restart_maximum" = 0 || die "Unsupported retry count for restart policy ${restart_name}."; create_args+=(--restart "$restart_name") ;;
@@ -212,9 +236,14 @@ case "$restart_name" in
     ;;
   *) die "Unsupported restart policy: ${restart_name}" ;;
 esac
-docker create "${create_args[@]}" "$image_name" >/dev/null
+docker create "${create_args[@]}" "$image_name" "${candidate_cmd[@]}" >/dev/null
 candidate_created=1
 assert_supported_container_config "$current_image_id"
+
+if [[ "${AUREUM_PREFLIGHT_ONLY:-0}" = 1 ]]; then
+  echo 'Candidate image and runtime configuration parity passed; live CRM was not changed.'
+  exit 0
+fi
 
 run_gate() { docker run --rm --network host --env-file "$gate_env_file" "$image_name" node scripts/apply-schema-migrations.js "$@"; }
 backup_database() {

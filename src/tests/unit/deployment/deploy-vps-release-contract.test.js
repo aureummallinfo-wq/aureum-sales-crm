@@ -53,6 +53,7 @@ test('Docker secrets use locked env files and the schema gate has a narrow allow
   assert.match(script, /runtime_env_file="\$\(mktemp\)"/);
   assert.match(script, /gate_env_file="\$\(mktemp\)"/);
   assert.match(script, /chmod 600 "\$runtime_env_file" "\$gate_env_file"/);
+  assert.match(script, /docker inspect -f '\{\{range \.Config\.Env\}\}\{\{println \.\}\}\{\{end\}\}' "\$container_name" \| sed '\$\{\/\^\$\/d;\}' > "\$runtime_env_file"/);
   assert.match(script, /--env-file "\$runtime_env_file"/);
   assert.match(script, /--env-file "\$gate_env_file"/);
   assert.doesNotMatch(script, /--env "\$env_value"/);
@@ -77,6 +78,33 @@ test('preflight and candidate parity fail before the live container changes', ()
   assert.match(script, /current_host_config="\$\(docker inspect -f '\{\{json \.HostConfig\}\}'/);
   assert.match(script, /test "\$current_host_config" = "\$candidate_host_config"/);
   for (const field of ['Entrypoint', 'Cmd', 'Healthcheck', 'Labels', 'StopSignal']) assert.match(script, new RegExp(`\\b${field}\\b`));
+});
+
+test('candidate preserves only the two reviewed production bind mounts', () => {
+  const script = read('scripts/deploy-vps-release.sh');
+  assert.match(script, /existing mounts differ from the reviewed two-path contract/i);
+  assert.match(script, /HostConfig\.Binds/);
+  for (const [source, target] of [
+    ['/opt/aureum-sales-crm/android-releases', '/var/lib/aureum/releases/android'],
+    ['/opt/aureum-sales-crm/data', '/data']
+  ]) {
+    assert.match(script, new RegExp(`Source":"${source}","Target":"${target}"`));
+    assert.ok(script.includes(`--mount 'type=bind,source=${source},target=${target}'`));
+  }
+  assert.match(script, /test "\$current_host_config" = "\$candidate_host_config"/);
+  const parity = script.indexOf('assert_supported_container_config "$current_image_id"');
+  const preview = script.indexOf('AUREUM_PREFLIGHT_ONLY', parity);
+  const migration = script.indexOf('run_gate() {', parity);
+  assert.ok(parity < preview && preview < migration, 'preflight returns before migration or cutover');
+});
+
+test('candidate reproduces the exact legacy empty command tail and rejects other overrides', () => {
+  const script = read('scripts/deploy-vps-release.sh');
+  assert.match(script, /test "\$\(image_config_value "\$current_image_id" Cmd\)" = '\["node","backend\/crm-api-server\.js"\]'/);
+  assert.match(script, /for \(\(i=0; i<54; i\+\+\)\); do legacy_cmd\+=',""'; candidate_cmd\+=\(''\); done/);
+  assert.match(script, /test "\$\(container_config_value "\$container_name" Cmd\)" = "\$legacy_cmd"/);
+  assert.match(script, /docker create "\$\{create_args\[@\]\}" "\$image_name" "\$\{candidate_cmd\[@\]\}"/);
+  assert.match(script, /for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr/);
 });
 
 test('rollback is armed immediately before stop and disarmed only after readiness', () => {
