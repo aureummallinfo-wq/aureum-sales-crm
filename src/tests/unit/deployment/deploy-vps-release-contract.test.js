@@ -53,6 +53,7 @@ test('Docker secrets use locked env files and the schema gate has a narrow allow
   assert.match(script, /runtime_env_file="\$\(mktemp\)"/);
   assert.match(script, /gate_env_file="\$\(mktemp\)"/);
   assert.match(script, /chmod 600 "\$runtime_env_file" "\$gate_env_file"/);
+  assert.match(script, /docker inspect -f '\{\{range \.Config\.Env\}\}\{\{println \.\}\}\{\{end\}\}' "\$container_name" \| sed '\$\{\/\^\$\/d;\}' > "\$runtime_env_file"/);
   assert.match(script, /--env-file "\$runtime_env_file"/);
   assert.match(script, /--env-file "\$gate_env_file"/);
   assert.doesNotMatch(script, /--env "\$env_value"/);

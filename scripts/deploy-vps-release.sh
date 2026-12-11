@@ -159,7 +159,9 @@ write_runtime_env_files() {
   runtime_env_file="$(mktemp)"
   gate_env_file="$(mktemp)"
   chmod 600 "$runtime_env_file" "$gate_env_file"
-  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container_name" > "$runtime_env_file"
+  # Docker inspect adds a final blank line after the range template. Remove only
+  # that serializer artifact; empty entries inside the list still fail below.
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$container_name" | sed '${/^$/d;}' > "$runtime_env_file"
   while IFS= read -r env_line || [[ -n "$env_line" ]]; do
     [[ "$env_line" != *$'\r'* && "$env_line" != *$'\n'* && "$env_line" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] || die 'Current container has an environment entry that cannot be represented safely in a Docker env file.'
     env_key="${env_line%%=*}"
