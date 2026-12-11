@@ -77,16 +77,34 @@ test('sidebar counts overdue follow-ups and today\'s new leads on every screen',
   assert.equal(app.requests.some(request => request.url === '/api/leads'), false);
 });
 
+test('badge polling requests Tasks and My Leads only when the current user can access them', async () => {
+  const manager = portal('SALES_MANAGER');
+  await manager.refresh();
+  assert.equal(manager.requests.some(request => request.url === '/api/tasks'), false);
+  assert.equal(manager.requests.some(request => request.url === '/api/leads/my'), false);
+  assert.equal(manager.requests.some(request => request.url === '/api/leads'), true);
+  assert.equal(manager.requests.some(request => request.url === '/api/follow-ups'), true);
+
+  const agent = portal('SALES_AGENT');
+  await agent.refresh();
+  assert.equal(agent.requests.some(request => request.url === '/api/tasks'), true);
+  assert.equal(agent.requests.some(request => request.url === '/api/leads/my'), true);
+
+  const restrictedAgent = portal('SALES_AGENT');
+  restrictedAgent.state.authUser.screenAccess = ['dashboard', 'follow-ups'];
+  await restrictedAgent.refresh();
+  assert.equal(restrictedAgent.requests.some(request => request.url === '/api/tasks'), false);
+  assert.equal(restrictedAgent.requests.some(request => request.url === '/api/leads/my'), false);
+});
+
 test('opening the lead list marks today\'s new leads seen until another lead arrives', async () => {
-  const app = portal('SALES_MANAGER');
+  const app = portal('SALES_AGENT');
   await app.refresh();
   assert.equal(app.state.sidebarCounts['my-leads'], 1);
-  assert.equal(app.state.sidebarCounts['meta-inbox'], 5);
   app.state.screen = 'my-leads';
   app.context.render = () => {};
   await app.context.loadLeads(true, true);
   assert.equal(app.state.sidebarCounts['my-leads'], 0);
-  assert.equal(app.state.sidebarCounts.leads, 0);
 
   await app.context.apiFetch('/api/leads/my');
   assert.equal(app.state.sidebarCounts['my-leads'], 0);
@@ -105,8 +123,8 @@ test('filtered task and lead responses cannot change the overall navigation coun
   app.data['/api/leads/my?q=missing'] = [];
   await app.context.apiFetch('/api/tasks?status=Completed');
   await app.context.apiFetch('/api/leads/my?q=missing');
-  assert.equal(app.state.sidebarCounts.tasks, 3);
-  assert.equal(app.state.sidebarCounts['my-leads'], 1);
+  assert.equal(app.state.sidebarCounts.tasks, undefined);
+  assert.equal(app.state.sidebarCounts['my-leads'], undefined);
   assert.equal(app.state.sidebarCounts.leads, 1);
   assert.ok(app.requests.some(request => request.url === '/api/follow-ups'));
   assert.equal(app.requests.some(request => request.url === '/api/follow-ups/my'), false);

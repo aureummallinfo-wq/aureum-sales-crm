@@ -1,6 +1,6 @@
-export const CANONICAL_LEAD_STATUSES = ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","Closed Lost","No Response","Not Interested","Invalid"] as const;
+export const CANONICAL_LEAD_STATUSES = ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"] as const;
 export type CanonicalLeadStatus = typeof CANONICAL_LEAD_STATUSES[number];
-export const CANONICAL_CUSTOMER_STATUSES = ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","Closed Lost","No Response","Not Interested","Invalid"] as const;
+export const CANONICAL_CUSTOMER_STATUSES = ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"] as const;
 export type CanonicalCustomerStatus = typeof CANONICAL_CUSTOMER_STATUSES[number];
 export const CANONICAL_FOLLOW_UP_STATUSES = ["Pending", "Contacted", "Completed", "Overdue", "Missed", "Rescheduled", "Cancelled"] as const;
 export type CanonicalFollowUpStatus = typeof CANONICAL_FOLLOW_UP_STATUSES[number];
@@ -10,4 +10,4 @@ export const CANONICAL_CONVERSION_STAGES = ["New","Contacted","Follow-up","Visit
 export const ACTIVE_CUSTOMER_STATUSES: CanonicalCustomerStatus[] = ["New","Contacted","Hot","Cold","Follow-up","Visit Scheduled","Visit Completed","Negotiation","No Response"];
 export const CONTACTED_LEAD_STATUSES: CanonicalLeadStatus[] = ["Contacted","Hot","Cold","Follow-up","Visit Scheduled","Visit Completed","Negotiation","Closed Won","Not Interested"];
 export const CLOSED_WON_LEAD_STATUS: CanonicalLeadStatus = "Closed Won";
-export const CLOSED_LOST_LEAD_STATUS: CanonicalLeadStatus = "Not Interested";
+export const NOT_INTERESTED_LEAD_STATUS: CanonicalLeadStatus = "Not Interested";

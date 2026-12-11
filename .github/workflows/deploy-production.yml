@@ -1,6 +1,8 @@
 name: CRM production CI/CD
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -9,8 +11,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: crm-production
-  cancel-in-progress: false
+  # Review branches verify independently. Main-branch verification and the
+  # protected production deployment remain serialized in one lane.
+  group: ${{ github.event_name == 'pull_request' && format('crm-review-{0}', github.event.pull_request.number) || 'crm-production' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -19,6 +23,9 @@ jobs:
     steps:
       - name: Check out the exact commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -38,7 +45,7 @@ jobs:
         run: pnpm check
 
       - name: Check VPS deployment scripts
-        run: shellcheck scripts/deploy-vps-release.sh scripts/backup-vps-postgres.sh
+        run: shellcheck scripts/deploy-vps-release.sh scripts/backup-vps-postgres.sh scripts/verify-vps-postgres-restore.sh
 
       - name: Run tests
         run: pnpm test
@@ -54,6 +61,9 @@ jobs:
     steps:
       - name: Check out the exact commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Validate deployment secrets
         env:
@@ -62,6 +72,7 @@ jobs:
           # A data/schema update is opt-in for a reviewed release only. Normal
           # deployments still refuse to run if a migration is pending.
           MIGRATION_MODE: ${{ contains(github.event.head_commit.message, '[migrate-vps]') && 'apply' || 'require-current' }}
+          MAINTENANCE_ACKNOWLEDGEMENT: ${{ vars.AUREUM_MAINTENANCE_ACKNOWLEDGEMENT }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         shell: bash
@@ -71,6 +82,13 @@ jobs:
           test -n "$VPS_USER" || { echo 'Missing VPS_USER'; exit 1; }
           test -n "$VPS_SSH_KEY" || { echo 'Missing VPS_SSH_KEY'; exit 1; }
           test -n "$VPS_KNOWN_HOSTS" || { echo 'Missing VPS_KNOWN_HOSTS'; exit 1; }
+          if [[ "$MIGRATION_MODE" = apply ]]; then
+            expected_ack="writes-paused:${GITHUB_SHA}"
+            test "$MAINTENANCE_ACKNOWLEDGEMENT" = "$expected_ack" || {
+              echo "Protected production variable AUREUM_MAINTENANCE_ACKNOWLEDGEMENT must equal ${expected_ack} for a migration release."
+              exit 1
+            }
+          fi
 
       - name: Configure SSH
         env:
@@ -91,20 +109,38 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          release_tree="$(mktemp -d)"
+          trap 'rm -rf -- "$release_tree"' EXIT
           release_dir="/opt/aureum-sales-crm/releases/${GITHUB_SHA}"
-          git archive --format=tar.gz "$GITHUB_SHA" \
+          stage_dir="/opt/aureum-sales-crm/releases/.incoming-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git archive "$GITHUB_SHA" | tar -xf - -C "$release_tree"
+          test ! -e "$release_tree/.aureum-release-sha"
+          test ! -e "$release_tree/.aureum-release-manifest.sha256"
+          printf '%s\n' "$GITHUB_SHA" > "$release_tree/.aureum-release-sha"
+          (
+            cd "$release_tree"
+            find . -type f ! -path './.aureum-release-manifest.sha256' -print0 \
+              | LC_ALL=C sort -z \
+              | xargs -0 sha256sum > .aureum-release-manifest.sha256
+          )
+          manifest_sha="$(sha256sum "$release_tree/.aureum-release-manifest.sha256" | awk '{print $1}')"
+          echo "RELEASE_MANIFEST_SHA256=$manifest_sha" >> "$GITHUB_ENV"
+          chmod -R a-w "$release_tree"
+          tar -C "$release_tree" -czf - . \
             | ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes "$VPS_USER@$VPS_HOST" \
-                "set -eu; mkdir -p '$release_dir'; tar -xzf - -C '$release_dir'"
+                "set -eu; test ! -e '$release_dir'; test ! -e '$stage_dir'; cleanup() { chmod -R u+w '$stage_dir' 2>/dev/null || true; rm -rf -- '$stage_dir'; }; trap cleanup EXIT; install -d '$stage_dir'; tar -xzf - -C '$stage_dir'; chmod -R a-w '$stage_dir'; mv '$stage_dir' '$release_dir'; trap - EXIT"
 
       - name: Build and switch the VPS container
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           MIGRATION_MODE: ${{ contains(github.event.head_commit.message, '[migrate-vps]') && 'apply' || 'require-current' }}
+          MAINTENANCE_ACKNOWLEDGEMENT: ${{ vars.AUREUM_MAINTENANCE_ACKNOWLEDGEMENT }}
+          RELEASE_MANIFEST_SHA256: ${{ env.RELEASE_MANIFEST_SHA256 }}
         shell: bash
         run: |
           set -euo pipefail
           release_dir="/opt/aureum-sales-crm/releases/${GITHUB_SHA}"
           ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes "$VPS_USER@$VPS_HOST" \
-            "AUREUM_MIGRATION_MODE='$MIGRATION_MODE' bash '$release_dir/scripts/deploy-vps-release.sh' '$release_dir' '${GITHUB_SHA}'"
+            "AUREUM_MIGRATION_MODE='$MIGRATION_MODE' AUREUM_MAINTENANCE_ACKNOWLEDGEMENT='$MAINTENANCE_ACKNOWLEDGEMENT' AUREUM_RELEASE_MANIFEST_SHA256='$RELEASE_MANIFEST_SHA256' bash '$release_dir/scripts/deploy-vps-release.sh' '$release_dir' '${GITHUB_SHA}'"
 

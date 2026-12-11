@@ -9,17 +9,22 @@ const clientPath = require.resolve(path.join(root, 'backend/db/sql-client'));
 const gatePath = path.join(root, 'scripts/apply-schema-migrations.js');
 
 // Runs the gate script against PGlite by standing in for the pg pool it opens.
-function gateRunner(db) {
-  const query = (text, params) => (params && params.length ? db.query(text, params) : db.exec(text).then(results => results[results.length - 1] || { rows: [] }));
+function gateRunner(db, { denyLock = false, lockTimeoutMs, queries } = {}) {
+  const query = (text, params) => {
+    if (queries) queries.push(text);
+    if (denyLock && text.includes('pg_try_advisory_lock')) return Promise.resolve({ rows: [{ locked: false }] });
+    return params && params.length ? db.query(text, params) : db.exec(text).then(results => results[results.length - 1] || { rows: [] });
+  };
   return async (...args) => {
     let finished;
     const ended = new Promise(resolve => { finished = resolve; });
     require.cache[clientPath] = { id: clientPath, filename: clientPath, loaded: true, exports: { createPostgresSql: () => ({ pool: { connect: async () => ({ query, release() {} }), end: async () => finished() } }) } };
     delete require.cache[gatePath];
-    const previous = { argv: process.argv, url: process.env.DATABASE_URL, log: console.log, error: console.error };
+    const previous = { argv: process.argv, url: process.env.DATABASE_URL, lockTimeout: process.env.AUREUM_SCHEMA_LOCK_TIMEOUT_MS, log: console.log, error: console.error };
     const output = [];
     process.argv = ['node', gatePath, ...args];
     process.env.DATABASE_URL = 'postgres://fixture@localhost/crm';
+    if (lockTimeoutMs !== undefined) process.env.AUREUM_SCHEMA_LOCK_TIMEOUT_MS = String(lockTimeoutMs);
     process.exitCode = 0;
     console.log = line => output.push(line); console.error = line => output.push(line);
     try {
@@ -30,6 +35,7 @@ function gateRunner(db) {
       Object.assign(console, { log: previous.log, error: previous.error });
       process.argv = previous.argv;
       if (previous.url === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = previous.url;
+      if (previous.lockTimeout === undefined) delete process.env.AUREUM_SCHEMA_LOCK_TIMEOUT_MS; else process.env.AUREUM_SCHEMA_LOCK_TIMEOUT_MS = previous.lockTimeout;
     }
     const exit = process.exitCode || 0;
     process.exitCode = 0;
@@ -47,7 +53,8 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
   for (const name of ['New', 'Closed Lost', 'Not Interested']) await db.query('INSERT INTO crm.lead_statuses(workspace_id,name,slug) VALUES($1,$2,$3)', [w.id, name, name.toLowerCase().replace(' ', '-')]);
   await load('013_reconcile_legacy_not_interested.sql');
   await db.query("INSERT INTO crm.leads(workspace_id,legacy_id,full_name,metadata,updated_at) VALUES($1,'lead_a','Fixture','{\"external_lead_id\":\"2345678901234567\"}','2026-01-01T00:00:00Z')", [w.id]);
-  const gate = gateRunner(db);
+  const gateQueries = [];
+  const gate = gateRunner(db, { queries: gateQueries });
 
   await t.test('status reports the objects a database without 014 is missing', async () => {
     const { exit, body } = await gate('--status');
@@ -55,6 +62,27 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
     assert.ok(body.missingObjects.includes('column crm.lead_notes.edited_by (from 014_edit_saved_notes.sql)'));
     assert.ok(body.missingObjects.includes('column crm.customer_notes.edited_by (from 014_edit_saved_notes.sql)'));
     assert.equal(body.counts.leads, 1);
+    assert.equal((await db.query('SELECT to_regclass($1) AS t', ['crm.schema_migrations'])).rows[0].t, null);
+    assert.equal((await gate('--require-current')).exit, 4);
+    assert.equal((await db.query('SELECT to_regclass($1) AS t', ['crm.schema_migrations'])).rows[0].t, null);
+    assert.equal(gateQueries.some(sql => /^\s*(?:CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|TRUNCATE|BEGIN|COMMIT|ROLLBACK)\b/i.test(sql)), false);
+    assert.equal(gateQueries.some(sql => /pg_(?:try_)?advisory_lock/i.test(sql)), false);
+  });
+
+  await t.test('through requires exactly three digits without changing the database', async () => {
+    const result = await gate('--apply', '--through=14');
+    assert.equal(result.exit, 1);
+    assert.match(result.body, /--through needs exactly three digits/);
+    assert.equal((await db.query('SELECT to_regclass($1) AS t', ['crm.schema_migrations'])).rows[0].t, null);
+    assert.equal((await gate('--apply', '--through')).exit, 1);
+  });
+
+  await t.test('a busy migration lock times out without creating the ledger', async () => {
+    const blockedGate = gateRunner(db, { denyLock: true, lockTimeoutMs: 5 });
+    const result = await blockedGate('--baseline-through=013');
+    assert.equal(result.exit, 1);
+    assert.match(result.body, /Could not acquire the schema migration lock within 5ms/);
+    assert.equal((await db.query('SELECT to_regclass($1) AS t', ['crm.schema_migrations'])).rows[0].t, null);
   });
 
   await t.test('apply refuses to run before a baseline is recorded', async () => {
@@ -94,6 +122,61 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
     assert.equal(lead.updated_at.toISOString(), '2026-01-01T00:00:00.000Z');
     const disabled = (await db.query("SELECT tgname FROM pg_trigger WHERE tgrelid='crm.leads'::regclass AND NOT tgisinternal AND tgenabled='D'")).rows;
     assert.deepEqual(disabled, []);
+  });
+
+  await t.test('production 002 historical checksum is accepted only for the exact reviewed file', async () => {
+    const name = '002_production_crm_schema.sql';
+    const current = (await db.query('SELECT checksum FROM crm.schema_migrations WHERE name=$1', [name])).rows[0].checksum;
+    await db.query('UPDATE crm.schema_migrations SET checksum=$1 WHERE name=$2', ['fe501b00d1c718cedf5713a5a107c609af1a9f4aa447bf1ce1255782d440acbc', name]);
+    const accepted = await gate('--require-current');
+    assert.equal(accepted.exit, 0);
+    assert.deepEqual(accepted.body.acceptedHistorical, [name]);
+    assert.deepEqual(accepted.body.checksumMismatches, []);
+    await db.query('UPDATE crm.schema_migrations SET checksum=$1 WHERE name=$2', ['unrecognized-history', name]);
+    assert.equal((await gate('--require-current')).exit, 5);
+    await db.query('UPDATE crm.schema_migrations SET checksum=$1 WHERE name=$2', [current, name]);
+  });
+
+  await t.test('checksum and unknown-file drift are reported safely and block writes', async () => {
+    const migration = '042_manager_coaching_actions.sql';
+    const original = (await db.query('SELECT checksum FROM crm.schema_migrations WHERE name=$1', [migration])).rows[0].checksum;
+    await db.query("UPDATE crm.schema_migrations SET checksum='tampered-test-value' WHERE name=$1", [migration]);
+
+    let result = await gate('--status');
+    assert.equal(result.exit, 5);
+    assert.deepEqual(result.body.checksumMismatches, [migration]);
+    assert.deepEqual(result.body.unknownApplied, []);
+    assert.doesNotMatch(JSON.stringify(result.body), /tampered-test-value/);
+    assert.equal((await gate('--require-current')).exit, 5);
+    result = await gate('--apply');
+    assert.equal(result.exit, 5);
+    assert.match(result.body.error, /ledger drift/i);
+
+    await db.query('UPDATE crm.schema_migrations SET checksum=$1 WHERE name=$2', [original, migration]);
+    await db.query("INSERT INTO crm.schema_migrations(name,checksum) VALUES('999_removed_migration.sql','fixture-only')");
+    result = await gate('--status');
+    assert.equal(result.exit, 5);
+    assert.deepEqual(result.body.checksumMismatches, []);
+    assert.deepEqual(result.body.unknownApplied, ['999_removed_migration.sql']);
+    assert.doesNotMatch(JSON.stringify(result.body), /fixture-only/);
+    assert.equal((await gate('--apply')).exit, 5);
+    await db.query("DELETE FROM crm.schema_migrations WHERE name='999_removed_migration.sql'");
+    assert.equal((await gate('--require-current')).exit, 0);
+  });
+
+  await t.test('required 040-042 checks detect schema and notification drift without returning rows', async () => {
+    await db.exec(`
+      DROP FUNCTION crm.transition_opportunity(uuid,uuid,uuid,text,text,jsonb,text);
+      DROP TABLE crm.manager_coaching_action_events;
+      DROP TABLE crm.manager_coaching_actions;
+      UPDATE crm.notification_definitions SET is_active=false WHERE event_key='opportunity_not_interested';
+    `);
+    const { body } = await gate('--status');
+    assert.ok(body.missingObjects.includes('function crm.transition_opportunity(uuid,uuid,uuid,text,text,jsonb,text) (from 040_merge_closed_lost_into_not_interested.sql)'));
+    assert.ok(body.missingObjects.includes('table crm.manager_coaching_actions (from 042_manager_coaching_actions.sql)'));
+    assert.ok(body.missingObjects.includes('table crm.manager_coaching_action_events (from 042_manager_coaching_actions.sql)'));
+    assert.deepEqual(body.missingInvariants, ['canonical Not Interested notification definition is active and legacy definitions are inactive (from 041_canonical_not_interested_notifications.sql)']);
+    assert.equal((await gate('--require-current')).exit, 1);
   });
 });
 

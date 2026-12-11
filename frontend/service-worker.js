@@ -8,6 +8,7 @@ self.addEventListener('push', event => {
     badge: '/assets/aureum-logo.png',
     tag: payload.data?.notificationId || 'aureum-crm-notification',
     renotify: true,
+    silent: false,
     data: payload.data || {}
   };
   event.waitUntil(self.registration.showNotification(title, options));

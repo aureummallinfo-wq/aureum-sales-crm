@@ -1,19 +1,22 @@
-# Aureum CRM Neon architecture
+# Aureum CRM PostgreSQL architecture
+
+> This legacy filename is retained for existing links. The production source of truth is the VPS PostgreSQL database. Neon is permitted only for isolated preview or development environments and must never use production credentials.
 
 ## Source of truth
 
-The production schema lives under the `crm` PostgreSQL schema. New records use UUID primary keys and retain the old application IDs in `legacy_id` columns during the API migration. The original `public.aureum_crm_state` table is retained as a recovery and compatibility snapshot; it is not the target architecture. Only compatibility-handled requests queue idempotent reconciliation; relationally handled requests remain authoritative in Neon and do not write back to the snapshot.
+The production schema lives under the `crm` PostgreSQL schema on the VPS. New records use UUID primary keys and retain the old application IDs in `legacy_id` columns during the API migration. The original `public.aureum_crm_state` table is retained as a recovery and compatibility snapshot; it is not the target architecture. Only compatibility-handled requests queue idempotent reconciliation; relationally handled requests remain authoritative in the normalized VPS PostgreSQL database and do not write back to the snapshot.
 
-Application traffic must use pooled `DATABASE_URL`. Migration commands must use direct `DATABASE_URL_UNPOOLED`.
+The VPS application uses `DATABASE_URL`; the guarded migration runner uses `DATABASE_URL_UNPOOLED` when configured, otherwise the approved direct PostgreSQL connection. Production must set `AUREUM_DATABASE_DRIVER=postgres`.
 
 ## Migration commands
 
 ```powershell
-pnpm run db:migrate:dry
-pnpm run db:migrate
+node scripts/apply-schema-migrations.js --status
+node scripts/apply-schema-migrations.js --apply
+node scripts/apply-schema-migrations.js --require-current
 ```
 
-The importer is idempotent, preserves legacy IDs, and does not drop production tables. Neon branching should be used to test schema changes before applying them to `production`.
+Production migrations must run only through `scripts/deploy-vps-release.sh` and `scripts/apply-schema-migrations.js` after a verified backup. Never run `pnpm db:migrate`, `npm run db:migrate`, or `scripts/migrate-database.js` against production; those commands are limited to isolated disposable development databases. Use an isolated PostgreSQL staging database with production-like schema and sanitized data before production.
 
 ## Relationships
 
@@ -33,8 +36,8 @@ The importer is idempotent, preserves legacy IDs, and does not drop production t
 
 ## Current migration status
 
-The schema and importer are complete, and the current Neon snapshot has been imported. Authentication, leads, customers, follow-ups, notifications, chat, users/agents, search, dashboards, reports, settings, webhook management, and public webhook ingestion now use `backend/db/neon-repository.js` through the relational API adapter. The normalized `crm` schema is the authoritative read/write path for those modules; the legacy JSON snapshot remains only as a compatibility/recovery layer for older endpoints and local fixtures. Relationally handled requests do not write back to the snapshot, preventing the legacy layer from becoming a second source of truth.
+The legacy compatibility snapshot has been imported. Authentication, leads, customers, follow-ups, notifications, chat, users/agents, search, dashboards, reports, settings, webhook management, and public webhook ingestion use `backend/db/neon-repository.js` through the relational API adapter. The module name is historical; production selects the PostgreSQL driver and connects to the VPS database. The normalized `crm` schema is the authoritative read/write path for those modules; the legacy JSON snapshot remains only as a compatibility/recovery layer for older endpoints and local fixtures. Relationally handled requests do not write back to the snapshot, preventing the legacy layer from becoming a second source of truth.
 
-The outbox worker is available at `pnpm run outbox:process`, and lead/customer/follow-up/chat mutations enqueue events. It will not deliver externally until `N8N_WEBHOOK_URL` and `N8N_WEBHOOK_SECRET` are configured. Email delivery, attachment/object storage, Vercel environment variables, and the production deployment/health-check process still need to be configured before calling the system production-ready.
+The outbox worker is available at `pnpm run outbox:process`, and lead/customer/follow-up/chat mutations enqueue events. It will not deliver externally until `N8N_WEBHOOK_URL` and `N8N_WEBHOOK_SECRET` are configured. Email delivery, attachment/object storage, and provider-specific delivery still require their own production configuration and QA. Use `docs/production/DEPLOYMENT-RUNBOOK.md` and `docs/qa/CRM_PRODUCTION_GOAL_0_AUDIT_2026-12-11.md` for the current release path and verified production baseline.
 
-Do not call the system production-ready until every route reads and writes the `crm` schema and the parity/transaction tests pass.
+Do not call a release production-ready until every route reads and writes the `crm` schema, the guarded migration ledger is current, backup/restore is verified, and parity/transaction plus production smoke tests pass.

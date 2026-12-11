@@ -6,7 +6,7 @@ function apiUrl(path) { if (/^https?:\/\//i.test(path)) return path; const norma
 const icons = {
   dashboard: window.AureumUI?.icon('home'), leads: window.AureumUI?.icon('chart'), customers: window.AureumUI?.icon('users'), followups: window.AureumUI?.icon('calendar'), chat: window.AureumUI?.icon('message'), reports: window.AureumUI?.icon('chart'), agents: window.AureumUI?.icon('users'), settings: window.AureumUI?.icon('settings'), search: window.AureumUI?.icon('search'), bell: window.AureumUI?.icon('bell'), plus: window.AureumUI?.icon('plus'), arrow: window.AureumUI?.icon('arrow'), close: window.AureumUI?.icon('close'), lock: window.AureumUI?.icon('shield'), eye: window.AureumUI?.icon('eye'), eyeOff: window.AureumUI?.icon('eyeOff'), key: window.AureumUI?.icon('key'), mail: window.AureumUI?.icon('mail'), calendar: window.AureumUI?.icon('calendar'), filter: '≡', phone: window.AureumUI?.icon('phone'), whatsapp: '◉'
 };
-const icon = (name) => `<span class="nav-icon" aria-hidden="true">${icons[name] || ''}</span>`;
+const icon = (name) => `<span class="nav-icon" aria-hidden="true">${icons[name] || '&#8226;'}</span>`;
 
 const routePermissions = {
   dashboard: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
@@ -146,13 +146,13 @@ async function apiFetch(path, options = {}) {
       apiInvalidateCache();
       window.invalidateDashboardCache?.();
       const record=body.data;
-      if (record && ['Closed Lost','Not Interested'].includes(record.customer_status || record.status)) {
+      if (record && (record.customer_status === 'Not Interested' || record.status === 'Not Interested')) {
         const customerPath=/\/customers\//.test(path);
         const leadId=customerPath ? record.lead_id : record.id;
         const customerId=customerPath ? record.id : record.customer_id;
         if(state.followups?.items) state.followups.items=state.followups.items.filter(f=>f.lead_id!==leadId && (!customerId || f.customer_id!==customerId));
-        for(const item of state.leads?.items || []) if(item.id===leadId) Object.assign(item,{status:'Closed Lost',next_follow_up_at:null});
-        for(const item of state.customers?.items || []) if(item.id===customerId || item.lead_id===leadId) Object.assign(item,{customer_status:'Closed Lost',status:'Closed Lost',next_follow_up_at:null});
+        for(const item of state.leads?.items || []) if(item.id===leadId) Object.assign(item,{status:'Not Interested',next_follow_up_at:null});
+        for(const item of state.customers?.items || []) if(item.id===customerId || item.lead_id===leadId) Object.assign(item,{customer_status:'Not Interested',status:'Not Interested',next_follow_up_at:null});
         window.dispatchEvent(new CustomEvent('aureum:opportunity-closed',{detail:{leadId,customerId}}));
       }
     }
@@ -618,7 +618,9 @@ async function refreshSidebarCounts(force = false) {
   if (!state.authUser || sidebarBadgeSession !== portalSessionKey()) return;
   if (sidebarBadgeLoading) return sidebarBadgeLoading;
   const session = sidebarBadgeSession;
-  const endpoints = ['/api/leads/my', state.role === 'SALES_AGENT' ? '/api/follow-ups/my' : '/api/follow-ups', '/api/tasks'];
+  const endpoints = [state.role === 'SALES_AGENT' ? '/api/follow-ups/my' : '/api/follow-ups'];
+  if (canAccess('my-leads')) endpoints.push('/api/leads/my');
+  if (canAccess('tasks')) endpoints.push('/api/tasks');
   if (TEAM_COMMUNICATION_ENABLED) endpoints.push('/api/chat/unread-counts');
   if (canAccess('meta-inbox')) endpoints.push('/api/meta/staging?status=Pending%20review&page=1&pageSize=10');
   if (canAccess('leads')) endpoints.push('/api/leads');
@@ -852,7 +854,7 @@ function renderCustomers() {
   const followCount = items.filter(item => item.status === 'Follow-up').length;
   const closedCount = items.filter(item => ['Closed Won', 'Closed'].includes(item.status)).length;
   const customerContent = state.customers.loading ? '<div class="empty-state"><strong>Loading customer registry</strong>Syncing your permitted customer profiles.</div>' : state.customers.error ? `<div class="empty-state"><strong>Unable to load customers</strong>${state.customers.error}<br/><button class="btn btn-secondary btn-sm" data-reload-customers>Retry</button></div>` : customerTable(items);
-  return pageHeader('Client relationships', 'Customers', 'Search, understand, and move every assigned customer relationship forward.', '<button class="btn btn-secondary">Export customer list</button><button class="btn btn-gold" data-screen="add-lead">+ Add customer</button>') + `<section class="grid grid-4">${kpi('Total customers', String(items.length || (state.role === 'SALES_AGENT' ? 26 : 684)), state.role === 'SALES_AGENT' ? 'Assigned to me' : 'Permitted scope')} ${kpi('Active customers', String(items.filter(item => ['New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking'].includes(item.status)).length || 12), '+9%')} ${kpi('Hot / booking', String(hotCount || 3), 'High intent')} ${kpi('Follow-ups due', String(followCount || 4), 'Needs attention', 'down')}</section><section class="card table-card" style="margin-top:18px"><div class="tabs">${["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","Closed Lost","No Response","Not Interested","Invalid"].map((tab, i) => `<button class="tab ${i === 0 ? 'active' : ''}" data-customer-tab-filter="${tab}">${tab}</button>`).join('')}</div><div class="filter-bar"><div class="search-box">${icons.search}<input data-customer-search placeholder="Search by name, phone, WhatsApp, or email" /></div><select class="select" data-customer-status><option value="">All statuses</option><option>New</option><option>Contacted</option><option>Qualified</option><option>Hot</option><option>Warm</option><option>Cold</option><option>Follow-up</option><option>Visit Scheduled</option><option>Visit Completed</option><option>Meeting Scheduled</option><option>Negotiation</option><option>Booking</option><option>Closed Won</option><option>Closed Lost</option><option>No Response</option><option>Not Interested</option><option>Invalid</option></select><select class="select"><option>All interests</option><option>1 Bed Apartment</option><option>Commercial Shop</option><option>Corporate Office</option></select>${state.role !== 'SALES_AGENT' ? '<select class="select"><option>All advisors</option><option>Ali Raza</option><option>Sales Manager</option></select>' : ''}<button class="btn btn-secondary btn-sm" data-reload-customers>Reset filters</button></div>${customerContent}</section>`;
+  return pageHeader('Client relationships', 'Customers', 'Search, understand, and move every assigned customer relationship forward.', '<button class="btn btn-secondary">Export customer list</button><button class="btn btn-gold" data-screen="add-lead">+ Add customer</button>') + `<section class="grid grid-4">${kpi('Total customers', String(items.length || (state.role === 'SALES_AGENT' ? 26 : 684)), state.role === 'SALES_AGENT' ? 'Assigned to me' : 'Permitted scope')} ${kpi('Active customers', String(items.filter(item => ['New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking'].includes(item.status)).length || 12), '+9%')} ${kpi('Hot / booking', String(hotCount || 3), 'High intent')} ${kpi('Follow-ups due', String(followCount || 4), 'Needs attention', 'down')}</section><section class="card table-card" style="margin-top:18px"><div class="tabs">${["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"].map((tab, i) => `<button class="tab ${i === 0 ? 'active' : ''}" data-customer-tab-filter="${tab}">${tab}</button>`).join('')}</div><div class="filter-bar"><div class="search-box">${icons.search}<input data-customer-search placeholder="Search by name, phone, WhatsApp, or email" /></div><select class="select" data-customer-status><option value="">All statuses</option><option>New</option><option>Contacted</option><option>Qualified</option><option>Hot</option><option>Warm</option><option>Cold</option><option>Follow-up</option><option>Visit Scheduled</option><option>Visit Completed</option><option>Meeting Scheduled</option><option>Negotiation</option><option>Booking</option><option>Closed Won</option><option>No Response</option><option>Not Interested</option><option>Invalid</option></select><select class="select"><option>All interests</option><option>1 Bed Apartment</option><option>Commercial Shop</option><option>Corporate Office</option></select>${state.role !== 'SALES_AGENT' ? '<select class="select"><option>All advisors</option><option>Ali Raza</option><option>Sales Manager</option></select>' : ''}<button class="btn btn-secondary btn-sm" data-reload-customers>Reset filters</button></div>${customerContent}</section>`;
 }
 
 function renderCustomerDrawer() {
@@ -943,8 +945,8 @@ async function loadFollowups(force = false) {
   try {
     const query = new Map([['page', String(paging.page)], ['pageSize', String(paging.pageSize)]]);
     if (moduleState.search) query.set('q', moduleState.search);
-    const effectiveDateFilter = moduleState.date === 'today_pending' ? 'today' : moduleState.date;
-    const effectiveStatus = moduleState.date === 'today_pending' ? 'Pending' : moduleState.status;
+    const effectiveDateFilter = moduleState.date;
+    const effectiveStatus = moduleState.status;
     if (effectiveStatus) query.set('status', effectiveStatus);
     if (effectiveDateFilter && effectiveDateFilter !== 'all') query.set('date', effectiveDateFilter);
     if (moduleState.customStart) query.set('customStart', moduleState.customStart);
@@ -952,10 +954,14 @@ async function loadFollowups(force = false) {
     if (moduleState.selectedDate) query.set('selectedDate', moduleState.selectedDate);
     if (moduleState.agentId) query.set('agentId', moduleState.agentId);
     if (moduleState.type) query.set('type', moduleState.type);
+    if (moduleState.taskType) query.set('taskType', moduleState.taskType);
+    if (moduleState.overdueType) query.set('overdueTask', moduleState.overdueType);
     if (moduleState.leadStatus) query.set('leadStatus', moduleState.leadStatus);
     if (moduleState.priority) query.set('priority', moduleState.priority);
     if (moduleState.clientType) query.set('clientType', moduleState.clientType);
     if (moduleState.city) query.set('city', moduleState.city);
+    if (moduleState.sortKey) query.set('sortKey', moduleState.sortKey);
+    if (moduleState.sortDirection) query.set('sortDirection', moduleState.sortDirection);
     const queryString = [...query].map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
     const endpoint = `${state.role === 'SALES_AGENT' ? '/api/follow-ups/my' : '/api/follow-ups'}?${queryString}`;
     const result = await apiFetch(endpoint, { cacheTtl: 15 * 1000, force });
@@ -1113,7 +1119,7 @@ function renderDashboard() {
   if (state.dashboard.error && !data) return pageHeader('Aureum Mall & Residences', 'Dashboard unavailable', 'The workspace could not load the latest metrics.') + `<div class="card empty-state"><strong>${state.dashboard.error}</strong><button class="btn btn-secondary" data-reload-dashboard>Retry</button></div>`;
   const summary = data?.summary || {};
   const isAgent = state.role === 'SALES_AGENT';
-  const actions = isAgent ? '<button class="btn btn-secondary" data-screen="my-leads">My leads </button><button class="btn btn-gold" data-screen="follow-ups">View follow-ups</button>' : `<button class="btn btn-secondary" data-screen="reports">View reports ${icons.arrow}</button><button class="btn btn-gold" data-screen="${isSalesManagerRole(state.role) ? 'add-lead' : 'leads'}">${isSalesManagerRole(state.role) ? '+ Add new lead' : 'View all leads'}</button>`;
+  const actions = isAgent ? '<button class="btn btn-secondary" data-screen="my-leads">My leads &rarr;</button><button class="btn btn-gold" data-screen="follow-ups">View follow-ups</button>' : `<button class="btn btn-secondary" data-screen="reports">View reports ${icons.arrow}</button><button class="btn btn-gold" data-screen="${isSalesManagerRole(state.role) ? 'add-lead' : 'leads'}">${isSalesManagerRole(state.role) ? '+ Add new lead' : 'View all leads'}</button>`;
   const inflow = data?.leadInflow || [];
   const maxInflow = Math.max(...inflow, 1);
   const recent = (data?.recentLeads || []).map(item => ({ name: item.name, initials: item.initials, meta: `${item.source} � ${item.created}`, interest: item.interest, budget: '', source: item.source, agent: item.agent, status: item.status, next: item.created, contacted: item.created }));
@@ -1192,7 +1198,7 @@ function renderLeads(my = false) {
   const q = state.leadFilters.q.toLowerCase();
   const items = all.filter(item => (!state.leadFilters.status || item.status === state.leadFilters.status) && (!state.leadFilters.source || item.source === state.leadFilters.source) && (!q || [item.full_name, item.phone, item.email, item.city].some(value => String(value || '').toLowerCase().includes(q))));
   const title = my ? 'My leads' : 'All leads';
-  const statusTabs = ['All', ...["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","Closed Lost","No Response","Not Interested","Invalid"]];
+  const statusTabs = ['All', ...["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"]];
   const action = !my && state.role !== 'SALES_AGENT' ? '<button class="btn btn-gold" data-screen="add-lead">+ Add new lead</button>' : '';
   const content = state.leads.loading ? '<div class="empty-state"><strong>Loading lead registry</strong>Syncing permitted leads.</div>' : state.leads.error ? `<div class="empty-state"><strong>Unable to load leads</strong>${state.leads.error}<button class="btn btn-secondary btn-sm" data-reload-leads>Retry</button></div>` : liveLeadTable(items, my);
   return pageHeader(my ? 'Assigned pipeline' : 'Aureum private registry', title, my ? 'Keep every assigned relationship moving with clear next actions.' : 'Manage inquiries, ownership, lead status, and next actions.', `<button class="btn btn-secondary" data-reload-leads>Refresh</button>${action}`) + `<section class="grid grid-4">${kpi('Visible leads', String(all.length), my ? 'Assigned scope' : 'Permitted scope')} ${kpi('Hot leads', String(all.filter(item => item.status === 'Hot').length), 'High intent')} ${kpi('Follow-up', String(all.filter(item => item.status === 'Follow-up').length), 'Needs action', 'down')} ${kpi('Closed won', String(all.filter(item => item.status === 'Closed Won').length), 'Conversion')}</section><section class="card table-card" style="margin-top:18px"><div class="tabs">${statusTabs.map(status => `<button class="tab ${state.leadFilters.status === (status === 'All' ? '' : status) ? 'active' : ''}" data-lead-status="${status === 'All' ? '' : status}">${status}</button>`).join('')}</div><div class="filter-bar"><div class="search-box">${icons.search}<input data-lead-search value="${state.leadFilters.q}" placeholder="Search name, phone, email, or city" /></div><select class="select" data-lead-source><option value="">All sources</option>${['Website', 'WhatsApp', 'Facebook', 'Sales Partner', 'Walk-in', 'Referral', 'Manual Entry'].map(source => `<option ${state.leadFilters.source === source ? 'selected' : ''}>${source}</option>`).join('')}</select><button class="btn btn-secondary btn-sm" data-clear-lead-filters>Reset filters</button></div>${content}</section>`;

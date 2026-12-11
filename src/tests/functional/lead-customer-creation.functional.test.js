@@ -45,7 +45,7 @@ test('only assigned leads with a valid tag create customer profiles', async t =>
   const managerCustomers = await request('/api/customers', 'GET', null, manager);
   assert.equal(managerCustomers.body.data.filter(item => item.lead_id === createdUnassigned.body.data.id).length, 1);
 
-  for (const [index, status] of ['Not Interested', 'Closed Lost', 'Invalid'].entries()) {
+  for (const [index, status] of ['Not Interested', 'Invalid'].entries()) {
     const closed = await request('/api/leads', 'POST', { full_name: `Closed intake ${index}`, phone: `+9230012345${80 + index}`, interested_in: 'Commercial', status, tags: ['Follow-up', status] });
     assert.equal(closed.response.status, 201);
     assert.equal(closed.body.data.customer_id, null);
@@ -53,6 +53,8 @@ test('only assigned leads with a valid tag create customer profiles', async t =>
     assert.equal(blocked.response.status, 422);
     assert.equal((await request('/api/follow-ups/my')).body.data.some(item => item.lead_id === closed.body.data.id), false);
   }
+  const retired = await request('/api/leads', 'POST', { full_name: 'Retired status intake', phone: '+923001234589', interested_in: 'Commercial', status: 'Closed Lost', tags: ['Closed Lost'] });
+  assert.equal(retired.response.status, 422);
 });
 
 test('Neon lead intake auto-links normal leads and skips terminal statuses/tags', async t => {
@@ -72,8 +74,7 @@ test('Neon lead intake auto-links normal leads and skips terminal statuses/tags'
   assert.ok(normal.customer_id);
   const tagClosed = await create({ full_name: 'Terminal tag', phone: '+923001234591', tags: ['Not Interested'] });
   assert.equal(tagClosed.customer_id, null);
-  const statusClosed = await create({ full_name: 'Terminal status', phone: '+923001234592', status: 'Closed Lost' });
-  assert.equal(statusClosed.customer_id, null);
+  await assert.rejects(create({ full_name: 'Retired terminal status', phone: '+923001234592', status: 'Closed Lost' }), /Invalid lead status/);
   await assert.rejects(repository.createCustomerFromLead(workspace.id, tagClosed.id, actor), /Closed opportunities/);
 });
 
@@ -141,7 +142,10 @@ test('full Lead-to-Customer reconciliation preserves Leads and balances only una
   const assigned = await create({ full_name: 'Already owned', phone: '+923001234701', assigned_agent_id: 'agent-one' });
   const firstUnassigned = await create({ full_name: 'Unassigned one', phone: '+923001234702' });
   const secondUnassigned = await create({ full_name: 'Unassigned two', phone: '+923001234703' });
-  const terminal = await create({ full_name: 'Closed opportunity', phone: '+923001234704', status: 'Closed Lost' });
+  const legacyTerminal = await create({ full_name: 'Closed opportunity', phone: '+923001234704' });
+  const [legacyClosedStatus] = await sql.query("INSERT INTO crm.lead_statuses (workspace_id,legacy_id,name,slug,is_active) VALUES ($1,'legacy-closed-lost','Closed Lost','closed-lost',false) RETURNING id", [workspace.id]);
+  await sql.query('UPDATE crm.leads SET status_id=$1 WHERE workspace_id=$2 AND legacy_id=$3', [legacyClosedStatus.id, workspace.id, legacyTerminal.id]);
+  const terminal = await create({ full_name: 'Not interested opportunity', phone: '+923001234705', status: 'Not Interested' });
   const requestedAgents = ['agent-one@example.test', 'agent-two@example.test'];
 
   const preview = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all', dryRun: true, agentIdentifiers: requestedAgents });
@@ -159,8 +163,9 @@ test('full Lead-to-Customer reconciliation preserves Leads and balances only una
   assert.ok(applied.assigned.some(item => item.leadId === firstUnassigned.id));
   assert.ok(applied.assigned.some(item => item.leadId === secondUnassigned.id));
   assert.equal((await repository.getLead(workspace.id, assigned.id)).assigned_agent_id, 'agent-one');
+  assert.equal((await repository.getLead(workspace.id, legacyTerminal.id)).customer_id, null);
   assert.equal((await repository.getLead(workspace.id, terminal.id)).customer_id, null);
-  for (const leadId of [assigned.id, firstUnassigned.id, secondUnassigned.id, terminal.id]) {
+  for (const leadId of [assigned.id, firstUnassigned.id, secondUnassigned.id, legacyTerminal.id, terminal.id]) {
     assert.ok(await repository.getLead(workspace.id, leadId), `Lead ${leadId} must be preserved`);
   }
   const customers = await repository.listCustomers({ workspaceId: workspace.id, user: { ...manager, role: 'super_admin' } });
@@ -334,7 +339,7 @@ test('PostgreSQL creates the linked customer and pending reminder atomically', a
   const terminalAssigned = await repository.assignLead(workspace.id, 'terminal-tag-before-assign', manager, 'agent');
   assert.equal(terminalAssigned.customer_id, null);
 
-  const closedTagged = await repository.createLead({ workspaceId: workspace.id, actor: manager, lead: { full_name: 'Reactivated tagged lead', phone: '+923001234604', interested_in: 'Commercial', status: 'Closed Lost', tags: ['Contacted'], lead_source: 'Manual Entry', assigned_agent_id: 'agent', assigned_team_id: 'team' } });
+  const closedTagged = await repository.createLead({ workspaceId: workspace.id, actor: manager, lead: { full_name: 'Reactivated tagged lead', phone: '+923001234604', interested_in: 'Commercial', status: 'Not Interested', tags: ['Contacted'], lead_source: 'Manual Entry', assigned_agent_id: 'agent', assigned_team_id: 'team' } });
   assert.equal(closedTagged.customer_id, null);
   const reactivated = await repository.changeLeadStatus(workspace.id, closedTagged.id, manager, 'New');
   assert.ok(reactivated.customer_id);

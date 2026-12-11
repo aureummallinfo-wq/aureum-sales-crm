@@ -21,7 +21,7 @@ test('closure updates both screen caches and retries a stale in-flight GET',asyn
   const state={authUser:null,leads:{items:[{id:'lead'}]},customers:{items:[{id:'customer',lead_id:'lead'}]},followups:{items:[{id:'old',lead_id:'lead'},{id:'other',lead_id:'other'}]}};
   const response=data=>({ok:true,status:200,headers:{get:()=>null},json:async()=>data});
   const context={state,API_BASE_URL:'',apiUrl:p=>p,AbortController,CustomEvent:class{constructor(type,props){Object.assign(this,{type,...props});}},window:{setTimeout,clearTimeout,dispatchEvent(){}},fetch:async(path,options)=>{
-    if(options.method==='PATCH') return response({data:{id:'lead',status:'Closed Lost',customer_id:'customer'}});
+    if(options.method==='PATCH') return response({data:{id:'lead',status:'Not Interested',customer_id:'customer'}});
     if(++reads===1) return old;
     return response({data:[]});
   }};
@@ -32,7 +32,7 @@ test('closure updates both screen caches and retries a stale in-flight GET',asyn
   resolveOld(response({data:[{id:'stale',lead_id:'lead'}]}));
   assert.deepEqual((await pending).data,[]);
   assert.equal(reads,2);
-  assert.equal(state.leads.items[0].status,'Closed Lost');
-  assert.equal(state.customers.items[0].customer_status,'Closed Lost');
+  assert.equal(state.leads.items[0].status,'Not Interested');
+  assert.equal(state.customers.items[0].customer_status,'Not Interested');
   assert.deepEqual(state.followups.items.map(f=>f.id),['other']);
 });

@@ -12,7 +12,7 @@ import { ApiList, Customer } from '@/types/api';
 import { useDebouncedValue } from '@/lib/use-debounced-value';
 import { dateRangeBounds, dateRangeReady, DateRangeValue } from '@/lib/date-range';
 
-const statusFilters = ['All', 'New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking', 'Closed Won', 'Closed Lost', 'No Response', 'Not Interested', 'Invalid'];
+const statusFilters = ['All', 'New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking', 'Closed Won', 'No Response', 'Not Interested', 'Invalid'];
 
 export default function CustomersScreen() {
   const { user } = useSession();

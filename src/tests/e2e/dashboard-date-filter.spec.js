@@ -43,5 +43,5 @@ test('sales managers can edit, note, and schedule from a permitted customer prof
   assert.equal(note.response.status, 201);
   assert.equal(followUp.response.status, 200);
   assert.equal(followUp.body.followUp.id, before.body.followUps[0].id);
-  assert.equal(followUp.body.followUp.type, 'Phone call');
+  assert.equal(followUp.body.followUp.type, 'Call');
 });
