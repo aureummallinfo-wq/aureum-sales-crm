@@ -77,6 +77,7 @@ test('preflight and candidate parity fail before the live container changes', ()
   assert.match(script, /org\.opencontainers\.image\.revision/);
   assert.match(script, /current_host_config="\$\(docker inspect -f '\{\{json \.HostConfig\}\}'/);
   assert.match(script, /test "\$current_host_config" = "\$candidate_host_config"/);
+  assert.match(script, /current_host_config="\$\{current_host_config\/\\"OomKillDisable\\":null\/\\"OomKillDisable\\":false\}"/);
   for (const field of ['Entrypoint', 'Cmd', 'Healthcheck', 'Labels', 'StopSignal']) assert.match(script, new RegExp(`\\b${field}\\b`));
 });
 
@@ -139,6 +140,9 @@ test('every pre-migration backup must publish exact paths and pass an isolated r
   assert.match(script, /AUREUM_VERIFIED_BACKUP_PATH="\$dump_path"/);
   assert.match(script, /AUREUM_VERIFIED_BACKUP_MANIFEST_PATH="\$manifest_path"/);
   assert.match(workflow, /shellcheck scripts\/deploy-vps-release\.sh scripts\/backup-vps-postgres\.sh scripts\/verify-vps-postgres-restore\.sh/);
+  const restoreScript = read('scripts/verify-vps-postgres-restore.sh');
+  assert.match(restoreScript, /pg_isready --host 127\.0\.0\.1 --username "\$restore_user" --dbname "\$restore_db"/);
+  assert.match(restoreScript, /pg_restore[\s\S]*?--host 127\.0\.0\.1/);
 });
 
 test('normal local verification cannot deliver queued outbox events', () => {
