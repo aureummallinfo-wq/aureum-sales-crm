@@ -111,7 +111,9 @@ docker run -d \
 
 ready=0
 for _ in {1..30}; do
-  if docker exec "$container_name" pg_isready --username "$restore_user" --dbname "$restore_db" >/dev/null 2>&1; then
+  # The official image first opens a temporary Unix-socket-only server while
+  # initializing. Wait for the final TCP listener used by pg_restore below.
+  if docker exec "$container_name" pg_isready --host 127.0.0.1 --username "$restore_user" --dbname "$restore_db" >/dev/null 2>&1; then
     ready=1
     break
   fi
