@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.pdf binary
+db/migrations/027_meta_lead_staging.sql -text
+db/migrations/028_meta_lead_attribution.sql -text
