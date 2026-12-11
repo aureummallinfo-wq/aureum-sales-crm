@@ -98,6 +98,15 @@ test('candidate preserves only the two reviewed production bind mounts', () => {
   assert.ok(parity < preview && preview < migration, 'preflight returns before migration or cutover');
 });
 
+test('candidate reproduces the exact legacy empty command tail and rejects other overrides', () => {
+  const script = read('scripts/deploy-vps-release.sh');
+  assert.match(script, /test "\$\(image_config_value "\$current_image_id" Cmd\)" = '\["node","backend\/crm-api-server\.js"\]'/);
+  assert.match(script, /for \(\(i=0; i<54; i\+\+\)\); do legacy_cmd\+=',""'; candidate_cmd\+=\(''\); done/);
+  assert.match(script, /test "\$\(container_config_value "\$container_name" Cmd\)" = "\$legacy_cmd"/);
+  assert.match(script, /docker create "\$\{create_args\[@\]\}" "\$image_name" "\$\{candidate_cmd\[@\]\}"/);
+  assert.match(script, /for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr/);
+});
+
 test('rollback is armed immediately before stop and disarmed only after readiness', () => {
   const script = read('scripts/deploy-vps-release.sh');
   assert.match(script, /cutover_armed=1\n  trap rollback_on_exit EXIT\n  docker stop "\$container_name"/);

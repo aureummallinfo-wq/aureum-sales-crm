@@ -123,7 +123,7 @@ container_config_value() { docker inspect -f "{{json .Config.$2}}" "$1"; }
 
 assert_image_defaults() {
   local name="$1" image_id="$2" field='' from_container='' from_image=''
-  for field in Entrypoint Cmd Healthcheck Labels StopSignal User WorkingDir ExposedPorts Volumes Shell; do
+  for field in Entrypoint Healthcheck Labels StopSignal User WorkingDir ExposedPorts Volumes Shell; do
     from_container="$(container_config_value "$name" "$field")"
     from_image="$(image_config_value "$image_id" "$field")"
     test "$from_container" = "$from_image" || die "Unsupported runtime override in Config.${field}; deployment cannot reproduce it safely."
@@ -199,10 +199,20 @@ current_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
 docker image inspect "$current_image_id" >/dev/null 2>&1 || die 'Existing container image is unavailable for configuration verification.'
 write_runtime_env_files
 
+# The existing container was started with 54 empty trailing command arguments.
+# Reproduce this exact, inert override while rejecting any other command shape.
+test "$(image_config_value "$current_image_id" Cmd)" = '["node","backend/crm-api-server.js"]' || die 'Unexpected current image command.'
+legacy_cmd='["node","backend/crm-api-server.js"'
+candidate_cmd=(node backend/crm-api-server.js)
+for ((i=0; i<54; i++)); do legacy_cmd+=',""'; candidate_cmd+=(''); done
+legacy_cmd+=']'
+test "$(container_config_value "$container_name" Cmd)" = "$legacy_cmd" || die 'Unsupported current command override.'
+
 docker build --label "org.opencontainers.image.revision=${release_sha}" --tag "$image_name" "$release_dir"
 built_image_id="$(docker image inspect -f '{{.Id}}' "$image_name")"
 test -n "$built_image_id" || die 'Built image could not be inspected.'
 test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image_name")" = "$release_sha" || die 'Built image revision label does not match the requested release SHA.'
+test "$(image_config_value "$built_image_id" Cmd)" = '["node","backend/crm-api-server.js"]' || die 'Unexpected candidate image command.'
 preflight_disk_space 'after the image build'
 
 restart_name="$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$container_name")"
@@ -220,7 +230,7 @@ case "$restart_name" in
     ;;
   *) die "Unsupported restart policy: ${restart_name}" ;;
 esac
-docker create "${create_args[@]}" "$image_name" >/dev/null
+docker create "${create_args[@]}" "$image_name" "${candidate_cmd[@]}" >/dev/null
 candidate_created=1
 assert_supported_container_config "$current_image_id"
 
