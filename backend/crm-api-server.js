@@ -2668,6 +2668,7 @@ async function handle(req, res) {
       const status = url.searchParams.get('status');
       const type = url.searchParams.get('type');
       const taskType = canonicalTaskType(url.searchParams.get('taskType') || '');
+      const taskGroup = String(url.searchParams.get('taskGroup') || '');
       const overdueTask = canonicalTaskType(url.searchParams.get('overdueTask') || '');
       const priority = url.searchParams.get('priority');
       const clientType = url.searchParams.get('clientType');
@@ -2685,6 +2686,8 @@ async function handle(req, res) {
       if (status) data = data.filter(item => displayStatus(item) === status);
       if (type) data = data.filter(item => item.follow_up_type === type);
       if (taskType) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskType);
+      if (taskGroup === 'Meeting') data = data.filter(item => ['Arrange meeting', 'Meet client'].includes(canonicalTaskType(item.task_type || item.follow_up_type)));
+      if (['Call', 'Message'].includes(taskGroup)) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskGroup);
       if (date === 'overdue' && overdueTask) data = data.filter(item => {
         const canonical = canonicalTaskType(item.task_type || item.follow_up_type, 'Follow-ups');
         return overdueTask === 'Follow-ups' ? !['Arrange meeting', 'Meet client'].includes(canonical) : canonical === overdueTask;

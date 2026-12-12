@@ -276,6 +276,25 @@ test('date and overdue filters use the final labels and canonical task taxonomy'
   for (const label of ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups']) assert.match(html, new RegExp(`>${label}<`));
 });
 
+test('follow-up screen uses one compact summary and the grouped Figma filter layout', () => {
+  const app = screen();
+  const html = app.render();
+  assert.match(html, /followup-command-summary/);
+  assert.match(html, /Follow-up command center/);
+  for (const label of ['All follow-ups', 'Overdue', 'Today', 'Tomorrow']) assert.match(html, new RegExp(`>${label}<`));
+  assert.match(html, /data-followup-module-task-group="Call"/);
+  assert.match(html, /data-followup-module-task-group="Meeting"/);
+  assert.match(html, /data-followup-module-task-group="Message"/);
+  assert.match(html, /data-followup-module-status-filter/);
+  assert.match(html, />All statuses</);
+  assert.match(html, />All clients</);
+  assert.match(html, />All cities</);
+  assert.match(html, /followup-filter-more/);
+  assert.doesNotMatch(html, /followup-status-tabs/);
+  assert.doesNotMatch(html, /followup-performance-card/);
+  assert.doesNotMatch(html, /Completion rate/);
+});
+
 test('a predefined message template atomically aligns canonical and legacy channel fields', () => {
   const app = screen();
   for (const channel of ['WhatsApp', 'SMS', 'Email', 'Catalogue']) {
@@ -490,3 +509,4 @@ test('background refresh cannot replace a follow-up form while an agent is typin
   app.window.__aureumFollowupSaveInProgress = true;
   assert.equal(app.canAutoRefresh(), false, 'an in-flight save must block refresh');
 });
+
