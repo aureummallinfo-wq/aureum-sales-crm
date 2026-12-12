@@ -138,7 +138,7 @@ const dashboardByRole = {
     todayFollowUps: [{ time: '10:00 AM', customer: 'Ahmed Khan', type: 'Phone call', agent: 'Ali Raza', status: 'Pending' }, { time: '12:30 PM', customer: 'Sara Malik', type: 'WhatsApp', agent: 'Hamza Khan', status: 'Pending' }, { time: '03:00 PM', customer: 'Usman Ali', type: 'Plan review', agent: 'Sara Ahmed', status: 'Overdue' }, { time: '05:00 PM', customer: 'Fatima Ahmed', type: 'Confirmation', agent: 'Ayesha Noor', status: 'Completed' }]
   },
   sales_manager: {
-    scopeLabel: 'Sales Team A · Team overview',
+    scopeLabel: 'Sales Team A � Team overview',
     summary: { totalLeads: 486, newLeads: 118, hotLeads: 34, followUpsDue: 19, overdueFollowUps: 6, activeCustomers: 242, closedDeals: 18, conversionRate: 16.8, bookingVolume: 'PKR 146M' },
     leadInflow: [34, 46, 40, 52, 48, 61, 55, 63, 70, 76, 64, 82],
     leadSources: [{ name: 'Website', value: 38 }, { name: 'WhatsApp', value: 31 }, { name: 'Partners', value: 17 }, { name: 'Walk-in', value: 9 }, { name: 'Referral', value: 5 }],
@@ -149,7 +149,7 @@ const dashboardByRole = {
     todayFollowUps: [{ time: '10:00 AM', customer: 'Ahmed Khan', type: 'Phone call', agent: 'Ali Raza', status: 'Pending' }, { time: '12:30 PM', customer: 'Sara Malik', type: 'WhatsApp', agent: 'Hamza Khan', status: 'Pending' }, { time: '03:00 PM', customer: 'Usman Ali', type: 'Plan review', agent: 'Sara Ahmed', status: 'Overdue' }]
   },
   sales_agent: {
-    scopeLabel: 'My workspace · Personal overview',
+    scopeLabel: 'My workspace � Personal overview',
     summary: { totalLeads: 42, newLeads: 8, hotLeads: 6, followUpsDue: 5, overdueFollowUps: 2, activeCustomers: 26, closedDeals: 3, conversionRate: 12.5, bookingVolume: 'PKR 18M' },
     leadInflow: [18, 22, 14, 26, 30, 28, 34, 31, 38, 42, 36, 46],
     leadSources: [{ name: 'Website', value: 42 }, { name: 'WhatsApp', value: 28 }, { name: 'Walk-in', value: 17 }, { name: 'Referral', value: 13 }],
@@ -207,12 +207,12 @@ users.forEach((user, index) => {
 });
 
 let leads = [
-  { id: 'lead_001', full_name: 'Ahmed Khan', initials: 'AK', phone: '0321-4829100', whatsapp_number: '0321-4829100', email: 'ahmed@example.com', city: 'Lahore', area: 'Bahria Town', interested_in: '1 Bed Apartment', property_type: 'Apartment', budget: 'PKR 25M', preferred_location: 'Sector C', purpose: 'Investment', buying_timeline: 'Within 30 days', financing_required: false, lead_source: 'Website', status: 'Hot', priority: 'High', tags: ['High Intent', 'Apartment Buyer'], assigned_agent_id: 'usr_003', assigned_agent: 'Ali Raza', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Today', next_follow_up_at: 'Today · 4:00 PM', created_at: '2026-10-08', updated_at: '2026-10-08' },
-  { id: 'lead_002', full_name: 'Sara Malik', initials: 'SM', phone: '0300-8458921', whatsapp_number: '0300-8458921', email: 'sara@example.com', city: 'Lahore', area: 'Gulberg', interested_in: 'Commercial Shop', property_type: 'Commercial', budget: 'PKR 35M', preferred_location: 'Mall Commercial Hub', purpose: 'Business', buying_timeline: '1–3 months', financing_required: false, lead_source: 'WhatsApp', status: 'New', priority: 'Medium', tags: ['Commercial Interest'], assigned_agent_id: 'usr_003', assigned_agent: 'Ali Raza', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Not contacted', next_follow_up_at: 'Tomorrow · 11:00 AM', created_at: '2026-10-08', updated_at: '2026-10-08' },
-  { id: 'lead_003', full_name: 'Usman Ali', initials: 'UA', phone: '0333-7192834', whatsapp_number: '0333-7192834', email: 'usman@example.com', city: 'Islamabad', area: 'F-8', interested_in: 'Corporate Office', property_type: 'Commercial', budget: 'PKR 40M', preferred_location: 'Business District', purpose: 'Business', buying_timeline: '1–3 months', financing_required: true, lead_source: 'Sales Partner', status: 'Follow-up', priority: 'High', tags: ['High Budget', 'Follow-up Needed'], assigned_agent_id: 'usr_002', assigned_agent: 'Sales Manager', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Yesterday', next_follow_up_at: 'Oct 10 · 10:30 AM', created_at: '2026-10-07', updated_at: '2026-10-08' },
-  { id: 'lead_004', full_name: 'Fatima Ahmed', initials: 'FA', phone: '0345-6291045', whatsapp_number: '0345-6291045', email: 'fatima@example.com', city: 'Lahore', area: 'DHA', interested_in: '2 Bed Apartment', property_type: 'Apartment', budget: 'PKR 32M', preferred_location: 'Sector C', purpose: 'End use', buying_timeline: 'Within 30 days', financing_required: false, lead_source: 'Facebook', status: 'Visit Scheduled', priority: 'VIP', tags: ['VIP', 'Family Buyer'], assigned_agent_id: 'usr_002', assigned_agent: 'Sales Manager', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Today', next_follow_up_at: 'Today · 6:00 PM', created_at: '2026-10-07', updated_at: '2026-10-08' },
-  { id: 'lead_005', full_name: 'Bilal Hussain', initials: 'BH', phone: '0312-9012384', whatsapp_number: '0312-9012384', email: 'bilal@example.com', city: 'Faisalabad', area: 'Canal Road', interested_in: 'Hotel Room', property_type: 'Hospitality', budget: 'PKR 50M', preferred_location: 'Hospitality Wing', purpose: 'Investment', buying_timeline: 'Exploring', financing_required: false, lead_source: 'Website', status: 'Negotiation', priority: 'High', tags: ['Investor', 'High Budget'], assigned_agent_id: 'usr_002', assigned_agent: 'Sales Manager', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Yesterday', next_follow_up_at: 'Oct 09 · 2:00 PM', created_at: '2026-10-06', updated_at: '2026-10-08' },
-  { id: 'lead_006', full_name: 'Zoya Tariq', initials: 'ZT', phone: '0322-1144789', whatsapp_number: '0322-1144789', email: 'zoya.t@example.com', city: 'Lahore', area: 'Model Town', interested_in: 'Food Court Space', property_type: 'Commercial', budget: 'PKR 28M', preferred_location: 'Food Court', purpose: 'Business', buying_timeline: '1–3 months', financing_required: false, lead_source: 'Walk-in', status: 'Contacted', priority: 'Medium', tags: ['Retail VIP'], assigned_agent_id: 'usr_003', assigned_agent: 'Ali Raza', assigned_team_id: 'team_a', created_by: 'usr_003', last_contacted_at: '2 days ago', next_follow_up_at: 'Oct 11 · 12:00 PM', created_at: '2026-10-05', updated_at: '2026-10-08' }
+  { id: 'lead_001', full_name: 'Ahmed Khan', initials: 'AK', phone: '0321-4829100', whatsapp_number: '0321-4829100', email: 'ahmed@example.com', city: 'Lahore', area: 'Bahria Town', interested_in: '1 Bed Apartment', property_type: 'Apartment', budget: 'PKR 25M', preferred_location: 'Sector C', purpose: 'Investment', buying_timeline: 'Within 30 days', financing_required: false, lead_source: 'Website', status: 'Hot', priority: 'High', tags: ['High Intent', 'Apartment Buyer'], assigned_agent_id: 'usr_003', assigned_agent: 'Ali Raza', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Today', next_follow_up_at: 'Today � 4:00 PM', created_at: '2026-10-08', updated_at: '2026-10-08' },
+  { id: 'lead_002', full_name: 'Sara Malik', initials: 'SM', phone: '0300-8458921', whatsapp_number: '0300-8458921', email: 'sara@example.com', city: 'Lahore', area: 'Gulberg', interested_in: 'Commercial Shop', property_type: 'Commercial', budget: 'PKR 35M', preferred_location: 'Mall Commercial Hub', purpose: 'Business', buying_timeline: '1-3 months', financing_required: false, lead_source: 'WhatsApp', status: 'New', priority: 'Medium', tags: ['Commercial Interest'], assigned_agent_id: 'usr_003', assigned_agent: 'Ali Raza', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Not contacted', next_follow_up_at: 'Tomorrow � 11:00 AM', created_at: '2026-10-08', updated_at: '2026-10-08' },
+  { id: 'lead_003', full_name: 'Usman Ali', initials: 'UA', phone: '0333-7192834', whatsapp_number: '0333-7192834', email: 'usman@example.com', city: 'Islamabad', area: 'F-8', interested_in: 'Corporate Office', property_type: 'Commercial', budget: 'PKR 40M', preferred_location: 'Business District', purpose: 'Business', buying_timeline: '1-3 months', financing_required: true, lead_source: 'Sales Partner', status: 'Follow-up', priority: 'High', tags: ['High Budget', 'Follow-up Needed'], assigned_agent_id: 'usr_002', assigned_agent: 'Sales Manager', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Yesterday', next_follow_up_at: 'Oct 10 � 10:30 AM', created_at: '2026-10-07', updated_at: '2026-10-08' },
+  { id: 'lead_004', full_name: 'Fatima Ahmed', initials: 'FA', phone: '0345-6291045', whatsapp_number: '0345-6291045', email: 'fatima@example.com', city: 'Lahore', area: 'DHA', interested_in: '2 Bed Apartment', property_type: 'Apartment', budget: 'PKR 32M', preferred_location: 'Sector C', purpose: 'End use', buying_timeline: 'Within 30 days', financing_required: false, lead_source: 'Facebook', status: 'Visit Scheduled', priority: 'VIP', tags: ['VIP', 'Family Buyer'], assigned_agent_id: 'usr_002', assigned_agent: 'Sales Manager', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Today', next_follow_up_at: 'Today � 6:00 PM', created_at: '2026-10-07', updated_at: '2026-10-08' },
+  { id: 'lead_005', full_name: 'Bilal Hussain', initials: 'BH', phone: '0312-9012384', whatsapp_number: '0312-9012384', email: 'bilal@example.com', city: 'Faisalabad', area: 'Canal Road', interested_in: 'Hotel Room', property_type: 'Hospitality', budget: 'PKR 50M', preferred_location: 'Hospitality Wing', purpose: 'Investment', buying_timeline: 'Exploring', financing_required: false, lead_source: 'Website', status: 'Negotiation', priority: 'High', tags: ['Investor', 'High Budget'], assigned_agent_id: 'usr_002', assigned_agent: 'Sales Manager', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Yesterday', next_follow_up_at: 'Oct 09 � 2:00 PM', created_at: '2026-10-06', updated_at: '2026-10-08' },
+  { id: 'lead_006', full_name: 'Zoya Tariq', initials: 'ZT', phone: '0322-1144789', whatsapp_number: '0322-1144789', email: 'zoya.t@example.com', city: 'Lahore', area: 'Model Town', interested_in: 'Food Court Space', property_type: 'Commercial', budget: 'PKR 28M', preferred_location: 'Food Court', purpose: 'Business', buying_timeline: '1-3 months', financing_required: false, lead_source: 'Walk-in', status: 'Contacted', priority: 'Medium', tags: ['Retail VIP'], assigned_agent_id: 'usr_003', assigned_agent: 'Ali Raza', assigned_team_id: 'team_a', created_by: 'usr_003', last_contacted_at: '2 days ago', next_follow_up_at: 'Oct 11 � 12:00 PM', created_at: '2026-10-05', updated_at: '2026-10-08' }
 ];
 const leadActivities = new Map(leads.map(lead => [lead.id, [{ id: `${lead.id}_activity_1`, activity_type: 'Lead created', description: `Lead created from ${lead.lead_source}`, user_id: lead.created_by, created_at: lead.created_at }]]));
 
@@ -305,7 +305,7 @@ function leadView(lead) {
   lead.tags = statusTags.withStatus([], lead.tags);
   const customerId = NEON_SQL ? lead.customer_id : customers.find(item => item.lead_id === lead.id && item.assigned_agent_id === lead.assigned_agent_id && item.assigned_team_id === lead.assigned_team_id)?.id;
   const assignedTeamName = lead.assigned_team_name || teams.find(team => team.id === lead.assigned_team_id)?.name || '';
-  return { ...lead, assigned_team_name: assignedTeamName, customer_id: customerId || null, meta: `${lead.phone} · ${lead.city}`, interest: lead.interested_in, budget: lead.budget, source: lead.lead_source, agent: lead.assigned_agent || 'Unassigned', tag: lead.tags?.[0] || '', next: lead.next_follow_up_at, contacted: lead.last_contacted_at };
+  return { ...lead, assigned_team_name: assignedTeamName, customer_id: customerId || null, meta: `${lead.phone} � ${lead.city}`, interest: lead.interested_in, budget: lead.budget, source: lead.lead_source, agent: lead.assigned_agent || 'Unassigned', tag: lead.tags?.[0] || '', next: lead.next_follow_up_at, contacted: lead.last_contacted_at };
 }
 
 function addLeadActivity(leadId, userId, activityType, description, metadata = {}) {
@@ -405,7 +405,7 @@ function syncTaggedLeadFollowUp(user, lead) {
   if (clock) { let hour = Number(clock[1]); if (clock[3]?.toUpperCase() === 'PM' && hour < 12) hour += 12; if (clock[3]?.toUpperCase() === 'AM' && hour === 12) hour = 0; dueTime = `${String(hour).padStart(2, '0')}:${clock[2]}`; }
   const now = new Date().toISOString();
   const item = { id: `followup_tag_${lead.id}`, customer_id: customer.id, lead_id: lead.id, created_by: user.id, follow_up_type: 'General Follow-up', due_date: dueDate, due_time: dueTime, priority: lead.priority || 'Medium', status: 'Pending', notes: 'Created automatically from the Follow-up status tag.', customer_name: customer.full_name, customer_phone: customer.phone, assigned_agent_id: customer.assigned_agent_id, assigned_agent: customer.assigned_agent, assigned_team_id: customer.assigned_team_id, lead_status: lead.status, last_activity: lead.last_contacted_at || 'Not contacted', metadata: { source: 'follow-up-tag' }, created_at: now, updated_at: now };
-  followUps.unshift(item); followUpActivities.set(item.id, []); addFollowUpActivity(item, user.id, 'Follow-up scheduled', `${item.follow_up_type} scheduled from the Follow-up status tag.`); addFollowUpNotification(item, 'follow_up_due'); customer.next_follow_up_at = `${dueDate} · ${dueTime}`; customerFollowUps.set(customer.id, [{ id: item.id, type: item.follow_up_type, due_date: `${dueDate} · ${dueTime}`, agent: item.assigned_agent, status: 'Pending', note: item.notes }, ...(customerFollowUps.get(customer.id) || [])]);
+  followUps.unshift(item); followUpActivities.set(item.id, []); addFollowUpActivity(item, user.id, 'Follow-up scheduled', `${item.follow_up_type} scheduled from the Follow-up status tag.`); addFollowUpNotification(item, 'follow_up_due'); customer.next_follow_up_at = `${dueDate} � ${dueTime}`; customerFollowUps.set(customer.id, [{ id: item.id, type: item.follow_up_type, due_date: `${dueDate} � ${dueTime}`, agent: item.assigned_agent, status: 'Pending', note: item.notes }, ...(customerFollowUps.get(customer.id) || [])]);
 }
 
 function canViewCustomer(user, customer) { return canViewOwnedRecord(reportingScopeUser(user), customer); }
@@ -413,7 +413,7 @@ function canViewCustomer(user, customer) { return canViewOwnedRecord(reportingSc
 function customerView(customer) {
   customer.customer_status = statusTags.normalize(customer.customer_status);
   customer.tags = statusTags.withStatus([], customer.tags);
-  return { ...customer, meta: `${customer.phone} · ${customer.city}`, interest: customer.interested_in, budget: customer.budget, status: customer.customer_status, source: customer.lead_source, agent: customer.assigned_agent, next: customer.next_follow_up_at, last_activity: customer.last_activity_description || '', last_activity_at: customer.last_activity_at || customer.updated_at };
+  return { ...customer, meta: `${customer.phone} � ${customer.city}`, interest: customer.interested_in, budget: customer.budget, status: customer.customer_status, source: customer.lead_source, agent: customer.assigned_agent, next: customer.next_follow_up_at, last_activity: customer.last_activity_description || '', last_activity_at: customer.last_activity_at || customer.updated_at };
 }
 
 function addCustomerActivity(customerId, userId, activityType, description, metadata = {}) {
@@ -507,7 +507,7 @@ function addFollowUpNotification(item, eventKey = 'follow_up_due') {
   const type = item.follow_up_type || item.type || 'Follow-up';
   const due = item.due_date ? ` due ${item.due_date}${item.due_time ? ` at ${item.due_time}` : ''}` : '';
   const title = eventKey === 'follow_up_overdue' ? 'Follow-up overdue' : eventKey === 'follow_up_completed' ? 'Follow-up completed' : 'Follow-up scheduled';
-  const message = eventKey === 'follow_up_overdue' ? `${customer} — ${type} is overdue.` : eventKey === 'follow_up_completed' ? `${customer} — ${type} was completed.` : `${customer} — ${type} scheduled${due}.`;
+  const message = eventKey === 'follow_up_overdue' ? `${customer} - ${type} is overdue.` : eventKey === 'follow_up_completed' ? `${customer} - ${type} was completed.` : `${customer} - ${type} scheduled${due}.`;
   const notification = { id: `${userId}_${dedupeKey}`, dedupe_key: dedupeKey, event_type: eventKey, title, message, related_entity_type: 'follow_up', related_entity_id: item.id, is_read: false, created_at: new Date().toISOString() };
   list.unshift(notification);
   notifications.set(userId, list.slice(0, 100));
@@ -592,7 +592,7 @@ function dashboardDateBuckets(bounds) {
       if (bucketEnd > end) bucketEnd.setTime(end.getTime());
       const startLabel = bucketStart.toLocaleDateString('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' });
       const endLabel = bucketEnd.toLocaleDateString('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' });
-      buckets.push({ label: startLabel.slice(0, 4) === endLabel.slice(0, 4) ? `${startLabel}–${endLabel.slice(4)}` : `${startLabel}–${endLabel}`, start: bucketStart, end: bucketEnd });
+      buckets.push({ label: startLabel.slice(0, 4) === endLabel.slice(0, 4) ? `${startLabel}-${endLabel.slice(4)}` : `${startLabel}-${endLabel}`, start: bucketStart, end: bucketEnd });
       cursor.setUTCDate(cursor.getUTCDate() + 7);
     }
     return buckets;
@@ -649,7 +649,7 @@ function dashboardForUser(user, searchParams = new URLSearchParams()) {
   const recentLeads = user.role === 'hr' ? [] : [...visibleLeads].filter(item => !assignedAgentId || item.assigned_agent_id === assignedAgentId).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8).map(item => ({ id: item.id, name: item.full_name, initials: item.initials, phone: item.phone, source: item.lead_source, interest: item.interested_in, assignedAgentId: item.assigned_agent_id, agent: item.assigned_agent, status: item.status, created: item.created_at }));
   const base = dashboardByRole[user.role] || dashboardByRole.sales_agent;
   const summary = { totalLeads, newLeads: visibleLeads.filter(item => item.status === 'New').length, hotLeads: visibleLeads.filter(item => ['Hot', 'Negotiation'].includes(item.status)).length, followUpsDue: pending, overdueFollowUps: overdue, activeCustomers: visibleCustomers.filter(item => !['Closed Won', 'Not Interested', 'Invalid'].includes(item.customer_status)).length, closedDeals: closed, conversionRate: totalLeads ? Number(((closed / totalLeads) * 100).toFixed(1)) : 0, bookingVolume: dashboardBookingVolume(visibleLeads) };
-  return { ...base, scopeLabel: user.role === 'super_admin' ? 'Company-wide data' : isSalesManagerScopeRole(user.role) ? `${userTeamName(user.team_id) || 'Sales team'} · Team data` : user.role === 'hr' ? 'People operations overview' : 'My data only', summary, leadInflow: dashboardLeadInflow(visibleLeads, bounds), leadSources, conversionOverview, agentPerformance: ['sales_agent', 'hr'].includes(user.role) ? null : dashboardAgentPerformance(dashboardScopeUser, bounds), todayFollowUps, recentLeads, followUpPerformance: [{ name: 'Completed', value: completed }, { name: 'Pending', value: pending }, { name: 'Overdue', value: overdue }, { name: 'Missed', value: visibleFollowUps.filter(item => item.status === 'Missed').length }, { name: 'Rescheduled', value: visibleFollowUps.filter(item => item.status === 'Rescheduled').length }], dateRange: bounds.dateRange, meta: { generatedAt: new Date().toISOString(), timezone: REPORT_TIMEZONE, startDate: bounds.startDate, endDate: bounds.endDate } };
+  return { ...base, scopeLabel: user.role === 'super_admin' ? 'Company-wide data' : isSalesManagerScopeRole(user.role) ? `${userTeamName(user.team_id) || 'Sales team'} � Team data` : user.role === 'hr' ? 'People operations overview' : 'My data only', summary, leadInflow: dashboardLeadInflow(visibleLeads, bounds), leadSources, conversionOverview, agentPerformance: ['sales_agent', 'hr'].includes(user.role) ? null : dashboardAgentPerformance(dashboardScopeUser, bounds), todayFollowUps, recentLeads, followUpPerformance: [{ name: 'Completed', value: completed }, { name: 'Pending', value: pending }, { name: 'Overdue', value: overdue }, { name: 'Missed', value: visibleFollowUps.filter(item => item.status === 'Missed').length }, { name: 'Rescheduled', value: visibleFollowUps.filter(item => item.status === 'Rescheduled').length }], dateRange: bounds.dateRange, meta: { generatedAt: new Date().toISOString(), timezone: REPORT_TIMEZONE, startDate: bounds.startDate, endDate: bounds.endDate } };
 }
 
 const chatChannels = [
@@ -898,12 +898,12 @@ function webhookHash(value) { return crypto.createHash('sha256').update(String(v
 function normalizeWebhookContact(value) { return String(value ?? '').trim().replace(/^=/, '').replace(/^p:/i, '').replace(/\.00$/, '').trim(); }
 function canonicalWebhookSourceName(raw, connection) { const channel = String(raw.source_channel || raw.channel || '').trim().toLowerCase(); const platform = String(raw.platform || connection?.source_platform || '').trim().toLowerCase(); const requested = String(raw.lead_source || raw.source || connection?.default_lead_source || 'Webhook').trim(); if (channel.includes('instagram') || ['ig', 'instagram'].includes(platform)) return 'Instagram'; if (channel.includes('facebook') || ['fb', 'facebook', 'meta'].includes(platform) || requested.toLowerCase() === 'meta lead ads') return 'Facebook'; return requested || 'Webhook'; }
 function webhookSecret() { return `aureum_wh_${crypto.randomBytes(24).toString('hex')}`; }
-function maskSensitiveContact(value) { const raw = String(value || ''); if (!raw) return ''; return raw.length <= 4 ? '••••' : `${raw.slice(0, 2)}••••${raw.slice(-2)}`; }
+function maskSensitiveContact(value) { const raw = String(value || ''); if (!raw) return ''; return raw.length <= 4 ? '' : `${raw.slice(0, 2)}${raw.slice(-2)}`; }
 function stableJson(value) { if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`; if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`; return JSON.stringify(value); }
 function safePayloadPreview(payload) { const allowed = ['source', 'platform', 'form_name', 'form_id', 'external_lead_id', 'meta_lead_id', 'idempotency_key', 'full_name', 'name', 'city', 'area', 'interested_in', 'property_type', 'budget', 'purpose', 'buying_timeline', 'campaign_name', 'ad_name']; return Object.fromEntries(allowed.filter(key => payload?.[key] !== undefined).map(key => [key, safeText(payload[key], 240)])); }
 function webhookConnectionView(connection) {
   const { secret_hash, ...safe } = connection;
-  return { ...safe, connectionName: connection.connection_name, sourceType: connection.source_type, sourcePlatform: connection.source_platform, webhookUrl: connection.webhook_url, secretTokenMasked: connection.secret_token_masked || '••••••••', defaultLeadSource: connection.default_lead_source, defaultLeadStatus: connection.default_lead_status, defaultTags: connection.default_tags, defaultAssignedTeam: connection.default_assigned_team, defaultAssignedAgent: connection.default_assigned_agent, autoAssignLead: connection.auto_assign_lead, duplicateCheckRule: connection.duplicate_check_rule, fieldMappings: connection.field_mappings || {}, createdBy: connection.created_by, createdAt: connection.created_at, updatedAt: connection.updated_at, lastReceivedAt: connection.last_received_at || null, healthStatus: webhookHealth(connection) };
+  return { ...safe, connectionName: connection.connection_name, sourceType: connection.source_type, sourcePlatform: connection.source_platform, webhookUrl: connection.webhook_url, secretTokenMasked: connection.secret_token_masked || '', defaultLeadSource: connection.default_lead_source, defaultLeadStatus: connection.default_lead_status, defaultTags: connection.default_tags, defaultAssignedTeam: connection.default_assigned_team, defaultAssignedAgent: connection.default_assigned_agent, autoAssignLead: connection.auto_assign_lead, duplicateCheckRule: connection.duplicate_check_rule, fieldMappings: connection.field_mappings || {}, createdBy: connection.created_by, createdAt: connection.created_at, updatedAt: connection.updated_at, lastReceivedAt: connection.last_received_at || null, healthStatus: webhookHealth(connection) };
 }
 function webhookHealth(connection) { if (connection.status === 'Inactive') return 'Disabled'; if (connection.failed_attempts >= 3) return 'Failing'; if (connection.unauthorized_attempts >= 3) return 'Unauthorized Attempts Detected'; if (!connection.last_received_at) return 'No Recent Data'; return Date.now() - new Date(connection.last_received_at).getTime() <= 7 * 24 * 60 * 60 * 1000 ? 'Healthy' : 'No Recent Data'; }
 function webhookConnectionById(id) { return webhookConnections.find(item => item.id === id); }
@@ -945,7 +945,7 @@ function ingestWebhookLead(connection, payload, options = {}) {
 }
 
 const demoWebhookSecretHash = webhookHash('aureum-demo-webhook-secret');
-webhookConnections.push({ id: 'wh_demo_meta', connection_name: 'Meta Lead Ads · Demo intake', source_type: 'meta_lead_ads', source_platform: 'meta', webhook_url: '/api/webhooks/leads/wh_demo_meta', secret_hash: demoWebhookSecretHash, secret_token_masked: '••••••••', status: 'Inactive', default_lead_source: 'Meta Lead Ads', default_lead_status: 'New', default_tags: ['Meta Lead', 'Imported Lead'], default_assigned_team: null, default_assigned_agent: null, auto_assign_lead: false, duplicate_check_rule: 'externalLeadId', field_mappings: {}, failed_attempts: 0, unauthorized_attempts: 0, created_by: 'usr_001', created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' });
+webhookConnections.push({ id: 'wh_demo_meta', connection_name: 'Meta Lead Ads � Demo intake', source_type: 'meta_lead_ads', source_platform: 'meta', webhook_url: '/api/webhooks/leads/wh_demo_meta', secret_hash: demoWebhookSecretHash, secret_token_masked: '', status: 'Inactive', default_lead_source: 'Meta Lead Ads', default_lead_status: 'New', default_tags: ['Meta Lead', 'Imported Lead'], default_assigned_team: null, default_assigned_agent: null, auto_assign_lead: false, duplicate_check_rule: 'externalLeadId', field_mappings: {}, failed_attempts: 0, unauthorized_attempts: 0, created_by: 'usr_001', created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' });
 
 function canViewChannel(user, channel) { return Boolean(user && (channel.visibility !== 'management' || user.role === 'super_admin' || isSalesManagerScopeRole(user.role))); }
 function chatUserView(user) { const presenceStatus = userActivityStatus(user); return { id: user.id, full_name: user.full_name, initials: user.full_name.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), role: user.role, status: user.status, online: presenceStatus === 'Online', presenceStatus, lastActivityAt: user.last_activity_at || user.last_login_at || null }; }
@@ -1005,7 +1005,7 @@ function reportDateParts(value = new Date()) { const parts = new Intl.DateTimeFo
 function reportCalendarDate(value) { const testDate = process.env.NODE_ENV === 'test' && /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.AUREUM_TEST_REPORT_DATE || '')) ? new Date(`${process.env.AUREUM_TEST_REPORT_DATE}T12:00:00+05:00`) : new Date(); const parts = reportDateParts(value || testDate); return `${parts.year}-${parts.month}-${parts.day}`; }
 function reportLocalDateTime(date, endOfDay = false) { return new Date(`${date}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+05:00`); }
 function reportDateBounds(params = {}) { const range = params.dateRange || 'this_month'; const today = reportCalendarDate(); const todayDate = new Date(`${today}T00:00:00Z`); let start = today; let end = today; if (range === 'yesterday') { const previous = new Date(todayDate); previous.setUTCDate(previous.getUTCDate() - 1); start = end = previous.toISOString().slice(0, 10); } else if (range === 'this_week') { const mondayOffset = (todayDate.getUTCDay() + 6) % 7; const monday = new Date(todayDate); monday.setUTCDate(monday.getUTCDate() - mondayOffset); const sunday = new Date(monday); sunday.setUTCDate(sunday.getUTCDate() + 6); start = monday.toISOString().slice(0, 10); end = sunday.toISOString().slice(0, 10); } else if (range === 'all') { start = '1970-01-01'; end = '2999-12-31'; } else if (range === 'this_month' || !['today', 'last_month', 'custom'].includes(range)) { start = `${today.slice(0, 7)}-01`; const next = new Date(`${start}T00:00:00Z`); next.setUTCMonth(next.getUTCMonth() + 1); next.setUTCDate(0); end = next.toISOString().slice(0, 10); } else if (range === 'last_month') { const first = new Date(`${today.slice(0, 7)}-01T00:00:00Z`); first.setUTCMonth(first.getUTCMonth() - 1); const last = new Date(`${today.slice(0, 7)}-01T00:00:00Z`); last.setUTCDate(0); start = first.toISOString().slice(0, 10); end = last.toISOString().slice(0, 10); } else if (range === 'custom') { start = /^\d{4}-\d{2}-\d{2}$/.test(params.startDate || '') ? params.startDate : today; end = /^\d{4}-\d{2}-\d{2}$/.test(params.endDate || '') ? params.endDate : start; if (end < start) [start, end] = [end, start]; } return { startDateTime: reportLocalDateTime(start), endDateTime: reportLocalDateTime(end, true), startDate: start, endDate: end, timezone: REPORT_TIMEZONE, dateRange: range }; }
-function reportValueDate(value, fallbackTime = '00:00') { if (!value) return null; const raw = String(value); if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return reportLocalDateTime(raw); if (/^\d{4}-\d{2}-\d{2} · \d{2}:\d{2}$/.test(raw)) return reportLocalDateTime(raw.slice(0, 10), false); if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) return new Date(raw); const iso = new Date(raw); return Number.isNaN(iso.getTime()) ? null : iso; }
+function reportValueDate(value, fallbackTime = '00:00') { if (!value) return null; const raw = String(value); if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return reportLocalDateTime(raw); if (/^\d{4}-\d{2}-\d{2} � \d{2}:\d{2}$/.test(raw)) return reportLocalDateTime(raw.slice(0, 10), false); if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) return new Date(raw); const iso = new Date(raw); return Number.isNaN(iso.getTime()) ? null : iso; }
 function reportInRange(value, bounds) { const date = reportValueDate(value); return Boolean(date && date >= bounds.startDateTime && date <= bounds.endDateTime); }
 function filterRecordDate(value) { const raw = String(value || ''); if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10); const date = new Date(raw); return Number.isNaN(date.getTime()) ? '' : reportCalendarDate(date); }
 function filterDateInRange(value, dateFrom, dateTo) { const date = filterRecordDate(value); const valid = item => /^\d{4}-\d{2}-\d{2}$/.test(String(item || '')); const hasStart = valid(dateFrom); const hasEnd = valid(dateTo); if (!hasStart && !hasEnd) return true; if (!date || (hasStart && date < dateFrom) || (hasEnd && date > dateTo)) return false; return true; }
@@ -1324,7 +1324,7 @@ function requireAuth(req, res) {
 function requireRole(req, res, allowedRoles) {
   const user = requireAuth(req, res);
   if (!user) return null;
-  if (!allowedRoles.includes(user.role)) { addActivityLog(user.id, 'security', req.url.split('?')[0], 'access_denied', 'A role-restricted API request was denied.'); json(res, 403, { error: 'Access denied — insufficient permission' }); return null; }
+  if (!allowedRoles.includes(user.role)) { addActivityLog(user.id, 'security', req.url.split('?')[0], 'access_denied', 'A role-restricted API request was denied.'); json(res, 403, { error: 'Access denied - insufficient permission' }); return null; }
   return user;
 }
 
@@ -1636,7 +1636,7 @@ async function handle(req, res) {
 
   const operationalUser = currentUser(req);
   if (operationalUser && !canAccessOperationalRequest(operationalUser, url.pathname, req.method)) {
-    json(res, 403, { error: 'Access denied — insufficient permission' });
+    json(res, 403, { error: 'Access denied - insufficient permission' });
     return;
   }
 
@@ -1765,14 +1765,14 @@ async function handle(req, res) {
   if (req.method === 'GET' && url.pathname === '/api/goals/people') {
     const user = requireAuth(req, res);
     if (!user) return;
-    if (!canAccessScreen(user, 'goals') || !canManageGoals(user)) { json(res, 403, { error: 'Access denied — insufficient permission' }); return; }
+    if (!canAccessScreen(user, 'goals') || !canManageGoals(user)) { json(res, 403, { error: 'Access denied - insufficient permission' }); return; }
     json(res, 200, { data: users.filter(item => item.status === 'active').map(item => ({ id: item.id, fullName: item.full_name, role: item.role })) });
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/goals') {
     const user = requireAuth(req, res);
     if (!user) return;
-    if (!canAccessScreen(user, 'goals')) { json(res, 403, { error: 'Access denied — insufficient permission' }); return; }
+    if (!canAccessScreen(user, 'goals')) { json(res, 403, { error: 'Access denied - insufficient permission' }); return; }
     const status = String(url.searchParams.get('status') || '').toLowerCase();
     json(res, 200, { scope: hasCompanyDataAccess(user) ? 'company' : 'assigned', data: goals.filter(goal => canViewGoal(user, goal) && (!status || status === 'all' || goal.status === status)).map(goalView) });
     return;
@@ -1780,7 +1780,7 @@ async function handle(req, res) {
   if (req.method === 'POST' && url.pathname === '/api/goals') {
     const user = requireAuth(req, res);
     if (!user) return;
-    if (!canAccessScreen(user, 'goals') || !canManageGoals(user)) { json(res, 403, { error: 'Access denied — insufficient permission' }); return; }
+    if (!canAccessScreen(user, 'goals') || !canManageGoals(user)) { json(res, 403, { error: 'Access denied - insufficient permission' }); return; }
     const body = await readBody(req); const title = safeText(body.title, 160); const targetValue = Number(body.targetValue ?? body.target_value); const currentValue = Number(body.currentValue ?? body.current_value ?? 0);
     if (!title || !Number.isFinite(targetValue) || targetValue <= 0 || !Number.isFinite(currentValue) || currentValue < 0) { json(res, 422, { error: 'A title, target greater than zero, and valid current value are required.' }); return; }
     const assignedTo = safeText(body.assignedTo ?? body.assigned_to, 120) || user.id;
@@ -1792,9 +1792,9 @@ async function handle(req, res) {
   if (goalMatch && (req.method === 'GET' || req.method === 'PATCH')) {
     const user = requireAuth(req, res); const goal = goals.find(item => item.id === goalMatch[1]);
     if (!user) return;
-    if (!canAccessScreen(user, 'goals') || !goal || !canViewGoal(user, goal)) { json(res, goal ? 403 : 404, { error: goal ? 'Access denied — insufficient permission' : 'Goal not found.' }); return; }
+    if (!canAccessScreen(user, 'goals') || !goal || !canViewGoal(user, goal)) { json(res, goal ? 403 : 404, { error: goal ? 'Access denied - insufficient permission' : 'Goal not found.' }); return; }
     if (req.method === 'GET') { json(res, 200, { data: goalView(goal) }); return; }
-    if (!canManageGoals(user)) { json(res, 403, { error: 'Access denied — insufficient permission' }); return; }
+    if (!canManageGoals(user)) { json(res, 403, { error: 'Access denied - insufficient permission' }); return; }
     const body = await readBody(req);
     if (body.title !== undefined) goal.title = safeText(body.title, 160);
     if (body.description !== undefined) goal.description = safeText(body.description, 5000);
@@ -2028,7 +2028,7 @@ async function handle(req, res) {
     const lead = findLead(leadMatch[1]);
     if (!lead) { json(res, 404, { error: 'Lead not found' }); return; }
     if (user && canViewLead(user, lead)) json(res, 200, { data: leadView(lead) });
-    else if (user) json(res, 403, { error: 'Access denied — lead is outside your ownership scope' });
+    else if (user) json(res, 403, { error: 'Access denied - lead is outside your ownership scope' });
     return;
   }
 
@@ -2037,7 +2037,7 @@ async function handle(req, res) {
     const user = requireAuth(req, res); const lead = findLead(leadCustomerMatch[1]);
     if (!user) return;
     if (!lead) { json(res, 404, { error: 'Lead not found' }); return; }
-    if (!canViewLead(user, lead)) { json(res, 403, { error: 'Access denied — lead is outside your ownership scope' }); return; }
+    if (!canViewLead(user, lead)) { json(res, 403, { error: 'Access denied - lead is outside your ownership scope' }); return; }
     const body = await readBody(req);
     let plan;
     try { plan = customerCreationPlan(body, lead); } catch (error) { json(res, 422, { error: error.message }); return; }
@@ -2081,7 +2081,7 @@ async function handle(req, res) {
     const user = requireAuth(req, res);
     const lead = findLead(leadMatch[1]);
     if (!lead) { json(res, 404, { error: 'Lead not found' }); return; }
-    if (!user || !canViewLead(user, lead)) { if (user) json(res, 403, { error: 'Access denied — lead is outside your ownership scope' }); return; }
+    if (!user || !canViewLead(user, lead)) { if (user) json(res, 403, { error: 'Access denied - lead is outside your ownership scope' }); return; }
     const body = await readBody(req);
     if (body.email !== undefined && body.email && !validateEmail(body.email)) { json(res, 422, { error: 'Enter a valid email address.' }); return; }
     if (body.phone !== undefined && !validatePhone(body.phone)) { json(res, 422, { error: 'Enter a valid phone number.' }); return; }
@@ -2123,7 +2123,7 @@ async function handle(req, res) {
     const lead = findLead(leadActionMatch[1]);
     const action = leadActionMatch[2];
     if (!lead) { json(res, 404, { error: 'Lead not found' }); return; }
-    if (!user || !canViewLead(user, lead)) { if (user) json(res, 403, { error: 'Access denied — lead is outside your ownership scope' }); return; }
+    if (!user || !canViewLead(user, lead)) { if (user) json(res, 403, { error: 'Access denied - lead is outside your ownership scope' }); return; }
     if (req.method === 'GET' && action === 'activity') { json(res, 200, { data: leadActivities.get(lead.id) || [] }); return; }
     // Local fixture mode is read-only for saved note editing; mutations use Neon.
     if (req.method === 'GET' && action === 'notes') { json(res,200,{data:(leadActivities.get(lead.id)||[]).filter(n=>n.activity_type==='Note added').map(n=>({...n,note:n.description,version:1,can_edit:false,user_name:users.find(u=>u.id===n.user_id)?.full_name || 'Aureum teammate'}))});return; }
@@ -2138,7 +2138,7 @@ async function handle(req, res) {
       lead.updated_at = new Date().toISOString().slice(0, 10); addLeadActivity(lead.id, user.id, 'Lead assigned', `Lead assigned to ${assigned.full_name}`); ensureCustomerForLead(user, lead); syncTaggedLeadFollowUp(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
     }
     if (req.method === 'PATCH' && action === 'status') {
-      const body = await readBody(req); const nextStatus = body.status || lead.status; if (!leadStatuses.some(item => item.name === nextStatus && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead status.' }); return; } if(applyMemoryLifecycle(user,lead,body)) {ensureCustomerForLead(user, lead);persistState();json(res,200,{data:leadView(lead)});return;} const oldStatus = lead.status; lead.status = nextStatus; const linkedCustomer = customers.find(item => item.lead_id === lead.id); if (linkedCustomer) linkedCustomer.customer_status = nextStatus; lead.priority = ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : lead.priority; lead.updated_at = new Date().toISOString().slice(0, 10); if (oldStatus !== lead.status) addLeadActivity(lead.id, user.id, 'Status changed', `${oldStatus} → ${lead.status}`); ensureCustomerForLead(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
+      const body = await readBody(req); const nextStatus = body.status || lead.status; if (!leadStatuses.some(item => item.name === nextStatus && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead status.' }); return; } if(applyMemoryLifecycle(user,lead,body)) {ensureCustomerForLead(user, lead);persistState();json(res,200,{data:leadView(lead)});return;} const oldStatus = lead.status; lead.status = nextStatus; const linkedCustomer = customers.find(item => item.lead_id === lead.id); if (linkedCustomer) linkedCustomer.customer_status = nextStatus; lead.priority = ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : lead.priority; lead.updated_at = new Date().toISOString().slice(0, 10); if (oldStatus !== lead.status) addLeadActivity(lead.id, user.id, 'Status changed', `${oldStatus}  ${lead.status}`); ensureCustomerForLead(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
     }
     if (req.method === 'POST' && action === 'notes') {
       const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) { json(res, 400, { error: 'Note is required' }); return; } let saved;try { saved=memoryFollowUpWorkflow().saveNote(user,{leadId:lead.id,note,input:body}); } catch(error) { json(res,422,{error:error.message});return; } persistState(); json(res, 201, { data: saved.entry }); return;
@@ -2181,14 +2181,14 @@ async function handle(req, res) {
   if (customerMatch && req.method === 'GET') {
     const user = requireAuth(req, res); const customer = customers.find(item => item.id === customerMatch[1]);
     if (!customer) { json(res, 404, { error: 'Customer not found' }); return; }
-    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied — customer is outside your ownership scope' }); return; }
+    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied - customer is outside your ownership scope' }); return; }
     json(res, 200, { data: customerView(customer), notes: customerNotes.get(customer.id) || [], timeline: customerActivities.get(customer.id) || [], followUps: followUps.filter(item=>item.customer_id===customer.id && canViewFollowUp(user,item,true)).map(followUpView) }); return;
   }
 
   if (customerMatch && req.method === 'PATCH') {
     const user = requireAuth(req, res); const customer = customers.find(item => item.id === customerMatch[1]);
     if (!customer) { json(res, 404, { error: 'Customer not found' }); return; }
-    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied — customer is outside your ownership scope' }); return; }
+    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied - customer is outside your ownership scope' }); return; }
     const body = await readBody(req);
     if (body.customer_status !== undefined && !statusTags.isValid(body.customer_status)) { json(res,422,{error:'Invalid customer status.'}); return; }
     if (body.email !== undefined && body.email && !validateEmail(String(body.email))) { json(res, 422, { error: 'Enter a valid email address.' }); return; }
@@ -2208,15 +2208,15 @@ async function handle(req, res) {
   if (customerStatusMatch && req.method === 'PATCH') {
     const user = requireAuth(req, res); const customer = customers.find(item => item.id === customerStatusMatch[1]);
     if (!customer) { json(res, 404, { error: 'Customer not found' }); return; }
-    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied — customer is outside your ownership scope' }); return; }
-    const body = await readBody(req); const allowedStatuses = customerStatuses.filter(item => item.is_active !== false).map(item => item.name); if (body.status && (!statusTags.isValid(body.status) || !allowedStatuses.includes(body.status))) { json(res, 400, { error: 'Invalid customer status' }); return; } if(applyMemoryLifecycle(user,findLead(customer.lead_id),body)) {json(res,200,{data:customerView(customer)});return;} const previous = customer.customer_status; customer.customer_status = body.status || previous; const linkedLead = findLead(customer.lead_id); if (linkedLead) linkedLead.status = customer.customer_status; addCustomerActivity(customer.id, user.id, 'Status changed', `${previous} → ${customer.customer_status}`); json(res, 200, { data: customerView(customer) }); return;
+    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied - customer is outside your ownership scope' }); return; }
+    const body = await readBody(req); const allowedStatuses = customerStatuses.filter(item => item.is_active !== false).map(item => item.name); if (body.status && (!statusTags.isValid(body.status) || !allowedStatuses.includes(body.status))) { json(res, 400, { error: 'Invalid customer status' }); return; } if(applyMemoryLifecycle(user,findLead(customer.lead_id),body)) {json(res,200,{data:customerView(customer)});return;} const previous = customer.customer_status; customer.customer_status = body.status || previous; const linkedLead = findLead(customer.lead_id); if (linkedLead) linkedLead.status = customer.customer_status; addCustomerActivity(customer.id, user.id, 'Status changed', `${previous}  ${customer.customer_status}`); json(res, 200, { data: customerView(customer) }); return;
   }
 
   const customerActionMatch = url.pathname.match(/^\/api\/customers\/([^/]+)\/(notes|timeline|follow-ups)$/);
   if (customerActionMatch) {
     const user = requireAuth(req, res); const customer = customers.find(item => item.id === customerActionMatch[1]); const action = customerActionMatch[2];
     if (!customer) { json(res, 404, { error: 'Customer not found' }); return; }
-    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied — customer is outside your ownership scope' }); return; }
+    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied - customer is outside your ownership scope' }); return; }
     if (action === 'timeline' && req.method === 'GET') { json(res, 200, { data: customerActivities.get(customer.id) || [] }); return; }
     if (action === 'notes' && req.method === 'GET') { json(res, 200, { data: customerNotes.get(customer.id) || [] }); return; }
     if (action === 'notes' && req.method === 'POST') { const body=await readBody(req);const noteText=safeText(body.note,2000);if(!noteText){json(res,400,{error:'Note is required'});return;}let saved;try{saved=memoryFollowUpWorkflow().saveNote(user,{customerId:customer.id,note:noteText,input:body});}catch(error){json(res,422,{error:error.message});return;}json(res,201,{data:saved.entry});return; }
@@ -2313,7 +2313,7 @@ async function handle(req, res) {
     const user = requireAuth(req, res); const channel = chatChannels.find(item => item.id === chatChannelMessagesMatch[1]);
     if (!user) return;
     if (!channel) { json(res, 404, { error: 'Channel not found' }); return; }
-    if (!canViewChannel(user, channel)) { json(res, 403, { error: 'Access denied — private channel' }); return; }
+    if (!canViewChannel(user, channel)) { json(res, 403, { error: 'Access denied - private channel' }); return; }
     if (req.method === 'GET') { const messages = chatMessages.get(channel.id) || []; if (url.searchParams.get('markRead') === '1') markChatRead(user, channel.id); json(res, 200, { data: messages.map(chatMessageView) }); return; }
     if (req.method === 'POST') { const body = await readBodyLimited(req, 3000000); const messageText = safeText(body.message_text, 4000); const attachment = chatAttachmentPayload(body); if (attachment?.error) { json(res, 400, { error: attachment.error }); return; } if (!messageText && !attachment) { json(res, 400, { error: 'Message text or attachment is required' }); return; } const message = { id: crypto.randomUUID(), channel_id: channel.id, sender_id: user.id, message_type: attachment ? 'file' : 'text', message_text: messageText, attachment_name: attachment?.name || '', attachment_url: attachment?.url || '', attachment_mime: attachment?.type || '', attachment_size: attachment?.size || 0, created_at: new Date().toISOString() }; chatMessages.set(channel.id, [...(chatMessages.get(channel.id) || []), message]); if (attachment) { const files = chatAttachments.get(channel.id) || []; files.push({ id: crypto.randomUUID(), chat_id: channel.id, message_id: message.id, file_name: attachment.name, file_type: attachment.type, file_size: attachment.size, attachment_url: attachment.url, uploaded_by: user.id, uploaded_at: message.created_at }); chatAttachments.set(channel.id, files); } persistState(); json(res, 201, { data: chatMessageView(message), event: 'message:new' }); return; }
     json(res, 405, { error: 'Method not allowed' }); return;
@@ -2326,7 +2326,7 @@ async function handle(req, res) {
     const user = requireAuth(req, res); const target = users.find(item => item.id === directMessagesMatch[1]);
     if (!user) return;
     if (!target) { json(res, 404, { error: 'User not found' }); return; }
-    if (!canMessageUser(user, target)) { json(res, 403, { error: 'Access denied — direct message scope' }); return; }
+    if (!canMessageUser(user, target)) { json(res, 403, { error: 'Access denied - direct message scope' }); return; }
     const key = directKey(user.id, target.id);
     if (req.method === 'GET') { const messages = directMessages.get(key) || []; messages.filter(item => item.receiver_id === user.id).forEach(item => { item.read_at = item.read_at || new Date().toISOString(); }); json(res, 200, { data: messages.map(chatMessageView) }); return; }
     if (req.method === 'POST') { const body = await readBodyLimited(req, 3000000); const messageText = safeText(body.message_text, 4000); const attachment = chatAttachmentPayload(body); if (attachment?.error) { json(res, 400, { error: attachment.error }); return; } if (!messageText && !attachment) { json(res, 400, { error: 'Message text or attachment is required' }); return; } const message = { id: crypto.randomUUID(), sender_id: user.id, receiver_id: target.id, message_type: attachment ? 'file' : 'text', message_text: messageText, attachment_name: attachment?.name || '', attachment_url: attachment?.url || '', attachment_mime: attachment?.type || '', attachment_size: attachment?.size || 0, created_at: new Date().toISOString(), read_at: null }; directMessages.set(key, [...(directMessages.get(key) || []), message]); persistState(); json(res, 201, { data: chatMessageView(message), event: 'message:new' }); return; }
@@ -2453,7 +2453,7 @@ async function handle(req, res) {
     const target = users.find(item => item.id === agentMatch[1]);
     if (!target) { json(res, 404, { error: 'Agent not found' }); return; }
     if (isSalesManagerScopeRole(actor.role) && (!actor.team_id || target.team_id !== actor.team_id || target.role !== 'sales_agent')) { json(res, 403, { error: 'Managers can only access sales agents in their own team' }); return; }
-    if (!agentInScope(actor, target)) { json(res, 403, { error: 'Access denied — agent is outside your management scope' }); return; }
+    if (!agentInScope(actor, target)) { json(res, 403, { error: 'Access denied - agent is outside your management scope' }); return; }
     const action = agentMatch[2];
     if (req.method === 'GET') {
       if (action === 'leads') { json(res, 200, { data: leads.filter(item => item.assigned_agent_id === target.id).map(leadView) }); return; }
@@ -2495,7 +2495,7 @@ async function handle(req, res) {
       const scopedFollowUps = followUps.filter(item => canViewFollowUp(user, item)).filter(item => [item.customer_name, item.customer_phone, item.assigned_agent, item.follow_up_type, item.notes].some(matches)).slice(0, 8).map(followUpView);
       const scopedAgents = user.role === 'super_admin' || isSalesManagerScopeRole(user.role) ? reportUsersFor(user).filter(item => [item.full_name, item.email, item.phone, item.role].some(matches)).slice(0, 8).map(item => agentView(user, item)) : [];
       const data = { leads: scopedLeads, customers: scopedCustomers, agents: scopedAgents, followUps: scopedFollowUps };
-      addActivityLog(user.id, 'search', q, 'Global search', `Global search performed for “${q}”.`);
+      addActivityLog(user.id, 'search', q, 'Global search', `Global search performed for "${q}".`);
       json(res, 200, { data, total: Object.values(data).reduce((sum, items) => sum + items.length, 0) });
     }
     return;
@@ -2577,7 +2577,7 @@ async function handle(req, res) {
       const body = await readBody(req); const connectionName = safeText(body.connectionName || body.connection_name, 120); const sourceType = safeText(body.sourceType || body.source_type, 60); const sourcePlatform = safeText(body.sourcePlatform || body.source_platform, 40);
       if (!connectionName || !WEBHOOK_SOURCE_TYPES.includes(sourceType) || !WEBHOOK_PLATFORMS.includes(sourcePlatform)) { json(res, 422, { error: 'Connection name, source type, and platform are required.' }); return; }
       const assignedAgent = users.find(item => item.id === (body.defaultAssignedAgent || body.default_assigned_agent) && item.status === 'active' && ['sales_agent', 'sales_manager'].includes(item.role)); const now = new Date().toISOString(); const id = `wh_${crypto.randomUUID().slice(0, 10)}`; const secret = webhookSecret();
-      const created = { id, connection_name: connectionName, source_type: sourceType, source_platform: sourcePlatform, webhook_url: `/api/webhooks/leads/${id}`, secret_hash: webhookHash(secret), secret_token_masked: '••••••••', status: 'Inactive', default_lead_source: safeText(body.defaultLeadSource || body.default_lead_source || (sourcePlatform === 'meta' ? 'Meta Lead Ads' : 'Webhook'), 80), default_lead_status: WEBHOOK_STATUSES.includes(body.defaultLeadStatus) ? body.defaultLeadStatus : safeText(body.defaultLeadStatus || body.default_lead_status || 'New', 80), default_tags: (Array.isArray(body.defaultTags || body.default_tags) ? (body.defaultTags || body.default_tags) : ['Imported Lead', 'Webhook Lead']).map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20), default_assigned_team: safeText(body.defaultAssignedTeam || body.default_assigned_team, 80) || null, default_assigned_agent: assignedAgent?.id || null, auto_assign_lead: Boolean(body.autoAssignLead || body.auto_assign_lead) && Boolean(assignedAgent), duplicate_check_rule: WEBHOOK_DUPLICATE_RULES.includes(body.duplicateCheckRule || body.duplicate_check_rule) ? (body.duplicateCheckRule || body.duplicate_check_rule) : 'externalLeadId', field_mappings: {}, failed_attempts: 0, unauthorized_attempts: 0, created_by: user.id, created_at: now, updated_at: now };
+      const created = { id, connection_name: connectionName, source_type: sourceType, source_platform: sourcePlatform, webhook_url: `/api/webhooks/leads/${id}`, secret_hash: webhookHash(secret), secret_token_masked: '', status: 'Inactive', default_lead_source: safeText(body.defaultLeadSource || body.default_lead_source || (sourcePlatform === 'meta' ? 'Meta Lead Ads' : 'Webhook'), 80), default_lead_status: WEBHOOK_STATUSES.includes(body.defaultLeadStatus) ? body.defaultLeadStatus : safeText(body.defaultLeadStatus || body.default_lead_status || 'New', 80), default_tags: (Array.isArray(body.defaultTags || body.default_tags) ? (body.defaultTags || body.default_tags) : ['Imported Lead', 'Webhook Lead']).map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20), default_assigned_team: safeText(body.defaultAssignedTeam || body.default_assigned_team, 80) || null, default_assigned_agent: assignedAgent?.id || null, auto_assign_lead: Boolean(body.autoAssignLead || body.auto_assign_lead) && Boolean(assignedAgent), duplicate_check_rule: WEBHOOK_DUPLICATE_RULES.includes(body.duplicateCheckRule || body.duplicate_check_rule) ? (body.duplicateCheckRule || body.duplicate_check_rule) : 'externalLeadId', field_mappings: {}, failed_attempts: 0, unauthorized_attempts: 0, created_by: user.id, created_at: now, updated_at: now };
       webhookConnections.unshift(created); addActivityLog(user.id, 'settings', id, 'webhook_connection_created', `${connectionName} webhook connection was created.`); json(res, 201, { data: webhookConnectionView(created), secretToken: secret, message: 'Copy this secret now. It will not be shown again.' }); return;
     }
     const failedPath = url.pathname === '/api/settings/webhooks/failed-leads';
@@ -2593,7 +2593,7 @@ async function handle(req, res) {
     const actionMatch = url.pathname.match(/^\/api\/settings\/webhooks\/([^/]+)\/(enable|disable|regenerate-secret|test|test-payload)$/);
     if (actionMatch) { const connection = webhookConnectionById(actionMatch[1]); const action = actionMatch[2]; if (!connection) { json(res, 404, { error: 'Webhook connection not found.' }); return; }
       if (action === 'enable' || action === 'disable') { if (req.method !== 'PATCH') { json(res, 405, { error: 'Method not allowed.' }); return; } connection.status = action === 'enable' ? 'Active' : 'Inactive'; connection.updated_at = new Date().toISOString(); addActivityLog(user.id, 'settings', connection.id, `webhook_${action}d`, `${connection.connection_name} was ${action}d.`); json(res, 200, { data: webhookConnectionView(connection) }); return; }
-      if (action === 'regenerate-secret') { if (req.method !== 'POST') { json(res, 405, { error: 'Method not allowed.' }); return; } const secret = webhookSecret(); connection.secret_hash = webhookHash(secret); connection.secret_token_masked = '••••••••'; connection.updated_at = new Date().toISOString(); addActivityLog(user.id, 'settings', connection.id, 'webhook_secret_regenerated', `${connection.connection_name} secret was regenerated.`); json(res, 200, { data: webhookConnectionView(connection), secretToken: secret, message: 'Copy this secret now. The previous secret is invalid.' }); return; }
+      if (action === 'regenerate-secret') { if (req.method !== 'POST') { json(res, 405, { error: 'Method not allowed.' }); return; } const secret = webhookSecret(); connection.secret_hash = webhookHash(secret); connection.secret_token_masked = ''; connection.updated_at = new Date().toISOString(); addActivityLog(user.id, 'settings', connection.id, 'webhook_secret_regenerated', `${connection.connection_name} secret was regenerated.`); json(res, 200, { data: webhookConnectionView(connection), secretToken: secret, message: 'Copy this secret now. The previous secret is invalid.' }); return; }
       if (action === 'test' || action === 'test-payload') { if (req.method !== 'POST') { json(res, 405, { error: 'Method not allowed.' }); return; } const body = await readBody(req); if (action === 'test') { connection.status = 'Active'; createWebhookLog(connection, 'Success', 'Connection test passed', { raw: { source: 'connection_test', platform: connection.source_platform } }, '', null, user.id); json(res, 200, { data: { success: true, message: 'Connection test passed. The connection is active.' } }); return; } const result = ingestWebhookLead(connection, body.payload || body, { dryRun: true, actorId: user.id }); if (!result.ok) { json(res, 422, { error: result.error, preview: result.fields }); return; } json(res, 200, { data: { normalizedLead: result.preview, duplicate: Boolean(result.duplicate), existingLead: result.duplicate ? result.lead : null } }); return; }
     }
     if (detailMatch && req.method === 'PATCH') { const connection = webhookConnectionById(detailMatch[1]); if (!connection) { json(res, 404, { error: 'Webhook connection not found.' }); return; } const body = await readBody(req); const nextName = safeText(body.connectionName || body.connection_name, 120); if (nextName) connection.connection_name = nextName; if (body.status !== undefined && WEBHOOK_STATUSES.includes(body.status)) connection.status = body.status; if (body.defaultLeadSource || body.default_lead_source) connection.default_lead_source = safeText(body.defaultLeadSource || body.default_lead_source, 80); if (body.defaultLeadStatus || body.default_lead_status) connection.default_lead_status = safeText(body.defaultLeadStatus || body.default_lead_status, 80); if (Array.isArray(body.defaultTags || body.default_tags)) connection.default_tags = (body.defaultTags || body.default_tags).map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20); connection.updated_at = new Date().toISOString(); addActivityLog(user.id, 'settings', connection.id, 'webhook_connection_updated', `${connection.connection_name} webhook connection was updated.`); json(res, 200, { data: webhookConnectionView(connection) }); return; }
@@ -2668,6 +2668,7 @@ async function handle(req, res) {
       const status = url.searchParams.get('status');
       const type = url.searchParams.get('type');
       const taskType = canonicalTaskType(url.searchParams.get('taskType') || '');
+      const taskGroup = String(url.searchParams.get('taskGroup') || '');
       const overdueTask = canonicalTaskType(url.searchParams.get('overdueTask') || '');
       const priority = url.searchParams.get('priority');
       const clientType = url.searchParams.get('clientType');
@@ -2685,6 +2686,8 @@ async function handle(req, res) {
       if (status) data = data.filter(item => displayStatus(item) === status);
       if (type) data = data.filter(item => item.follow_up_type === type);
       if (taskType) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskType);
+      if (taskGroup === 'Meeting') data = data.filter(item => ['Arrange meeting', 'Meet client'].includes(canonicalTaskType(item.task_type || item.follow_up_type)));
+      if (['Call', 'Message'].includes(taskGroup)) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskGroup);
       if (date === 'overdue' && overdueTask) data = data.filter(item => {
         const canonical = canonicalTaskType(item.task_type || item.follow_up_type, 'Follow-ups');
         return overdueTask === 'Follow-ups' ? !['Arrange meeting', 'Meet client'].includes(canonical) : canonical === overdueTask;
@@ -2734,11 +2737,11 @@ async function handle(req, res) {
     let customer = customers.find(item => item.id === body.customer_id);
     const lead = body.lead_id ? findLead(body.lead_id) : null;
     if (!customer && lead) {
-      if (!canViewLead(user, lead)) { json(res, 403, { error: 'Access denied — lead is outside your ownership scope' }); return; }
+      if (!canViewLead(user, lead)) { json(res, 403, { error: 'Access denied - lead is outside your ownership scope' }); return; }
       customer = ensureCustomerForLead(user, lead);
     }
     if (!customer) { json(res, 400, { error: 'A valid customer is required' }); return; }
-    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied — customer is outside your ownership scope' }); return; }
+    if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied - customer is outside your ownership scope' }); return; }
     if ((body.customer_id && customer.id !== body.customer_id) || (body.lead_id && (!lead || lead.id !== customer.lead_id)) || (body.assigned_agent_id && body.assigned_agent_id !== customer.assigned_agent_id)) { json(res,422,{error:'Follow-ups must match the customer and its current advisor.'}); return; }
     let assigned = users.find(item => item.id === body.assigned_agent_id && item.status === 'active' && ['sales_agent', 'sales_manager'].includes(item.role));
     if (user.role === 'sales_agent') assigned = users.find(item => item.id === user.id);
@@ -2758,7 +2761,7 @@ async function handle(req, res) {
   if (followUpMatch && req.method === 'GET') {
     const user = requireAuth(req, res); const item = findFollowUp(followUpMatch[1]);
     if (!item) { json(res, 404, { error: 'Follow-up not found' }); return; }
-    if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied — follow-up is outside your ownership scope' }); return; }
+    if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied - follow-up is outside your ownership scope' }); return; }
     const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
     const relatedFollowUps = customer ? followUps.filter(record => (record.customer_id === customer.id || (!record.customer_id && record.lead_id === customer.lead_id)) && canViewFollowUp(user, record, true)).map(followUpView) : [];
     json(res, 200, { data: followUpView(item), activity: followUpActivities.get(item.id) || [], notes: customer ? customerNotes.get(customer.id) || [] : [], timeline: customer ? customerActivities.get(customer.id) || [] : [], followUps: relatedFollowUps }); return;
@@ -2766,7 +2769,7 @@ async function handle(req, res) {
   if (followUpMatch && req.method === 'PATCH') {
     const user = requireAuth(req, res); const item = findFollowUp(followUpMatch[1]);
     if (!item) { json(res, 404, { error: 'Follow-up not found' }); return; }
-    if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied — follow-up is outside your ownership scope' }); return; }
+    if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied - follow-up is outside your ownership scope' }); return; }
     if(item.cancelled_by_closure) {json(res,409,{error:'Cancelled follow-up cannot be restored; create a new follow-up'});return;}
     const body = await readBody(req); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) { json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return; } if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) { json(res, 422, { error: 'Due time must use HH:MM.' }); return; } ['follow_up_type', 'due_date', 'due_time', 'priority', 'notes'].forEach(field => { if (body[field] !== undefined) item[field] = typeof body[field] === 'string' ? safeText(body[field], field === 'notes' ? 2000 : 120) : body[field]; });
     item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up updated', 'Follow-up details updated'); json(res, 200, { data: followUpView(item) }); return;
@@ -2774,7 +2777,7 @@ async function handle(req, res) {
   if (followUpActionMatch) {
     const user = requireAuth(req, res); const item = findFollowUp(followUpActionMatch[1]); const action = followUpActionMatch[2];
     if (!item) { json(res, 404, { error: 'Follow-up not found' }); return; }
-    if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied — follow-up is outside your ownership scope' }); return; }
+    if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied - follow-up is outside your ownership scope' }); return; }
     if (action === 'activity' && req.method === 'GET') { json(res, 200, { data: followUpActivities.get(item.id) || [] }); return; }
     const body = await readBody(req);
     if (item.cancelled_by_closure && action !== 'notes') {json(res,409,{error:'Cancelled follow-up cannot be restored; create a new follow-up'});return;}
@@ -2943,3 +2946,4 @@ if (require.main === module) {
     });
   }
 }
+
