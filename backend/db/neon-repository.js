@@ -2206,11 +2206,12 @@ function createNeonRepository(sql) {
   async function updateFollowUp(workspace, identifier, actor, patch) {
     const id=await resolveFollowUpId(workspace,identifier); if(!id)return null;
     const current=await getFollowUp(workspace,identifier); if (!current || !canViewOwnedRecord(actor,current)) return null;
-    const task = taskContext(patch);
+    const task = taskContext(patch, { inferNextTaskType: Boolean(patch.reopen) });
     assertManagerRemarksAccess(task, actor);
     const taskMetadata = metadataForTask(task);
     const fields=[];const params=[];const assign=(column,value)=>{params.push(value);fields.push(`${column}=$${params.length}`)};
     const metadata={ ...current, ...taskMetadata };
+    if(task.task_type && task.task_type !== 'Message') delete metadata.task_channel;
     if(task.next_task_type)assign('follow_up_type',task.next_task_type);
     if(patch.due_date!==undefined||patch.due_time!==undefined){
       metadata.due_date=patch.due_date||current.due_date; metadata.due_time=patch.due_time||current.due_time;

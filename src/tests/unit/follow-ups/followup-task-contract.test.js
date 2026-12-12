@@ -34,7 +34,32 @@ test('invalid type, channel, and outcome combinations are rejected', () => {
   assert.throws(() => taskContext({ task_type: 'Call', task_outcome: 'Visit completed' }), /valid Call outcome/);
   assert.throws(() => taskContext({ task_type: 'Call', next_task_type: 'Import' }), /valid next task type/);
   assert.throws(() => taskContext({ task_type: 'Message' }), /Choose WhatsApp/);
-  assert.throws(() => taskContext({ task_type: 'Call', task_outcome: 'Not Interested' }), /valid Call outcome/);
+});
+
+test('call workflow keeps the Answered state separate from its detailed result', () => {
+  assert.deepEqual(taskContext({
+    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested'
+  }), {
+    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested', next_task_type: 'Call'
+  });
+  assert.deepEqual(taskContext({
+    task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Phone switched off'
+  }), {
+    task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Phone switched off', next_task_type: 'Call'
+  });
+});
+
+test('recent task edits do not infer or rewrite the pending reminder type', () => {
+  assert.deepEqual(taskContext({
+    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested', follow_up_type: 'Call'
+  }, { inferNextTaskType: false }), {
+    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested'
+  });
+  assert.deepEqual(taskContext({
+    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested', next_task_type: 'Meet client'
+  }, { inferNextTaskType: false }), {
+    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested', next_task_type: 'Meet client'
+  });
 });
 
 test('legacy message channels are inferred and canonicalized', () => {
@@ -57,4 +82,7 @@ test('Not Interested task outcome is a terminal lifecycle command', () => {
   const plan = notePlan({ task_type: 'Meet client', task_outcome: 'Not interested', next_followup_days: 'custom', next_due_date: '2099-01-01', next_due_time: '10:00' });
   assert.equal(plan.terminal_status, 'Not Interested');
   assert.equal(plan.schedule, null);
+  const callPlan = notePlan({ task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Not interested', next_followup_days: 'custom', next_due_date: '2099-01-01', next_due_time: '10:00' });
+  assert.equal(callPlan.terminal_status, 'Not Interested');
+  assert.equal(callPlan.schedule, null);
 });

@@ -13,7 +13,7 @@ const { spreadsheetToCsv } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
-const { canonicalTaskType } = require('./followup-task-contract');
+const { canonicalTaskType, taskContext, assertManagerRemarksAccess, metadataForTask } = require('./followup-task-contract');
 const { customerCreationPlan } = require('./customer-creation');
 const statusTags = require('../frontend/shared/crm-status-tags');
 const { createMemoryTaskRepository } = require('./memory-task-repository');
@@ -2771,8 +2771,20 @@ async function handle(req, res) {
     if (!item) { json(res, 404, { error: 'Follow-up not found' }); return; }
     if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied — follow-up is outside your ownership scope' }); return; }
     if(item.cancelled_by_closure) {json(res,409,{error:'Cancelled follow-up cannot be restored; create a new follow-up'});return;}
-    const body = await readBody(req); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) { json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return; } if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) { json(res, 422, { error: 'Due time must use HH:MM.' }); return; } ['follow_up_type', 'due_date', 'due_time', 'priority', 'notes'].forEach(field => { if (body[field] !== undefined) item[field] = typeof body[field] === 'string' ? safeText(body[field], field === 'notes' ? 2000 : 120) : body[field]; });
-    item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up updated', 'Follow-up details updated'); json(res, 200, { data: followUpView(item) }); return;
+    const body = await readBody(req); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) { json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return; } if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) { json(res, 422, { error: 'Due time must use HH:MM.' }); return; }
+    let task;
+    try { task = taskContext(body, { inferNextTaskType: false }); assertManagerRemarksAccess(task, user); }
+    catch (error) { json(res, 422, { error: error.message }); return; }
+    ['due_date', 'due_time', 'priority', 'notes'].forEach(field => { if (body[field] !== undefined) item[field] = typeof body[field] === 'string' ? safeText(body[field], field === 'notes' ? 2000 : 120) : body[field]; });
+    const taskMetadata = metadataForTask(task);
+    if (task.task_type && task.task_type !== 'Message') {
+      delete item.task_channel;
+      if (item.metadata) delete item.metadata.task_channel;
+    }
+    Object.assign(item, taskMetadata);
+    if (task.next_task_type) item.follow_up_type = task.next_task_type;
+    item.metadata = { ...(item.metadata || {}), ...taskMetadata };
+    item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up updated', body.notes || 'Follow-up details updated', taskMetadata); persistState(); json(res, 200, { data: followUpView(item) }); return;
   }
   if (followUpActionMatch) {
     const user = requireAuth(req, res); const item = findFollowUp(followUpActionMatch[1]); const action = followUpActionMatch[2];
