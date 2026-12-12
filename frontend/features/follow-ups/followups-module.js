@@ -223,12 +223,45 @@
     const historySections = `<div class="drawer-section"><div class="drawer-section-label">Complete customer history</div><div class="followup-history-list">${customerHistoryMarkup}</div></div><div class="drawer-section"><div class="drawer-section-label">Notes & remarks</div><div class="customer-note-list">${noteMarkup}</div></div>`;
     const recentDescription = item.last_activity_description || item.last_activity || customerListNote(item) || 'No customer activity has been recorded yet.';
     const recentMeta = item.last_activity_by ? `Recorded by ${item.last_activity_by}` : 'Recorded CRM activity';
-    const taskView = `<div class="followup-task-stack" data-followup-drawer-screen="task"><section class="drawer-section followup-task-panel is-recent"><div class="followup-task-heading"><div><span class="eyebrow">Recent Task</span><h3>${esc(canonicalTaskType(item))}</h3></div>${statusBadge(item)}</div><p>${esc(recentDescription)}</p><div class="person-meta">${esc(recentMeta || 'No activity date available')}</div></section>
+    const taskView = `<div class="followup-task-stack" data-followup-drawer-screen="task"><section class="drawer-section followup-task-panel is-recent"><div class="followup-task-heading"><div><span class="eyebrow">Recent Task</span><h3>${esc(canonicalTaskType(item))}</h3></div>${statusBadge(item)}</div><p>${esc(recentDescription)}</p><div class="person-meta">${esc(recentMeta || 'No activity date available')}</div><form id="followup-module-recent-form" class="followup-recent-save-form"><div class="form-field"><label>Recent task message<textarea name="note" rows="3" maxlength="2000" required placeholder="Record the latest customer response or task outcome."></textarea></label></div><input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="none" /><div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save Recent Task</button></div></form></section>
       <section class="drawer-section followup-task-panel is-next"><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3>${esc(canonicalTaskType(item))}</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><p class="form-hint">Choose the next task, record the outcome and Sale Remarks, then set the required next date and time.</p><form id="followup-module-reschedule-form">${scheduleFields(item)}<div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save Next Task</button></div>${closed ? '<p class="form-hint">This reminder is closed. Saving opens the next permitted contact for this customer.</p>' : ''}</form></section></div>`;
     const historyView = `<div data-followup-drawer-screen="history">${historySections}<div class="drawer-section followup-history-note"><div class="drawer-section-label">Add note</div><form id="followup-module-note-form">${window.AureumFollowUpNoteUI.noteFields()}<div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save note</button></div></form></div></div>`;
     return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer"><div class="drawer-header"><div><div class="eyebrow">Follow-up schedule</div><h2>${esc(value(item, 'customer', 'customer_name'))}</h2><p class="page-subtitle">${statusBadge(item)} | ${esc(value(item, 'phone', 'customer_phone'))}</p></div><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">×</button></div>
       <div class="followup-primary-tabs" role="tablist" aria-label="Task and history views"><button type="button" class="${drawerView === 'task' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'task'}" data-followup-module-drawer-view="task">Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'history'}" data-followup-module-drawer-view="history">History</button></div>${drawerView === 'task' ? taskView : historyView}</aside>`;
   }
+
+  // Keep History sectioned like the approved drawer: complete task history,
+  // message-specific history, notes/remarks, then the add-note form.  The
+  // base renderer remains responsible for the existing Task/History tabs.
+  const baseRenderFollowupDrawerModule = renderFollowupDrawerModule;
+  function renderMessageHistorySection(detail) {
+    const followUps = Array.isArray(detail?.followUps) ? detail.followUps : [];
+    const notes = Array.isArray(detail?.notes) ? detail.notes : [];
+    const entries = [
+      ...followUps.filter(item => canonicalTaskType(item) === 'Message').map(item => ({
+        channel: taskChannel(item) || taskSubtype(item) || 'Message',
+        text: item.notes || item.last_activity_description || 'Message recorded.',
+        actor: value(item, 'assigned_agent', 'agent'),
+        at: item.updated_at || item.created_at,
+        due: item.due_date ? `${item.due_date} at ${item.due_time || ''}` : ''
+      })),
+      ...notes.filter(item => item.channel || item.message_channel || item.metadata?.channel).map(item => ({
+        channel: item.channel || item.message_channel || item.metadata.channel,
+        text: item.note || item.description || 'Message note recorded.',
+        actor: item.user_name || item.user_id || 'Aureum teammate',
+        at: item.created_at,
+        due: ''
+      }))
+    ].sort((left, right) => String(right.at || '').localeCompare(String(left.at || '')));
+    const content = entries.length ? entries.map(entry => `<article class="followup-history-row followup-message-history-row"><div class="customer-note-head"><strong>${esc(entry.channel)} message</strong><span>${esc(entry.actor)}</span></div><p>${esc(entry.text)}</p><small>${esc(entry.due ? `${entry.due} | ` : '')}${esc(entry.at || '')}</small></article>`).join('') : '<div class="empty-state">No message history has been recorded yet.</div>';
+    return `<div class="drawer-section followup-history-section"><div class="drawer-section-label">Message history</div><div class="followup-history-list">${content}</div></div>`;
+  }
+  renderFollowupDrawerModule = function renderSectionedFollowupDrawer() {
+    const html = baseRenderFollowupDrawerModule();
+    if (!html.includes('Notes &amp; remarks') && !html.includes('Notes & remarks')) return html;
+    const messageSection = renderMessageHistorySection(state.followupDetail || {});
+    return html.replace('<div class="drawer-section"><div class="drawer-section-label">Notes & remarks</div>', `${messageSection}<div class="drawer-section"><div class="drawer-section-label">Notes & remarks</div>`);
+  };
 
   function customerOptions() {
     const moduleState = stateForModule();
@@ -275,7 +308,7 @@
     else if (typeof render === 'function') render();
   }
 
-  const followupEditorSelector = '#followup-module-create-form, #followup-module-reschedule-form, #followup-module-note-form';
+  const followupEditorSelector = '#followup-module-create-form, #followup-module-recent-form, #followup-module-reschedule-form, #followup-module-note-form';
   function canAutoRefreshFollowups() {
     if (!state.ready || state.screen !== 'follow-ups' || document.hidden || state.drawer) return false;
     if (window.__aureumFollowupSaveInProgress) return false;
@@ -432,7 +465,7 @@
   });
   document.addEventListener('submit', async event => {
     const form = event.target;
-    if (!['followup-module-create-form', 'followup-module-reschedule-form', 'followup-module-note-form'].includes(form.id)) return;
+    if (!['followup-module-create-form', 'followup-module-recent-form', 'followup-module-reschedule-form', 'followup-module-note-form'].includes(form.id)) return;
     event.preventDefault();
     if (form.id === 'followup-module-create-form') {
       const data = new FormData(form);
@@ -442,10 +475,12 @@
     }
     const item = state.followupDetail?.data;
     if (!item) return;
-    const note = form.id === 'followup-module-note-form';
+    const recent = form.id === 'followup-module-recent-form';
+    const note = form.id === 'followup-module-note-form' || recent;
     const closed = ['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at);
     const endpoint = !note && closed ? (item.customer_id ? `/api/customers/${item.customer_id}/notes` : `/api/leads/${item.lead_id}/notes`) : `/api/follow-ups/${item.id}/notes`;
-    await saveWorkflow(form, endpoint, note ? 'Note added' : 'Follow-up rescheduled: Contacted');
+    const noteEndpoint = closed ? (item.customer_id ? `/api/customers/${item.customer_id}/notes` : `/api/leads/${item.lead_id}/notes`) : `/api/follow-ups/${item.id}/notes`;
+    await saveWorkflow(form, recent ? noteEndpoint : endpoint, recent ? 'Recent task saved' : note ? 'Note added' : 'Follow-up rescheduled: Contacted');
   });
 
   if (window.AureumPagination && !window.__aureumFollowupPagerBound) {
