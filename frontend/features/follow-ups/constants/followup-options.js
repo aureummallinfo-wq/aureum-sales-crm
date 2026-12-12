@@ -6,7 +6,7 @@
     // keep the current API and stored follow_up_type values compatible until
     // the backend taxonomy is fully migrated.
     taskTypes: [
-      { label: 'Call', legacyValue: 'Call', legacyValues: ['Call', 'Phone call', 'Phone Call'], subtypes: ['Not Answered', 'Busy', 'Wrong Number', 'Connected'], outcomes: ['Not Answered', 'Busy', 'Wrong Number', 'Connected'] },
+      { label: 'Call', legacyValue: 'Call', legacyValues: ['Call', 'Phone call', 'Phone Call'], subtypes: ['Answered', 'Not answered'], outcomes: ['Connected', 'Interested', 'Needs more details', 'Requested site visit', 'Asked to call later', 'Payment-plan discussion', 'Not Interested', 'Not Answered', 'No answer', 'Busy', 'Wrong Number', 'Phone switched off', 'Call rejected'] },
       { label: 'Message', legacyValue: 'WhatsApp', legacyValues: ['Message', 'WhatsApp', 'SMS', 'Email', 'Catalogue', 'Catalogue sent'], subtypes: ['WhatsApp', 'SMS', 'Email', 'Catalogue'], channels: ['WhatsApp', 'SMS', 'Email', 'Catalogue'], outcomes: ['Sent', 'Delivered', 'Read', 'Opened', 'Customer replied', 'No reply', 'Failed', 'Delivery failed', 'Bounced', 'Sent/shared', 'Customer requested details', 'Not delivered'] },
       { label: 'Arrange meeting', legacyValue: 'Booking Follow-up', legacyValues: ['Arrange meeting', 'Meeting', 'Booking Follow-up'], subtypes: ['Arrange meeting'], outcomes: ['Done', 'Attempt', 'Rescheduled', 'Cancelled'] },
       { label: 'Meet client', legacyValue: 'Site Visit Reminder', legacyValues: ['Meet client', 'Site Visit', 'Site Visit Reminder', 'Outdoor visit', 'Company/site visit'], subtypes: ['Meet client'], outcomes: ['Customer unavailable', 'Visit completed', 'Customer no-show', 'Not Interested'] },

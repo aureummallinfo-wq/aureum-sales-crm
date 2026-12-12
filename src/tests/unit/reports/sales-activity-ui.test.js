@@ -67,6 +67,22 @@ test('agent activity detail keeps a manager remarks save surface and status hist
   assert.match(v1, /Awaiting agent acknowledgement/);
 });
 
+test('opened agent activity report has a working date filter and custom range controls', () => {
+  for (const marker of ['data-report-drawer-date-range', 'data-report-drawer-start', 'data-report-drawer-end', 'data-report-drawer-apply-date']) {
+    assert.match(v1, new RegExp(marker));
+  }
+  for (const value of ['all', 'today', 'yesterday', 'this_week', 'this_month', 'last_month', 'custom']) {
+    assert.match(v1, new RegExp(`\\['${value}',`));
+  }
+  assert.match(v1, /function reloadOpenAgentReportDateRange\(\)/);
+  assert.match(v1, /await loadReports\(true\)/);
+  assert.match(v1, /await openReportAgent\(agentId, tab\)/);
+  assert.match(v1, /filters\.dateRange = target\.value/);
+  assert.match(v1, /await reloadOpenAgentReportDateRange\(\)/);
+  assert.match(v1, /<div class="report-drawer-scope">\$\{reportDrawerDateFilter\(\)\}/);
+  assert.doesNotMatch(v1, /<small>DATE RANGE<\/small><strong>\$\{AureumUI\.escape\(String\(state\.reports\.filters\.dateRange/);
+});
+
 test('report URL state restores canonical filters and legacy agent deep links', () => {
   const defaults = v1.match(/const SALES_REPORT_DEFAULT_FILTERS\s*=\s*Object\.freeze\([^;]+\);/s)?.[0];
   const helperStart = v1.indexOf('function reportFiltersFromUrl(');

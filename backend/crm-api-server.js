@@ -1,1561 +1,1723 @@
-const http = require('node:http');
-const fs = require('node:fs');
-const path = require('node:path');
-const crypto = require('node:crypto');
-const { URL } = require('node:url');
-const { createPostgresSql } = require('./db/sql-client');
-const { databaseContext, positiveInteger, createDatabaseFetch, isDatabaseUnavailable, clientAddress, hashKey, createMemoryRateStore, createNeonRateStore, ratePolicy } = require('./request-protection');
-const { canViewOwnedRecord, validateEmail, validatePhone, validateIsoDate, safeText, effectiveScreenAccess, hasCustomScreenAccess, hasCompanyDataAccess, isSalesManagerScopeRole, canAccessScreen, canAccessOperationalRequest, normalizeScreenAccess } = require('./security-utils');
-const { syncCrmSnapshot } = require('./db/neon-state-sync');
-const { createNeonRepository } = require('./db/neon-repository');
-const { createRelationalApi } = require('./db/relational-api');
-const { spreadsheetToCsv } = require('./spreadsheet-parser');
-const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
-const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
-const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
-const { canonicalTaskType } = require('./followup-task-contract');
-const { customerCreationPlan } = require('./customer-creation');
-const statusTags = require('../frontend/shared/crm-status-tags');
-const { createMemoryTaskRepository } = require('./memory-task-repository');
-const { clientTypeForPhone } = require('./phone-quality');
-const { CoachingInputError, effectiveCoachingStatus, normalizeCoachingAction, transitionCoachingAction } = require('./manager-coaching');
-const { deriveAureumEmail } = require('./user-email');
-const { sendExpoPushMessages } = require('./push-notifications');
-const { publicKey: webPushPublicKey, validSubscription, sendWebPushMessages } = require('./web-push-notifications');
-const appReleaseStorage = require('./app-release-storage');
-const {
-  ReportFilterError,
-  activityMetrics,
-  hourlyActivity,
-  reportDateBounds: salesReportDateBounds,
-  snapshotIdentity,
-  sortAgentRows,
-  validateReportFilters
-} = require('./report-domain');
-
-const PORT = Number(process.env.PORT || 4173);
-const ROOT = path.resolve(__dirname, '..');
-const API_DEADLINE_MS = positiveInteger(process.env.AUREUM_API_DEADLINE_MS, 18000, 55000);
-const DATABASE_TIMEOUT_MS = Math.min(API_DEADLINE_MS, positiveInteger(process.env.AUREUM_DATABASE_TIMEOUT_MS, 10000, 30000));
-const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
-const NODE_ENV = String(process.env.NODE_ENV || 'development').trim().toLowerCase();
-const IS_VERCEL_PREVIEW = String(process.env.VERCEL_ENV || '').trim().toLowerCase() === 'preview';
-const IS_PRODUCTION_RUNTIME = NODE_ENV === 'production' && !IS_VERCEL_PREVIEW;
-const DATABASE_DRIVER = String(process.env.AUREUM_DATABASE_DRIVER || (NODE_ENV === 'production' ? 'postgres' : 'neon')).trim().toLowerCase();
-const USING_NEON = DATABASE_DRIVER === 'neon';
-const TEAM_COMMUNICATION_ENABLED = String(process.env.AUREUM_TEAM_COMMUNICATION || (IS_PRODUCTION_RUNTIME ? 'false' : 'true')).trim().toLowerCase() !== 'false';
-let neon;
-let neonConfig;
-let databaseConnectionError;
-if (!['postgres', 'neon'].includes(DATABASE_DRIVER)) databaseConnectionError = new Error(`Unsupported AUREUM_DATABASE_DRIVER: ${DATABASE_DRIVER || '(empty)'}. Use postgres or neon.`);
-if (IS_PRODUCTION_RUNTIME && DATABASE_DRIVER !== 'postgres') databaseConnectionError = new Error('Production requires AUREUM_DATABASE_DRIVER=postgres. Neon is development-only.');
-if ((IS_PRODUCTION_RUNTIME || IS_VERCEL_PREVIEW) && !DATABASE_URL) databaseConnectionError = new Error('A deployed runtime requires DATABASE_URL for its configured PostgreSQL service.');
-if (IS_PRODUCTION_RUNTIME && DATABASE_URL) {
-  try {
-    const databaseHost = new URL(DATABASE_URL).hostname.toLowerCase();
-    if (databaseHost === 'neon.tech' || databaseHost.endsWith('.neon.tech')) databaseConnectionError = new Error('Production DATABASE_URL must point to the VPS PostgreSQL service, not Neon.');
-  } catch {
-    // The PostgreSQL client reports malformed connection strings during readiness.
-  }
-}
-if (USING_NEON && !databaseConnectionError) {
-  ({ neon, neonConfig } = require('@neondatabase/serverless'));
-  if (DATABASE_URL && neonConfig) neonConfig.fetchFunction = createDatabaseFetch(neonConfig.fetchFunction || globalThis.fetch, DATABASE_TIMEOUT_MS);
-}
-const NEON_SQL = (() => {
-  try {
-    if (databaseConnectionError) return null;
-    if (!DATABASE_URL) return null;
-    return USING_NEON ? neon(DATABASE_URL) : createPostgresSql(DATABASE_URL);
-  } catch (error) {
-    databaseConnectionError = error;
-    return null;
-  }
-})();
-const NEON_REPOSITORY = NEON_SQL ? createNeonRepository(NEON_SQL) : null;
-const LOCAL_REQUEST_BUDGETS = createMemoryRateStore();
-const REQUEST_BUDGETS = NEON_SQL ? createNeonRateStore(NEON_SQL, { onCleanupError: error => console.error('CRM rate-limit cleanup failed:', error.code || error.name) }) : createMemoryRateStore();
-const RATE_LIMITS = Object.fromEntries(['login', 'read', 'write', 'bulk', 'webhook'].map(name => [name, positiveInteger(process.env[`AUREUM_RATE_${name.toUpperCase()}_PER_MINUTE`], { login: 30, read: 300, write: 60, bulk: 10, webhook: 120 }[name], 100000)]));
-const MAX_ACTIVE_API_REQUESTS = positiveInteger(process.env.AUREUM_MAX_ACTIVE_REQUESTS, 40, 1000);
-let activeApiRequests = 0;
-let NEON_WORKSPACE_ID = null;
-let RELATIONAL_API = null;
-const NEON_STATE_ID = 'default';
-const NEON_WORKSPACE_LEGACY_ID = String(process.env.AUREUM_WORKSPACE_ID || 'workspace_default').trim();
-// Local development can run as a single API process with a small atomic JSON
-// store. Test servers use random ports and remain in-memory; production always
-// requires the configured relational database.
-const RUNNING_LOCAL_SERVER = require.main === module;
-const PERSISTENCE_ENABLED = NODE_ENV !== 'test' && NODE_ENV !== 'production' && (process.env.AUREUM_PERSISTENCE === '1' || (RUNNING_LOCAL_SERVER && PORT === 4173));
-const PERSISTENCE_FILE = process.env.AUREUM_PERSISTENCE_FILE || path.join(ROOT, 'backend', '.data', 'crm-persistence.json');
-const SESSION_TTL = 8 * 60 * 60 * 1000;
-const LOGIN_MAX_FAILED_ATTEMPTS = 5;
-const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
-const SESSION_SECRET = String(process.env.AUREUM_SESSION_SECRET || process.env.SESSION_SECRET || 'aureum-sales-crm-development-session-secret');
-const DEFAULT_FRONTEND_ORIGINS = [
-  'http://127.0.0.1:4173',
-  'http://localhost:4173',
-  'https://aureum-sales-crm.vercel.app',
-  'https://aureum-sales-crm-frontend.vercel.app',
-  'https://aureum-sales-crm-aureummallinfo-6133.vercel.app',
-  'https://aureum-sales-crm-frontend-aureummallinfo-6133.vercel.app',
-  'https://aureum-sales-crm-git-main-aureummallinfo-6133.vercel.app',
-  'https://aureum-sales-crm-frontend-git-main-aureummallinfo-6133.vercel.app'
-];
-const ALLOWED_FRONTEND_ORIGINS = new Set([
-  ...DEFAULT_FRONTEND_ORIGINS,
-  ...String(process.env.AUREUM_FRONTEND_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean)
-]);
-const loginAttempts = new Map();
-const revokedSessions = new Map();
-const tasks = [];
-const goals = [];
-const managerCoachingActions = [];
-const webhookConnections = [];
-const webhookLogs = [];
-const failedWebhookLeads = [];
-
-const rolePermissions = {
-  super_admin: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'goals', 'agents', 'users', 'my-account', 'change-password', 'settings'],
-  sales_manager: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password'],
-  sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'my-account', 'change-password'],
-  hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', 'change-password'],
-  // Project Managers use the same operational workspace as Sales Managers;
-  // their identity remains distinct, but screens and team data scope match.
-  project_manager: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password']
-};
-
-const dashboardByRole = {
-  super_admin: {
-    scopeLabel: 'Company-wide overview',
-    summary: { totalLeads: 1248, newLeads: 320, hotLeads: 86, followUpsDue: 42, overdueFollowUps: 14, activeCustomers: 684, closedDeals: 48, conversionRate: 18.5, bookingVolume: 'PKR 385M' },
-    leadInflow: [58, 72, 45, 66, 80, 55, 65, 75, 84, 100, 72, 88],
-    leadSources: [{ name: 'Website', value: 35 }, { name: 'WhatsApp', value: 28 }, { name: 'Facebook', value: 18 }, { name: 'Sales Partners', value: 12 }, { name: 'Walk-in', value: 7 }],
-    followUpPerformance: [{ name: 'Completed', value: 184 }, { name: 'Pending', value: 56 }, { name: 'Rescheduled', value: 28 }, { name: 'Overdue', value: 14 }],
-    conversionOverview: [{ name: 'New leads', value: 1248 }, { name: 'Contacted', value: 892 }, { name: 'Qualified', value: 540 }, { name: 'Follow-up', value: 320 }, { name: 'Negotiation', value: 146 }, { name: 'Booking', value: 96 }, { name: 'Closed won', value: 48 }],
-    agentPerformance: [{ name: 'Ali Raza', initials: 'AR', assigned: 180, completed: 120, closed: 12, conversion: '22.2%' }, { name: 'Hamza Khan', initials: 'HK', assigned: 160, completed: 104, closed: 9, conversion: '18.0%' }, { name: 'Sara Ahmed', initials: 'SA', assigned: 145, completed: 96, closed: 8, conversion: '19.0%' }, { name: 'Ayesha Noor', initials: 'AN', assigned: 132, completed: 88, closed: 6, conversion: '15.0%' }],
-    recentLeads: [{ name: 'Ahmed Khan', initials: 'AK', source: 'Website', interest: '1 Bed Apartment', agent: 'Ali Raza', status: 'Hot', created: 'Today' }, { name: 'Sara Malik', initials: 'SM', source: 'WhatsApp', interest: 'Commercial Shop', agent: 'Hamza Khan', status: 'New', created: 'Today' }, { name: 'Usman Ali', initials: 'UA', source: 'Partner', interest: 'Corporate Office', agent: 'Sara Ahmed', status: 'Follow-up', created: 'Yesterday' }, { name: 'Fatima Ahmed', initials: 'FA', source: 'Facebook', interest: '2 Bed Apartment', agent: 'Ayesha Noor', status: 'Visit', created: 'Yesterday' }],
-    todayFollowUps: [{ time: '10:00 AM', customer: 'Ahmed Khan', type: 'Phone call', agent: 'Ali Raza', status: 'Pending' }, { time: '12:30 PM', customer: 'Sara Malik', type: 'WhatsApp', agent: 'Hamza Khan', status: 'Pending' }, { time: '03:00 PM', customer: 'Usman Ali', type: 'Plan review', agent: 'Sara Ahmed', status: 'Overdue' }, { time: '05:00 PM', customer: 'Fatima Ahmed', type: 'Confirmation', agent: 'Ayesha Noor', status: 'Completed' }]
-  },
-  sales_manager: {
-    scopeLabel: 'Sales Team A В· Team overview',
-    summary: { totalLeads: 486, newLeads: 118, hotLeads: 34, followUpsDue: 19, overdueFollowUps: 6, activeCustomers: 242, closedDeals: 18, conversionRate: 16.8, bookingVolume: 'PKR 146M' },
-    leadInflow: [34, 46, 40, 52, 48, 61, 55, 63, 70, 76, 64, 82],
-    leadSources: [{ name: 'Website', value: 38 }, { name: 'WhatsApp', value: 31 }, { name: 'Partners', value: 17 }, { name: 'Walk-in', value: 9 }, { name: 'Referral', value: 5 }],
-    followUpPerformance: [{ name: 'Completed', value: 92 }, { name: 'Pending', value: 28 }, { name: 'Rescheduled', value: 14 }, { name: 'Overdue', value: 6 }],
-    conversionOverview: [{ name: 'New leads', value: 486 }, { name: 'Contacted', value: 354 }, { name: 'Qualified', value: 214 }, { name: 'Follow-up', value: 132 }, { name: 'Negotiation', value: 62 }, { name: 'Booking', value: 36 }, { name: 'Closed won', value: 18 }],
-    agentPerformance: [{ name: 'Ali Raza', initials: 'AR', assigned: 180, completed: 120, closed: 12, conversion: '22.2%' }, { name: 'Hamza Khan', initials: 'HK', assigned: 160, completed: 104, closed: 9, conversion: '18.0%' }, { name: 'Sara Ahmed', initials: 'SA', assigned: 146, completed: 92, closed: 7, conversion: '17.1%' }],
-    recentLeads: [{ name: 'Ahmed Khan', initials: 'AK', source: 'Website', interest: '1 Bed Apartment', agent: 'Ali Raza', status: 'Hot', created: 'Today' }, { name: 'Sara Malik', initials: 'SM', source: 'WhatsApp', interest: 'Commercial Shop', agent: 'Hamza Khan', status: 'New', created: 'Today' }, { name: 'Usman Ali', initials: 'UA', source: 'Partner', interest: 'Corporate Office', agent: 'Sara Ahmed', status: 'Follow-up', created: 'Yesterday' }],
-    todayFollowUps: [{ time: '10:00 AM', customer: 'Ahmed Khan', type: 'Phone call', agent: 'Ali Raza', status: 'Pending' }, { time: '12:30 PM', customer: 'Sara Malik', type: 'WhatsApp', agent: 'Hamza Khan', status: 'Pending' }, { time: '03:00 PM', customer: 'Usman Ali', type: 'Plan review', agent: 'Sara Ahmed', status: 'Overdue' }]
-  },
-  sales_agent: {
-    scopeLabel: 'My workspace В· Personal overview',
-    summary: { totalLeads: 42, newLeads: 8, hotLeads: 6, followUpsDue: 5, overdueFollowUps: 2, activeCustomers: 26, closedDeals: 3, conversionRate: 12.5, bookingVolume: 'PKR 18M' },
-    leadInflow: [18, 22, 14, 26, 30, 28, 34, 31, 38, 42, 36, 46],
-    leadSources: [{ name: 'Website', value: 42 }, { name: 'WhatsApp', value: 28 }, { name: 'Walk-in', value: 17 }, { name: 'Referral', value: 13 }],
-    followUpPerformance: [{ name: 'Completed', value: 24 }, { name: 'Pending', value: 5 }, { name: 'Rescheduled', value: 3 }, { name: 'Overdue', value: 2 }],
-    conversionOverview: [{ name: 'My leads', value: 42 }, { name: 'Contacted', value: 31 }, { name: 'Qualified', value: 18 }, { name: 'Follow-up', value: 12 }, { name: 'Negotiation', value: 7 }, { name: 'Booking', value: 5 }, { name: 'Closed won', value: 3 }],
-    agentPerformance: null,
-    recentLeads: [{ name: 'Ahmed Khan', initials: 'AK', source: 'Website', interest: '1 Bed Apartment', agent: 'Ali Raza', status: 'Hot', created: 'Today' }, { name: 'Zoya Tariq', initials: 'ZT', source: 'Walk-in', interest: 'Food Court Space', agent: 'Ali Raza', status: 'Contacted', created: 'Yesterday' }, { name: 'Hira Malik', initials: 'HM', source: 'Referral', interest: '2 Bed Apartment', agent: 'Ali Raza', status: 'Follow-up', created: 'Oct 06' }],
-    todayFollowUps: [{ time: '10:00 AM', customer: 'Ahmed Khan', type: 'Phone call', agent: 'Ali Raza', status: 'Pending' }, { time: '03:00 PM', customer: 'Zoya Tariq', type: 'Plan review', agent: 'Ali Raza', status: 'Overdue' }, { time: '05:00 PM', customer: 'Hira Malik', type: 'WhatsApp', agent: 'Ali Raza', status: 'Completed' }]
-  }
-};
-dashboardByRole.hr = { ...dashboardByRole.sales_agent, scopeLabel: 'People operations overview' };
-dashboardByRole.project_manager = { ...dashboardByRole.sales_manager, scopeLabel: 'Sales team operations' };
-
-function passwordHash(password, salt = 'aureum-local-demo') {
-  return crypto.scryptSync(password, salt, 64).toString('hex');
-}
-
-const users = [
-  { id: 'usr_001', full_name: 'Mian Waqas Ashraf', email: 'waqas@aureum.com', phone: '0300-0000001', password_hash: passwordHash('Waqas@123'), role: 'super_admin', team_id: null, status: 'active' },
-  { id: 'usr_002', full_name: 'Dua Rana', email: 'dua@aureum.com', phone: '0300-0000002', password_hash: passwordHash('Rana@123'), role: 'sales_manager', team_id: 'team_a', status: 'active' },
-  { id: 'usr_003', full_name: 'Adan Abdul Rehman', email: 'adan@aureum.com', phone: '0300-0000003', password_hash: passwordHash('Rehman@123'), role: 'sales_agent', team_id: 'team_a', status: 'active' },
-  { id: 'usr_004', full_name: 'Saqib Ali Rao', email: 'saqib@aureum.com', phone: '0300-0000004', password_hash: passwordHash('Rao@1234'), role: 'sales_agent', team_id: 'team_a', status: 'active' },
-  { id: 'usr_005', full_name: 'Haris Ali', email: 'haris@aureum.com', phone: '0300-0000005', password_hash: passwordHash('Ali@1234'), role: 'sales_agent', team_id: 'team_a', status: 'active' },
-  { id: 'usr_006', full_name: 'Umaimah Ahsan', email: 'umaimah@aureum.com', phone: '0300-0000006', password_hash: passwordHash('Ahsan@123'), role: 'sales_agent', team_id: 'team_a', status: 'active' },
-  { id: 'usr_007', full_name: 'Rimsha Khan', email: 'rimsha@aureum.com', phone: '0300-0000007', password_hash: passwordHash('Khan@123'), role: 'sales_agent', team_id: 'team_a', status: 'active' },
-  { id: 'usr_008', full_name: 'Muhammad Saqlain', email: 'muhammad.saqlain@aureum.com', phone: '0300-0000008', password_hash: passwordHash('Saqlain@123'), role: 'sales_agent', team_id: 'team_a', status: 'active' }
-];
-
-const CRM_TIMEZONE = 'Asia/Karachi';
-const USER_INVITE_STATUSES = ['Not Sent', 'Pending', 'Sent', 'Accepted', 'Expired', 'Failed'];
-const USER_ACTIVITY_STATUSES = ['Online', 'Offline', 'Away'];
-const USER_STATUS_LABELS = { active: 'Active', inactive: 'Inactive', pending: 'Pending', suspended: 'Suspended' };
-const USER_ROLE_LABELS = { super_admin: 'Super Admin', sales_manager: 'Sales Manager', sales_agent: 'Sales Executive', hr: 'HR', project_manager: 'Project Manager' };
-USER_ROLE_LABELS.sales_agent = 'Sales Executive';
-const teams = [
-  { id: 'team_a', name: 'Sales Team A', description: 'Primary Lahore sales desk', manager_id: 'usr_002' }
-];
-const userInvites = new Map();
-const userAuditLogs = new Map();
-users.forEach((user, index) => {
-  const createdAt = user.created_at || '2026-10-01T08:00:00.000Z';
-  user.created_at = createdAt;
-  user.updated_at = user.updated_at || createdAt;
-  user.invite_status = user.id === 'usr_006' ? 'Expired' : user.id === 'usr_008' ? 'Pending' : index === 1 ? 'Sent' : 'Accepted';
-  user.activity_status = index < 3 ? 'Online' : index === 3 ? 'Away' : 'Offline';
-  user.must_change_password = Boolean(user.must_change_password);
-  user.has_temporary_password = Boolean(user.has_temporary_password);
-  user.temporary_password_expires_at = user.temporary_password_expires_at || undefined;
-  user.access_email_sent_at = user.access_email_sent_at || (user.invite_status === 'Sent' ? '2026-10-08T08:15:00.000Z' : undefined);
-  user.invite_accepted_at = user.invite_status === 'Accepted' ? '2026-10-02T09:00:00.000Z' : undefined;
-  user.last_login_at = user.last_login_at || (index < 5 ? '2026-10-09T07:30:00.000Z' : undefined);
-  user.last_activity_at = user.last_activity_at || user.last_login_at || user.updated_at;
-  user.created_by = user.created_by || 'usr_001';
-  user.created_by_name = user.created_by_name || 'Waqas';
-});
-
-let leads = [
-  { id: 'lead_001', full_name: 'Ahmed Khan', initials: 'AK', phone: '0321-4829100', whatsapp_number: '0321-4829100', email: 'ahmed@example.com', city: 'Lahore', area: 'Bahria Town', interested_in: '1 Bed Apartment', property_type: 'Apartment', budget: 'PKR 25M', preferred_location: 'Sector C', purpose: 'Investment', buying_timeline: 'Within 30 days', financing_required: false, lead_source: 'Website', status: 'Hot', priority: 'High', tags: ['High Intent', 'Apartment Buyer'], assigned_agent_id: 'usr_003', assigned_agent: 'Ali Raza', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Today', next_follow_up_at: 'Today В· 4:00 PM', created_at: '2026-10-08', updated_at: '2026-10-08' },
-  { id: 'lead_002', full_name: 'Sara Malik', initials: 'SM', phone: '0300-8458921', whatsapp_number: '0300-8458921', email: 'sara@example.com', city: 'Lahore', area: 'Gulberg', interested_in: 'Commercial Shop', property_type: 'Commercial', budget: 'PKR 35M', preferred_location: 'Mall Commercial Hub', purpose: 'Business', buying_timeline: '1вЂ“3 months', financing_required: false, lead_source: 'WhatsApp', status: 'New', priority: 'Medium', tags: ['Commercial Interest'], assigned_agent_id: 'usr_003', assigned_agent: 'Ali Raza', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Not contacted', next_follow_up_at: 'Tomorrow В· 11:00 AM', created_at: '2026-10-08', updated_at: '2026-10-08' },
-  { id: 'lead_003', full_name: 'Usman Ali', initials: 'UA', phone: '0333-7192834', whatsapp_number: '0333-7192834', email: 'usman@example.com', city: 'Islamabad', area: 'F-8', interested_in: 'Corporate Office', property_type: 'Commercial', budget: 'PKR 40M', preferred_location: 'Business District', purpose: 'Business', buying_timeline: '1вЂ“3 months', financing_required: true, lead_source: 'Sales Partner', status: 'Follow-up', priority: 'High', tags: ['High Budget', 'Follow-up Needed'], assigned_agent_id: 'usr_002', assigned_agent: 'Sales Manager', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Yesterday', next_follow_up_at: 'Oct 10 В· 10:30 AM', created_at: '2026-10-07', updated_at: '2026-10-08' },
-  { id: 'lead_004', full_name: 'Fatima Ahmed', initials: 'FA', phone: '0345-6291045', whatsapp_number: '0345-6291045', email: 'fatima@example.com', city: 'Lahore', area: 'DHA', interested_in: '2 Bed Apartment', property_type: 'Apartment', budget: 'PKR 32M', preferred_location: 'Sector C', purpose: 'End use', buying_timeline: 'Within 30 days', financing_required: false, lead_source: 'Facebook', status: 'Visit Scheduled', priority: 'VIP', tags: ['VIP', 'Family Buyer'], assigned_agent_id: 'usr_002', assigned_agent: 'Sales Manager', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Today', next_follow_up_at: 'Today В· 6:00 PM', created_at: '2026-10-07', updated_at: '2026-10-08' },
-  { id: 'lead_005', full_name: 'Bilal Hussain', initials: 'BH', phone: '0312-9012384', whatsapp_number: '0312-9012384', email: 'bilal@example.com', city: 'Faisalabad', area: 'Canal Road', interested_in: 'Hotel Room', property_type: 'Hospitality', budget: 'PKR 50M', preferred_location: 'Hospitality Wing', purpose: 'Investment', buying_timeline: 'Exploring', financing_required: false, lead_source: 'Website', status: 'Negotiation', priority: 'High', tags: ['Investor', 'High Budget'], assigned_agent_id: 'usr_002', assigned_agent: 'Sales Manager', assigned_team_id: 'team_a', created_by: 'usr_002', last_contacted_at: 'Yesterday', next_follow_up_at: 'Oct 09 В· 2:00 PM', created_at: '2026-10-06', updated_at: '2026-10-08' },
-  { id: 'lead_006', full_name: 'Zoya Tariq', initials: 'ZT', phone: '0322-1144789', whatsapp_number: '0322-1144789', email: 'zoya.t@example.com', city: 'Lahore', area: 'Model Town', interested_in: 'Food Court Space', property_type: 'Commercial', budget: 'PKR 28M', preferred_location: 'Food Court', purpose: 'Business', buying_timeline: '1вЂ“3 months', financing_required: false, lead_source: 'Walk-in', status: 'Contacted', priority: 'Medium', tags: ['Retail VIP'], assigned_agent_id: 'usr_003', assigned_agent: 'Ali Raza', assigned_team_id: 'team_a', created_by: 'usr_003', last_contacted_at: '2 days ago', next_follow_up_at: 'Oct 11 В· 12:00 PM', created_at: '2026-10-05', updated_at: '2026-10-08' }
-];
-const leadActivities = new Map(leads.map(lead => [lead.id, [{ id: `${lead.id}_activity_1`, activity_type: 'Lead created', description: `Lead created from ${lead.lead_source}`, user_id: lead.created_by, created_at: lead.created_at }]]));
-
-let customers = leads.slice(0, 5).map((lead, index) => ({
-  id: `customer_${String(index + 1).padStart(3, '0')}`,
-  lead_id: lead.id,
-  full_name: lead.full_name,
-  phone: lead.phone,
-  whatsapp_number: lead.whatsapp_number,
-  email: lead.email,
-  city: lead.city,
-  area: lead.area,
-  preferred_contact_method: index % 2 ? 'WhatsApp' : 'Phone call',
-  interested_in: lead.interested_in,
-  property_type: lead.property_type,
-  budget: lead.budget,
-  preferred_location: lead.preferred_location,
-  purpose: lead.purpose,
-  buying_timeline: lead.buying_timeline,
-  financing_required: lead.financing_required,
-  customer_status: statusTags.normalize(lead.status),
-  lead_source: lead.lead_source,
-  tags: lead.tags,
-  assigned_agent_id: lead.assigned_agent_id,
-  assigned_agent: lead.assigned_agent,
-  assigned_team_id: lead.assigned_team_id,
-  created_by: lead.created_by,
-  last_contacted_at: lead.last_contacted_at,
-  next_follow_up_at: lead.next_follow_up_at,
-  created_at: lead.created_at,
-  updated_at: lead.updated_at
-}));
-const customerActivities = new Map(customers.map(customer => [customer.id, [{ id: `${customer.id}_activity_1`, activity_type: 'Customer profile created', description: `Profile linked from ${customer.lead_id}`, user_id: customer.created_by, created_at: customer.created_at }]]));
-const customerNotes = new Map(customers.map(customer => [customer.id, [{ id: `${customer.id}_note_1`, note: 'Initial inquiry captured and routed for a timely follow-up.', user_id: customer.assigned_agent_id, created_at: customer.created_at }]]));
-const customerFollowUps = new Map(customers.map(customer => [customer.id, [{ id: `${customer.id}_followup_1`, type: 'Phone call', due_date: customer.next_follow_up_at, agent: customer.assigned_agent, status: customer.customer_status === 'Follow-up' ? 'Pending' : 'Completed', note: 'Review the latest payment plan and next steps.' }]]));
-
-const followUpSeed = [
-  { id: 'followup_001', customer_id: 'customer_001', lead_id: 'lead_001', follow_up_type: 'Phone call', due_date: '2026-10-08', due_time: '10:00', priority: 'High', status: 'Pending', notes: 'Discuss Floor 4 suite booking and payment plan.' },
-  { id: 'followup_002', customer_id: 'customer_002', lead_id: 'lead_002', follow_up_type: 'WhatsApp', due_date: '2026-10-09', due_time: '12:30', priority: 'Medium', status: 'Pending', notes: 'Send the commercial payment schedule.' },
-  { id: 'followup_003', customer_id: 'customer_003', lead_id: 'lead_003', follow_up_type: 'Payment Plan Follow-up', due_date: '2026-10-07', due_time: '15:00', priority: 'High', status: 'Overdue', notes: 'Confirm escrow installment milestone.' },
-  { id: 'followup_004', customer_id: 'customer_004', lead_id: 'lead_004', follow_up_type: 'Site Visit Reminder', due_date: '2026-10-08', due_time: '17:00', priority: 'Medium', status: 'Completed', notes: 'On-site gallery booking confirmed.' },
-  { id: 'followup_005', customer_id: 'customer_005', lead_id: 'lead_005', follow_up_type: 'Booking Follow-up', due_date: '2026-10-11', due_time: '11:00', priority: 'Low', status: 'Rescheduled', notes: 'Review hotel room investment documents.' }
-];
-let followUps = followUpSeed.map(item => {
-  const customer = customers.find(entry => entry.id === item.customer_id);
-  return { ...item, customer_name: customer?.full_name || 'Unknown customer', customer_phone: customer?.phone || '', assigned_agent_id: customer?.assigned_agent_id || null, assigned_agent: customer?.assigned_agent || 'Unassigned', assigned_team_id: customer?.assigned_team_id || null, lead_status: customer?.customer_status || 'Active', last_activity: customer?.last_contacted_at || 'Not contacted', created_by: customer?.created_by || customer?.assigned_agent_id || null, created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z', reschedule_history: [] };
-});
-const followUpActivities = new Map(followUps.map(item => [item.id, [{ id: `${item.id}_activity_1`, activity_type: 'Follow-up scheduled', description: `${item.follow_up_type} scheduled for ${item.due_date} at ${item.due_time}`, user_id: item.assigned_agent_id, created_at: item.created_at }]]));
-
-function publicUser(user) {
-  const { password_hash, screen_access, screenAccess, ...safe } = user;
-  const presence = accountPreferences.get(user.id)?.presence_status || {};
-  const presenceStatus = userActivityStatus(user);
-  return { ...safe, screenAccess: effectiveScreenAccess(user), hasCustomScreenAccess: hasCustomScreenAccess(user), companyDataAccess: hasCompanyDataAccess(user), presence_status: safe.presence_status || presence.status || null, presence_mode: safe.presence_mode || presence.mode || null, presenceStatus };
-}
-
-function userTeamName(teamId) { return teamId === 'team_a' || teamId === 'team_b' ? 'Sales Team A' : teams.find(team => team.id === teamId)?.name || ''; }
-function userScopedTo(actor, target) { return Boolean(actor && target && (actor.role === 'super_admin' || (isSalesManagerScopeRole(actor.role) && actor.team_id && target.role === 'sales_agent' && target.team_id === actor.team_id))); }
-const PRESENCE_ONLINE_WINDOW_MS = 2 * 60 * 1000;
-const PRESENCE_AWAY_WINDOW_MS = 15 * 60 * 1000;
-function userActivityStatus(user, now = Date.now()) {
-  if (!user || user.status !== 'active') return 'Offline';
-  const manual = String(user.presence_status || accountPreferences.get(user.id)?.presence_status?.status || '').trim().toLowerCase();
-  if (['online', 'away', 'offline'].includes(manual)) return `${manual.slice(0, 1).toUpperCase()}${manual.slice(1)}`;
-  if (!user.last_login_at) return 'Offline';
-  const lastActivity = Date.parse(user.last_activity_at || user.last_login_at || '');
-  if (!Number.isFinite(lastActivity)) return 'Offline';
-  const age = Math.max(0, now - lastActivity);
-  if (age <= PRESENCE_ONLINE_WINDOW_MS) return 'Online';
-  if (age <= PRESENCE_AWAY_WINDOW_MS) return 'Away';
-  return 'Offline';
-}
-function userManagementView(actor, target) {
-  const safe = publicUser(target);
-  return { ...safe, fullName: target.full_name, avatarUrl: target.avatar_url, roleLabel: USER_ROLE_LABELS[target.role] || target.role, teamId: target.team_id || undefined, teamName: userTeamName(target.team_id) || target.team_name || '', status: USER_STATUS_LABELS[target.status] || target.status, inviteStatus: target.invite_status || 'Not Sent', activityStatus: userActivityStatus(target), mustChangePassword: Boolean(target.must_change_password), hasTemporaryPassword: Boolean(target.has_temporary_password), temporaryPasswordExpiresAt: target.temporary_password_expires_at, accessEmailSentAt: target.access_email_sent_at, inviteAcceptedAt: target.invite_accepted_at, lastLoginAt: target.last_login_at, lastActivityAt: target.last_activity_at, createdBy: target.created_by || 'usr_001', createdByName: target.created_by_name || 'Mian Waqas Ashraf', createdAt: target.created_at, updatedAt: target.updated_at, canManage: userScopedTo(actor, target), canDelete: actor?.role === 'super_admin' && target.role !== 'super_admin' && target.id !== actor.id, canMessage: canMessageUser(actor, target), reportPath: `/reports?agentId=${encodeURIComponent(target.id)}` };
-}
-function userManagementTeams(actor) { return teams.filter(team => actor.role === 'super_admin' || team.id === actor.team_id).map(team => ({ id: team.id, name: team.name, description: team.description, managerId: team.manager_id, managerName: users.find(user => user.id === team.manager_id)?.full_name || '', memberCount: users.filter(user => user.team_id === team.id).length })); }
-function generateTemporaryPassword() { return `Aureum${crypto.randomBytes(Math.max(8, Math.ceil((Number(systemSettings.security?.minimum_password_length) || 8) / 2))).toString('hex')}!9`; }
-function temporaryPasswordExpiry() { return new Date(Date.now() + (Number(systemSettings.security?.temporary_password_expiry_hours) || 72) * 60 * 60 * 1000).toISOString(); }
-function passwordPolicySatisfied(password) { const policy = systemSettings.security || {}; const value = String(password || ''); return value.length >= Math.max(8, Number(policy.minimum_password_length) || 8) && (!policy.require_uppercase || /[A-Z]/.test(value)) && (!policy.require_lowercase || /[a-z]/.test(value)) && (!policy.require_number || /[0-9]/.test(value)) && (!policy.require_special_character || /[^A-Za-z0-9]/.test(value)); }
-function userAuditView(item) { return { ...item, createdAt: item.created_at, actorUserId: item.actor_user_id, actorName: users.find(user => user.id === item.actor_user_id)?.full_name || item.actor_name || 'Aureum workspace' }; }
-
-function reportingScopeUser(user) { return hasCompanyDataAccess(user) ? { ...user, role: 'super_admin' } : user; }
-function canViewLead(user, lead) {
-  return canViewOwnedRecord(reportingScopeUser(user), lead, 'assigned_agent_id', 'assigned_team_id');
-}
-
-function leadView(lead) {
-  lead.status = statusTags.normalize(lead.status);
-  lead.tags = statusTags.withStatus([], lead.tags);
-  const customerId = NEON_SQL ? lead.customer_id : customers.find(item => item.lead_id === lead.id && item.assigned_agent_id === lead.assigned_agent_id && item.assigned_team_id === lead.assigned_team_id)?.id;
-  const assignedTeamName = lead.assigned_team_name || teams.find(team => team.id === lead.assigned_team_id)?.name || '';
-  return { ...lead, assigned_team_name: assignedTeamName, customer_id: customerId || null, meta: `${lead.phone} В· ${lead.city}`, interest: lead.interested_in, budget: lead.budget, source: lead.lead_source, agent: lead.assigned_agent || 'Unassigned', tag: lead.tags?.[0] || '', next: lead.next_follow_up_at, contacted: lead.last_contacted_at };
-}
-
-function addLeadActivity(leadId, userId, activityType, description, metadata = {}) {
-  const entries = leadActivities.get(leadId) || [];
-  entries.unshift({ id: crypto.randomUUID(), lead_id: leadId, user_id: userId, activity_type: activityType, description, metadata, created_at: new Date().toISOString() });
-  leadActivities.set(leadId, entries);
-  memoryFollowUpWorkflow().touch(leadId,null,userId,activityType,description);
-}
-
-function findLead(id) { return leads.find(lead => lead.id === id); }
-
-function findExistingMemoryContact({ fullName = '', phone = '', whatsapp = '', email = '', externalLeadId = '', formId = '' } = {}) {
-  const digits = value => String(value || '').replace(/\D/g, '');
-  const normalizedName = String(fullName || '').trim().toLowerCase();
-  const normalizedEmail = String(email || '').trim().toLowerCase();
-  const normalizedExternalId = String(externalLeadId || '').trim();
-  const normalizedFormId = String(formId || '').trim();
-  const hasStrongIdentity = Boolean(digits(phone) || digits(whatsapp) || normalizedEmail || normalizedExternalId || normalizedFormId);
-  const matches = item => {
-    const phoneValues = [phone, whatsapp].map(digits).filter(Boolean);
-    const itemPhones = [item.phone, item.whatsapp_number].map(digits).filter(Boolean);
-    return ((!hasStrongIdentity && normalizedName) && String(item.full_name || '').trim().toLowerCase() === normalizedName)
-      || (normalizedEmail && String(item.email || '').trim().toLowerCase() === normalizedEmail)
-      || phoneValues.some(value => itemPhones.includes(value))
-      || (normalizedExternalId && String(item.external_lead_id || '').trim() === normalizedExternalId)
-      || (normalizedFormId && String(item.source_form_id || item.form_id || '').trim() === normalizedFormId);
-  };
-  const customer = customers.find(item => matches(item));
-  if (customer) return { type: 'customer', customer, lead: findLead(customer.lead_id) || null };
-  const lead = leads.find(item => matches(item));
-  return lead ? { type: 'lead', customer: customers.find(item => item.lead_id === lead.id) || null, lead } : null;
-}
-
-function ensureCustomerForLead(user, lead) {
-  if (!lead || statusTags.isTerminal(lead.status, lead.tags)) return null;
-  if (!lead.assigned_agent_id) return null;
-  if (!hasActiveMemoryCustomerTag(lead.tags)) return null;
-  const existing = customers.find(item => item.lead_id === lead.id);
-  if (existing) return existing;
-  const now = new Date().toISOString();
-  const customer = {
-    id: `customer_${String(customers.length + 1).padStart(3, '0')}`,
-    lead_id: lead.id,
-    full_name: lead.full_name,
-    phone: lead.phone,
-    whatsapp_number: lead.whatsapp_number || lead.phone,
-    email: lead.email,
-    city: lead.city,
-    area: lead.area,
-    preferred_contact_method: lead.preferred_contact_method || 'Phone call',
-    interested_in: lead.interested_in,
-    property_type: lead.property_type,
-    budget: lead.budget,
-    preferred_location: lead.preferred_location,
-    purpose: lead.purpose,
-    buying_timeline: lead.buying_timeline,
-    financing_required: Boolean(lead.financing_required),
-    customer_status: statusTags.normalize(lead.status),
-    lead_source: lead.lead_source,
-    tags: [...(lead.tags || [])],
-    assigned_agent_id: lead.assigned_agent_id,
-    assigned_agent: lead.assigned_agent || 'Unassigned',
-    assigned_team_id: lead.assigned_team_id || user.team_id || null,
-    created_by: user.id,
-    last_contacted_at: lead.last_contacted_at || 'Not contacted',
-    next_follow_up_at: lead.next_follow_up_at || 'Not scheduled',
-    created_at: now,
-    updated_at: now
-  };
-  customers.push(customer);
-  customerActivities.set(customer.id, [{ id: `${customer.id}_activity_1`, activity_type: 'Customer profile created', description: `Profile created from lead ${lead.id}`, user_id: user.id, created_at: now }]);
-  customerNotes.set(customer.id, []);
-  customerFollowUps.set(customer.id, []);
-  addLeadActivity(lead.id, user.id, 'Customer profile created', `Customer profile created from ${lead.full_name}`);
-  return customer;
-}
-
-function hasActiveMemoryCustomerTag(tags) {
-  const valid = new Set([
-    ...statusTags.tagValues,
-    ...leadTags.filter(item => item.is_active !== false).map(item => item.name)
-  ].map(tag => String(tag || '').trim().toLowerCase()).filter(Boolean));
-  return (Array.isArray(tags) ? tags : []).some(tag => valid.has(String(tag || '').trim().toLowerCase()));
-}
-
-function syncTaggedLeadFollowUp(user, lead) {
-  if (!lead || statusTags.isTerminal(lead.status, lead.tags)) return;
-  const tagged = (lead.tags || []).some(tag => String(tag).trim().toLowerCase() === 'follow-up' || String(tag).trim().toLowerCase() === 'follow-up needed');
-  const existing = followUps.find(item => item.lead_id === lead.id && !item.consolidated_into);
-  if (!tagged) return;
-  const customer = ensureCustomerForLead(user, lead);
-  if (!customer || existing) return;
-  const raw = String(lead.next_follow_up_at || '');
-  const dueDate = raw.match(/\d{4}-\d{2}-\d{2}/)?.[0] || new Date(Date.now() + 86400000).toISOString().slice(0, 10);
-  const clock = raw.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
-  let dueTime = '10:00';
-  if (clock) { let hour = Number(clock[1]); if (clock[3]?.toUpperCase() === 'PM' && hour < 12) hour += 12; if (clock[3]?.toUpperCase() === 'AM' && hour === 12) hour = 0; dueTime = `${String(hour).padStart(2, '0')}:${clock[2]}`; }
-  const now = new Date().toISOString();
-  const item = { id: `followup_tag_${lead.id}`, customer_id: customer.id, lead_id: lead.id, created_by: user.id, follow_up_type: 'General Follow-up', due_date: dueDate, due_time: dueTime, priority: lead.priority || 'Medium', status: 'Pending', notes: 'Created automatically from the Follow-up status tag.', customer_name: customer.full_name, customer_phone: customer.phone, assigned_agent_id: customer.assigned_agent_id, assigned_agent: customer.assigned_agent, assigned_team_id: customer.assigned_team_id, lead_status: lead.status, last_activity: lead.last_contacted_at || 'Not contacted', metadata: { source: 'follow-up-tag' }, created_at: now, updated_at: now };
-  followUps.unshift(item); followUpActivities.set(item.id, []); addFollowUpActivity(item, user.id, 'Follow-up scheduled', `${item.follow_up_type} scheduled from the Follow-up status tag.`); addFollowUpNotification(item, 'follow_up_due'); customer.next_follow_up_at = `${dueDate} В· ${dueTime}`; customerFollowUps.set(customer.id, [{ id: item.id, type: item.follow_up_type, due_date: `${dueDate} В· ${dueTime}`, agent: item.assigned_agent, status: 'Pending', note: item.notes }, ...(customerFollowUps.get(customer.id) || [])]);
-}
-
-function canViewCustomer(user, customer) { return canViewOwnedRecord(reportingScopeUser(user), customer); }
-
-function customerView(customer) {
-  customer.customer_status = statusTags.normalize(customer.customer_status);
-  customer.tags = statusTags.withStatus([], customer.tags);
-  return { ...customer, meta: `${customer.phone} В· ${customer.city}`, interest: customer.interested_in, budget: customer.budget, status: customer.customer_status, source: customer.lead_source, agent: customer.assigned_agent, next: customer.next_follow_up_at, last_activity: customer.last_activity_description || '', last_activity_at: customer.last_activity_at || customer.updated_at };
-}
-
-function addCustomerActivity(customerId, userId, activityType, description, metadata = {}) {
-  const entries = customerActivities.get(customerId) || [];
-  entries.unshift({ id: crypto.randomUUID(), customer_id: customerId, user_id: userId, activity_type: activityType, description, metadata, created_at: new Date().toISOString() });
-  customerActivities.set(customerId, entries);
-  memoryFollowUpWorkflow().touch(null,customerId,userId,activityType,description);
-}
-
-function applyMemoryLifecycle(user, lead, patch) {
-  if (!lead) return false;
-  const requested=patch.status || patch.customer_status;
-  const requestedTerminal=statusTags.isTerminal(requested, []);
-  const taggedTerminal=!requested && statusTags.isTerminal('', patch.tags);
-  const terminalRequested=requestedTerminal || taggedTerminal;
-  const reactivating=lead.lifecycle_version>0 && requested && !requestedTerminal;
-  const closing=!reactivating && terminalRequested;
-  if (!closing && !(lead.lifecycle_version > 0 && requested)) return false;
-  const target=closing && requested !== 'Closed Won' ? 'Not Interested' : (requested || 'Not Interested');
-  if (lead.status===target && !closing) return true;
-  const now=new Date().toISOString();
-  const related=customers.filter(item=>item.lead_id===lead.id);
-  const clearTerminalTags = tags => (Array.isArray(tags) ? tags : []).filter(tag => !statusTags.isTerminal('', [tag]));
-  for (const item of [lead,...related]) Object.assign(item,{status:target,...(item===lead ? {} : {customer_status:target}),tags:statusTags.withStatus([], item.tags),...(reactivating ? {tags:clearTerminalTags(item.tags)} : {}),closure_reason:closing ? patch.closure_reason || 'Not Interested' : null,lifecycle_version:(item.lifecycle_version || 0)+1,next_follow_up_at:null,updated_at:now});
-  if (closing) {
-    const ids=[];
-    for (const item of followUps) if ((item.lead_id===lead.id || related.some(c=>c.id===item.customer_id)) && !['Completed','Cancelled'].includes(item.status)) {
-      item.status='Cancelled';item.cancelled_by_closure=true;item.cancellation_reason='Opportunity Not Interested';item.updated_at=now;ids.push(item.id);
-      addFollowUpActivity(item,user.id,'Follow-up cancelled','Opportunity Not Interested');
-    }
-    for(const list of notifications.values()) for(const n of list) if(ids.includes(n.related_entity_id) && ['follow_up_due','follow_up_overdue'].includes(n.event_type)) {n.is_read=true;n.cancelled_by_closure=true;}
-  }
-  addLeadActivity(lead.id,user.id,'Status changed',target + (closing ? ': ' + (patch.closure_reason || 'Not Interested') : ' (reactivated)'));
-  for(const c of related) addCustomerActivity(c.id,user.id,'Status changed',target);
-  addActivityLog(user.id,'lead',lead.id,closing ? 'opportunity_not_interested' : 'opportunity_reactivated',target);
-  if (closing) addOpportunityNotInterestedNotification(lead, user);
-  persistState();
-  return true;
-}
-
-function memoryFollowUpWorkflow() { return createMemoryFollowUpWorkflow({ leads, customers, followUps, users, notifications, customerNotes, addLeadActivity, addCustomerActivity, addFollowUpActivity, canViewFollowUp }); }
-
-function canViewFollowUp(user, item, includeClosed = false) {
-  const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
-  if (!customer || (item.lead_id && item.lead_id !== customer.lead_id)
-    || item.assigned_agent_id !== customer.assigned_agent_id || item.assigned_team_id !== customer.assigned_team_id) return false;
-  if (!includeClosed && statusTags.isTerminal(customer.customer_status, customer.tags)) return false;
-  return canViewOwnedRecord(reportingScopeUser(user),item) && canViewCustomer(user,customer);
-}
-
-function refreshFollowUpStatuses() {
-  const now = Date.now();
-  followUps.forEach(item => {
-    const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
-    const lead = customer ? leads.find(record => record.id === customer.lead_id) : leads.find(record => record.id === item.lead_id);
-    if (statusTags.isTerminal(customer?.customer_status || lead?.status, customer?.tags || lead?.tags) && !['Completed','Cancelled'].includes(item.status)) {
-      item.status = 'Cancelled'; item.cancelled_by_closure = true; item.cancellation_reason = 'Opportunity closed'; item.updated_at = new Date().toISOString();
-    }
-    if (!['Pending','Rescheduled','Overdue'].includes(item.status) || item.cancelled_by_closure) return;
-    const due = followUpDates.toInstant(item.due_date,item.due_time);
-    if (!Number.isNaN(due) && due <= now && item.status !== 'Overdue') { item.status = 'Overdue'; addFollowUpNotification(item, 'follow_up_overdue'); }
-  });
-}
-
-function followUpView(item) {
-  const related=NEON_REPOSITORY ? {} : customers.find(record=>record.id===item.customer_id) || leads.find(record=>record.id===item.lead_id) || {};
-  return { ...item, followup_tags: Array.isArray(related.tags) ? related.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: statusTags.normalize(related.customer_status || related.status || item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
-}
-
-function findFollowUp(id) { return followUps.find(item => item.id === id); }
-
-function addFollowUpActivity(item, userId, activityType, description, metadata = {}) {
-  const entries = followUpActivities.get(item.id) || [];
-  entries.unshift({ id: crypto.randomUUID(), follow_up_id: item.id, user_id: userId, activity_type: activityType, description, metadata, created_at: new Date().toISOString() });
-  followUpActivities.set(item.id, entries);
-  addCustomerActivity(item.customer_id, userId, activityType, description, metadata);
-  const customer = customers.find(entry => entry.id === item.customer_id);
-  if (customer?.lead_id) addLeadActivity(customer.lead_id, userId, activityType, description, metadata);
-}
-
-function addFollowUpNotification(item, eventKey = 'follow_up_due') {
-  const userId = item?.assigned_agent_id;
-  if (!userId) return;
-  const setting = (notificationSettings.get(userId) || []).find(entry => entry.event_key === eventKey);
-  if (setting && setting.in_app_enabled === false) return;
-  if (accountPreferences.get(userId)?.notifications?.[eventKey] === false) return;
-  const list = notifications.get(userId) || [];
-  const dedupeKey = `${eventKey}:${item.id}:${item.due_date}:${item.due_time}`;
-  if (list.some(entry => entry.dedupe_key === dedupeKey)) return;
-  const customer = item.customer_name || 'Customer';
-  const type = item.follow_up_type || item.type || 'Follow-up';
-  const due = item.due_date ? ` due ${item.due_date}${item.due_time ? ` at ${item.due_time}` : ''}` : '';
-  const title = eventKey === 'follow_up_overdue' ? 'Follow-up overdue' : eventKey === 'follow_up_completed' ? 'Follow-up completed' : 'Follow-up scheduled';
-  const message = eventKey === 'follow_up_overdue' ? `${customer} вЂ” ${type} is overdue.` : eventKey === 'follow_up_completed' ? `${customer} вЂ” ${type} was completed.` : `${customer} вЂ” ${type} scheduled${due}.`;
-  const notification = { id: `${userId}_${dedupeKey}`, dedupe_key: dedupeKey, event_type: eventKey, title, message, related_entity_type: 'follow_up', related_entity_id: item.id, is_read: false, created_at: new Date().toISOString() };
-  list.unshift(notification);
-  notifications.set(userId, list.slice(0, 100));
-  sendMemoryPush(userId, notification, '/(tabs)/follow-ups', item.id);
-}
-
-function addNewLeadNotifications(lead, source = 'Meta Lead Ads', relatedEntityType = 'lead') {
-  if (!lead?.id) return;
-  const recipients = lead.assigned_agent_id ? [lead.assigned_agent_id] : users.filter(user => user.status === 'active' && (user.role === 'super_admin' || isSalesManagerScopeRole(user.role)) && (!lead.assigned_team_id || user.role === 'super_admin' || user.team_id === lead.assigned_team_id)).map(user => user.id);
-  const dedupeKey = `new_lead_received:${lead.id}`;
-  recipients.forEach(userId => {
-    const setting = (notificationSettings.get(userId) || []).find(entry => entry.event_key === 'new_lead_received');
-    if (setting && setting.in_app_enabled === false) return;
-    if (accountPreferences.get(userId)?.notifications?.new_lead_received === false) return;
-    const list = notifications.get(userId) || [];
-    if (list.some(entry => entry.dedupe_key === dedupeKey)) return;
-    const assignment = lead.assigned_agent_id ? `assigned to ${lead.assigned_agent || 'an advisor'}` : 'currently unassigned';
-    const notification = { id: `${userId}_${dedupeKey}`, dedupe_key: dedupeKey, event_type: 'new_lead_received', title: 'New lead received', message: `${lead.full_name || 'A new lead'} received from ${source}; ${assignment}.`, related_entity_type: relatedEntityType, related_entity_id: lead.id, is_read: false, created_at: new Date().toISOString() };
-    list.unshift(notification);
-    notifications.set(userId, list.slice(0, 100));
-    sendMemoryPush(userId, notification, relatedEntityType === 'meta_lead_staging' ? 'meta-inbox' : 'leads', lead.id);
-  });
-}
-
-function addOpportunityNotInterestedNotification(lead, actor) {
-  if (!lead?.id) return;
-  const recipients = new Set();
-  if (lead.assigned_agent_id) recipients.add(lead.assigned_agent_id);
-  users.filter(user => user.status === 'active' && (user.role === 'super_admin' || (isSalesManagerScopeRole(user.role) && (!lead.assigned_team_id || user.team_id === lead.assigned_team_id)))).forEach(user => recipients.add(user.id));
-  const dedupeKey = `opportunity_not_interested:${lead.id}:${lead.lifecycle_version || 1}`;
-  recipients.forEach(userId => {
-    const setting = (notificationSettings.get(userId) || []).find(entry => entry.event_key === 'opportunity_not_interested');
-    if (setting?.in_app_enabled === false || accountPreferences.get(userId)?.notifications?.opportunity_not_interested === false) return;
-    const list = notifications.get(userId) || [];
-    if (list.some(entry => entry.dedupe_key === dedupeKey)) return;
-    const notification = { id: `${userId}_${dedupeKey}`, dedupe_key: dedupeKey, event_type: 'opportunity_not_interested', title: 'Lead marked Not Interested', message: `${lead.full_name || 'A lead'} was marked Not Interested${actor?.full_name ? ` by ${actor.full_name}` : ''}.`, related_entity_type: 'lead', related_entity_id: lead.id, is_read: false, created_at: new Date().toISOString() };
-    list.unshift(notification);
-    notifications.set(userId, list.slice(0, 100));
-    sendMemoryPush(userId, notification, 'leads', lead.id);
-  });
-}
-
-function sendMemoryPush(userId, notification, route, entityId) {
-  const devices = mobilePushTokens.get(userId) || [];
-  sendExpoPushMessages(devices.map(device => ({ to: device.token, title: notification.title, body: notification.message, data: { route, notificationId: notification.id, entityId } }))).catch(error => console.error('Mobile push delivery failed:', error.message));
-  const subscriptions = webPushSubscriptions.get(userId) || [];
-  sendWebPushMessages(subscriptions, { title: notification.title, body: notification.message, priority: 'high', data: { route: `/${route.replace(/^\/+/, '')}`, notificationId: notification.id, entityId } }).catch(error => console.error('Browser push delivery failed:', error.message));
-}
-
-function dashboardBudgetMillions(value) {
-  const match = String(value || '').replace(/,/g, '').match(/(\d+(?:\.\d+)?)\s*M/i);
-  return match ? Number(match[1]) : 0;
-}
-
-function dashboardBookingVolume(visibleLeads) {
-  const total = visibleLeads.filter(item => ['Negotiation', 'Closed Won'].includes(item.status)).reduce((sum, item) => sum + dashboardBudgetMillions(item.budget), 0);
-  return `PKR ${Number(total.toFixed(1))}M`;
-}
-
-function dashboardDateBuckets(bounds) {
-  const start = new Date(`${bounds.startDate}T00:00:00Z`);
-  const end = new Date(`${bounds.endDate}T00:00:00Z`);
-  const days = Math.round((end - start) / 86400000) + 1;
-  if (days > 45) {
-    const buckets = [];
-    const cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1));
-    while (cursor <= end) {
-      const monthStart = new Date(cursor);
-      const monthEnd = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 0));
-      buckets.push({ label: cursor.toLocaleDateString('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' }), start: monthStart, end: monthEnd > end ? end : monthEnd });
-      cursor.setUTCMonth(cursor.getUTCMonth() + 1);
-    }
-    return buckets;
-  }
-  if (days > 14) {
-    const buckets = [];
-    const cursor = new Date(start);
-    while (cursor <= end) {
-      const bucketStart = new Date(cursor);
-      const bucketEnd = new Date(cursor);
-      bucketEnd.setUTCDate(bucketEnd.getUTCDate() + 6);
-      if (bucketEnd > end) bucketEnd.setTime(end.getTime());
-      const startLabel = bucketStart.toLocaleDateString('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' });
-      const endLabel = bucketEnd.toLocaleDateString('en-US', { month: 'short', day: '2-digit', timeZone: 'UTC' });
-      buckets.push({ label: startLabel.slice(0, 4) === endLabel.slice(0, 4) ? `${startLabel}вЂ“${endLabel.slice(4)}` : `${startLabel}вЂ“${endLabel}`, start: bucketStart, end: bucketEnd });
-      cursor.setUTCDate(cursor.getUTCDate() + 7);
-    }
-    return buckets;
-  }
-  return Array.from({ length: Math.max(days, 1) }, (_, index) => {
-    const date = new Date(start);
-    date.setUTCDate(start.getUTCDate() + index);
-    return { label: days === 1 ? 'Today' : date.toLocaleDateString('en-US', { weekday: 'short', day: '2-digit', timeZone: 'UTC' }), start: date, end: date };
-  });
-}
-
-function dashboardLeadInflow(visibleLeads, bounds) {
-  return dashboardDateBuckets(bounds).map(bucket => ({
-    label: bucket.label,
-    leads: visibleLeads.filter(item => {
-      const date = reportValueDate(item.created_at || item.updated_at);
-      const calendarDate = date ? reportCalendarDate(date) : '';
-      return calendarDate >= bucket.start.toISOString().slice(0, 10) && calendarDate <= bucket.end.toISOString().slice(0, 10);
-    }).length
-  }));
-}
-
-function dashboardAgentPerformance(user, bounds) {
-  const scopedAgents = users.filter(agent => agent.role === 'sales_agent' && (user.role === 'super_admin' || agent.team_id === user.team_id));
-  return scopedAgents.map(agent => {
-    const agentLeads = leads.filter(item => item.assigned_agent_id === agent.id && reportInRange(item.created_at || item.updated_at, bounds));
-    const agentFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => item.assigned_agent_id === agent.id && reportInRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`, bounds));
-    const closedDeals = agentLeads.filter(item => item.status === 'Closed Won').length;
-    const conversionRate = agentLeads.length ? Number(((closedDeals / agentLeads.length) * 100).toFixed(1)) : 0;
-    return { agentId: agent.id, agentName: agent.full_name, teamName: userTeamName(agent.team_id), assignedLeads: agentLeads.length, contactedLeads: agentLeads.filter(item => REPORT_CONTACTED_STATUSES.includes(item.status) || item.last_contacted_at !== 'Not contacted').length, completedFollowUps: agentFollowUps.filter(item => isCompletedFollowUp(item)).length, overdueFollowUps: agentFollowUps.filter(item => item.status === 'Overdue').length, closedDeals, conversionRate, presenceStatus: userActivityStatus(agent), lastActivityAt: agent.last_activity_at || agent.last_login_at || null };
-  });
-}
-
-function dashboardForUser(user, searchParams = new URLSearchParams()) {
-  refreshFollowUpStatuses();
-  const bounds = reportDateBounds(Object.fromEntries(searchParams.entries()));
-  // HR receives company-level dashboard aggregates, but the record cards
-  // below remain redacted so lead/customer/follow-up PII is never returned.
-  const dashboardScopeUser = user.role === 'hr' ? { ...user, role: 'super_admin' } : user;
-  const visibleLeads = leads.filter(item => canViewLead(dashboardScopeUser, item) && reportInRange(item.created_at || item.updated_at, bounds));
-  const visibleCustomers = customers.filter(item => canViewCustomer(dashboardScopeUser, item) && reportInRange(item.created_at || item.updated_at, bounds));
-  const visibleFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => canViewFollowUp(dashboardScopeUser, item) && reportInRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`, bounds));
-  const completed = visibleFollowUps.filter(item => isCompletedFollowUp(item)).length;
-  const overdue = visibleFollowUps.filter(item => item.status === 'Overdue').length;
-  const pending = visibleFollowUps.filter(item => ['Pending', 'Rescheduled', 'Contacted'].includes(item.status) && !item.completed_at).length;
-  const closed = visibleLeads.filter(item => item.status === 'Closed Won').length;
-  const sourceCounts = new Map();
-  visibleLeads.forEach(item => sourceCounts.set(item.lead_source || 'Manual Entry', (sourceCounts.get(item.lead_source || 'Manual Entry') || 0) + 1));
-  const totalLeads = visibleLeads.length;
-  const leadSources = [...sourceCounts.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => ({ name, value, count: value, percentage: totalLeads ? Number(((value / totalLeads) * 100).toFixed(1)) : 0 }));
-  const conversionOverview = REPORT_CONVERSION_STAGES.map(name => { const value = visibleLeads.filter(item => item.status === name).length; return { name, value, stage: name, count: value, percentage: totalLeads ? Number(((value / totalLeads) * 100).toFixed(1)) : 0 }; });
-  const todayFollowUps = user.role === 'hr' ? [] : [...visibleFollowUps].sort((a, b) => `${a.due_date} ${a.due_time}`.localeCompare(`${b.due_date} ${b.due_time}`)).slice(0, 8).map(item => ({ id: item.id, time: item.due_time, dueDate: item.due_date, customer: item.customer_name, type: item.follow_up_type, agent: item.assigned_agent, status: item.status }));
-  const assignedAgentId = searchParams.get('assignedAgentId') || '';
-  const recentLeads = user.role === 'hr' ? [] : [...visibleLeads].filter(item => !assignedAgentId || item.assigned_agent_id === assignedAgentId).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8).map(item => ({ id: item.id, name: item.full_name, initials: item.initials, phone: item.phone, source: item.lead_source, interest: item.interested_in, assignedAgentId: item.assigned_agent_id, agent: item.assigned_agent, status: item.status, created: item.created_at }));
-  const base = dashboardByRole[user.role] || dashboardByRole.sales_agent;
-  const summary = { totalLeads, newLeads: visibleLeads.filter(item => item.status === 'New').length, hotLeads: visibleLeads.filter(item => ['Hot', 'Negotiation'].includes(item.status)).length, followUpsDue: pending, overdueFollowUps: overdue, activeCustomers: visibleCustomers.filter(item => !['Closed Won', 'Not Interested', 'Invalid'].includes(item.customer_status)).length, closedDeals: closed, conversionRate: totalLeads ? Number(((closed / totalLeads) * 100).toFixed(1)) : 0, bookingVolume: dashboardBookingVolume(visibleLeads) };
-  return { ...base, scopeLabel: user.role === 'super_admin' ? 'Company-wide data' : isSalesManagerScopeRole(user.role) ? `${userTeamName(user.team_id) || 'Sales team'} В· Team data` : user.role === 'hr' ? 'People operations overview' : 'My data only', summary, leadInflow: dashboardLeadInflow(visibleLeads, bounds), leadSources, conversionOverview, agentPerformance: ['sales_agent', 'hr'].includes(user.role) ? null : dashboardAgentPerformance(dashboardScopeUser, bounds), todayFollowUps, recentLeads, followUpPerformance: [{ name: 'Completed', value: completed }, { name: 'Pending', value: pending }, { name: 'Overdue', value: overdue }, { name: 'Missed', value: visibleFollowUps.filter(item => item.status === 'Missed').length }, { name: 'Rescheduled', value: visibleFollowUps.filter(item => item.status === 'Rescheduled').length }], dateRange: bounds.dateRange, meta: { generatedAt: new Date().toISOString(), timezone: REPORT_TIMEZONE, startDate: bounds.startDate, endDate: bounds.endDate } };
-}
-
-const chatChannels = [
-  { id: 'channel_general', name: 'General', description: 'Company-wide internal updates and helpful context.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_sales', name: 'Sales Team', description: 'Daily sales coordination and pipeline movement.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_announcements', name: 'Announcements', description: 'Important updates from sales leadership.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_followups', name: 'Follow-ups', description: 'Coordinate daily client touchpoints and recovery actions.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_bookings', name: 'Bookings', description: 'Internal booking and reservation coordination.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_management', name: 'Management', description: 'Private management-level sales operations.', visibility: 'management', members: ['usr_001', 'usr_002'] }
-];
-const chatMessages = new Map([
-  ['channel_general', [{ id: 'msg_general_1', sender_id: 'usr_002', message_text: 'Welcome to the Aureum internal workspace. Keep client updates clear and actionable.', created_at: '2026-10-08T08:30:00.000Z' }]],
-  ['channel_sales', [{ id: 'msg_sales_1', sender_id: 'usr_003', message_text: 'Ahmed Khan requested the payment plan for the 1 Bed Apartment.', created_at: '2026-10-08T10:20:00.000Z' }, { id: 'msg_sales_2', sender_id: 'usr_002', message_text: 'I will share the updated schedule before the 4 PM follow-up.', created_at: '2026-10-08T10:24:00.000Z' }]],
-  ['channel_announcements', [{ id: 'msg_announcement_1', sender_id: 'usr_001', message_text: 'October sales review will take place this Friday at 4 PM.', created_at: '2026-10-08T09:00:00.000Z' }]],
-  ['channel_followups', [{ id: 'msg_followups_1', sender_id: 'usr_002', message_text: 'Please recover overdue payment-plan follow-ups before close of day.', created_at: '2026-10-08T09:45:00.000Z' }]],
-  ['channel_bookings', [{ id: 'msg_bookings_1', sender_id: 'usr_003', message_text: 'The Ahmed Khan site visit is confirmed for this afternoon.', created_at: '2026-10-08T10:05:00.000Z' }]],
-  ['channel_management', [{ id: 'msg_management_1', sender_id: 'usr_001', message_text: 'Management review: team conversion is tracking against the October target.', created_at: '2026-10-08T08:50:00.000Z' }]]
-]);
-const directMessages = new Map();
-const chatReadReceipts = new Map();
-const groupChats = [
-  { id: 'group_hot_leads', group_name: 'Hot Leads Team', description: 'High-intent opportunities requiring coordinated attention.', created_by: 'usr_002', member_ids: ['usr_001', 'usr_002', 'usr_003', 'usr_004'], is_archived: false, created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T10:24:00.000Z' },
-  { id: 'group_followups_today', group_name: 'Today Follow-ups', description: 'Time-sensitive client touchpoints for today.', created_by: 'usr_002', member_ids: ['usr_001', 'usr_002', 'usr_003', 'usr_005'], is_archived: false, created_at: '2026-10-08T08:10:00.000Z', updated_at: '2026-10-08T09:45:00.000Z' },
-  { id: 'group_bookings', group_name: 'Booking Discussion', description: 'Booking readiness, documents, and handoffs.', created_by: 'usr_001', member_ids: ['usr_001', 'usr_002', 'usr_003', 'usr_005'], is_archived: false, created_at: '2026-10-08T08:20:00.000Z', updated_at: '2026-10-08T10:05:00.000Z' }
-];
-const groupMessages = new Map([
-  ['group_hot_leads', [{ id: 'msg_group_hot_1', group_id: 'group_hot_leads', sender_id: 'usr_002', message_text: 'Please keep the high-intent apartment inquiries updated before the afternoon review.', created_at: '2026-10-08T10:15:00.000Z' }]],
-  ['group_followups_today', [{ id: 'msg_group_follow_1', group_id: 'group_followups_today', sender_id: 'usr_003', message_text: 'I have confirmed Ahmed Khan for the 4 PM payment-plan follow-up.', created_at: '2026-10-08T09:45:00.000Z' }]],
-  ['group_bookings', [{ id: 'msg_group_booking_1', group_id: 'group_bookings', sender_id: 'usr_001', message_text: 'Use this group for booking documents and reservation handoffs.', created_at: '2026-10-08T10:05:00.000Z' }]]
-]);
-const chatAttachments = new Map([
-  ['channel_sales', [{ id: 'attachment_sales_1', chat_id: 'channel_sales', message_id: 'msg_sales_2', file_name: 'October-payment-plan.pdf', file_type: 'pdf', file_size: '1.8 MB', uploaded_by: 'usr_002', uploaded_at: '2026-10-08T10:24:00.000Z' }]],
-  ['group_bookings', [{ id: 'attachment_booking_1', chat_id: 'group_bookings', message_id: 'msg_group_booking_1', file_name: 'Booking-checklist.docx', file_type: 'document', file_size: '248 KB', uploaded_by: 'usr_001', uploaded_at: '2026-10-08T10:05:00.000Z' }]]
-]);
-const chatLinks = new Map([
-  ['channel_sales', [{ id: 'link_sales_1', chat_id: 'channel_sales', title: 'Aureum payment plan workspace', url: 'https://aureum.example/internal/payment-plan', shared_by: 'usr_002', shared_at: '2026-10-08T10:24:00.000Z' }]],
-  ['group_hot_leads', [{ id: 'link_hot_1', chat_id: 'group_hot_leads', title: 'Hot lead review board', url: 'https://aureum.example/internal/hot-leads', shared_by: 'usr_002', shared_at: '2026-10-08T10:15:00.000Z' }]]
-]);
-function persistenceSnapshot() {
-  return {
-    version: 2,
-    users,
-    tasks,
-    goals,
-    revokedSessions: [...revokedSessions.entries()],
-    teams,
-    chatChannels,
-    userInvites: [...userInvites.entries()],
-    userAuditLogs: [...userAuditLogs.entries()],
-    leads,
-    leadActivities: [...leadActivities.entries()],
-    customers,
-    customerActivities: [...customerActivities.entries()],
-    customerNotes: [...customerNotes.entries()],
-    customerFollowUps: [...customerFollowUps.entries()],
-    followUps,
-    followUpActivities: [...followUpActivities.entries()],
-    chatMessages: [...chatMessages.entries()],
-    chatReadReceipts: [...chatReadReceipts.entries()],
-    groupChats,
-    groupMessages: [...groupMessages.entries()],
-    directMessages: [...directMessages.entries()],
-    chatAttachments: [...chatAttachments.entries()],
-    chatLinks: [...chatLinks.entries()],
-    userActivities: [...userActivities.entries()],
-    systemSettings,
-    accountPreferences: [...accountPreferences.entries()],
-    leadStatuses,
-    leadTags,
-    leadSources,
-    notificationDefinitions,
-    notificationSettings: [...notificationSettings.entries()],
-    notifications: [...notifications.entries()],
-    mobilePushTokens: [...mobilePushTokens.entries()],
-    webPushSubscriptions: [...webPushSubscriptions.entries()],
-    activityLogs,
-    webhookConnections,
-    webhookLogs,
-    failedWebhookLeads
-  };
-}
-
-let neonSchemaPromise;
-let relationalSyncQueue = Promise.resolve();
-let relationalSyncQueued = false;
-let relationalSyncLastQueuedAt = 0;
-
-function queueRelationalSync() {
-  if (!NEON_SQL) return;
-  if (relationalSyncQueued || Date.now() - relationalSyncLastQueuedAt < 5000) return;
-  relationalSyncQueued = true;
-  relationalSyncLastQueuedAt = Date.now();
-  relationalSyncQueue = relationalSyncQueue
-    .catch(() => undefined)
-    .then(() => syncCrmSnapshot(NEON_SQL, persistenceSnapshot()))
-    .catch(error => console.error('CRM relational reconciliation failed:', error.message))
-    .finally(() => { relationalSyncQueued = false; });
-}
-
-function ensureNeonSchema() {
-  if (!NEON_SQL) return Promise.resolve();
-  if (!neonSchemaPromise) {
-    neonSchemaPromise = NEON_SQL`CREATE TABLE IF NOT EXISTS aureum_crm_state (id text PRIMARY KEY, version integer NOT NULL, state jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())`;
-  }
-  return neonSchemaPromise;
-}
-
-async function persistNeonState() {
-  await ensureNeonSchema();
-  const snapshot = JSON.stringify(persistenceSnapshot());
-  await NEON_SQL`INSERT INTO aureum_crm_state (id, version, state, updated_at) VALUES (${NEON_STATE_ID}, 2, ${snapshot}::jsonb, now()) ON CONFLICT (id) DO UPDATE SET version = EXCLUDED.version, state = EXCLUDED.state, updated_at = EXCLUDED.updated_at`;
-}
-
-function replaceArray(target, source) {
-  if (Array.isArray(source)) target.splice(0, target.length, ...source);
-}
-
-function replaceMap(target, entries) {
-  if (!Array.isArray(entries)) return;
-  target.clear();
-  entries.forEach(([id, value]) => target.set(id, value));
-}
-
-function applyStoredState(saved) {
-  if (!saved || typeof saved !== 'object') return;
-  replaceArray(users, saved.users);
-  replaceArray(tasks, saved.tasks);
-  replaceArray(goals, saved.goals);
-  replaceMap(revokedSessions, saved.revokedSessions);
-  replaceArray(teams, saved.teams);
-  replaceArray(chatChannels, saved.chatChannels);
-  replaceMap(userInvites, saved.userInvites);
-  replaceMap(userAuditLogs, saved.userAuditLogs);
-  if (Array.isArray(saved.leads)) leads = saved.leads.map(lead => ({ ...lead, status: statusTags.normalize(lead.status) }));
-  replaceMap(leadActivities, saved.leadActivities);
-  if (Array.isArray(saved.customers)) customers = saved.customers.map(customer => ({ ...customer, customer_status: statusTags.normalize(customer.customer_status) }));
-  replaceMap(customerActivities, saved.customerActivities);
-  replaceMap(customerNotes, saved.customerNotes);
-  replaceMap(customerFollowUps, saved.customerFollowUps);
-  if (Array.isArray(saved.followUps)) followUps = saved.followUps;
-  replaceMap(followUpActivities, saved.followUpActivities);
-  replaceMap(chatMessages, saved.chatMessages);
-  replaceMap(chatReadReceipts, saved.chatReadReceipts);
-  replaceArray(groupChats, saved.groupChats);
-  replaceMap(groupMessages, saved.groupMessages);
-  replaceMap(directMessages, saved.directMessages);
-  replaceMap(chatAttachments, saved.chatAttachments);
-  replaceMap(chatLinks, saved.chatLinks);
-  replaceMap(userActivities, saved.userActivities);
-  if (saved.systemSettings && typeof saved.systemSettings === 'object') {
-    Object.keys(systemSettings).forEach(key => {
-      if (saved.systemSettings[key] !== undefined) systemSettings[key] = saved.systemSettings[key];
-    });
-  }
-  replaceMap(accountPreferences, saved.accountPreferences);
-  // leadStatuses uses the shared CRM status tags.
-  // leadTags uses the shared CRM status tags.
-  replaceArray(leadSources, saved.leadSources);
-  replaceMap(notificationSettings, saved.notificationSettings);
-  const inboundLeadDefinition = notificationDefinitions.find(item => item.event_key === 'new_lead_received');
-  if (inboundLeadDefinition) users.forEach(user => { const settings = notificationSettings.get(user.id) || []; if (!settings.some(item => item.event_key === inboundLeadDefinition.event_key)) settings.push({ ...inboundLeadDefinition }); notificationSettings.set(user.id, settings); });
-  replaceMap(notifications, saved.notifications);
-  replaceMap(mobilePushTokens, saved.mobilePushTokens);
-  replaceMap(webPushSubscriptions, saved.webPushSubscriptions);
-  replaceArray(activityLogs, saved.activityLogs);
-  replaceArray(webhookConnections, saved.webhookConnections);
-  replaceArray(webhookLogs, saved.webhookLogs);
-  replaceArray(failedWebhookLeads, saved.failedWebhookLeads);
-}
-
-function persistState() {
-  if (NEON_SQL) {
-    persistNeonState().catch(error => console.error('Database persistence write failed:', error.message));
-    return;
-  }
-  if (!PERSISTENCE_ENABLED) return;
-  try {
-    fs.mkdirSync(path.dirname(PERSISTENCE_FILE), { recursive: true });
-    const temporaryFile = `${PERSISTENCE_FILE}.${process.pid}.tmp`;
-    fs.writeFileSync(temporaryFile, JSON.stringify(persistenceSnapshot(), null, 2), 'utf8');
-    fs.renameSync(temporaryFile, PERSISTENCE_FILE);
-  } catch (error) { console.error('CRM persistence write failed:', error.message); }
-}
-function hydratePersistentState() {
-  if (NEON_SQL || !PERSISTENCE_ENABLED || !fs.existsSync(PERSISTENCE_FILE)) return;
-  try {
-    const saved = JSON.parse(fs.readFileSync(PERSISTENCE_FILE, 'utf8'));
-    applyStoredState(saved);
-  } catch (error) { console.error('CRM persistence load failed:', error.message); }
-}
-const userActivities = new Map(users.map(user => [user.id, [{ id: `${user.id}_activity_1`, activity_type: 'User profile active', description: `${user.full_name} is available in the Aureum workspace.`, created_at: '2026-10-08T08:00:00.000Z' }]]));
-
-const systemSettings = {
-  company: { company_name: 'Aureum Mall & Residences', crm_name: 'Aureum Sales CRM', logo_url: '', email: 'hello@aureum.com', phone: '0300-0000000', address: 'Aureum Mall & Residences, Lahore', timezone: 'Asia/Karachi', currency: 'PKR' },
-  preferences: { default_lead_status: 'New', default_lead_source: 'Manual Entry', default_dashboard_range: 'This month', default_timezone: 'Asia/Karachi', default_currency: 'PKR', default_table_page_size: 25, default_follow_up_reminder_minutes: 30 },
-  security: { temporary_password_expiry_hours: 72, force_password_change_first_login: true, minimum_password_length: 8, require_uppercase: true, require_lowercase: true, require_number: true, require_special_character: true, block_inactive_suspended_login: true },
-  email_access: { sender_name: 'Aureum Sales CRM', sender_email: 'noreply@aureum.com', access_email_subject: 'Your Aureum CRM access', access_email_template: 'Welcome to the Aureum Sales CRM workspace. Use the secure access details provided by your administrator.', password_reset_subject: 'Your Aureum CRM password was reset', password_reset_template: 'Your temporary password has been reset. Sign in and change it immediately.', email_enabled: true }
-};
-const accountPreferences = new Map(users.map(user => [user.id, {
-  notifications: { new_lead_assigned: true, new_lead_received: true, follow_up_due: true, follow_up_overdue: true, follow_up_completed: true, opportunity_not_interested: true, team_chat_message: true, daily_digest: false },
-  appearance: { theme: 'light', compact_mode: false, sidebar_collapsed: false },
-  display: { language: 'English', timezone: 'Asia/Karachi', date_format: 'DD MMM YYYY', time_format: '12-hour' }
-}]));
-const leadStatuses = statusTags.values.map(name => [name, statusTags.colors[name]]).map((item, index) => ({ id: `status_${String(index + 1).padStart(3, '0')}`, name: item[0], slug: item[0].toLowerCase().replace(/[^a-z0-9]+/g, '-'), color: item[1], sort_order: index + 1, is_active: true, is_default: item[0] === 'New', created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' }));
-const customerStatuses = statusTags.values.map(name => [name, statusTags.colors[name]]).map((item, index) => ({ id: `customer_status_${String(index + 1).padStart(3, '0')}`, name: item[0], slug: item[0].toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''), color: item[1], sort_order: index + 1, is_active: true, is_default: true, created_at: '2026-10-18T00:00:00.000Z', updated_at: '2026-10-18T00:00:00.000Z' }));
-const leadTags = statusTags.tagValues.map((name, index) => ({ id: `tag_${String(index + 1).padStart(3, '0')}`, name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), color: index % 2 ? '#b6904f' : '#8d7658', tag_type: 'lead', is_active: true, created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' }));
-const leadSources = ['Website', 'WhatsApp', 'Facebook', 'Sales Partner', 'Walk-in', 'Referral', 'Manual Entry'].map((name, index) => ({ id: `source_${String(index + 1).padStart(3, '0')}`, name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), is_active: true, is_default: name === 'Manual Entry', created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' }));
-const notificationDefinitions = [
-  ['new_lead_assigned', 'New lead assigned'], ['new_lead_received', 'New lead received'], ['follow_up_due', 'Follow-up due'], ['follow_up_overdue', 'Follow-up overdue'], ['follow_up_completed', 'Follow-up completed'], ['task_assigned', 'Task assigned'], ['lead_status_changed', 'Lead status changed'], ['customer_note_added', 'Customer note added'], ['team_chat_message', 'New team chat message'], ['user_added', 'User added'], ['deal_closed_won', 'Deal closed won'], ['opportunity_not_interested', 'Not Interested outcome']
-].map(([event_key, event_name]) => ({ event_key, event_name, in_app_enabled: true, email_enabled: false, whatsapp_enabled: false, sms_enabled: false }));
-const notificationSettings = new Map(users.map(user => [user.id, notificationDefinitions.map(item => ({ ...item }))]));
-const mobilePushTokens = new Map();
-const webPushSubscriptions = new Map();
-const notifications = new Map(users.map(user => [user.id, [
-  { id: `${user.id}_notification_1`, event_type: 'follow_up_due', title: 'Follow-up due today', message: 'Review the next promised customer touchpoint in your workspace.', related_entity_type: 'follow_up', related_entity_id: 'followup_001', is_read: false, created_at: '2026-10-08T08:30:00.000Z' },
-  { id: `${user.id}_notification_2`, event_type: 'team_chat_message', title: 'Team chat update', message: 'Sales Team has a new internal message.', related_entity_type: 'channel', related_entity_id: 'channel_sales', is_read: user.role === 'sales_agent', created_at: '2026-10-08T08:15:00.000Z' }
-]]));
-const activityLogs = [{ id: 'audit_001', actor_user_id: 'usr_001', entity_type: 'system', entity_id: 'settings', action_type: 'Workspace initialized', description: 'Aureum Sales CRM workspace initialized.', metadata: {}, created_at: '2026-10-08T08:00:00.000Z' }];
-const permissionCatalog = [
-  ['dashboard.view', 'View dashboard'], ['leads.view_all', 'View all leads'], ['leads.view_own', 'View own leads'], ['leads.create', 'Add new lead'], ['leads.assign', 'Assign leads'], ['customers.view', 'View customers'], ['followups.manage', 'Manage follow-ups'], ['chat.use', 'Use team chat'], ['reports.view', 'View reports'], ['agents.manage', 'Manage agents'], ['settings.manage', 'Access settings']
-];
-
-function addActivityLog(actorUserId, entityType, entityId, actionType, description, metadata = {}) {
-  activityLogs.unshift({ id: crypto.randomUUID(), actor_user_id: actorUserId, entity_type: entityType, entity_id: entityId, action_type: actionType, description, metadata, created_at: new Date().toISOString() });
-}
-function addUserAudit(targetId, actorId, action, description) { const entry = { id: crypto.randomUUID(), user_id: targetId, action, description, actor_user_id: actorId, actor_name: users.find(user => user.id === actorId)?.full_name || 'Aureum workspace', created_at: new Date().toISOString() }; userAuditLogs.set(targetId, [entry, ...(userAuditLogs.get(targetId) || [])]); addActivityLog(actorId, 'user', targetId, action, description); return entry; }
-function userDetailPayload(actor, target) { return { user: userManagementView(actor, target), auditLogs: (userAuditLogs.get(target.id) || []).map(userAuditView).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) }; }
-function normalizeUserStatus(value) { const raw = String(value || '').trim(); return ({ Active: 'active', Inactive: 'inactive', Pending: 'pending', Suspended: 'suspended', active: 'active', inactive: 'inactive', pending: 'pending', suspended: 'suspended' })[raw] || 'active'; }
-function canCreateManagedUser(actor, role) { return Boolean(actor && ['sales_manager', 'sales_agent', 'hr', 'project_manager'].includes(role) && (actor.role === 'super_admin' || (isSalesManagerScopeRole(actor.role) && role === 'sales_agent'))); }
-function canManageTeam(actor, teamId) { return Boolean(actor?.role === 'super_admin' || (isSalesManagerScopeRole(actor?.role) && (!teamId || teamId === actor.team_id))); }
-function sendUserAccessEmail(actor, target, action = 'access_email_sent') { const temporaryPassword = generateTemporaryPassword(); target.password_hash = passwordHash(temporaryPassword); target.must_change_password = true; target.has_temporary_password = true; target.temporary_password_expires_at = temporaryPasswordExpiry(); target.invite_status = 'Sent'; target.access_email_sent_at = new Date().toISOString(); target.updated_at = new Date().toISOString(); loginAttempts.delete(`user:${target.id}`); userInvites.set(target.id, { userId: target.id, passwordHash: target.password_hash, sentAt: target.access_email_sent_at, status: 'sent', expiresAt: target.temporary_password_expires_at }); addUserAudit(target.id, actor.id, action, `${action === 'password_reset' ? 'Temporary password reset' : 'Access email sent'} for ${target.full_name}.`); return { success: true, status: 'sent', message: 'Access email sent successfully.', sentAt: target.access_email_sent_at }; }
-function settingsView() { return { company: { ...systemSettings.company }, preferences: { ...systemSettings.preferences }, security: { ...systemSettings.security }, emailAccess: { ...systemSettings.email_access } }; }
-function settingSlug(name) { return String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }
-function notificationView(item) {
-  const legacyOutcome = ['deal_closed_lost', 'opportunity_closed_lost'].includes(item?.event_type);
-  if (!legacyOutcome) return { ...item, actor: users.find(user => user.id === item.actor_user_id)?.full_name || 'Aureum workspace' };
-  return { ...item, event_type: 'opportunity_not_interested', title: 'Lead marked Not Interested', message: String(item.message || '').replace(/closed lost/gi, 'Not Interested'), actor: users.find(user => user.id === item.actor_user_id)?.full_name || 'Aureum workspace' };
-}
-
-const WEBHOOK_SOURCE_TYPES = ['meta_lead_ads', 'facebook_form', 'instagram_form', 'website_form', 'n8n', 'zapier_placeholder', 'make_placeholder', 'custom_webhook'];
-const WEBHOOK_PLATFORMS = ['meta', 'facebook', 'instagram', 'website', 'n8n', 'zapier', 'make', 'custom'];
-const WEBHOOK_STATUSES = ['Active', 'Inactive', 'Testing', 'Failed'];
-const WEBHOOK_LOG_STATUSES = ['Success', 'Duplicate', 'Failed', 'Rejected', 'Unauthorized'];
-const WEBHOOK_DUPLICATE_RULES = ['externalLeadId', 'idempotencyKey', 'payloadHash', 'phone', 'whatsapp', 'email'];
-function webhookHash(value) { return crypto.createHash('sha256').update(String(value || '')).digest('hex'); }
-function normalizeWebhookContact(value) { return String(value ?? '').trim().replace(/^=/, '').replace(/^p:/i, '').replace(/\.00$/, '').trim(); }
-function canonicalWebhookSourceName(raw, connection) { const channel = String(raw.source_channel || raw.channel || '').trim().toLowerCase(); const platform = String(raw.platform || connection?.source_platform || '').trim().toLowerCase(); const requested = String(raw.lead_source || raw.source || connection?.default_lead_source || 'Webhook').trim(); if (channel.includes('instagram') || ['ig', 'instagram'].includes(platform)) return 'Instagram'; if (channel.includes('facebook') || ['fb', 'facebook', 'meta'].includes(platform) || requested.toLowerCase() === 'meta lead ads') return 'Facebook'; return requested || 'Webhook'; }
-function webhookSecret() { return `aureum_wh_${crypto.randomBytes(24).toString('hex')}`; }
-function maskSensitiveContact(value) { const raw = String(value || ''); if (!raw) return ''; return raw.length <= 4 ? 'вЂўвЂўвЂўвЂў' : `${raw.slice(0, 2)}вЂўвЂўвЂўвЂў${raw.slice(-2)}`; }
-function stableJson(value) { if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`; if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`; return JSON.stringify(value); }
-function safePayloadPreview(payload) { const allowed = ['source', 'platform', 'form_name', 'form_id', 'external_lead_id', 'meta_lead_id', 'idempotency_key', 'full_name', 'name', 'city', 'area', 'interested_in', 'property_type', 'budget', 'purpose', 'buying_timeline', 'campaign_name', 'ad_name']; return Object.fromEntries(allowed.filter(key => payload?.[key] !== undefined).map(key => [key, safeText(payload[key], 240)])); }
-function webhookConnectionView(connection) {
-  const { secret_hash, ...safe } = connection;
-  return { ...safe, connectionName: connection.connection_name, sourceType: connection.source_type, sourcePlatform: connection.source_platform, webhookUrl: connection.webhook_url, secretTokenMasked: connection.secret_token_masked || 'вЂўвЂўвЂўвЂўвЂўвЂўвЂўвЂў', defaultLeadSource: connection.default_lead_source, defaultLeadStatus: connection.default_lead_status, defaultTags: connection.default_tags, defaultAssignedTeam: connection.default_assigned_team, defaultAssignedAgent: connection.default_assigned_agent, autoAssignLead: connection.auto_assign_lead, duplicateCheckRule: connection.duplicate_check_rule, fieldMappings: connection.field_mappings || {}, createdBy: connection.created_by, createdAt: connection.created_at, updatedAt: connection.updated_at, lastReceivedAt: connection.last_received_at || null, healthStatus: webhookHealth(connection) };
-}
-function webhookHealth(connection) { if (connection.status === 'Inactive') return 'Disabled'; if (connection.failed_attempts >= 3) return 'Failing'; if (connection.unauthorized_attempts >= 3) return 'Unauthorized Attempts Detected'; if (!connection.last_received_at) return 'No Recent Data'; return Date.now() - new Date(connection.last_received_at).getTime() <= 7 * 24 * 60 * 60 * 1000 ? 'Healthy' : 'No Recent Data'; }
-function webhookConnectionById(id) { return webhookConnections.find(item => item.id === id); }
-function webhookTokenMatches(connection, token) { const supplied = Buffer.from(webhookHash(token)); const expected = Buffer.from(connection?.secret_hash || ''); return Boolean(connection && token && supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected)); }
-function webhookLogView(item) { return { ...item, leadName: item.lead_name || null, leadPhone: maskSensitiveContact(item.lead_phone), leadEmail: maskSensitiveContact(item.lead_email), receivedAt: item.received_at, connectionName: item.connection_name, externalLeadId: item.external_lead_id || null, sourceFormName: item.source_form_name || null, payloadPreview: item.payload_preview || {}, errorMessage: item.error_message || null, attemptNumber: item.attempt_number || 1, lastAttemptAt: item.last_attempt_at || item.received_at, retryStatus: item.retry_status || 'not_required' }; }
-function webhookPayloadFields(connection, payload) {
-  const raw = payload && typeof payload === 'object' && payload.data && typeof payload.data === 'object' ? { ...payload, ...payload.data } : payload || {};
-  const fullName = safeText(raw.full_name || raw.name || raw.fullName, 120);
-  const phone = safeText(normalizeWebhookContact(raw.phone || raw.phone_number || raw.mobile), 32);
-  const whatsapp = safeText(normalizeWebhookContact(raw.whatsapp || raw.whatsapp_number || raw.whatsapp_phone || phone), 32);
-  const email = safeText(raw.email, 160).toLowerCase();
-  const externalLeadId = safeText(raw.external_lead_id || raw.meta_lead_id || raw.lead_id || raw.id, 160);
-  const idempotencyKey = safeText(raw.idempotency_key || raw.idempotencyKey || raw.event_id, 160);
-  const payloadHash = safeText(raw.payload_hash, 160) || webhookHash(stableJson(raw));
-  const sourceFormName = safeText(raw.source_form || raw.source_form_name || raw.form_name || raw.formName, 160);
-  return { raw, fullName, phone, whatsapp, email, externalLeadId, idempotencyKey, payloadHash, sourceFormName, sourcePlatform: safeText(raw.platform || connection.source_platform, 40), city: safeText(raw.city, 80), area: safeText(raw.area, 80), interestedIn: safeText(raw.interested_in || raw.interest, 160), propertyType: safeText(raw.property_type, 80), budget: safeText(raw.budget, 80), purpose: safeText(raw.purpose, 80), buyingTimeline: safeText(raw.buying_timeline, 80), notes: safeText(raw.message || raw.notes, 2000), campaignName: safeText(raw.campaign_name || raw.campaign, 160), formId: safeText(raw.form_id, 160), receivedAt: raw.received_at || raw.created_time || new Date().toISOString() };
-}
-function findWebhookDuplicate(fields) {
-  const matches = (lead, field, value) => Boolean(value && String(lead[field] || '').toLowerCase() === String(value).toLowerCase());
-  return leads.find(lead => matches(lead, 'external_lead_id', fields.externalLeadId) || matches(lead, 'idempotency_key', fields.idempotencyKey) || matches(lead, 'payload_hash', fields.payloadHash) || matches(lead, 'phone', fields.phone) || matches(lead, 'whatsapp_number', fields.whatsapp) || matches(lead, 'email', fields.email));
-}
-function createWebhookLog(connection, status, result, fields, errorMessage = '', lead = null, actorId = 'system') {
-  const entry = { id: `whlog_${crypto.randomUUID().slice(0, 10)}`, connection_id: connection?.id || null, connection_name: connection?.connection_name || 'Unknown connection', source: connection?.default_lead_source || fields?.sourcePlatform || 'Webhook', platform: connection?.source_platform || fields?.sourcePlatform || 'custom', received_at: new Date().toISOString(), lead_id: lead?.id || null, lead_name: lead?.full_name || fields?.fullName || null, lead_phone: lead?.phone || fields?.phone || null, lead_email: lead?.email || fields?.email || null, status, result: safeText(result, 240), error_message: safeText(errorMessage, 500), external_lead_id: fields?.externalLeadId || null, source_form_name: fields?.sourceFormName || null, payload_preview: safePayloadPreview(fields?.raw || {}), attempt_number: 1, last_attempt_at: new Date().toISOString(), retry_status: status === 'Failed' ? 'eligible' : 'not_required', actor_id: actorId };
-  webhookLogs.unshift(entry);
-  if (connection) { connection.last_received_at = entry.received_at; if (status === 'Failed') connection.failed_attempts = (connection.failed_attempts || 0) + 1; if (status === 'Unauthorized') connection.unauthorized_attempts = (connection.unauthorized_attempts || 0) + 1; if (status === 'Success' || status === 'Duplicate') connection.failed_attempts = 0; connection.updated_at = entry.received_at; }
-  return entry;
-}
-function saveFailedWebhook(connection, payload, fields, reason) { const item = { id: `failed_wh_${crypto.randomUUID().slice(0, 10)}`, connection_id: connection?.id || null, connection_name: connection?.connection_name || 'Unknown connection', received_at: new Date().toISOString(), reason: safeText(reason, 500), normalized_preview: { fullName: fields?.fullName || '', phone: fields?.phone || '', email: fields?.email || '', source: connection?.default_lead_source || 'Webhook' }, payload_preview: safePayloadPreview(payload), payload: payload && typeof payload === 'object' ? JSON.parse(JSON.stringify(payload)) : {}, converted: false, converted_lead_id: null }; failedWebhookLeads.unshift(item); return item; }
-function ingestWebhookLead(connection, payload, options = {}) {
-  const fields = webhookPayloadFields(connection, payload);
-  if (!fields.fullName && !fields.phone && !fields.email) { const failed = saveFailedWebhook(connection, payload, fields, 'Payload must include a name, phone, or email.'); createWebhookLog(connection, 'Rejected', 'Payload missing contact identity', fields, 'Missing contact identity', null, options.actorId); return { ok: false, statusCode: 422, error: 'Payload does not contain a usable lead identity.', fields, failed }; }
-  const duplicate = findWebhookDuplicate(fields);
-  if (duplicate) { if (!options.dryRun) addLeadActivity(duplicate.id, options.actorId || 'system', 'Duplicate webhook received', `Duplicate inbound lead matched existing record ${duplicate.id}.`, { connection_id: connection.id, external_lead_id: fields.externalLeadId || undefined }); createWebhookLog(connection, 'Duplicate', 'Matched existing lead; no duplicate created', fields, '', duplicate, options.actorId); return { ok: true, duplicate: true, lead: leadView(duplicate), fields }; }
-  if (options.dryRun) return { ok: true, duplicate: false, fields, preview: { full_name: fields.fullName || 'Inbound lead', phone: fields.phone, email: fields.email, source: connection.default_lead_source, status: connection.default_lead_status, tags: connection.default_tags } };
-  const assigned = connection.auto_assign_lead ? users.find(item => item.id === connection.default_assigned_agent && item.status === 'active' && ['sales_agent', 'sales_manager'].includes(item.role)) : null;
-  const tags = [...new Set([...(connection.default_tags || []), 'Imported Lead', 'Webhook Lead', connection.source_platform === 'meta' ? 'Meta Lead' : ''].filter(Boolean))].slice(0, 20);
-  const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fields.fullName || 'Inbound lead', initials: (fields.fullName || 'Inbound lead').split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), phone: fields.phone || fields.whatsapp || '', whatsapp_number: fields.whatsapp || fields.phone || '', email: fields.email, city: fields.city, area: fields.area, interested_in: fields.interestedIn || 'Not specified', property_type: fields.propertyType || 'Not specified', budget: fields.budget || 'Not specified', preferred_location: '', purpose: fields.purpose || 'Not specified', buying_timeline: fields.buyingTimeline || 'Not specified', financing_required: false, lead_source: canonicalWebhookSourceName(fields.raw, connection), status: connection.default_lead_status || 'New', priority: 'Medium', tags, assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || null, created_by: 'system', last_contacted_at: 'Not contacted', next_follow_up_at: 'Not scheduled', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), is_imported: true, imported_from: connection.source_platform, webhook_connection_id: connection.id, external_lead_id: fields.externalLeadId || null, idempotency_key: fields.idempotencyKey || null, payload_hash: fields.payloadHash, source_platform: fields.sourcePlatform, source_form_id: fields.formId || null, source_form_name: fields.sourceFormName || null, source_form: fields.sourceFormName || null, campaign_name: fields.campaignName || null, webhook_received_at: new Date().toISOString(), duplicate_checked: true };
-  leads.unshift(lead); leadActivities.set(lead.id, []); addLeadActivity(lead.id, options.actorId || 'system', 'Webhook lead created', `Lead imported from ${connection.connection_name}.`, { connection_id: connection.id, source_form_name: fields.sourceFormName || undefined }); addNewLeadNotifications(lead, connection.source_platform === 'meta' ? 'Meta Lead Ads' : connection.connection_name); persistState(); createWebhookLog(connection, 'Success', 'Lead created from webhook payload', fields, '', lead, options.actorId); return { ok: true, duplicate: false, lead: leadView(lead), fields };
-}
-
-const demoWebhookSecretHash = webhookHash('aureum-demo-webhook-secret');
-webhookConnections.push({ id: 'wh_demo_meta', connection_name: 'Meta Lead Ads В· Demo intake', source_type: 'meta_lead_ads', source_platform: 'meta', webhook_url: '/api/webhooks/leads/wh_demo_meta', secret_hash: demoWebhookSecretHash, secret_token_masked: 'вЂўвЂўвЂўвЂўвЂўвЂўвЂўвЂў', status: 'Inactive', default_lead_source: 'Meta Lead Ads', default_lead_status: 'New', default_tags: ['Meta Lead', 'Imported Lead'], default_assigned_team: null, default_assigned_agent: null, auto_assign_lead: false, duplicate_check_rule: 'externalLeadId', field_mappings: {}, failed_attempts: 0, unauthorized_attempts: 0, created_by: 'usr_001', created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' });
-
-function canViewChannel(user, channel) { return Boolean(user && (channel.visibility !== 'management' || user.role === 'super_admin' || isSalesManagerScopeRole(user.role))); }
-function chatUserView(user) { const presenceStatus = userActivityStatus(user); return { id: user.id, full_name: user.full_name, initials: user.full_name.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), role: user.role, status: user.status, online: presenceStatus === 'Online', presenceStatus, lastActivityAt: user.last_activity_at || user.last_login_at || null }; }
-function chatMessageView(message) { const sender = users.find(user => user.id === message.sender_id); return { ...message, sender: sender ? chatUserView(sender) : { full_name: 'Unknown user', initials: '??' } }; }
-const chatDefaultUnread = { channel_general: 0, channel_sales: 4, channel_announcements: 0, channel_followups: 2, channel_bookings: 0, channel_management: 1 };
-function chatReadKey(userId, chatId) { return `${userId}:${chatId}`; }
-function markChatRead(user, chatId) { if (user?.id && chatId) chatReadReceipts.set(chatReadKey(user.id, chatId), new Date().toISOString()); }
-function chatUnreadCount(user, chatId, messages, fallback = 0) { const readAt = chatReadReceipts.get(chatReadKey(user?.id, chatId)); if (readAt) return messages.filter(message => message.sender_id !== user.id && String(message.created_at) > readAt).length; return Number.isFinite(Number(fallback)) ? Number(fallback) : messages.filter(message => message.sender_id !== user?.id).length; }
-function chatAttachmentPayload(body) {
-  const name = safeText(body.attachment_name, 180);
-  if (!name) return null;
-  if (!/\.(pdf|png|jpe?g|docx?|xlsx?|csv|txt)$/i.test(name)) return { error: 'Attachment name must use an allowed file type.' };
-  const content = typeof body.attachment_content === 'string' ? body.attachment_content : '';
-  if (!content.startsWith('data:') || content.length > 2400000) return { error: 'Attachment content is missing or exceeds the 1.5 MB limit.' };
-  return { name, url: content, type: safeText(body.attachment_mime || 'application/octet-stream', 120), size: Number(body.attachment_size) || 0 };
-}
-function directKey(first, second) { return [first, second].sort().join(':'); }
-function canMessageUser(user, target) { return Boolean(user && target && user.id !== target.id && (user.role === 'super_admin' || target.team_id === user.team_id)); }
-function canCreateGroup(user) { return Boolean(user && (user.role === 'super_admin' || isSalesManagerScopeRole(user.role))); }
-function canManageGroup(user, group) { return Boolean(user && group && (user.role === 'super_admin' || isSalesManagerScopeRole(user.role))); }
-function canAccessGroup(user, group) { return Boolean(user && group && !group.is_archived && group.member_ids.includes(user.id)); }
-function canAddGroupMember(user, target) { return Boolean(user && target && (user.role === 'super_admin' || (isSalesManagerScopeRole(user.role) && target.team_id === user.team_id))); }
-function groupView(user, group) {
-  const messages = groupMessages.get(group.id) || []; const last = messages[messages.length - 1]; const creator = users.find(item => item.id === group.created_by);
-  return { id: group.id, groupName: group.group_name, description: group.description, createdBy: group.created_by, createdByName: creator?.full_name || 'Aureum user', ownerRole: creator?.role || 'sales_manager', memberIds: [...group.member_ids], members: group.member_ids.map(id => users.find(item => item.id === id)).filter(Boolean).map(chatUserView), isArchived: group.is_archived, createdAt: group.created_at, updatedAt: group.updated_at, lastMessage: last ? { messageId: last.id, senderId: last.sender_id, senderName: users.find(item => item.id === last.sender_id)?.full_name || 'Aureum user', body: last.message_text, messageType: last.message_type || 'text', createdAt: last.created_at } : undefined, unreadCount: chatUnreadCount(user, group.id, messages, messages.filter(message => message.sender_id !== user?.id).length), canManage: canManageGroup(user, group) };
-}
-function chatAttachmentView(attachment) { const uploader = users.find(item => item.id === attachment.uploaded_by); return { ...attachment, fileName: attachment.file_name, fileType: attachment.file_type, fileSize: attachment.file_size, uploadedBy: attachment.uploaded_by, uploadedByName: uploader?.full_name || 'Aureum user', uploadedAt: attachment.uploaded_at }; }
-function chatLinkView(link) { const sharer = users.find(item => item.id === link.shared_by); return { ...link, sharedBy: link.shared_by, sharedByName: sharer?.full_name || 'Aureum user', sharedAt: link.shared_at }; }
-
-function reportUsersFor(user) { const companyScope = ['super_admin', 'hr'].includes(user.role); return users.filter(item => ['sales_agent', 'sales_manager'].includes(item.role) && (companyScope || item.team_id === user.team_id)); }
-function reportRowsFor(user) {
-  return reportUsersFor(user).map(agent => {
-    const agentLeads = leads.filter(lead => lead.assigned_agent_id === agent.id);
-    const agentFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => item.assigned_agent_id === agent.id);
-    const closed = agentLeads.filter(lead => lead.status === 'Closed Won').length;
-    const contacted = agentLeads.filter(lead => !['New', 'Not contacted'].includes(lead.status) && lead.last_contacted_at !== 'Not contacted').length;
-    const overdue = agentFollowUps.filter(item => item.status === 'Overdue').length;
-    const completed = agentFollowUps.filter(item => isCompletedFollowUp(item)).length;
-    const conversion = agentLeads.length ? Number(((closed / agentLeads.length) * 100).toFixed(1)) : 0;
-    const performance = conversion >= 20 && overdue <= 1 ? 'Excellent' : conversion >= 12 && overdue <= 2 ? 'Good' : conversion > 0 ? 'Average' : 'Needs Attention';
-    return { id: agent.id, name: agent.full_name, initials: agent.full_name.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), email: agent.email, phone: agent.phone, role: agent.role, team: agent.team_id || 'Unassigned', status: agent.status, assignedLeads: agentLeads.length, activeLeads: agentLeads.filter(lead => !['Closed Won', 'Not Interested', 'Invalid'].includes(lead.status)).length, contactedLeads: contacted, hotLeads: agentLeads.filter(lead => ['Hot', 'Negotiation'].includes(lead.status)).length, followUpsCompleted: completed, followUpsDue: agentFollowUps.filter(item => ['Pending', 'Rescheduled', 'Contacted'].includes(item.status) && !item.completed_at).length, overdueFollowUps: overdue, closedDeals: closed, lostLeads: agentLeads.filter(lead => ['Not Interested', 'Invalid'].includes(lead.status)).length, conversionRate: `${conversion}%`, performance, lastActivity: agent.last_login_at || 'Today' };
-  });
-}
-
-function agentInScope(actor, target) { return Boolean(actor && target && (['super_admin', 'hr'].includes(actor.role) || ['sales_manager', 'project_manager'].includes(actor.role) && target.team_id === actor.team_id)); }
-function agentView(actor, target) { const row = reportRowsFor(actor).find(item => item.id === target.id) || {}; return { ...publicUser(target), ...row }; }
-
-const REPORT_TIMEZONE = 'Asia/Karachi';
-const REPORT_LEAD_STATUSES = statusTags.values;
-const REPORT_CUSTOMER_STATUSES = statusTags.values;
-const REPORT_FOLLOWUP_STATUSES = ['Pending', 'Contacted', 'Completed', 'Overdue', 'Missed', 'Rescheduled', 'Cancelled'];
-const REPORT_CONTACTED_STATUSES = statusTags.values.filter(status => !['New', 'No Response', 'Invalid'].includes(status));
-const REPORT_ACTIVE_CUSTOMER_STATUSES = ["New","Contacted","Hot","Cold","Follow-up","Visit Scheduled","Visit Completed","Negotiation","No Response"];
-const REPORT_CONVERSION_STAGES = ["New","Contacted","Follow-up","Visit Scheduled","Visit Completed","Negotiation","Closed Won"];
-function reportRound(value) { return Number(Number(value || 0).toFixed(1)); }
-function reportDateParts(value = new Date()) { const parts = new Intl.DateTimeFormat('en-US', { timeZone: REPORT_TIMEZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(value); return Object.fromEntries(parts.filter(item => item.type !== 'literal').map(item => [item.type, item.value])); }
-function reportCalendarDate(value) { const testDate = process.env.NODE_ENV === 'test' && /^\d{4}-\d{2}-\d{2}$/.test(String(process.env.AUREUM_TEST_REPORT_DATE || '')) ? new Date(`${process.env.AUREUM_TEST_REPORT_DATE}T12:00:00+05:00`) : new Date(); const parts = reportDateParts(value || testDate); return `${parts.year}-${parts.month}-${parts.day}`; }
-function reportLocalDateTime(date, endOfDay = false) { return new Date(`${date}T${endOfDay ? '23:59:59.999' : '00:00:00.000'}+05:00`); }
-function reportDateBounds(params = {}) { const range = params.dateRange || 'this_month'; const today = reportCalendarDate(); const todayDate = new Date(`${today}T00:00:00Z`); let start = today; let end = today; if (range === 'yesterday') { const previous = new Date(todayDate); previous.setUTCDate(previous.getUTCDate() - 1); start = end = previous.toISOString().slice(0, 10); } else if (range === 'this_week') { const mondayOffset = (todayDate.getUTCDay() + 6) % 7; const monday = new Date(todayDate); monday.setUTCDate(monday.getUTCDate() - mondayOffset); const sunday = new Date(monday); sunday.setUTCDate(sunday.getUTCDate() + 6); start = monday.toISOString().slice(0, 10); end = sunday.toISOString().slice(0, 10); } else if (range === 'all') { start = '1970-01-01'; end = '2999-12-31'; } else if (range === 'this_month' || !['today', 'last_month', 'custom'].includes(range)) { start = `${today.slice(0, 7)}-01`; const next = new Date(`${start}T00:00:00Z`); next.setUTCMonth(next.getUTCMonth() + 1); next.setUTCDate(0); end = next.toISOString().slice(0, 10); } else if (range === 'last_month') { const first = new Date(`${today.slice(0, 7)}-01T00:00:00Z`); first.setUTCMonth(first.getUTCMonth() - 1); const last = new Date(`${today.slice(0, 7)}-01T00:00:00Z`); last.setUTCDate(0); start = first.toISOString().slice(0, 10); end = last.toISOString().slice(0, 10); } else if (range === 'custom') { start = /^\d{4}-\d{2}-\d{2}$/.test(params.startDate || '') ? params.startDate : today; end = /^\d{4}-\d{2}-\d{2}$/.test(params.endDate || '') ? params.endDate : start; if (end < start) [start, end] = [end, start]; } return { startDateTime: reportLocalDateTime(start), endDateTime: reportLocalDateTime(end, true), startDate: start, endDate: end, timezone: REPORT_TIMEZONE, dateRange: range }; }
-function reportValueDate(value, fallbackTime = '00:00') { if (!value) return null; const raw = String(value); if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return reportLocalDateTime(raw); if (/^\d{4}-\d{2}-\d{2} В· \d{2}:\d{2}$/.test(raw)) return reportLocalDateTime(raw.slice(0, 10), false); if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) return new Date(raw); const iso = new Date(raw); return Number.isNaN(iso.getTime()) ? null : iso; }
-function reportInRange(value, bounds) { const date = reportValueDate(value); return Boolean(date && date >= bounds.startDateTime && date <= bounds.endDateTime); }
-function filterRecordDate(value) { const raw = String(value || ''); if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10); const date = new Date(raw); return Number.isNaN(date.getTime()) ? '' : reportCalendarDate(date); }
-function filterDateInRange(value, dateFrom, dateTo) { const date = filterRecordDate(value); const valid = item => /^\d{4}-\d{2}-\d{2}$/.test(String(item || '')); const hasStart = valid(dateFrom); const hasEnd = valid(dateTo); if (!hasStart && !hasEnd) return true; if (!date || (hasStart && date < dateFrom) || (hasEnd && date > dateTo)) return false; return true; }
-function hasCompanyReportScope(user) { return ['super_admin', 'hr'].includes(user?.role); }
-function reportAggregateScopeUser(user) { return user?.role === 'hr' ? { ...user, role: 'super_admin' } : user; }
-function reportScopedAgents(user, params) { const teamId = ['sales_manager', 'project_manager'].includes(user.role) ? user.team_id : (params.teamId && params.teamId !== 'all' ? params.teamId : ''); const requestedAgent = params.agentId && params.agentId !== 'all' ? params.agentId : ''; return reportUsersFor(user).filter(agent => (!teamId || agent.team_id === teamId) && (!requestedAgent || agent.id === requestedAgent)); }
-function reportAgentRow(user, agent, bounds, params = {}) {
-  const leadStatus = params.leadStatus && params.leadStatus !== 'all' ? params.leadStatus : '';
-  const leadSource = params.leadSource && params.leadSource !== 'all' ? params.leadSource : '';
-  const followUpStatus = params.followUpStatus && params.followUpStatus !== 'all' ? params.followUpStatus : '';
-  const agentLeads = leads.filter(item => item.assigned_agent_id === agent.id && reportInRange(item.created_at || item.updated_at, bounds) && (!leadStatus || item.status === leadStatus) && (!leadSource || item.lead_source === leadSource)); const agentCustomers = customers.filter(item => item.assigned_agent_id === agent.id && reportInRange(item.created_at || item.updated_at, bounds)); const agentFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => item.assigned_agent_id === agent.id && reportInRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`, bounds) && (!followUpStatus || item.status === followUpStatus)); const closed = agentLeads.filter(item => item.status === 'Closed Won').length; const contacted = agentLeads.filter(item => Boolean(item.last_contacted_at && item.last_contacted_at !== 'Not contacted') || REPORT_CONTACTED_STATUSES.includes(item.status)).length; return { agentId: agent.id, agentName: agent.full_name, agentRole: agent.role === 'sales_manager' ? 'Sales Manager' : 'Sales Executive', teamId: agent.team_id || undefined, teamName: agent.team_id === 'team_a' || agent.team_id === 'team_b' ? 'Sales Team A' : 'Leadership', status: agent.status === 'active' ? 'Active' : 'Inactive', assignedLeads: agentLeads.length, contactedLeads: contacted, hotLeads: agentLeads.filter(item => item.status === 'Hot').length, warmLeads: agentLeads.filter(item => item.status === 'Contacted').length, coldLeads: agentLeads.filter(item => item.status === 'Cold').length, followUpsAssigned: agentFollowUps.length, followUpsCompleted: agentFollowUps.filter(item => isCompletedFollowUp(item)).length, overdueFollowUps: agentFollowUps.filter(item => item.status === 'Overdue').length, missedFollowUps: agentFollowUps.filter(item => item.status === 'Missed').length, totalCustomers: agentCustomers.length, activeCustomers: agentCustomers.filter(item => REPORT_ACTIVE_CUSTOMER_STATUSES.includes(item.customer_status)).length, bookingInterestedCustomers: agentCustomers.filter(item => item.customer_status === 'Hot').length, closedDeals: closed, lostLeads: agentLeads.filter(item => item.status === 'Not Interested').length, conversionRate: agentLeads.length ? reportRound((closed / agentLeads.length) * 100) : 0, lastActivityAt: agent.updated_at || agent.created_at || new Date().toISOString() };
-}
-function reportHourlyActivityFor(scopedAgents, bounds) {
-  const agentIds = new Set(scopedAgents.map(agent => agent.id));
-  const counts = new Map(scopedAgents.map(agent => [agent.id, Array(24).fill(0)]));
-  const hourFormatter = new Intl.DateTimeFormat('en-US', { timeZone: REPORT_TIMEZONE, hour: '2-digit', hourCycle: 'h23' });
-  for (const entries of leadActivities.values()) {
-    for (const activity of entries || []) {
-      const agentId = activity.user_id || activity.actor_user_id;
-      if (!agentIds.has(agentId) || !reportInRange(activity.created_at, bounds)) continue;
-      const hour = Number(hourFormatter.formatToParts(new Date(activity.created_at)).find(part => part.type === 'hour')?.value);
-      if (Number.isInteger(hour) && hour >= 0 && hour < 24) counts.get(agentId)[hour] += 1;
-    }
-  }
-  return {
-    startDate: bounds.startDate,
-    endDate: bounds.endDate,
-    timezone: REPORT_TIMEZONE,
-    agents: scopedAgents.map(agent => ({ agentId: agent.id, agentName: agent.full_name, activityByHour: counts.get(agent.id), totalActivities: counts.get(agent.id).reduce((total, count) => total + count, 0) }))
-  };
-}
-function reportResponseFor(user, searchParams = new URLSearchParams()) {
-  refreshFollowUpStatuses(); const params = Object.fromEntries(searchParams.entries()); const bounds = reportDateBounds(params); const reportUser = reportAggregateScopeUser(user); const scopedAgents = reportScopedAgents(user, params); const agentIds = new Set(scopedAgents.map(item => item.id)); const visibleLeads = leads.filter(item => canViewLead(reportUser, item) && agentIds.has(item.assigned_agent_id) && reportInRange(item.created_at || item.updated_at, bounds)); const visibleCustomers = customers.filter(item => canViewCustomer(reportUser, item) && agentIds.has(item.assigned_agent_id) && reportInRange(item.created_at || item.updated_at, bounds)); const visibleFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => canViewFollowUp(reportUser, item) && agentIds.has(item.assigned_agent_id) && reportInRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`, bounds)); const rows = scopedAgents.map(agent => reportAgentRow(user, agent, bounds)); const total = key => rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0); const closedWon = visibleLeads.filter(item => item.status === 'Closed Won').length; const leadSummary = { totalLeads: visibleLeads.length, newLeads: visibleLeads.filter(item => item.status === 'New').length, contactedLeads: visibleLeads.filter(item => Boolean(item.last_contacted_at && item.last_contacted_at !== 'Not contacted') || REPORT_CONTACTED_STATUSES.includes(item.status)).length, hotLeads: visibleLeads.filter(item => item.status === 'Hot').length, warmLeads: visibleLeads.filter(item => item.status === 'Contacted').length, coldLeads: visibleLeads.filter(item => item.status === 'Cold').length, closedWon, notInterested: visibleLeads.filter(item => item.status === 'Not Interested').length, conversionRate: visibleLeads.length ? reportRound((closedWon / visibleLeads.length) * 100) : 0 }; const customerSummary = { totalCustomers: visibleCustomers.length, activeCustomers: visibleCustomers.filter(item => REPORT_ACTIVE_CUSTOMER_STATUSES.includes(item.customer_status)).length, hotCustomers: visibleCustomers.filter(item => item.customer_status === 'Hot').length, bookingInterestedCustomers: visibleCustomers.filter(item => item.customer_status === 'Hot').length, closedCustomers: visibleCustomers.filter(item => item.customer_status === 'Closed Won').length, notInterestedCustomers: visibleCustomers.filter(item => item.customer_status === 'Not Interested').length }; const followUpSummary = { totalFollowUps: visibleFollowUps.length, todaysFollowUps: visibleFollowUps.filter(item => item.due_date === reportCalendarDate()).length, completedFollowUps: visibleFollowUps.filter(item => isCompletedFollowUp(item)).length, overdueFollowUps: visibleFollowUps.filter(item => item.status === 'Overdue').length, missedFollowUps: visibleFollowUps.filter(item => item.status === 'Missed').length, rescheduledFollowUps: visibleFollowUps.filter(item => item.status === 'Rescheduled').length, completionRate: visibleFollowUps.length ? reportRound((visibleFollowUps.filter(item => isCompletedFollowUp(item)).length / visibleFollowUps.length) * 100) : 0 }; const summary = { totalAgents: rows.length, assignedLeads: total('assignedLeads'), contactedLeads: total('contactedLeads'), hotLeads: total('hotLeads'), followUpsCompleted: total('followUpsCompleted'), overdueFollowUps: total('overdueFollowUps'), closedDeals: total('closedDeals'), lostLeads: total('lostLeads'), conversionRate: total('assignedLeads') ? reportRound((total('closedDeals') / total('assignedLeads')) * 100) : 0 }; const chart = (items, value) => items.map(item => ({ label: item, value: visibleLeads.filter(lead => value(lead) === item).length })); const conversionOverview = REPORT_CONVERSION_STAGES.map(stage => ({ stage, count: visibleLeads.filter(item => item.status === stage).length, percentage: visibleLeads.length ? reportRound((visibleLeads.filter(item => item.status === stage).length / visibleLeads.length) * 100) : 0 })); return { role: user.role, scope: hasCompanyReportScope(user) ? 'company' : 'team', dateRange: bounds.dateRange, summary, agentReports: rows, hourlyActivity: reportHourlyActivityFor(scopedAgents, bounds), leadReport: leadSummary, customerReport: customerSummary, followUpReport: followUpSummary, charts: { conversionOverview, leadSourcePerformance: chart([...new Set(visibleLeads.map(item => item.lead_source))], item => item.lead_source), followUpStatusPerformance: REPORT_FOLLOWUP_STATUSES.map(status => ({ label: status, value: visibleFollowUps.filter(item => item.status === status).length })), agentConversionPerformance: rows.map(row => ({ label: row.agentName, value: row.conversionRate })) }, meta: { generatedAt: new Date().toISOString(), timezone: REPORT_TIMEZONE, currency: 'PKR' }, filters: { teams: [...new Set(scopedAgents.map(item => item.teamId).filter(Boolean))], agents: scopedAgents.map(item => ({ id: item.id, name: item.full_name, teamId: item.team_id })) } };
-}
-
-function salesActivityResponseFor(user, searchParams = new URLSearchParams()) {
-  refreshFollowUpStatuses();
-  const filters = validateReportFilters(Object.fromEntries(searchParams.entries()), { leadStatuses: statusTags.values });
-  const bounds = salesReportDateBounds(filters);
-  const insideRange = value => {
-    const timestamp = Date.parse(value);
-    return Number.isFinite(timestamp) && timestamp >= Date.parse(bounds.startUtc) && timestamp < Date.parse(bounds.endUtcExclusive);
-  };
-  const reportUser = reportAggregateScopeUser(user);
-  const scopedAgents = reportScopedAgents(user, filters);
-  const agentIds = new Set(scopedAgents.map(agent => String(agent.id)));
-  const eligibleLeads = leads.filter(lead => canViewLead(reportUser, lead)
-    && agentIds.has(String(lead.assigned_agent_id))
-    && (filters.leadStatus === 'all' || lead.status === filters.leadStatus)
-    && (filters.leadSource === 'all' || lead.lead_source === filters.leadSource)
-    && (filters.clientType === 'all' || clientTypeForPhone(lead.phone || lead.whatsapp_number) === filters.clientType)
-    && (filters.city === 'all' || String(lead.city || '').trim().toLowerCase() === filters.city.trim().toLowerCase()));
-  const visibleLeads = eligibleLeads.filter(lead => insideRange(lead.received_at || lead.created_at || lead.updated_at));
-  const leadIds = new Set(visibleLeads.map(lead => String(lead.id)));
-  const activityLeadIds = new Set(eligibleLeads.map(lead => String(lead.id)));
-  const visibleFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => canViewFollowUp(reportUser, item)
-    && agentIds.has(String(item.assigned_agent_id))
-    && (!item.lead_id || leadIds.has(String(item.lead_id)))
-    && insideRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`)
-    && (filters.followUpStatus === 'all' || item.status === filters.followUpStatus));
-  const activities = [];
-  for (const [leadId, entries] of leadActivities.entries()) {
-    if (!activityLeadIds.has(String(leadId))) continue;
-    for (const activity of entries || []) {
-      const agentId = String(activity.user_id || activity.actor_user_id || '');
-      if (!agentIds.has(agentId) || !insideRange(activity.created_at)) continue;
-      activities.push({ ...activity, lead_id: leadId, agent_id: agentId });
-    }
-  }
-  const cohortActivities = activities.filter(activity => leadIds.has(String(activity.lead_id)));
-  const cohortMetrics = activityMetrics(cohortActivities, visibleLeads);
-  const periodMetrics = activityMetrics(activities, eligibleLeads);
-  const statuses = ['Pending', 'Contacted', 'Completed', 'Overdue', 'Missed', 'Rescheduled', 'Cancelled'];
-  const followUpHealth = Object.fromEntries(statuses.map(status => [status, visibleFollowUps.filter(item => item.status === status).length]));
-  const leadOverview = {
-    total: visibleLeads.length,
-    New: visibleLeads.filter(lead => lead.status === 'New').length,
-    Contacted: visibleLeads.filter(lead => lead.status === 'Contacted').length,
-    Hot: visibleLeads.filter(lead => lead.status === 'Hot').length,
-    'Follow-up': visibleLeads.filter(lead => lead.status === 'Follow-up').length,
-    'Closed Won': visibleLeads.filter(lead => lead.status === 'Closed Won').length,
-    'Not Interested': visibleLeads.filter(lead => lead.status === 'Not Interested').length
-  };
-  const nextContactPerformance = {
-    total: visibleFollowUps.length,
-    due: followUpHealth.Pending + followUpHealth.Contacted,
-    completed: followUpHealth.Completed,
-    overdue: followUpHealth.Overdue,
-    missed: followUpHealth.Missed,
-    rescheduled: followUpHealth.Rescheduled,
-    cancelled: followUpHealth.Cancelled,
-    completionRate: visibleFollowUps.length ? Number(((followUpHealth.Completed / visibleFollowUps.length) * 100).toFixed(1)) : 0
-  };
-  const conversionSnapshot = {
-    assigned: visibleLeads.length,
-    contacted: cohortMetrics.contactedLeads,
-    closedWon: leadOverview['Closed Won'],
-    notInterested: leadOverview['Not Interested'],
-    contactRate: cohortMetrics.contactCoveragePercent,
-    winRate: visibleLeads.length ? Number(((leadOverview['Closed Won'] / visibleLeads.length) * 100).toFixed(1)) : 0
-  };
-  const rows = scopedAgents.map(agent => {
-    const agentLeads = visibleLeads.filter(lead => String(lead.assigned_agent_id) === String(agent.id));
-    const agentEligibleLeads = eligibleLeads.filter(lead => String(lead.assigned_agent_id) === String(agent.id));
-    const agentFollowUps = visibleFollowUps.filter(item => String(item.assigned_agent_id) === String(agent.id));
-    const agentActivities = activities.filter(activity => String(activity.agent_id) === String(agent.id));
-    const agentCohortActivities = agentActivities.filter(activity => leadIds.has(String(activity.lead_id)));
-    const agentCohortMetrics = activityMetrics(agentCohortActivities, agentLeads);
-    const agentPeriodMetrics = activityMetrics(agentActivities, agentEligibleLeads);
-    return {
-      agentId: agent.id,
-      agentName: agent.full_name,
-      agentRole: agent.role === 'sales_manager' ? 'Sales Manager' : 'Sales Agent',
-      teamId: agent.team_id || null,
-      teamName: agent.team_id === 'team_a' || agent.team_id === 'team_b' ? 'Sales Team A' : agent.team_id || 'Unassigned',
-      status: agent.status === 'active' ? 'Active' : 'Inactive',
-      assignedLeads: agentLeads.length,
-      contactedLeads: agentCohortMetrics.contactedLeads,
-      contactCoveragePercent: agentCohortMetrics.contactCoveragePercent,
-      responseSlaRatePercent: agentCohortMetrics.responseSlaRatePercent,
-      averageResponseSeconds: agentCohortMetrics.averageResponseSeconds,
-      responseSlaSeconds: agentCohortMetrics.responseSlaSeconds,
-      overdueFollowUps: agentFollowUps.filter(item => item.status === 'Overdue').length,
-      closedWonCount: agentLeads.filter(lead => lead.status === 'Closed Won').length,
-      notInterestedCount: agentLeads.filter(lead => lead.status === 'Not Interested').length,
-      totalActivities: agentPeriodMetrics.total,
-      lastActivityAt: agentPeriodMetrics.lastActivityAt
-    };
-  });
-  const agents = sortAgentRows(rows, filters.sortBy, filters.sortDirection);
-  const teamIds = [...new Set(scopedAgents.map(agent => agent.team_id).filter(Boolean))];
-  const generatedAt = new Date().toISOString();
-  return {
-    reportType: 'sales_activity',
-    snapshotId: snapshotIdentity(),
-    sequence: Date.now(),
-    generatedAt,
-    evaluatedAt: generatedAt,
-    timezone: REPORT_TIMEZONE,
-    filters: { ...filters, startDate: bounds.startDate, endDate: bounds.endDate, teams: teamIds, teamLabels: Object.fromEntries(teamIds.map(teamId => [teamId, teamId === 'team_a' || teamId === 'team_b' ? 'Sales Team A' : teamId])), agents: scopedAgents.map(agent => ({ id: agent.id, name: agent.full_name, teamId: agent.team_id })), cities: [...new Set(visibleLeads.map(lead => lead.city).filter(Boolean))].sort() },
-    normalizedBounds: { startUtc: bounds.startUtc, endUtcExclusive: bounds.endUtcExclusive },
-    scope: { role: user.role, scopeType: hasCompanyReportScope(user) ? 'company' : 'team', teamIds, agentIds: scopedAgents.map(agent => agent.id), label: hasCompanyReportScope(user) ? 'Company report' : 'Sales team report' },
-    summary: { assignedLeads: visibleLeads.length, contactedLeads: cohortMetrics.contactedLeads, contactCoveragePercent: cohortMetrics.contactCoveragePercent, responseSlaRatePercent: cohortMetrics.responseSlaRatePercent, averageResponseSeconds: cohortMetrics.averageResponseSeconds, responseSlaSeconds: cohortMetrics.responseSlaSeconds, overdueFollowUps: followUpHealth.Overdue, closedWonCount: visibleLeads.filter(lead => lead.status === 'Closed Won').length, notInterestedCount: visibleLeads.filter(lead => lead.status === 'Not Interested').length, totalActivities: periodMetrics.total, completedFollowUps: followUpHealth.Completed, missedFollowUps: followUpHealth.Missed, rescheduledFollowUps: followUpHealth.Rescheduled },
-    agents,
-    activity: { total: periodMetrics.total, byType: periodMetrics.byType, byHour: hourlyActivity(activities) },
-    followUpHealth,
-    leadOverview,
-    nextContactPerformance,
-    conversionSnapshot,
-    topAgents: [...agents].sort((left, right) => right.totalActivities - left.totalActivities || left.agentName.localeCompare(right.agentName)).slice(0, 5),
-    managerRemarks: [],
-    source: { type: 'source_query', metricVersion: 'sales-activity-v1', generatedFrom: ['leads', 'followUps', 'leadActivities'] }
-  };
-}
-function reportAgentDetailFor(user, agentId, searchParams) {
-  const scopedParams = new URLSearchParams(searchParams);
-  scopedParams.set('agentId', agentId);
-  const report = salesActivityResponseFor(user, scopedParams);
-  const agent = report.agents.find(item => String(item.agentId) === String(agentId));
-  if (!agent) return null;
-  const bounds = salesReportDateBounds(report.filters);
-  const insideRange = value => {
-    const timestamp = Date.parse(value);
-    return Number.isFinite(timestamp) && timestamp >= Date.parse(bounds.startUtc) && timestamp < Date.parse(bounds.endUtcExclusive);
-  };
-  const eligibleLeadRows = leads.filter(item => canViewLead(user, item)
-    && String(item.assigned_agent_id) === String(agentId)
-    && (report.filters.leadStatus === 'all' || item.status === report.filters.leadStatus)
-    && (report.filters.leadSource === 'all' || item.lead_source === report.filters.leadSource)
-    && (report.filters.clientType === 'all' || clientTypeForPhone(item.phone || item.whatsapp_number) === report.filters.clientType)
-    && (report.filters.city === 'all' || String(item.city || '').trim().toLowerCase() === report.filters.city.trim().toLowerCase()));
-  const leadRows = eligibleLeadRows.filter(item => insideRange(item.received_at || item.created_at || item.updated_at));
-  const leadIds = new Set(leadRows.map(item => String(item.id)));
-  const activityLeadIds = new Set(eligibleLeadRows.map(item => String(item.id)));
-  const customerRows = customers.filter(item => String(item.assigned_agent_id) === String(agentId) && (!item.lead_id || leadIds.has(String(item.lead_id))));
-  const followUpRows = uniqueFollowUps(followUps.map(followUpView)).filter(item => String(item.assigned_agent_id) === String(agentId)
-    && (!item.lead_id || leadIds.has(String(item.lead_id)))
-    && insideRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`)
-    && (report.filters.followUpStatus === 'all' || item.status === report.filters.followUpStatus));
-  const activity = [];
-  for (const [leadId, entries] of leadActivities.entries()) {
-    if (!activityLeadIds.has(String(leadId))) continue;
-    for (const item of entries || []) {
-      if (String(item.user_id || item.actor_user_id || '') !== String(agentId) || !insideRange(item.created_at)) continue;
-      activity.push({ id: item.id, agentId, leadId, activityType: item.activity_type || item.action || 'Activity', description: item.description || item.notes || 'Recorded CRM activity', createdAt: item.created_at });
-    }
-  }
-  return {
-    agent,
-    overview: {
-      assignedLeads: agent.assignedLeads,
-      contactedLeads: agent.contactedLeads,
-      hotLeads: leadRows.filter(item => item.status === 'Hot').length,
-      followUpsCompleted: report.nextContactPerformance.completed,
-      overdueFollowUps: agent.overdueFollowUps,
-      customersHandled: customerRows.length,
-      closedDeals: agent.closedWonCount,
-      lostLeads: agent.notInterestedCount,
-      conversionRate: report.conversionSnapshot.winRate
-    },
-    leads: leadRows.map(item => ({ leadId: item.id, leadName: item.full_name, phone: item.phone, interestedIn: item.interested_in, leadSource: item.lead_source, status: item.status, createdAt: item.created_at, lastContactedAt: item.last_contacted_at, nextFollowUpAt: item.next_follow_up_at })),
-    customers: customerRows.map(item => ({ customerId: item.id, customerName: item.full_name, phone: item.phone, interestedIn: item.interested_in, customerStatus: item.customer_status, budget: item.budget, lastActivityAt: item.updated_at, nextFollowUpAt: item.next_follow_up_at })),
-    followUps: followUpRows.map(item => ({ followUpId: item.id, customerName: item.customer_name, followUpType: item.follow_up_type, dueDate: item.due_date, dueTime: item.due_time, priority: item.priority, status: item.status, completedAt: item.completed_at })),
-    activity,
-    snapshot: { generatedAt: report.generatedAt, filters: report.filters, activity: report.activity, leadOverview: report.leadOverview, nextContactPerformance: report.nextContactPerformance, conversionSnapshot: report.conversionSnapshot }
-  };
-}
-
-function json(res, status, payload, headers = {}) {
-  if (res.writableEnded) return;
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'", ...corsHeaders(res.__aureumRequest), ...headers });
-  res.end(JSON.stringify(payload));
-}
-
-function csvCell(value) {
-  const text = String(value ?? '');
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
-
-function reportCsvFor(user, searchParams = new URLSearchParams(), reportType = 'agent_report') {
-  const report = reportResponseFor(user, searchParams);
-  let headers = ['Agent', 'Role', 'Assigned Leads', 'Contacted Leads', 'Follow-ups Assigned', 'Follow-ups Completed', 'Overdue Follow-ups', 'Closed Deals', 'Conversion Rate'];
-  let rows = report.agentReports.map(row => [row.agentName, row.agentRole, row.assignedLeads, row.contactedLeads, row.followUpsAssigned, row.followUpsCompleted, row.overdueFollowUps, row.closedDeals, `${row.conversionRate}%`]);
-  if (reportType === 'lead_report') { headers = Object.keys(report.leadReport); rows = [Object.values(report.leadReport)]; }
-  if (reportType === 'customer_report') { headers = Object.keys(report.customerReport); rows = [Object.values(report.customerReport)]; }
-  if (reportType === 'followup_report') { headers = Object.keys(report.followUpReport); rows = [Object.values(report.followUpReport)]; }
-  if (reportType === 'conversion_report') { headers = ['Stage', 'Count', 'Percentage']; rows = (report.charts.conversionOverview || []).map(item => [item.stage, item.count, `${item.percentage}%`]); }
-  return [headers.map(csvCell).join(','), ...rows.map(row => row.map(csvCell).join(','))].join('\n');
-}
-
-function parseCookies(req) {
-  return Object.fromEntries((req.headers.cookie || '').split(';').filter(Boolean).map(pair => {
-    const index = pair.indexOf('=');
-    return [pair.slice(0, index).trim(), decodeURIComponent(pair.slice(index + 1).trim())];
-  }));
-}
-
-function authorizationToken(req) {
-  const header = String(req.headers.authorization || '');
-  return /^Bearer\s+/i.test(header) ? header.replace(/^Bearer\s+/i, '').trim() : '';
-}
-
-function sessionCookie(req, token, maxAge) {
-  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-  const secure = req.socket.encrypted || forwardedProto === 'https';
-  const requestOrigin = String(req.headers.origin || '');
-  const requestProtocol = forwardedProto || (req.socket.encrypted ? 'https' : 'http');
-  const requestHostOrigin = `${requestProtocol}://${req.headers.host || 'localhost'}`;
-  const crossOrigin = Boolean(requestOrigin && requestOrigin !== requestHostOrigin);
-  const sameSite = crossOrigin ? 'None' : 'Lax';
-  return `aureum_session=${encodeURIComponent(token)}; HttpOnly; SameSite=${sameSite}; Path=/; Max-Age=${maxAge}${secure || crossOrigin ? '; Secure' : ''}`;
-}
-
-function createSessionToken(userId) {
-  const expiresAt = Date.now() + SESSION_TTL;
-  const payload = `${userId}.${expiresAt}.${crypto.randomBytes(16).toString('hex')}`;
-  const signature = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
-  return `${payload}.${signature}`;
-}
-
-function sessionFromToken(token) {
-  const parts = String(token || '').split('.');
-  if (parts.length !== 4) return null;
-  const [userId, expiresAtText, nonce, signature] = parts;
-  const payload = `${userId}.${expiresAtText}.${nonce}`;
-  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
-  const suppliedBuffer = Buffer.from(signature, 'hex');
-  const expectedBuffer = Buffer.from(expected, 'hex');
-  if (suppliedBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(suppliedBuffer, expectedBuffer)) return null;
-  const expiresAt = Number(expiresAtText);
-  if (!Number.isFinite(expiresAt) || expiresAt < Date.now()) return null;
-  if (revokedSessions.has(crypto.createHash('sha256').update(token).digest('hex'))) return null;
-  return { userId, expiresAt };
-}
-
-function currentUser(req) {
-  if (NEON_REPOSITORY) return req.__aureumUser || null;
-  const token = req.__aureumToken || parseCookies(req).aureum_session;
-  const session = token ? sessionFromToken(token) : null;
-  if (!session) return null;
-  return users.find(user => user.id === session.userId && (!user.password_reset_at || session.expiresAt - SESSION_TTL >= user.password_reset_at)) || null;
-}
-
-function isAllowedFrontendOrigin(origin, req) {
-  if (!origin) return true;
-  const value = String(origin);
-  if (ALLOWED_FRONTEND_ORIGINS.has(value)) return true;
-  // Each Vercel preview gets its own hostname. Same-origin requests from the
-  // current deployment are safe even when that hostname is not known ahead of time.
-  try {
-    const forwardedProto = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim();
-    const protocol = forwardedProto || (req?.socket?.encrypted ? 'https' : 'http');
-    return new URL(value).origin === `${protocol}://${req?.headers?.host || ''}`;
-  } catch {
-    return false;
-  }
-}
-
-function corsHeaders(req) {
-  const origin = String(req?.headers?.origin || '');
-  if (!origin || !isAllowedFrontendOrigin(origin, req)) return {};
-  return { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Credentials': 'true', 'Access-Control-Expose-Headers': 'Retry-After, X-Request-Id', Vary: 'Origin' };
-}
-
-function requireAuth(req, res) {
-  const user = currentUser(req);
-  if (!user) { json(res, 401, { error: 'Authentication required' }); return null; }
-  const passwordChangeExempt = req.url.startsWith('/api/auth/') || req.url.startsWith('/api/account/');
-  if (user.must_change_password && !passwordChangeExempt) { addActivityLog(user.id, 'security', req.url.split('?')[0], 'password_change_required', 'Workspace access was blocked until the account password is changed.'); json(res, 403, { error: 'Password change required before accessing the workspace.', code: 'PASSWORD_CHANGE_REQUIRED' }); return null; }
-  // Operational routes use the Sales Manager policy for Project Managers.
-  // Keep the authenticated session/user payload unchanged; only this local
-  // policy view is normalized for legacy in-memory handlers.
-  return user.role === 'project_manager' ? { ...user, role: 'sales_manager' } : user;
-}
-
-function requireRole(req, res, allowedRoles) {
-  const user = requireAuth(req, res);
-  if (!user) return null;
-  if (!allowedRoles.includes(user.role)) { addActivityLog(user.id, 'security', req.url.split('?')[0], 'access_denied', 'A role-restricted API request was denied.'); json(res, 403, { error: 'Access denied вЂ” insufficient permission' }); return null; }
-  return user;
-}
-
-function readBody(req) {
-  return readBodyLimited(req);
-}
-function readBodyLimited(req, limit = 100_000) {
-  return new Promise((resolve, reject) => {
-    let chunks = []; let size = 0; let settled = false;
-    const signal = databaseContext.getStore()?.signal;
-    const abort = () => { const error = new Error('Request body timed out'); error.code = 'REQUEST_BODY_TIMEOUT'; finish(error); };
-    const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort); chunks = []; error ? reject(error) : resolve(value); };
-    const timer = setTimeout(() => { const error = new Error('Request body timed out'); error.code = 'REQUEST_BODY_TIMEOUT'; finish(error); }, API_DEADLINE_MS);
-    if (signal?.aborted) { abort(); return; }
-    signal?.addEventListener('abort', abort, { once: true });
-    req.on('data', chunk => {
-      if (settled) return;
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      size += buffer.length;
-      if (size > limit) { const error = new Error('Payload too large'); error.code = 'PAYLOAD_TOO_LARGE'; finish(error); return; }
-      chunks.push(buffer);
-    });
-    req.on('end', () => { if (settled) return; try { const raw = Buffer.concat(chunks).toString('utf8'); finish(null, raw ? JSON.parse(raw) : {}); } catch { const error = new Error('Invalid JSON'); error.code = 'INVALID_JSON'; finish(error); } });
-    req.on('error', finish);
-    req.on('aborted', () => { const error = new Error('Request body interrupted'); error.code = 'INVALID_JSON'; finish(error); });
-  });
-}
-
-async function enforceRequestBudget(req, res, url, user) {
-  const policy = ratePolicy(req, url.pathname, user, RATE_LIMITS);
-  const identity = policy.identity === 'user' ? user.id : clientAddress(req, process.env.VERCEL === '1');
-  let budget;
-  try {
-    budget = await REQUEST_BUDGETS.consume(hashKey([NEON_WORKSPACE_LEGACY_ID, policy.name, identity]), policy.limit);
-  } catch (error) {
-    console.error('CRM shared request budget failed:', { code: error.code || error.name, requestId: req.__aureumRequestId });
-    json(res, 503, { error: 'The service is temporarily unavailable. Please try again shortly.', code: 'REQUEST_PROTECTION_UNAVAILABLE' }, { 'Retry-After': '5' });
-    return false;
-  }
-  if (budget.allowed) return true;
-  json(res, 429, { error: 'Too many requests. Please wait before trying again.', code: 'RATE_LIMITED', retryAfter: budget.retryAfter }, { 'Retry-After': String(budget.retryAfter) });
-  return false;
-}
-
-function staticFile(res, pathname) {
-  const requestedPath = pathname.replace(/^\/+/, '');
-  const normalizedRequestPath = requestedPath.replace(/[\\/]+/g, path.sep);
-  const relative = pathname === '/' ? path.join('frontend', 'index.html') : (normalizedRequestPath.startsWith(`frontend${path.sep}`) ? normalizedRequestPath : path.join('frontend', normalizedRequestPath));
-  const normalizedRelative = relative.replace(/[\\/]+/g, path.sep);
-  const filePath = path.resolve(ROOT, normalizedRelative);
-  const relativeToRoot = path.relative(ROOT, filePath);
-  if (relativeToRoot.startsWith('..') || path.isAbsolute(relativeToRoot)) { res.writeHead(403); res.end('Forbidden'); return; }
-  if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    if (!path.extname(filePath)) {
-      const shell = path.join(ROOT, 'frontend', 'index.html');
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" });
-      fs.createReadStream(shell).pipe(res);
-      return;
-    }
-    res.writeHead(404); res.end('Not found'); return;
-  }
-  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
-  const cacheControl = path.extname(filePath) === '.html' ? 'no-store' : 'public, max-age=3600, stale-while-revalidate=86400';
-  res.writeHead(200, { 'Content-Type': types[path.extname(filePath)] || 'application/octet-stream', 'Cache-Control': cacheControl, 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()', 'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self'; img-src 'self' data: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" });
-  fs.createReadStream(filePath).pipe(res);
-}
-
-async function handle(req, res) {
-  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  res.__aureumRequest = req;
-  if (req.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
-    if (!isAllowedFrontendOrigin(req.headers.origin, req)) { json(res, 403, { error: 'Request origin is not allowed.' }); return; }
-    res.writeHead(204, { ...corsHeaders(req), 'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-Aureum-Webhook-Secret, X-Aureum-Portal-Scope', 'Access-Control-Max-Age': '600' });
-    res.end();
-    return;
-  }
-  if (!url.pathname.startsWith('/api/')) { staticFile(res, url.pathname); return; }
-  if (url.pathname === '/api/health/live' && req.method === 'GET') { json(res, 200, { status: 'ok' }); return; }
-  const localBudget = await LOCAL_REQUEST_BUDGETS.consume(hashKey(['ingress', clientAddress(req, process.env.VERCEL === '1')]), 3000);
-  if (!localBudget.allowed) { json(res, 429, { error: 'Too many requests. Please wait before trying again.', code: 'RATE_LIMITED' }, { 'Retry-After': String(localBudget.retryAfter) }); return; }
-  // Pages and assets must stay available while the database is unavailable. Only API
-  // requests depend on database initialization, including session validation.
-  try {
-    await ensureDatabaseReady();
-  } catch {
-    const retryAfter = Math.max(1, Math.ceil((databaseRetryAt - Date.now()) / 1000));
-    json(res, 503, { error: 'The database is temporarily unavailable. Please try again shortly.', code: 'DATABASE_UNAVAILABLE' }, { 'Retry-After': String(retryAfter) });
-    return;
-  }
-  const isPublicWebhook = req.method === 'POST' && /^\/api\/webhooks\/leads\/[^/]+$/.test(url.pathname);
-  const isPublicWebhookVerification = req.method === 'GET' && /^\/api\/webhooks\/leads\/[^/]+\/verify$/.test(url.pathname);
-  if (!isPublicWebhook && ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method) && req.headers.origin) {
-    if (!isAllowedFrontendOrigin(req.headers.origin, req)) { json(res, 403, { error: 'Request origin is not allowed.' }); return; }
-  }
-
-  if (isPublicWebhook) {
-    if (!await enforceRequestBudget(req, res, url, null)) return;
-    const connectionId = url.pathname.split('/').pop();
-    if (NEON_REPOSITORY && NEON_WORKSPACE_ID) {
-      try { const payload = await readBodyLimited(req, 100_000); const result = await NEON_REPOSITORY.ingestWebhookLead(NEON_WORKSPACE_ID, connectionId, String(req.headers['x-aureum-webhook-secret'] || ''), payload); if (result.ok) { json(res, 200, { ok: true, duplicate: Boolean(result.duplicate), leadId: result.lead?.id || null, message: result.duplicate ? 'Existing lead matched; no duplicate created.' : 'Lead accepted.' }); } else json(res, result.status || 400, { error: result.error }); } catch (error) { console.error('Public webhook failed:', { requestId: req.id, connectionId, code: error?.code || error?.name, message: error?.message, stack: error?.stack }); if (!['PAYLOAD_TOO_LARGE', 'INVALID_JSON'].includes(error.code)) throw error; json(res, error.code === 'PAYLOAD_TOO_LARGE' ? 413 : 400, { error: error.code === 'PAYLOAD_TOO_LARGE' ? 'Webhook payload is too large.' : 'Webhook payload is invalid.' }); }
-      req.__aureumRelationalHandled = true;
-      return;
-    }
-    const connection = webhookConnectionById(connectionId);
-    if (!connection) { json(res, 404, { error: 'Webhook connection not found.' }); return; }
-    const suppliedSecret = String(req.headers['x-aureum-webhook-secret'] || '');
-    if (connection.status !== 'Active') { createWebhookLog(connection, 'Rejected', 'Inactive connection rejected request', null, 'Connection inactive'); json(res, 403, { error: 'Webhook connection is inactive.' }); return; }
-    if (!webhookTokenMatches(connection, suppliedSecret)) { createWebhookLog(connection, 'Unauthorized', 'Webhook authentication failed', null, 'Invalid webhook secret'); json(res, 401, { error: 'Webhook authentication failed.' }); return; }
-    try { const payload = await readBodyLimited(req, 100_000); const result = ingestWebhookLead(connection, payload, { actorId: 'system' }); if (!result.ok) { json(res, result.statusCode || 400, { error: result.error, failedLeadId: result.failed?.id }); return; } json(res, 200, { ok: true, duplicate: Boolean(result.duplicate), leadId: result.lead.id, message: result.duplicate ? 'Existing lead matched; no duplicate created.' : 'Lead accepted.' }); } catch (error) { const fields = {}; createWebhookLog(connection, error.code === 'PAYLOAD_TOO_LARGE' ? 'Rejected' : 'Failed', 'Webhook payload could not be processed', fields, error.code === 'PAYLOAD_TOO_LARGE' ? 'Payload too large' : 'Malformed JSON'); if (error.code === 'PAYLOAD_TOO_LARGE') { json(res, 413, { error: 'Webhook payload is too large.' }); return; } json(res, 400, { error: 'Webhook payload is invalid.' }); }
-    return;
-  }
-
-  if (isPublicWebhookVerification) {
-    if (!await enforceRequestBudget(req, res, url, null)) return;
-    const connectionId = url.pathname.split('/')[4];
-    const suppliedSecret = String(req.headers['x-aureum-webhook-secret'] || '');
-    if (NEON_REPOSITORY && NEON_WORKSPACE_ID) {
-      const result = await NEON_REPOSITORY.verifyWebhookLead(NEON_WORKSPACE_ID, connectionId, suppliedSecret, Object.fromEntries(url.searchParams.entries()));
-      if (result.ok) json(res, 200, { ok: true, confirmed: true, leadId: result.lead.id, externalLeadId: result.lead.external_lead_id || null });
-      else json(res, result.status || 400, { ok: false, confirmed: false, error: result.error });
-      return;
-    }
-    const connection = webhookConnectionById(connectionId);
-    if (!connection) { json(res, 404, { ok: false, confirmed: false, error: 'Webhook connection not found.' }); return; }
-    if (connection.status !== 'Active') { json(res, 403, { ok: false, confirmed: false, error: 'Webhook connection is inactive.' }); return; }
-    if (!webhookTokenMatches(connection, suppliedSecret)) { json(res, 401, { ok: false, confirmed: false, error: 'Webhook authentication failed.' }); return; }
-    const externalId = String(url.searchParams.get('external_lead_id') || url.searchParams.get('meta_lead_id') || '').trim();
-    const idempotency = String(url.searchParams.get('idempotency_key') || '').trim();
-    const lead = [...leads.values()].find(item => (externalId && item.external_lead_id === externalId) || (idempotency && item.idempotency_key === idempotency));
-    if (!lead) { json(res, 404, { ok: false, confirmed: false, error: 'Lead has not been persisted in the CRM yet.' }); return; }
-    json(res, 200, { ok: true, confirmed: true, leadId: lead.id, externalLeadId: lead.external_lead_id || null });
-    return;
-  }
-
-  if (NEON_REPOSITORY && NEON_WORKSPACE_ID) {
-    const token = authorizationToken(req) || parseCookies(req).aureum_session;
-    req.__aureumToken = token || null;
-    req.__aureumUser = token ? await NEON_REPOSITORY.findSession(token, NEON_WORKSPACE_ID) : null;
-  } else {
-    req.__aureumToken = authorizationToken(req) || parseCookies(req).aureum_session || null;
-  }
-
-  if (!await enforceRequestBudget(req, res, url, currentUser(req))) return;
-  if (url.pathname === '/api/health/ready' && req.method === 'GET') {
-    if (NEON_SQL) await NEON_SQL.query('SELECT 1 AS ready');
-    json(res, 200, { status: 'ready', database: NEON_SQL ? 'connected' : 'local' });
-    return;
-  }
-
-  // Cookies are shared between tabs. Reject a tab whose displayed account no
-  // longer matches the authenticated session before serving data or any writes.
-  const expectedScope = req.headers['x-aureum-portal-scope'];
-  if (expectedScope && url.pathname.startsWith('/api/') && url.pathname !== '/api/auth/login') {
-    const scopedUser = currentUser(req);
-    if (scopedUser) {
-      const actualScope = JSON.stringify([scopedUser.workspace_id || '', scopedUser.id, scopedUser.role, scopedUser.team_id || '']);
-      if (expectedScope !== actualScope) {
-        json(res, 409, { error: 'The account for this tab changed. Please sign in again.', code: 'PORTAL_SESSION_CHANGED' });
-        return;
-      }
-    }
-  }
-
-  if (req.method === 'POST' && ['/api/auth/login', '/api/auth/mobile/login'].includes(url.pathname)) {
-    const mobileLogin = url.pathname === '/api/auth/mobile/login';
-    try {
-      if (NEON_REPOSITORY && NEON_WORKSPACE_ID) {
-        const ip = req.socket.remoteAddress || 'local';
-        const body = await readBody(req);
-        const identifier = String(body.identifier || '').trim().toLowerCase();
-        const user = await NEON_REPOSITORY.findUserByIdentifier(NEON_WORKSPACE_ID, identifier);
-        const lock = user ? await NEON_REPOSITORY.loginLockStatus(user.db_id) : null;
-        if (lock?.locked_until && new Date(lock.locked_until).getTime() > Date.now()) {
-          const retryAfter = Math.max(1, Math.ceil((new Date(lock.locked_until).getTime() - Date.now()) / 1000));
-          json(res, 429, { error: 'Account temporarily locked after too many failed password attempts. Please try again later.', retryAfter }); return;
-        }
-        const supplied = passwordHash(String(body.password || ''));
-        const valid = user && crypto.timingSafeEqual(Buffer.from(supplied, 'hex'), Buffer.from(user.password_hash, 'hex'));
-        if (user?.has_temporary_password && user.temporary_password_expires_at && new Date(user.temporary_password_expires_at).getTime() <= Date.now()) {
-          json(res, 401, { error: 'Temporary password has expired. Please request new access.' }); return;
-        }
-        if (!valid || user.status !== 'active') {
-          const failure = user ? await NEON_REPOSITORY.recordLoginFailure(user.db_id) : null;
-          await NEON_REPOSITORY.recordLogin({ userId: user?.db_id, email: user?.email || identifier, eventType: 'login_failed', ipAddress: ip, userAgent: req.headers['user-agent'], metadata: { failedAttempts: failure?.failed_login_attempts || null, lockedUntil: failure?.locked_until || null } });
-          if (failure?.locked_until && new Date(failure.locked_until).getTime() > Date.now()) { const retryAfter = Math.max(1, Math.ceil((new Date(failure.locked_until).getTime() - Date.now()) / 1000)); json(res, 429, { error: 'Account temporarily locked after too many failed password attempts. Please try again later.', retryAfter }); return; }
-          json(res, 401, { error: 'Invalid email/phone or password' }); return;
-        }
-        await NEON_REPOSITORY.clearLoginFailures(user.db_id);
-        const token = createSessionToken(user.id);
-        await NEON_REPOSITORY.createSession({ userId: user.db_id, token, expiresAt: new Date(Date.now() + SESSION_TTL).toISOString(), ipAddress: ip, userAgent: req.headers['user-agent'] });
-        await NEON_REPOSITORY.updateLastLogin(user.db_id);
-        await NEON_REPOSITORY.clearPresenceStatus(NEON_WORKSPACE_ID, user.id);
-        const signedInUser = await NEON_REPOSITORY.findUserByIdentifier(NEON_WORKSPACE_ID, identifier);
-        await NEON_REPOSITORY.recordLogin({ userId: user.db_id, email: user.email, eventType: 'login_success', ipAddress: ip, userAgent: req.headers['user-agent'] });
-        req.__aureumRelationalHandled = true;
-        json(res, 200, { accessToken: mobileLogin ? token : undefined, tokenType: mobileLogin ? 'Bearer' : undefined, expiresIn: mobileLogin ? Math.floor(SESSION_TTL / 1000) : undefined, user: publicUser(signedInUser || user), permissions: effectiveScreenAccess(signedInUser || user) }, { 'Set-Cookie': sessionCookie(req, token, SESSION_TTL / 1000) });
-        return;
-      }
-      const ip = req.socket.remoteAddress || 'local';
-      const body = await readBody(req);
-      const identifier = String(body.identifier || '').trim().toLowerCase();
-      const user = users.find(item => item.email.toLowerCase() === identifier || item.phone === identifier || (identifier === 'agent@aureum.com' && item.id === 'usr_003'));
-      const attemptKey = user ? `user:${user.id}` : `identifier:${identifier}|ip:${ip}`;
-      const attempt = loginAttempts.get(attemptKey) || { count: 0, firstAt: Date.now(), lockedUntil: 0 };
-      if (attempt.lockedUntil && attempt.lockedUntil > Date.now()) { const retryAfter = Math.max(1, Math.ceil((attempt.lockedUntil - Date.now()) / 1000)); json(res, 429, { error: 'Account temporarily locked after too many failed password attempts. Please try again later.', retryAfter }); return; }
-      if (Date.now() - attempt.firstAt > LOGIN_LOCKOUT_MS) { attempt.count = 0; attempt.firstAt = Date.now(); attempt.lockedUntil = 0; }
-      const supplied = passwordHash(String(body.password || ''));
-      const valid = user && crypto.timingSafeEqual(Buffer.from(supplied, 'hex'), Buffer.from(user.password_hash, 'hex'));
-      if (user?.has_temporary_password && user.temporary_password_expires_at && new Date(user.temporary_password_expires_at).getTime() < Date.now()) { user.invite_status = 'Expired'; addActivityLog(user.id, 'security', user.id, 'temporary_password_expired', 'A temporary password login attempt was rejected after expiry.'); json(res, 401, { error: 'Temporary password has expired. Please request new access.' }); return; }
-      if (!valid || user.status !== 'active') { attempt.count += 1; if (attempt.count >= LOGIN_MAX_FAILED_ATTEMPTS) attempt.lockedUntil = Date.now() + LOGIN_LOCKOUT_MS; loginAttempts.set(attemptKey, attempt); addActivityLog(user?.id || 'anonymous', 'security', 'auth', 'failed_login', 'A sign-in attempt was rejected.'); if (attempt.lockedUntil) { json(res, 429, { error: 'Account temporarily locked after too many failed password attempts. Please try again later.', retryAfter: Math.ceil(LOGIN_LOCKOUT_MS / 1000) }); return; } json(res, 401, { error: 'Invalid email/phone or password' }); return; }
-      loginAttempts.delete(attemptKey);
-      const token = createSessionToken(user.id);
-      const currentPreferences = accountPreferences.get(user.id);
-      if (currentPreferences) { delete currentPreferences.presence_status; accountPreferences.set(user.id, currentPreferences); }
-      user.last_login_at = new Date().toISOString(); user.last_activity_at = user.last_login_at; addActivityLog(user.id, 'user', user.id, 'login_success', `${user.full_name} logged in to the workspace.`);
-      json(res, 200, { accessToken: mobileLogin ? token : undefined, tokenType: mobileLogin ? 'Bearer' : undefined, expiresIn: mobileLogin ? Math.floor(SESSION_TTL / 1000) : undefined, user: publicUser(user), permissions: effectiveScreenAccess(user) }, { 'Set-Cookie': sessionCookie(req, token, SESSION_TTL / 1000) });
-    } catch (error) { if (NEON_SQL || error.code) throw error; json(res, 400, { error: error.message }); }
-    return;
-  }
-
-  if (req.method === 'POST' && url.pathname === '/api/auth/mobile/refresh') {
-    const user = currentUser(req);
-    if (!user || !req.__aureumToken) { json(res, 401, { error: 'Your mobile session has expired. Please sign in again.' }); return; }
-    const previousToken = req.__aureumToken;
-    const token = createSessionToken(user.id);
-    if (NEON_REPOSITORY && NEON_WORKSPACE_ID) {
-      await NEON_REPOSITORY.revokeSession(previousToken, NEON_WORKSPACE_ID);
-      await NEON_REPOSITORY.createSession({ userId: user.db_id, token, expiresAt: new Date(Date.now() + SESSION_TTL).toISOString(), ipAddress: req.socket.remoteAddress || 'local', userAgent: req.headers['user-agent'] });
-      req.__aureumRelationalHandled = true;
-    } else {
-      const previousSession = sessionFromToken(previousToken);
+YЄзЉx-®йЬjЧќўлiєЪ+Љ§j[h‘йЬўйнЧM·чґиµ©hєЪn¶X§zНXЫЫњЭH™\]Z\™J	Ы›ЩNљ	КNВЫЫњЭњИH™\]Z\™J	Ы›ЩN™њЙКNВЫЫњЭ]H™\]Z\™J	Ы›ЩNњ]	КNВЫЫњЭЬћ\ИH™\]Z\™J	Ы›ЩNЬћ\ЙКNВЫЫњЭИT“HH™\]Z\™J	Ы›ЩNќ\›	КNВЫЫњЭИЬ™X]TЬЭЬ™\ФЬ[HH™\]Z\™J	Л‹Щ‹ЬЬ[XЫY[ќ	КNВЫЫњЭИ]X\ЩPЫЫќ^ЬЪ]]™R[ќYЩ\‹Ь™X]Q]X\ЩQ™]Ъ\С]X\ЩU[]Z[X›KЫY[ќY™\ЬЛ\ЪЩ^KЬ™X]SY[[ЬћT]TЭЬ™KЬ™X]S™[Ы”]TЭЬ™K]TЫXЮHHH™\]Z\™J	Л‹Ь™\]Y\Э\›ЭXЭ[Ы‰КNВЫЫњЭИШ[•љY]УЭЫ™Y™XЫЬ™[Y]Q[XZ[[Y]TЫ™K[Y]R\ЫС]KШY™U^Y™™XЭ]™TШЬ™Y[ђXШЩ\ЬЛ\РЭ\ЭЫTШЬ™Y[ђXШЩ\ЬЛ\РЫЫ\[ћQ]PXШЩ\ЬЛ\ФШ[\УX[YЩ\”ШЫЬT›ЫKШ[ђXШЩ\ЬФШЬ™Y[‹Ш[ђXШЩ\ЬУЬ\][Ы[™\]Y\Э›Ь›X[^™TШЬ™Y[ђXШЩ\ЬИHH™\]Z\™J	Л‹ЬЩXЭ\љ]K]][ЙКNВЫЫњЭИЮ[РЬ›TЫ\ЪЭHH™\]Z\™J	Л‹Щ‹Ы™[Ы‹\Э]K\Ю[ЙКNВЫЫњЭИЬ™X]S™[Ы”™\ЬЪ]ЬћHHH™\]Z\™J	Л‹Щ‹Ы™[Ы‹\™\ЬЪ]ЬћIКNВЫЫњЭИЬ™X]T™[][Ы[\HHH™\]Z\™J	Л‹Щ‹Ь™[][Ы[X\IКNВЫЫњЭИЬ™XYЪY]РЬЭ€HH™\]Z\™J	Л‹ЬЬ™XYЪY]\\њЩ\‰КNВЫЫњЭ›ЫЭХ\]\ИH™\]Z\™J	Л‹‹Щњ›Ыќ[™Щ™X]\™\ЛЩ›ЫЭЛ]\ЛЭ][ЛЩ›ЫЭЭ\[Э™\™YK]][ЙКNВЫЫњЭИ›ЭT[‹[Y]Q›ЫЭХ\ШЪY[K\Ь^TЭ]\Л[љ\]YQ›ЫЭХ\Л\РЫЫ\]Y›ЫЭХ\HH™\]Z\™J	Л‹Щ›ЫЭЭ\]ЫЬљЩ›ЭЙКNВЫЫњЭИЬ™X]SY[[ЬћQ›ЫЭХ\ЫЬљЩ›ЭИHH™\]Z\™J	Л‹ЫY[[ЬћKY›ЫЭЭ\]ЫЬљЩ›ЭЙКNВЫЫњЭИШ[›ЫљXШ[\ЪХ\K\ЪРЫЫќ^\ЬЩ\ќX[YЩ\”™[X\љЬРXШЩ\ЬЛY]Y]Q›Ь•\ЪИHH™\]Z\™J	Л‹Щ›ЫЭЭ\]\ЪЛXЫЫќXЭ	КNВЫЫњЭИЭ\ЭЫY\ђЬ™X][Ы”[€HH™\]Z\™J	Л‹ШЭ\ЭЫY\‹XЬ™X][Ы‰КNВЫЫњЭЭ]\ХYЬИH™\]Z\™J	Л‹‹Щњ›Ыќ[™ЬЪ\™YШЬ›K\Э]\Л]YЬЙКNВЫЫњЭИЬ™X]SY[[ЬћU\ЪФ™\ЬЪ]ЬћHHH™\]Z\™J	Л‹ЫY[[ЬћK]\ЪЛ\™\ЬЪ]ЬћIКNВЫЫњЭИЫY[ќ\Q›Ь”Ы™HHH™\]Z\™J	Л‹ЬЫ™K\]X[]IКNВЫЫњЭИЫШXЪ[™Т[њ]\њ›Ь‹Y™™XЭ]™PЫШXЪ[™ФЭ]\Л›Ь›X[^™PЫШXЪ[™РXЭ[Ы‹[њЪ][ЫђЫШXЪ[™РXЭ[Ы€HH™\]Z\™J	Л‹ЫX[YЩ\‹XЫШXЪ[™ЙКNВЫЫњЭИ\љ]™P]\™][Q[XZ[HH™\]Z\™J	Л‹Э\Щ\‹Y[XZ[	КNВЫЫњЭИЩ[™^Ф\ЪY\ЬШYЩ\ИHH™\]Z\™J	Л‹Ь\Ъ[›ЭYљXШ][ЫњЙКNВЫЫњЭИX›XТЩ^N€ЩX”\ЪX›XТЩ^K[YЭXњШЬљ\[Ы‹Щ[™ЩX”\ЪY\ЬШYЩ\ИHH™\]Z\™J	Л‹ЭЩX‹\\Ъ[›ЭYљXШ][ЫњЙКNВЫЫњЭ\™[X\ЩTЭЬYЩHH™\]Z\™J	Л‹Ш\\™[X\ЩK\ЭЬYЩIКNВЫЫњЭВ€™\Ьќљ[\‘\њ›Ь‹€XЭ]љ]SY]љXЬЛ€Э\›PXЭ]љ]K€™\Ьќ]P›Э[™О€Ш[\Ф™\Ьќ]P›Э[™Л€Ы\ЪЭY[ќ]K€ЫЬќYЩ[ќ›ЭЬЛ€[Y]T™\Ьќљ[\њВџHH™\]Z\™J	Л‹Ь™\ЬќYЫXZ[‰КNВ‚ЫЫњЭФ•Hќ[X™\Љ›ШЩ\ЬЛ™[ќ‹”Ф•MМКNВЫЫњЭ“УХH]њ™\ЫЫ™JЧЩ\›[YK	Л‹‰КNВЫЫњЭTWСPQS‘WУTИHЬЪ]]™R[ќYЩ\Љ›ШЩ\ЬЛ™[ќ‹ђUT‘USWРTWСPQS‘WУTЛNML
+NВЫЫњЭUPђTСWХSQSХUУTИHX]›Z[ЉTWСPQS‘WУTЛЬЪ]]™R[ќYЩ\Љ›ШЩ\ЬЛ™[ќ‹ђUT‘USWСUPђTСWХSQSХUУTЛLМ
+JNВЫЫњЭUPђTСWХT“HЭљ[™К›ШЩ\ЬЛ™[ќ‹‘UPђTСWХT“	ЙКKќљ[J
+NВЫЫњЭ“СWСS•€HЭљ[™К›ШЩ\ЬЛ™[ќ‹““СWСS•€	Щ]™[ЬY[ќ	КKќљ[J
+KќУЭЩ\ђШ\ЩJ
+NВЫЫњЭTЧХ‘TђСSФ‘U’QUИHЭљ[™К›ШЩ\ЬЛ™[ќ‹•‘TђСSСS•€	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+HOOH	Ь™]љY]ЙОВЫЫњЭTЧФ“СPХSУ—Ф•S•SQHH“СWСS•€OOH	Ь›ЩXЭ[Ы‰И	‰€RTЧХ‘TђСSФ‘U’QUОВЫЫњЭUPђTСWС’U‘T€HЭљ[™К›ШЩ\ЬЛ™[ќ‹ђUT‘USWСUPђTСWС’U‘T€
+“СWСS•€OOH	Ь›ЩXЭ[Ы‰ИИ	ЬЬЭЬ™\ЙИ€	Ы™[Ы‰КJKќљ[J
+KќУЭЩ\ђШ\ЩJ
+NВЫЫњЭTТS‘ЧУ‘SУ€HUPђTСWС’U‘T€OOH	Ы™[Ы‰ОВЫЫњЭPSWРУУSUS’PРUSУ—СSђP“QHЭљ[™К›ШЩ\ЬЛ™[ќ‹ђUT‘USWХPSWРУУSUS’PРUSУ€
+TЧФ“СPХSУ—Ф•S•SQHИ	Щ[ЩIИ€	ЭќYIКJKќљ[J
+KќУЭЩ\ђШ\ЩJ
+HOOH	Щ[ЩIОВ›]™[ЫЋВ›]™[ЫђЫЫ™љYОВ›]]X\ЩPЫЫ›™XЭ[Ы‘\њ›ЬЋВљY€
+VЙЬЬЭЬ™\ЙЛ	Ы™[Ы‰ЧKљ[ЫY\КUPђTСWС’U‘TЉJH]X\ЩPЫЫ›™XЭ[Ы‘\њ›Ь€H™]И\њ›ЬЉ[њЭ\ЬќYUT‘USWСUPђTСWС’U‘TЋ€	СUPђTСWС’U‘T€	К[\JIЯK€\ЩHЬЭЬ™\ИЬ€™[Ы‹
+NВљY€
+TЧФ“СPХSУ—Ф•S•SQH	‰€UPђTСWС’U‘T€OOH	ЬЬЭЬ™\ЙКH]X\ЩPЫЫ›™XЭ[Ы‘\њ›Ь€H™]И\њ›ЬЉ	Ф›ЩXЭ[Ы€™\]Z\™\ИUT‘USWСUPђTСWС’U‘TЏ\ЬЭЬ™\Л€™[Ы€\И]™[ЬY[ќ[Ы›K‰КNВљY€
+
+TЧФ“СPХSУ—Ф•S•SQHTЧХ‘TђСSФ‘U’QUКH	‰€QUPђTСWХT“
+H]X\ЩPЫЫ›™XЭ[Ы‘\њ›Ь€H™]И\њ›ЬЉ	РH\ЮYYќ[ќ[YH™\]Z\™\ИUPђTСWХT“›Ь€]ИЫЫ™љYЭ\™YЬЭЬ™TФSЩ\ќљXЩK‰КNВљY€
+TЧФ“СPХSУ—Ф•S•SQH	‰€UPђTСWХT“
+HВ€ћHВ€ЫЫњЭ]X\ЩRЬЭH™]ИT“
+UPђTСWХT“
+KљЬЭ[YKќУЭЩ\ђШ\ЩJ
+NВ€Y€
+]X\ЩRЬЭOOH	Ы™[Ы‹ќXЪ	И]X\ЩRЬЭ™[™ХЪ]
+	Л›™[Ы‹ќXЪ	КJH]X\ЩPЫЫ›™XЭ[Ы‘\њ›Ь€H™]И\њ›ЬЉ	Ф›ЩXЭ[Ы€UPђTСWХT“]\ЭЪ[ќИH”ИЬЭЬ™TФSЩ\ќљXЩK›Э™[Ы‹‰КNВ€HШ]ЪВ€ЛИHЬЭЬ™TФSЫY[ќ™\ЬќИX[›Ь›YYЫЫ›™XЭ[Ы€Эљ[™ЬИ\љ[™И™XY[™\ЬЛ‚€BџBљY€
+TТS‘ЧУ‘SУ€	‰€Y]X\ЩPЫЫ›™XЭ[Ы‘\њ›ЬЉHВ€
+И™[Ы‹™[ЫђЫЫ™љYИHH™\]Z\™J	Р™[Ы™]X\ЩKЬЩ\ќ™\›\ЬЙКJNВ€Y€
+UPђTСWХT“	‰€™[ЫђЫЫ™љYКH™[ЫђЫЫ™љYЛ™™]Ъќ[Э[Ы€HЬ™X]Q]X\ЩQ™]Ъ
+™[ЫђЫЫ™љYЛ™™]Ъќ[Э[Ы€ЫШ[\Л™™]ЪUPђTСWХSQSХUУTКNВџBЫЫњЭ‘SУ—ФФSH
+
+
+HO€В€ћHВ€Y€
+]X\ЩPЫЫ›™XЭ[Ы‘\њ›ЬЉH™]\›€ќ[В€Y€
+QUPђTСWХT“
+H™]\›€ќ[В€™]\›€TТS‘ЧУ‘SУ€И™[ЫЉUPђTСWХT“
+H€Ь™X]TЬЭЬ™\ФЬ[
+UPђTСWХT“
+NВ€HШ]Ъ
+\њ›ЬЉHВ€]X\ЩPЫЫ›™XЭ[Ы‘\њ›Ь€H\њ›ЬЋВ€™]\›€ќ[В€BџJJ
+NВЫЫњЭ‘SУ—Ф‘TФТUФ–HH‘SУ—ФФSИЬ™X]S™[Ы”™\ЬЪ]ЬћJ‘SУ—ФФS
+H€ќ[ВЫЫњЭРРSФ‘TUQTХР•QСUИHЬ™X]SY[[ЬћT]TЭЬ™J
+NВЫЫњЭ‘TUQTХР•QСUИH‘SУ—ФФSИЬ™X]S™[Ы”]TЭЬ™J‘SУ—ФФSИЫђЫX[ќ\\њ›ЬЋ€\њ›Ь€O€ЫЫњЫЫK™\њ›ЬЉ	РФ“H]K[[Z]ЫX[ќ\Z[Y‰Л\њ›Ь‹ЫЩH\њ›Ь‹›[YJHJH€Ь™X]SY[[ЬћT]TЭЬ™J
+NВЫЫњЭђUWУSRUИHШљ™XЭ™њ›ЫQ[ќљY\КЙЫЩЪ[‰Л	Ь™XY	Л	ЭЬљ]IЛ	Шќ[ЙЛ	ЭЩXљЫЪЙЧK›X\
+[YHO€Ы[YKЬЪ]]™R[ќYЩ\Љ›ШЩ\ЬЛ™[ќ–ШUT‘USWФђUWЙЫ[YKќХ\\ђШ\ЩJ
+_WФT—УRS•UXKИЩЪ[Ћ€М™XY€МЬљ]N€Њќ[О€LЩXљЫЪО€LЊVЫ[YWKL
+WJJNВЫЫњЭPVРPХU‘WРTWФ‘TUQTХИHЬЪ]]™R[ќYЩ\Љ›ШЩ\ЬЛ™[ќ‹ђUT‘USWУPVРPХU‘WФ‘TUQTХЛL
+NВ›]XЭ]™P\T™\]Y\ЭИHВ›]‘SУ—ХУФ’ФФPСWТQHќ[В›]‘SUSУђSРTHHќ[ВЫЫњЭ‘SУ—ФХUWТQH	ЩY][	ОВЫЫњЭ‘SУ—ХУФ’ФФPСWУQРPЦWТQHЭљ[™К›ШЩ\ЬЛ™[ќ‹ђUT‘USWХУФ’ФФPСWТQ	ЭЫЬљЬЬXЩWЩY][	КKќљ[J
+NВ‹ЛИШШ[]™[ЬY[ќШ[€ќ[€\ИHЪ[™ЫHTH›ШЩ\ЬИЪ]HЫX[]ЫZXИ”УУ‚‹ЛИЭЬ™K€\ЭЩ\ќ™\њИ\ЩH[™ЫHЬќИ[™™[XZ[€[‹[Y[[ЬћNИ›ЩXЭ[Ы€[Ш^\В‹ЛИ™\]Z\™\ИHЫЫ™љYЭ\™Y™[][Ы[]X\ЩK‚ЫЫњЭ•S“’S‘ЧУРРSФСT•‘T€H™\]Z\™K›XZ[€OOH[Щ[NВЫЫњЭT”ТTХSђСWСSђP“QH“СWСS•€OOH	Э\Э	И	‰€“СWСS•€OOH	Ь›ЩXЭ[Ы‰И	‰€
+›ШЩ\ЬЛ™[ќ‹ђUT‘USWФT”ТTХSђСHOOH	МIИ
+•S“’S‘ЧУРРSФСT•‘T€	‰€Ф•OOHMМКJNВЫЫњЭT”ТTХSђСWС’SHH›ШЩ\ЬЛ™[ќ‹ђUT‘USWФT”ТTХSђСWС’SH]љ›Ъ[Љ“УХ	ШXЪЩ[™	Л	Л™]IЛ	ШЬ›K\\њЪ\Э[ЩKљњЫЫ‰КNВЫЫњЭСTФТSУ—ХH
+€Њ
+€Њ
+€LВЫЫњЭСТS—УPVСђRSQРUSTИHNВЫЫњЭСТS—УРТУХUУTИHMH
+€Њ
+€LВЫЫњЭСTФТSУ—ФСPФ‘UHЭљ[™К›ШЩ\ЬЛ™[ќ‹ђUT‘USWФСTФТSУ—ФСPФ‘U›ШЩ\ЬЛ™[ќ‹”СTФТSУ—ФСPФ‘U	Ш]\™][K\Ш[\ЛXЬ›KY]™[ЬY[ќ\Щ\ЬЪ[Ы‹\ЩXЬ™]	КNВЫЫњЭQђUSС”“У•S‘УФ’QТS”ИHВ€	Ъ‹ЛМLЌЛЊЊЊNЌMМЙЛ€	Ъ‹ЛЫШШ[ЬЭЌMМЙЛ€	ЪО‹ЛШ]\™][K\Ш[\ЛXЬ›Kќ™\Щ[\	Л€	ЪО‹ЛШ]\™][K\Ш[\ЛXЬ›KYњ›Ыќ[™ќ™\Щ[\	Л€	ЪО‹ЛШ]\™][K\Ш[\ЛXЬ›KX]\™][[X[[™›ЛMЊLМЛќ™\Щ[\	Л€	ЪО‹ЛШ]\™][K\Ш[\ЛXЬ›KYњ›Ыќ[™X]\™][[X[[™›ЛMЊLМЛќ™\Щ[\	Л€	ЪО‹ЛШ]\™][K\Ш[\ЛXЬ›KYЪ][XZ[‹X]\™][[X[[™›ЛMЊLМЛќ™\Щ[\	Л€	ЪО‹ЛШ]\™][K\Ш[\ЛXЬ›KYњ›Ыќ[™YЪ][XZ[‹X]\™][[X[[™›ЛMЊLМЛќ™\Щ[\	В—NВЫЫњЭSХСQС”“У•S‘УФ’QТS”ИH™]ИЩ]
+В€‹‹‘QђUSС”“У•S‘УФ’QТS”Л€‹‹”Эљ[™К›ШЩ\ЬЛ™[ќ‹ђUT‘USWС”“У•S‘УФ’QТS”И	ЙКKњЬ]
+	Л	КK›X\
+[YHO€[YKќљ[J
+JK™љ[\Љ›ЫЫX[ЉB—JNВЫЫњЭЩЪ[ђ][\ИH™]ИX\
+
+NВЫЫњЭ™]›ЪЩYЩ\ЬЪ[ЫњИH™]ИX\
+
+NВЫЫњЭ\ЪЬИHЧNВЫЫњЭЫШ[ИHЧNВЫЫњЭX[YЩ\ђЫШXЪ[™РXЭ[ЫњИHЧNВЫЫњЭЩXљЫЪРЫЫ›™XЭ[ЫњИHЧNВЫЫњЭЩXљЫЪУЩЬИHЧNВЫЫњЭZ[YЩXљЫЪУXYИHЧNВ‚ЫЫњЭ›ЫT\›Z\ЬЪ[ЫњИHВ€Э\\—ШYZ[Ћ€ЙЩ\Ъ›Ш\™	Л	ЫXYЙЛ	ШY[XY	Л	ШЭ\ЭЫY\њЙЛ	Щ›ЫЭЛ]\ЙЛ‹‹ЉPSWРУУSUS’PРUSУ—СSђP“QИЙЭX[KXЪ]	ЧH€ЧJK	Ь™\ЬќЙЛ	ЩЫШ[ЙЛ	ШYЩ[ќЙЛ	Э\Щ\њЙЛ	Ы^KXXШЫЭ[ќ	Л	ШЪ[™ЩK\\ЬЭЫЬ™	Л	ЬЩ][™ЬЙЧK€Ш[\ЧЫX[YЩ\Ћ€ЙЩ\Ъ›Ш\™	Л	ЫXYЙЛ	ШY[XY	Л	ШЭ\ЭЫY\њЙЛ	Щ›ЫЭЛ]\ЙЛ‹‹ЉPSWРУУSUS’PРUSУ—СSђP“QИЙЭX[KXЪ]	ЧH€ЧJK	Ь™\ЬќЙЛ	ШYЩ[ќЙЛ	Э\Щ\њЙЛ	Ы^KXXШЫЭ[ќ	Л	ШЪ[™ЩK\\ЬЭЫЬ™	ЧK€Ш[\ЧШYЩ[ќ€ЙЩ\Ъ›Ш\™	Л	Ы^K[XYЙЛ	ШY[XY	Л	ШЭ\ЭЫY\њЙЛ	Щ›ЫЭЛ]\ЙЛ	Э\ЪЬЙЛ‹‹ЉPSWРУУSUS’PРUSУ—СSђP“QИЙЭX[KXЪ]	ЧH€ЧJK	Ы^KXXШЫЭ[ќ	Л	ШЪ[™ЩK\\ЬЭЫЬ™	ЧK€Ћ€ЙЩ\Ъ›Ш\™	Л	Щ›ЫЭЛ]\ЙЛ	Э\ЪЬЙЛ	Ь™\ЬќЙЛ	Ы^KXXШЫЭ[ќ	Л	ШЪ[™ЩK\\ЬЭЫЬ™	ЧK€ЛИ›Ъ™XЭX[YЩ\њИ\ЩHHШ[YHЬ\][Ы[ЫЬљЬЬXЩH\ИШ[\ИX[YЩ\њОВ€ЛИZ\€Y[ќ]H™[XZ[њИ\Э[Эќ]ШЬ™Y[њИ[™X[H]HШЫЬHX]Ъ‚€›Ъ™XЭЫX[YЩ\Ћ€ЙЩ\Ъ›Ш\™	Л	ЫXYЙЛ	ШY[XY	Л	ШЭ\ЭЫY\њЙЛ	Щ›ЫЭЛ]\ЙЛ‹‹ЉPSWРУУSUS’PРUSУ—СSђP“QИЙЭX[KXЪ]	ЧH€ЧJK	Ь™\ЬќЙЛ	ШYЩ[ќЙЛ	Э\Щ\њЙЛ	Ы^KXXШЫЭ[ќ	Л	ШЪ[™ЩK\\ЬЭЫЬ™	ЧBџNВ‚ЫЫњЭ\Ъ›Ш\™ћT›ЫHHВ€Э\\—ШYZ[Ћ€В€ШЫЬSX™[€	РЫЫ\[ћK]ЪYHЭ™\ќљY]ЙЛ€Э[[X\ћN€ИЭ[XYО€LЌ™]УXYО€МЊЭXYО€‹›ЫЭХ\СYN€‹Э™\™YQ›ЫЭХ\О€MXЭ]™PЭ\ЭЫY\њО€ЋЫЬЩYX[О€ЫЫќ™\њЪ[Ы”]N€NЌK›ЫЪЪ[™Х›Ы[YN€	ФФ€ОSIИK€XY[™›ЭО€НNМ‹KЌ‹MKЌKНKLМ‹K€XYЫЭ\Щ\О€ЮИ[YN€	ХЩXњЪ]IЛ[YN€НHKИ[YN€	ХЪ]Р\	Л[YN€ЋKИ[YN€	СXЩX›ЫЪЙЛ[YN€NKИ[YN€	ФШ[\И\ќ™\њЙЛ[YN€L€KИ[YN€	ХШ[ЛZ[‰Л[YN€ИWK€›ЫЭХ\\™›Ь›X[ЩN€ЮИ[YN€	РЫЫ\]Y	Л[YN€NKИ[YN€	Ф[™[™ЙЛ[YN€M€KИ[YN€	Ф™\ШЪY[Y	Л[YN€ЋKИ[YN€	УЭ™\™YIЛ[YN€MWK€ЫЫќ™\њЪ[Ы“Э™\ќљY]О€ЮИ[YN€	У™]ИXYЙЛ[YN€LЌKИ[YN€	РЫЫќXЭY	Л[YN€L€KИ[YN€	Ф]X[YљYY	Л[YN€MKИ[YN€	С›ЫЭЛ]\	Л[YN€МЊKИ[YN€	У™YЫЭX][Ы‰Л[YN€M€KИ[YN€	Р›ЫЪЪ[™ЙЛ[YN€M€KИ[YN€	РЫЬЩYЫЫ‰Л[YN€WK€YЩ[ќ\™›Ь›X[ЩN€ЮИ[YN€	Р[H^IЛ[љ]X[О€	РT‰Л\ЬЪYЫ™Y€NЫЫ\]Y€LЊЫЬЩY€L‹ЫЫќ™\њЪ[ЫЋ€	МЊ‹Њ‰IИKИ[YN€	Т[^HЪ[‰Л[љ]X[О€	ТЙЛ\ЬЪYЫ™Y€MЊЫЫ\]Y€LЫЬЩY€KЫЫќ™\њЪ[ЫЋ€	МNЊ	IИKИ[YN€	ФШ\HZYY	Л[љ]X[О€	ФРIЛ\ЬЪYЫ™Y€MKЫЫ\]Y€M‹ЫЬЩY€ЫЫќ™\њЪ[ЫЋ€	МNKЊ	IИKИ[YN€	Р^Y\ЪH›ЫЬ‰Л[љ]X[О€	РS‰Л\ЬЪYЫ™Y€LМ‹ЫЫ\]Y€ЫЬЩY€‹ЫЫќ™\њЪ[ЫЋ€	МMKЊ	IИWK€™XЩ[ќXYО€ЮИ[YN€	РZYYЪ[‰Л[љ]X[О€	РRЙЛЫЭ\ЩN€	ХЩXњЪ]IЛ[ќ\™\Э€	МH™Y\\ќY[ќ	ЛYЩ[ќ€	Р[H^IЛЭ]\О€	ТЭ	ЛЬ™X]Y€	ХЩ^IИKИ[YN€	ФШ\HX[ZЙЛ[љ]X[О€	ФУIЛЫЭ\ЩN€	ХЪ]Р\	Л[ќ\™\Э€	РЫЫ[Y\ЪX[ЪЬ	ЛYЩ[ќ€	Т[^HЪ[‰ЛЭ]\О€	У™]ЙЛЬ™X]Y€	ХЩ^IИKИ[YN€	Х\ЫX[€[IЛ[љ]X[О€	ХPIЛЫЭ\ЩN€	Ф\ќ™\‰Л[ќ\™\Э€	РЫЬњЬ]HЩ™љXЩIЛYЩ[ќ€	ФШ\HZYY	ЛЭ]\О€	С›ЫЭЛ]\	ЛЬ™X]Y€	ЦY\Э\™^IИKИ[YN€	С][XHZYY	Л[љ]X[О€	СђIЛЫЭ\ЩN€	СXЩX›ЫЪЙЛ[ќ\™\Э€	М€™Y\\ќY[ќ	ЛYЩ[ќ€	Р^Y\ЪH›ЫЬ‰ЛЭ]\О€	Хљ\Ъ]	ЛЬ™X]Y€	ЦY\Э\™^IИWK€Щ^Q›ЫЭХ\О€ЮИ[YN€	МLЊSIЛЭ\ЭЫY\Ћ€	РZYYЪ[‰Л\N€	ФЫ™HШ[	ЛYЩ[ќ€	Р[H^IЛЭ]\О€	Ф[™[™ЙИKИ[YN€	МLЋЊМIЛЭ\ЭЫY\Ћ€	ФШ\HX[ZЙЛ\N€	ХЪ]Р\	ЛYЩ[ќ€	Т[^HЪ[‰ЛЭ]\О€	Ф[™[™ЙИKИ[YN€	МОЊIЛЭ\ЭЫY\Ћ€	Х\ЫX[€[IЛ\N€	Ф[€™]љY]ЙЛYЩ[ќ€	ФШ\HZYY	ЛЭ]\О€	УЭ™\™YIИKИ[YN€	МNЊIЛЭ\ЭЫY\Ћ€	С][XHZYY	Л\N€	РЫЫ™љ\›X][Ы‰ЛYЩ[ќ€	Р^Y\ЪH›ЫЬ‰ЛЭ]\О€	РЫЫ\]Y	ИWB€K€Ш[\ЧЫX[YЩ\Ћ€В€ШЫЬSX™[€	ФШ[\ИX[HH0­ИX[HЭ™\ќљY]ЙЛ€Э[[X\ћN€ИЭ[XYО€‹™]УXYО€LNЭXYО€Н›ЫЭХ\СYN€NKЭ™\™YQ›ЫЭХ\О€‹XЭ]™PЭ\ЭЫY\њО€Ќ‹ЫЬЩYX[О€NЫЫќ™\њЪ[Ы”]N€M‹Ћ›ЫЪЪ[™Х›Ы[YN€	ФФ€M“IИK€XY[™›ЭО€МН‹L‹ЊKMKЊЛМН‹Ќ—K€XYЫЭ\Щ\О€ЮИ[YN€	ХЩXњЪ]IЛ[YN€ОKИ[YN€	ХЪ]Р\	Л[YN€МHKИ[YN€	Ф\ќ™\њЙЛ[YN€MИKИ[YN€	ХШ[ЛZ[‰Л[YN€HKИ[YN€	Ф™Y™\њ[	Л[YN€HWK€›ЫЭХ\\™›Ь›X[ЩN€ЮИ[YN€	РЫЫ\]Y	Л[YN€L€KИ[YN€	Ф[™[™ЙЛ[YN€ЋKИ[YN€	Ф™\ШЪY[Y	Л[YN€MKИ[YN€	УЭ™\™YIЛ[YN€€WK€ЫЫќ™\њЪ[Ы“Э™\ќљY]О€ЮИ[YN€	У™]ИXYЙЛ[YN€€KИ[YN€	РЫЫќXЭY	Л[YN€НMKИ[YN€	Ф]X[YљYY	Л[YN€ЊMKИ[YN€	С›ЫЭЛ]\	Л[YN€LМ€KИ[YN€	У™YЫЭX][Ы‰Л[YN€Њ€KИ[YN€	Р›ЫЪЪ[™ЙЛ[YN€Н€KИ[YN€	РЫЬЩYЫЫ‰Л[YN€NWK€YЩ[ќ\™›Ь›X[ЩN€ЮИ[YN€	Р[H^IЛ[љ]X[О€	РT‰Л\ЬЪYЫ™Y€NЫЫ\]Y€LЊЫЬЩY€L‹ЫЫќ™\њЪ[ЫЋ€	МЊ‹Њ‰IИKИ[YN€	Т[^HЪ[‰Л[љ]X[О€	ТЙЛ\ЬЪYЫ™Y€MЊЫЫ\]Y€LЫЬЩY€KЫЫќ™\њЪ[ЫЋ€	МNЊ	IИKИ[YN€	ФШ\HZYY	Л[љ]X[О€	ФРIЛ\ЬЪYЫ™Y€M‹ЫЫ\]Y€L‹ЫЬЩY€ЛЫЫќ™\њЪ[ЫЋ€	МMЛЊIIИWK€™XЩ[ќXYО€ЮИ[YN€	РZYYЪ[‰Л[љ]X[О€	РRЙЛЫЭ\ЩN€	ХЩXњЪ]IЛ[ќ\™\Э€	МH™Y\\ќY[ќ	ЛYЩ[ќ€	Р[H^IЛЭ]\О€	ТЭ	ЛЬ™X]Y€	ХЩ^IИKИ[YN€	ФШ\HX[ZЙЛ[љ]X[О€	ФУIЛЫЭ\ЩN€	ХЪ]Р\	Л[ќ\™\Э€	РЫЫ[Y\ЪX[ЪЬ	ЛYЩ[ќ€	Т[^HЪ[‰ЛЭ]\О€	У™]ЙЛЬ™X]Y€	ХЩ^IИKИ[YN€	Х\ЫX[€[IЛ[љ]X[О€	ХPIЛЫЭ\ЩN€	Ф\ќ™\‰Л[ќ\™\Э€	РЫЬњЬ]HЩ™љXЩIЛYЩ[ќ€	ФШ\HZYY	ЛЭ]\О€	С›ЫЭЛ]\	ЛЬ™X]Y€	ЦY\Э\™^IИWK€Щ^Q›ЫЭХ\О€ЮИ[YN€	МLЊSIЛЭ\ЭЫY\Ћ€	РZYYЪ[‰Л\N€	ФЫ™HШ[	ЛYЩ[ќ€	Р[H^IЛЭ]\О€	Ф[™[™ЙИKИ[YN€	МLЋЊМIЛЭ\ЭЫY\Ћ€	ФШ\HX[ZЙЛ\N€	ХЪ]Р\	ЛYЩ[ќ€	Т[^HЪ[‰ЛЭ]\О€	Ф[™[™ЙИKИ[YN€	МОЊIЛЭ\ЭЫY\Ћ€	Х\ЫX[€[IЛ\N€	Ф[€™]љY]ЙЛYЩ[ќ€	ФШ\HZYY	ЛЭ]\О€	УЭ™\™YIИWB€K€Ш[\ЧШYЩ[ќ€В€ШЫЬSX™[€	У^HЫЬљЬЬXЩH0­И\њЫЫ[Э™\ќљY]ЙЛ€Э[[X\ћN€ИЭ[XYО€‹™]УXYО€ЭXYО€‹›ЫЭХ\СYN€KЭ™\™YQ›ЫЭХ\О€‹XЭ]™PЭ\ЭЫY\њО€Ќ‹ЫЬЩYX[О€ЛЫЫќ™\њЪ[Ы”]N€L‹ЌK›ЫЪЪ[™Х›Ы[YN€	ФФ€NIИK€XY[™›ЭО€МNЊ‹MЌ‹МЋНМKО‹Н‹—K€XYЫЭ\Щ\О€ЮИ[YN€	ХЩXњЪ]IЛ[YN€€KИ[YN€	ХЪ]Р\	Л[YN€ЋKИ[YN€	ХШ[ЛZ[‰Л[YN€MИKИ[YN€	Ф™Y™\њ[	Л[YN€LИWK€›ЫЭХ\\™›Ь›X[ЩN€ЮИ[YN€	РЫЫ\]Y	Л[YN€ЌKИ[YN€	Ф[™[™ЙЛ[YN€HKИ[YN€	Ф™\ШЪY[Y	Л[YN€ИKИ[YN€	УЭ™\™YIЛ[YN€€WK€ЫЫќ™\њЪ[Ы“Э™\ќљY]О€ЮИ[YN€	У^HXYЙЛ[YN€€KИ[YN€	РЫЫќXЭY	Л[YN€МHKИ[YN€	Ф]X[YљYY	Л[YN€NKИ[YN€	С›ЫЭЛ]\	Л[YN€L€KИ[YN€	У™YЫЭX][Ы‰Л[YN€ИKИ[YN€	Р›ЫЪЪ[™ЙЛ[YN€HKИ[YN€	РЫЬЩYЫЫ‰Л[YN€ИWK€YЩ[ќ\™›Ь›X[ЩN€ќ[€™XЩ[ќXYО€ЮИ[YN€	РZYYЪ[‰Л[љ]X[О€	РRЙЛЫЭ\ЩN€	ХЩXњЪ]IЛ[ќ\™\Э€	МH™Y\\ќY[ќ	ЛYЩ[ќ€	Р[H^IЛЭ]\О€	ТЭ	ЛЬ™X]Y€	ХЩ^IИKИ[YN€	Ц›ЮXH\љ\IЛ[љ]X[О€	Ц•	ЛЫЭ\ЩN€	ХШ[ЛZ[‰Л[ќ\™\Э€	С›ЫЩЫЭ\ќЬXЩIЛYЩ[ќ€	Р[H^IЛЭ]\О€	РЫЫќXЭY	ЛЬ™X]Y€	ЦY\Э\™^IИKИ[YN€	Т\HX[ZЙЛ[љ]X[О€	ТIЛЫЭ\ЩN€	Ф™Y™\њ[	Л[ќ\™\Э€	М€™Y\\ќY[ќ	ЛYЩ[ќ€	Р[H^IЛЭ]\О€	С›ЫЭЛ]\	ЛЬ™X]Y€	УШЭ‰ИWK€Щ^Q›ЫЭХ\О€ЮИ[YN€	МLЊSIЛЭ\ЭЫY\Ћ€	РZYYЪ[‰Л\N€	ФЫ™HШ[	ЛYЩ[ќ€	Р[H^IЛЭ]\О€	Ф[™[™ЙИKИ[YN€	МОЊIЛЭ\ЭЫY\Ћ€	Ц›ЮXH\љ\IЛ\N€	Ф[€™]љY]ЙЛYЩ[ќ€	Р[H^IЛЭ]\О€	УЭ™\™YIИKИ[YN€	МNЊIЛЭ\ЭЫY\Ћ€	Т\HX[ZЙЛ\N€	ХЪ]Р\	ЛYЩ[ќ€	Р[H^IЛЭ]\О€	РЫЫ\]Y	ИWB€BџNВ™\Ъ›Ш\™ћT›ЫKљ€HИ‹‹™\Ъ›Ш\™ћT›ЫKњШ[\ЧШYЩ[ќШЫЬSX™[€	Ф[ЬHЬ\][ЫњИЭ™\ќљY]ЙИNВ™\Ъ›Ш\™ћT›ЫKњ›Ъ™XЭЫX[YЩ\€HИ‹‹™\Ъ›Ш\™ћT›ЫKњШ[\ЧЫX[YЩ\‹ШЫЬSX™[€	ФШ[\ИX[HЬ\][ЫњЙИNВ‚™ќ[Э[Ы€\ЬЭЫЬ™\Ъ
+\ЬЭЫЬ™Ш[H	Ш]\™][K[ШШ[Y[[ЙКHВ€™]\›€Ьћ\ЛњШЬћ\Ю[К\ЬЭЫЬ™Ш[Ќ
+KќФЭљ[™К	Ъ^	КNВџB‚ЫЫњЭ\Щ\њИHВ€ИY€	Э\Ь—МIЛќ[Ы[YN€	УZX[€Ш\X\И\ЪY‰Л[XZ[€	ЭШ\X\Р]\™][KЫЫIЛЫ™N€	ММLIЛ\ЬЭЫЬ™Ъ\Ъ€\ЬЭЫЬ™\Ъ
+	ХШ\X\РLЊЙКK›ЫN€	ЬЭ\\—ШYZ[‰ЛX[WЪY€ќ[Э]\О€	ШXЭ]™IИK€ИY€	Э\Ь—М‰Лќ[Ы[YN€	СXH[IЛ[XZ[€	ЩXP]\™][KЫЫIЛЫ™N€	ММL‰Л\ЬЭЫЬ™Ъ\Ъ€\ЬЭЫЬ™\Ъ
+	Ф[PLЊЙКK›ЫN€	ЬШ[\ЧЫX[YЩ\‰ЛX[WЪY€	ЭX[WШIЛЭ]\О€	ШXЭ]™IИK€ИY€	Э\Ь—МЙЛќ[Ы[YN€	РY[€X™[™ZX[‰Л[XZ[€	ШY[ђ]\™][KЫЫIЛЫ™N€	ММLЙЛ\ЬЭЫЬ™Ъ\Ъ€\ЬЭЫЬ™\Ъ
+	Ф™ZX[ђLЊЙКK›ЫN€	ЬШ[\ЧШYЩ[ќ	ЛX[WЪY€	ЭX[WШIЛЭ]\О€	ШXЭ]™IИK€ИY€	Э\Ь—М	Лќ[Ы[YN€	ФШ\ZX€[H[ЙЛ[XZ[€	ЬШ\ZXђ]\™][KЫЫIЛЫ™N€	ММL	Л\ЬЭЫЬ™Ъ\Ъ€\ЬЭЫЬ™\Ъ
+	Ф[РLЊН	КK›ЫN€	ЬШ[\ЧШYЩ[ќ	ЛX[WЪY€	ЭX[WШIЛЭ]\О€	ШXЭ]™IИK€ИY€	Э\Ь—МIЛќ[Ы[YN€	Т\љ\И[IЛ[XZ[€	Ъ\љ\Р]\™][KЫЫIЛЫ™N€	ММLIЛ\ЬЭЫЬ™Ъ\Ъ€\ЬЭЫЬ™\Ъ
+	Р[PLЊН	КK›ЫN€	ЬШ[\ЧШYЩ[ќ	ЛX[WЪY€	ЭX[WШIЛЭ]\О€	ШXЭ]™IИK€ИY€	Э\Ь—М‰Лќ[Ы[YN€	Х[XZ[XZZШ[‰Л[XZ[€	Э[XZ[XZ]\™][KЫЫIЛЫ™N€	ММL‰Л\ЬЭЫЬ™Ъ\Ъ€\ЬЭЫЬ™\Ъ
+	РZШ[ђLЊЙКK›ЫN€	ЬШ[\ЧШYЩ[ќ	ЛX[WЪY€	ЭX[WШIЛЭ]\О€	ШXЭ]™IИK€ИY€	Э\Ь—МЙЛќ[Ы[YN€	Фљ[\ЪHЪ[‰Л[XZ[€	Ьљ[\ЪP]\™][KЫЫIЛЫ™N€	ММLЙЛ\ЬЭЫЬ™Ъ\Ъ€\ЬЭЫЬ™\Ъ
+	ТЪ[ђLЊЙКK›ЫN€	ЬШ[\ЧШYЩ[ќ	ЛX[WЪY€	ЭX[WШIЛЭ]\О€	ШXЭ]™IИK€ИY€	Э\Ь—М	Лќ[Ы[YN€	У]Z[[XYШ\[Z[‰Л[XZ[€	Ы]Z[[XYњШ\[Z[ђ]\™][KЫЫIЛЫ™N€	ММL	Л\ЬЭЫЬ™Ъ\Ъ€\ЬЭЫЬ™\Ъ
+	ФШ\[Z[ђLЊЙКK›ЫN€	ЬШ[\ЧШYЩ[ќ	ЛX[WЪY€	ЭX[WШIЛЭ]\О€	ШXЭ]™IИB—NВ‚ЫЫњЭФ“WХSQV“У‘HH	Р\ЪXKТШ\XЪIОВЫЫњЭTСT—ТS•’UWФХUTСTИHЙУ›ЭЩ[ќ	Л	Ф[™[™ЙЛ	ФЩ[ќ	Л	РXШЩ\Y	Л	С^\™Y	Л	СZ[Y	ЧNВЫЫњЭTСT—РPХU’UWФХUTСTИHЙУЫ›[™IЛ	УЩ™›[™IЛ	Р]Ш^IЧNВЫЫњЭTСT—ФХUTЧУP‘SИHИXЭ]™N€	РXЭ]™IЛ[XЭ]™N€	Т[XЭ]™IЛ[™[™О€	Ф[™[™ЙЛЭ\Ь[™Y€	ФЭ\Ь[™Y	ИNВЫЫњЭTСT—Ф“УWУP‘SИHИЭ\\—ШYZ[Ћ€	ФЭ\\€YZ[‰ЛШ[\ЧЫX[YЩ\Ћ€	ФШ[\ИX[YЩ\‰ЛШ[\ЧШYЩ[ќ€	ФШ[\И^XЭ]]™IЛЋ€	Т‰Л›Ъ™XЭЫX[YЩ\Ћ€	Ф›Ъ™XЭX[YЩ\‰ИNВ•TСT—Ф“УWУP‘SЛњШ[\ЧШYЩ[ќH	ФШ[\И^XЭ]]™IОВЫЫњЭX[\ИHВ€ИY€	ЭX[WШIЛ[YN€	ФШ[\ИX[HIЛ\ШЬљ\[ЫЋ€	Фљ[X\ћHZЬ™HШ[\И\ЪЙЛX[YЩ\—ЪY€	Э\Ь—М‰ИB—NВЫЫњЭ\Щ\’[ќљ]\ИH™]ИX\
+
+NВЫЫњЭ\Щ\ђ]Y]ЩЬИH™]ИX\
+
+NВќ\Щ\њЛ™›Ь‘XXЪ
+
+\Щ\‹[™^
+HO€В€ЫЫњЭЬ™X]Y]H\Щ\‹Ь™X]YШ]	МЊЌ‹LLLUЊЊЊ‰ОВ€\Щ\‹Ь™X]YШ]HЬ™X]Y]В€\Щ\‹ќ\]YШ]H\Щ\‹ќ\]YШ]Ь™X]Y]В€\Щ\‹љ[ќљ]WЬЭ]\ИH\Щ\‹љYOOH	Э\Ь—М‰ИИ	С^\™Y	И€\Щ\‹љYOOH	Э\Ь—М	ИИ	Ф[™[™ЙИ€[™^OOHHИ	ФЩ[ќ	И€	РXШЩ\Y	ОВ€\Щ\‹XЭ]љ]WЬЭ]\ИH[™^ИИ	УЫ›[™IИ€[™^OOHИИ	Р]Ш^IИ€	УЩ™›[™IОВ€\Щ\‹›]\ЭШЪ[™ЩWЬ\ЬЭЫЬ™H›ЫЫX[Љ\Щ\‹›]\ЭШЪ[™ЩWЬ\ЬЭЫЬ™
+NВ€\Щ\‹љ\ЧЭ[\Ь\ћWЬ\ЬЭЫЬ™H›ЫЫX[Љ\Щ\‹љ\ЧЭ[\Ь\ћWЬ\ЬЭЫЬ™
+NВ€\Щ\‹ќ[\Ь\ћWЬ\ЬЭЫЬ™Щ^\™\ЧШ]H\Щ\‹ќ[\Ь\ћWЬ\ЬЭЫЬ™Щ^\™\ЧШ][™Yљ[™YВ€\Щ\‹XШЩ\ЬЧЩ[XZ[ЬЩ[ќШ]H\Щ\‹XШЩ\ЬЧЩ[XZ[ЬЩ[ќШ]
+\Щ\‹љ[ќљ]WЬЭ]\ИOOH	ФЩ[ќ	ИИ	МЊЌ‹LLLЊMNЊЊ‰И€[™Yљ[™Y
+NВ€\Щ\‹љ[ќљ]WШXШЩ\YШ]H\Щ\‹љ[ќљ]WЬЭ]\ИOOH	РXШЩ\Y	ИИ	МЊЌ‹LLL•NЊЊЊ‰И€[™Yљ[™YВ€\Щ\‹›\ЭЫЩЪ[—Ш]H\Щ\‹›\ЭЫЩЪ[—Ш]
+[™^HИ	МЊЌ‹LLLUОЊМЊЊ‰И€[™Yљ[™Y
+NВ€\Щ\‹›\ЭШXЭ]љ]WШ]H\Щ\‹›\ЭШXЭ]љ]WШ]\Щ\‹›\ЭЫЩЪ[—Ш]\Щ\‹ќ\]YШ]В€\Щ\‹Ь™X]YШћHH\Щ\‹Ь™X]YШћH	Э\Ь—МIОВ€\Щ\‹Ь™X]YШћWЫ[YHH\Щ\‹Ь™X]YШћWЫ[YH	ХШ\X\ЙОВџJNВ‚›]XYИHВ€ИY€	ЫXYМIЛќ[Ы[YN€	РZYYЪ[‰Л[љ]X[О€	РRЙЛЫ™N€	ММЊKMЋLL	ЛЪ]Ш\Ыќ[X™\Ћ€	ММЊKMЋLL	Л[XZ[€	ШZYY^[\KЫЫIЛЪ]N€	УZЬ™IЛ\™XN€	РZљXHЭЫ‰Л[ќ\™\ЭYЪ[Ћ€	МH™Y\\ќY[ќ	Л›Ь\ќWЭ\N€	Р\\ќY[ќ	ЛќYЩ]€	ФФ€ЌSIЛ™Y™\њ™YЫШШ][ЫЋ€	ФЩXЭЬ€ЙЛ\њЬЩN€	Т[ќ™\ЭY[ќ	Лќ^Z[™ЧЭ[Y[[™N€	ХЪ][€М^\ЙЛљ[[Ъ[™ЧЬ™\]Z\™Y€[ЩKXYЬЫЭ\ЩN€	ХЩXњЪ]IЛЭ]\О€	ТЭ	Лљ[Ьљ]N€	ТYЪ	ЛYЬО€ЙТYЪ[ќ[ќ	Л	Р\\ќY[ќќ^Y\‰ЧK\ЬЪYЫ™YШYЩ[ќЪY€	Э\Ь—МЙЛ\ЬЪYЫ™YШYЩ[ќ€	Р[H^IЛ\ЬЪYЫ™YЭX[WЪY€	ЭX[WШIЛЬ™X]YШћN€	Э\Ь—М‰Л\ЭШЫЫќXЭYШ]€	ХЩ^IЛ™^Щ›ЫЭЧЭ\Ш]€	ХЩ^H0­ИЊIЛЬ™X]YШ]€	МЊЌ‹LLL	Л\]YШ]€	МЊЌ‹LLL	ИK€ИY€	ЫXYМ‰Лќ[Ы[YN€	ФШ\HX[ZЙЛ[љ]X[О€	ФУIЛЫ™N€	ММNNLЊIЛЪ]Ш\Ыќ[X™\Ћ€	ММNNLЊIЛ[XZ[€	ЬШ\P^[\KЫЫIЛЪ]N€	УZЬ™IЛ\™XN€	СЭ[™\™ЙЛ[ќ\™\ЭYЪ[Ћ€	РЫЫ[Y\ЪX[ЪЬ	Л›Ь\ќWЭ\N€	РЫЫ[Y\ЪX[	ЛќYЩ]€	ФФ€НSIЛ™Y™\њ™YЫШШ][ЫЋ€	УX[ЫЫ[Y\ЪX[X‰Л\њЬЩN€	Рќ\Ъ[™\ЬЙЛќ^Z[™ЧЭ[Y[[™N€	Мx $МИ[ЫќЙЛљ[[Ъ[™ЧЬ™\]Z\™Y€[ЩKXYЬЫЭ\ЩN€	ХЪ]Р\	ЛЭ]\О€	У™]ЙЛљ[Ьљ]N€	УYY][IЛYЬО€ЙРЫЫ[Y\ЪX[[ќ\™\Э	ЧK\ЬЪYЫ™YШYЩ[ќЪY€	Э\Ь—МЙЛ\ЬЪYЫ™YШYЩ[ќ€	Р[H^IЛ\ЬЪYЫ™YЭX[WЪY€	ЭX[WШIЛЬ™X]YШћN€	Э\Ь—М‰Л\ЭШЫЫќXЭYШ]€	У›ЭЫЫќXЭY	Л™^Щ›ЫЭЧЭ\Ш]€	ХЫ[Ьњ›ЭИ0­ИLNЊSIЛЬ™X]YШ]€	МЊЌ‹LLL	Л\]YШ]€	МЊЌ‹LLL	ИK€ИY€	ЫXYМЙЛќ[Ы[YN€	Х\ЫX[€[IЛ[љ]X[О€	ХPIЛЫ™N€	МММЛMМNLЋН	ЛЪ]Ш\Ыќ[X™\Ћ€	МММЛMМNLЋН	Л[XZ[€	Э\ЫX[ђ^[\KЫЫIЛЪ]N€	Т\Ы[XXY	Л\™XN€	С‹N	Л[ќ\™\ЭYЪ[Ћ€	РЫЬњЬ]HЩ™љXЩIЛ›Ь\ќWЭ\N€	РЫЫ[Y\ЪX[	ЛќYЩ]€	ФФ€IЛ™Y™\њ™YЫШШ][ЫЋ€	Рќ\Ъ[™\ЬИ\ЭљXЭ	Л\њЬЩN€	Рќ\Ъ[™\ЬЙЛќ^Z[™ЧЭ[Y[[™N€	Мx $МИ[ЫќЙЛљ[[Ъ[™ЧЬ™\]Z\™Y€ќYKXYЬЫЭ\ЩN€	ФШ[\И\ќ™\‰ЛЭ]\О€	С›ЫЭЛ]\	Лљ[Ьљ]N€	ТYЪ	ЛYЬО€ЙТYЪќYЩ]	Л	С›ЫЭЛ]\™YYY	ЧK\ЬЪYЫ™YШYЩ[ќЪY€	Э\Ь—М‰Л\ЬЪYЫ™YШYЩ[ќ€	ФШ[\ИX[YЩ\‰Л\ЬЪYЫ™YЭX[WЪY€	ЭX[WШIЛЬ™X]YШћN€	Э\Ь—М‰Л\ЭШЫЫќXЭYШ]€	ЦY\Э\™^IЛ™^Щ›ЫЭЧЭ\Ш]€	УШЭL0­ИLЊМSIЛЬ™X]YШ]€	МЊЌ‹LLLЙЛ\]YШ]€	МЊЌ‹LLL	ИK€ИY€	ЫXYМ	Лќ[Ы[YN€	С][XHZYY	Л[љ]X[О€	СђIЛЫ™N€	МНKMЊЋLLIЛЪ]Ш\Ыќ[X™\Ћ€	МНKMЊЋLLIЛ[XZ[€	Щ][XP^[\KЫЫIЛЪ]N€	УZЬ™IЛ\™XN€	СIЛ[ќ\™\ЭYЪ[Ћ€	М€™Y\\ќY[ќ	Л›Ь\ќWЭ\N€	Р\\ќY[ќ	ЛќYЩ]€	ФФ€М“IЛ™Y™\њ™YЫШШ][ЫЋ€	ФЩXЭЬ€ЙЛ\њЬЩN€	С[™\ЩIЛќ^Z[™ЧЭ[Y[[™N€	ХЪ][€М^\ЙЛљ[[Ъ[™ЧЬ™\]Z\™Y€[ЩKXYЬЫЭ\ЩN€	СXЩX›ЫЪЙЛЭ]\О€	Хљ\Ъ]ШЪY[Y	Лљ[Ьљ]N€	Х’T	ЛYЬО€ЙХ’T	Л	С[Z[Hќ^Y\‰ЧK\ЬЪYЫ™YШYЩ[ќЪY€	Э\Ь—М‰Л\ЬЪYЫ™YШYЩ[ќ€	ФШ[\ИX[YЩ\‰Л\ЬЪYЫ™YЭX[WЪY€	ЭX[WШIЛЬ™X]YШћN€	Э\Ь—М‰Л\ЭШЫЫќXЭYШ]€	ХЩ^IЛ™^Щ›ЫЭЧЭ\Ш]€	ХЩ^H0­ИЋЊIЛЬ™X]YШ]€	МЊЌ‹LLLЙЛ\]YШ]€	МЊЌ‹LLL	ИK€ИY€	ЫXYМIЛќ[Ы[YN€	Рљ[[\ЬШZ[‰Л[љ]X[О€	Р’	ЛЫ™N€	ММL‹NLLЊО	ЛЪ]Ш\Ыќ[X™\Ћ€	ММL‹NLLЊО	Л[XZ[€	Шљ[[^[\KЫЫIЛЪ]N€	СZ\Ш[XY	Л\™XN€	РШ[[›ШY	Л[ќ\™\ЭYЪ[Ћ€	ТЭ[›ЫЫIЛ›Ь\ќWЭ\N€	ТЬЬ][]IЛќYЩ]€	ФФ€LIЛ™Y™\њ™YЫШШ][ЫЋ€	ТЬЬ][]HЪ[™ЙЛ\њЬЩN€	Т[ќ™\ЭY[ќ	Лќ^Z[™ЧЭ[Y[[™N€	С^Ьљ[™ЙЛљ[[Ъ[™ЧЬ™\]Z\™Y€[ЩKXYЬЫЭ\ЩN€	ХЩXњЪ]IЛЭ]\О€	У™YЫЭX][Ы‰Лљ[Ьљ]N€	ТYЪ	ЛYЬО€ЙТ[ќ™\ЭЬ‰Л	ТYЪќYЩ]	ЧK\ЬЪYЫ™YШYЩ[ќЪY€	Э\Ь—М‰Л\ЬЪYЫ™YШYЩ[ќ€	ФШ[\ИX[YЩ\‰Л\ЬЪYЫ™YЭX[WЪY€	ЭX[WШIЛЬ™X]YШћN€	Э\Ь—М‰Л\ЭШЫЫќXЭYШ]€	ЦY\Э\™^IЛ™^Щ›ЫЭЧЭ\Ш]€	УШЭH0­ИЋЊIЛЬ™X]YШ]€	МЊЌ‹LLL‰Л\]YШ]€	МЊЌ‹LLL	ИK€ИY€	ЫXYМ‰Лќ[Ы[YN€	Ц›ЮXH\љ\IЛ[љ]X[О€	Ц•	ЛЫ™N€	ММЊ‹LLMОIЛЪ]Ш\Ыќ[X™\Ћ€	ММЊ‹LLMОIЛ[XZ[€	Ю›ЮXKќ^[\KЫЫIЛЪ]N€	УZЬ™IЛ\™XN€	У[Щ[ЭЫ‰Л[ќ\™\ЭYЪ[Ћ€	С›ЫЩЫЭ\ќЬXЩIЛ›Ь\ќWЭ\N€	РЫЫ[Y\ЪX[	ЛќYЩ]€	ФФ€ЋIЛ™Y™\њ™YЫШШ][ЫЋ€	С›ЫЩЫЭ\ќ	Л\њЬЩN€	Рќ\Ъ[™\ЬЙЛќ^Z[™ЧЭ[Y[[™N€	Мx $МИ[ЫќЙЛљ[[Ъ[™ЧЬ™\]Z\™Y€[ЩKXYЬЫЭ\ЩN€	ХШ[ЛZ[‰ЛЭ]\О€	РЫЫќXЭY	Лљ[Ьљ]N€	УYY][IЛYЬО€ЙФ™]Z[’T	ЧK\ЬЪYЫ™YШYЩ[ќЪY€	Э\Ь—МЙЛ\ЬЪYЫ™YШYЩ[ќ€	Р[H^IЛ\ЬЪYЫ™YЭX[WЪY€	ЭX[WШIЛЬ™X]YШћN€	Э\Ь—МЙЛ\ЭШЫЫќXЭYШ]€	М€^\ИYЫЙЛ™^Щ›ЫЭЧЭ\Ш]€	УШЭLH0­ИLЋЊIЛЬ™X]YШ]€	МЊЌ‹LLLIЛ\]YШ]€	МЊЌ‹LLL	ИB—NВЫЫњЭXYXЭ]љ]Y\ИH™]ИX\
+XYЛ›X\
+XYO€ЫXYљYЮИY€	ЫXYљYWШXЭ]љ]WМXXЭ]љ]WЭ\N€	УXYЬ™X]Y	Л\ШЬљ\[ЫЋ€XYЬ™X]Yњ›ЫH	ЫXY›XYЬЫЭ\Щ_X\Щ\—ЪY€XYЬ™X]YШћKЬ™X]YШ]€XYЬ™X]YШ]WWJJNВ‚›]Э\ЭЫY\њИHXYЛњЫXЩJJK›X\
+
+XY[™^
+HO€
+В€Y€Э\ЭЫY\—ЙФЭљ[™К[™^
+ИJKњYЭ\ќ
+Л	М	К_X€XYЪY€XYљY€ќ[Ы[YN€XY™ќ[Ы[YK€Ы™N€XYњЫ™K€Ъ]Ш\Ыќ[X™\Ћ€XYќЪ]Ш\Ыќ[X™\‹€[XZ[€XY™[XZ[€Ъ]N€XYЪ]K€\™XN€XY\™XK€™Y™\њ™YШЫЫќXЭЫY]Щ€[™^	H€И	ХЪ]Р\	И€	ФЫ™HШ[	Л€[ќ\™\ЭYЪ[Ћ€XYљ[ќ\™\ЭYЪ[‹€›Ь\ќWЭ\N€XYњ›Ь\ќWЭ\K€ќYЩ]€XYќYЩ]€™Y™\њ™YЫШШ][ЫЋ€XYњ™Y™\њ™YЫШШ][Ы‹€\њЬЩN€XYњ\њЬЩK€ќ^Z[™ЧЭ[Y[[™N€XYќ^Z[™ЧЭ[Y[[™K€љ[[Ъ[™ЧЬ™\]Z\™Y€XY™љ[[Ъ[™ЧЬ™\]Z\™Y€Э\ЭЫY\—ЬЭ]\О€Э]\ХYЬЛ››Ь›X[^™JXYњЭ]\КK€XYЬЫЭ\ЩN€XY›XYЬЫЭ\ЩK€YЬО€XYќYЬЛ€\ЬЪYЫ™YШYЩ[ќЪY€XY\ЬЪYЫ™YШYЩ[ќЪY€\ЬЪYЫ™YШYЩ[ќ€XY\ЬЪYЫ™YШYЩ[ќ€\ЬЪYЫ™YЭX[WЪY€XY\ЬЪYЫ™YЭX[WЪY€Ь™X]YШћN€XYЬ™X]YШћK€\ЭШЫЫќXЭYШ]€XY›\ЭШЫЫќXЭYШ]€™^Щ›ЫЭЧЭ\Ш]€XY›™^Щ›ЫЭЧЭ\Ш]€Ь™X]YШ]€XYЬ™X]YШ]€\]YШ]€XYќ\]YШ]џJJNВЫЫњЭЭ\ЭЫY\ђXЭ]љ]Y\ИH™]ИX\
+Э\ЭЫY\њЛ›X\
+Э\ЭЫY\€O€ШЭ\ЭЫY\‹љYЮИY€	ШЭ\ЭЫY\‹љYWШXЭ]љ]WМXXЭ]љ]WЭ\N€	РЭ\ЭЫY\€›Щљ[HЬ™X]Y	Л\ШЬљ\[ЫЋ€›Щљ[H[љЩYњ›ЫH	ШЭ\ЭЫY\‹›XYЪYX\Щ\—ЪY€Э\ЭЫY\‹Ь™X]YШћKЬ™X]YШ]€Э\ЭЫY\‹Ь™X]YШ]WWJJNВЫЫњЭЭ\ЭЫY\“›Э\ИH™]ИX\
+Э\ЭЫY\њЛ›X\
+Э\ЭЫY\€O€ШЭ\ЭЫY\‹љYЮИY€	ШЭ\ЭЫY\‹љYWЫ›ЭWМX›ЭN€	Т[љ]X[[њ]Z\ћHШ\\™Y[™›Э]Y›Ь€H[Y[H›ЫЭЛ]\‰Л\Щ\—ЪY€Э\ЭЫY\‹\ЬЪYЫ™YШYЩ[ќЪYЬ™X]YШ]€Э\ЭЫY\‹Ь™X]YШ]WWJJNВЫЫњЭЭ\ЭЫY\‘›ЫЭХ\ИH™]ИX\
+Э\ЭЫY\њЛ›X\
+Э\ЭЫY\€O€ШЭ\ЭЫY\‹љYЮИY€	ШЭ\ЭЫY\‹љYWЩ›ЫЭЭ\МX\N€	ФЫ™HШ[	ЛYWЩ]N€Э\ЭЫY\‹›™^Щ›ЫЭЧЭ\Ш]YЩ[ќ€Э\ЭЫY\‹\ЬЪYЫ™YШYЩ[ќЭ]\О€Э\ЭЫY\‹Э\ЭЫY\—ЬЭ]\ИOOH	С›ЫЭЛ]\	ИИ	Ф[™[™ЙИ€	РЫЫ\]Y	Л›ЭN€	Ф™]љY]ИH]\Э^[Y[ќ[€[™™^Э\Л‰ИWWJJNВ‚ЫЫњЭ›ЫЭХ\ЩYYHВ€ИY€	Щ›ЫЭЭ\МIЛЭ\ЭЫY\—ЪY€	ШЭ\ЭЫY\—МIЛXYЪY€	ЫXYМIЛ›ЫЭЧЭ\Э\N€	ФЫ™HШ[	ЛYWЩ]N€	МЊЌ‹LLL	ЛYWЭ[YN€	МLЊ	Лљ[Ьљ]N€	ТYЪ	ЛЭ]\О€	Ф[™[™ЙЛ›Э\О€	С\ШЭ\ЬИ›ЫЬ€ЭZ]H›ЫЪЪ[™И[™^[Y[ќ[‹‰ИK€ИY€	Щ›ЫЭЭ\М‰ЛЭ\ЭЫY\—ЪY€	ШЭ\ЭЫY\—М‰ЛXYЪY€	ЫXYМ‰Л›ЫЭЧЭ\Э\N€	ХЪ]Р\	ЛYWЩ]N€	МЊЌ‹LLLIЛYWЭ[YN€	МLЋЊМ	Лљ[Ьљ]N€	УYY][IЛЭ]\О€	Ф[™[™ЙЛ›Э\О€	ФЩ[™HЫЫ[Y\ЪX[^[Y[ќШЪY[K‰ИK€ИY€	Щ›ЫЭЭ\МЙЛЭ\ЭЫY\—ЪY€	ШЭ\ЭЫY\—МЙЛXYЪY€	ЫXYМЙЛ›ЫЭЧЭ\Э\N€	Ф^[Y[ќ[€›ЫЭЛ]\	ЛYWЩ]N€	МЊЌ‹LLLЙЛYWЭ[YN€	МMNЊ	Лљ[Ьљ]N€	ТYЪ	ЛЭ]\О€	УЭ™\™YIЛ›Э\О€	РЫЫ™љ\›H\ШЬ›ЭИ[њЭ[Y[ќZ[\ЭЫ™K‰ИK€ИY€	Щ›ЫЭЭ\М	ЛЭ\ЭЫY\—ЪY€	ШЭ\ЭЫY\—М	ЛXYЪY€	ЫXYМ	Л›ЫЭЧЭ\Э\N€	ФЪ]Hљ\Ъ]™[Z[™\‰ЛYWЩ]N€	МЊЌ‹LLL	ЛYWЭ[YN€	МMОЊ	Лљ[Ьљ]N€	УYY][IЛЭ]\О€	РЫЫ\]Y	Л›Э\О€	УЫ‹\Ъ]HШ[\ћH›ЫЪЪ[™ИЫЫ™љ\›YY‰ИK€ИY€	Щ›ЫЭЭ\МIЛЭ\ЭЫY\—ЪY€	ШЭ\ЭЫY\—МIЛXYЪY€	ЫXYМIЛ›ЫЭЧЭ\Э\N€	Р›ЫЪЪ[™И›ЫЭЛ]\	ЛYWЩ]N€	МЊЌ‹LLLLIЛYWЭ[YN€	МLNЊ	Лљ[Ьљ]N€	УЭЙЛЭ]\О€	Ф™\ШЪY[Y	Л›Э\О€	Ф™]љY]ИЭ[›ЫЫH[ќ™\ЭY[ќШЭ[Y[ќЛ‰ИB—NВ›]›ЫЭХ\ИH›ЫЭХ\ЩYY›X\
+][HO€В€ЫЫњЭЭ\ЭЫY\€HЭ\ЭЫY\њЛ™љ[™
+[ќћHO€[ќћKљYOOH][KЭ\ЭЫY\—ЪY
+NВ€™]\›€И‹‹љ][KЭ\ЭЫY\—Ы[YN€Э\ЭЫY\ЏЛ™ќ[Ы[YH	Х[љЫ›ЭЫ€Э\ЭЫY\‰ЛЭ\ЭЫY\—ЬЫ™N€Э\ЭЫY\ЏЛњЫ™H	ЙЛ\ЬЪYЫ™YШYЩ[ќЪY€Э\ЭЫY\ЏЛ\ЬЪYЫ™YШYЩ[ќЪYќ[\ЬЪYЫ™YШYЩ[ќ€Э\ЭЫY\ЏЛ\ЬЪYЫ™YШYЩ[ќ	Х[\ЬЪYЫ™Y	Л\ЬЪYЫ™YЭX[WЪY€Э\ЭЫY\ЏЛ\ЬЪYЫ™YЭX[WЪYќ[XYЬЭ]\О€Э\ЭЫY\ЏЛЭ\ЭЫY\—ЬЭ]\И	РXЭ]™IЛ\ЭШXЭ]љ]N€Э\ЭЫY\ЏЛ›\ЭШЫЫќXЭYШ]	У›ЭЫЫќXЭY	ЛЬ™X]YШћN€Э\ЭЫY\ЏЛЬ™X]YШћHЭ\ЭЫY\ЏЛ\ЬЪYЫ™YШYЩ[ќЪYќ[Ь™X]YШ]€	МЊЌ‹LLLЊЊЊ‰Л\]YШ]€	МЊЌ‹LLLЊЊЊ‰Л™\ШЪY[WЪ\ЭЬћN€ЧHNВџJNВЫЫњЭ›ЫЭХ\XЭ]љ]Y\ИH™]ИX\
+›ЫЭХ\Л›X\
+][HO€Ъ][KљYЮИY€	Ъ][KљYWШXЭ]љ]WМXXЭ]љ]WЭ\N€	С›ЫЭЛ]\ШЪY[Y	Л\ШЬљ\[ЫЋ€	Ъ][K™›ЫЭЧЭ\Э\_HШЪY[Y›Ь€	Ъ][K™YWЩ]_H]	Ъ][K™YWЭ[Y_X\Щ\—ЪY€][K\ЬЪYЫ™YШYЩ[ќЪYЬ™X]YШ]€][KЬ™X]YШ]WWJJNВ‚™ќ[Э[Ы€X›XХ\Щ\Љ\Щ\ЉHВ€ЫЫњЭИ\ЬЭЫЬ™Ъ\ЪШЬ™Y[—ШXШЩ\ЬЛШЬ™Y[ђXШЩ\ЬЛ‹‹њШY™HHH\Щ\ЋВ€ЫЫњЭ™\Щ[ЩHHXШЫЭ[ќ™Y™\™[Щ\Л™Щ]
+\Щ\‹љY
+OЛњ™\Щ[ЩWЬЭ]\ИЯNВ€ЫЫњЭ™\Щ[ЩTЭ]\ИH\Щ\ђXЭ]љ]TЭ]\К\Щ\ЉNВ€™]\›€И‹‹њШY™KШЬ™Y[ђXШЩ\ЬО€Y™™XЭ]™TШЬ™Y[ђXШЩ\ЬК\Щ\ЉK\РЭ\ЭЫTШЬ™Y[ђXШЩ\ЬО€\РЭ\ЭЫTШЬ™Y[ђXШЩ\ЬК\Щ\ЉKЫЫ\[ћQ]PXШЩ\ЬО€\РЫЫ\[ћQ]PXШЩ\ЬК\Щ\ЉK™\Щ[ЩWЬЭ]\О€ШY™Kњ™\Щ[ЩWЬЭ]\И™\Щ[ЩKњЭ]\Иќ[™\Щ[ЩWЫ[ЩN€ШY™Kњ™\Щ[ЩWЫ[ЩH™\Щ[ЩK›[ЩHќ[™\Щ[ЩTЭ]\ИNВџB‚™ќ[Э[Ы€\Щ\•X[S[YJX[RY
+HИ™]\›€X[RYOOH	ЭX[WШIИX[RYOOH	ЭX[WШ‰ИИ	ФШ[\ИX[HIИ€X[\Л™љ[™
+X[HO€X[KљYOOHX[RY
+OЛ›[YH	ЙОИB™ќ[Э[Ы€\Щ\”ШЫЬYКXЭЬ‹\™Щ]
+HИ™]\›€›ЫЫX[ЉXЭЬ€	‰€\™Щ]	‰€
+XЭЬ‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И
+\ФШ[\УX[YЩ\”ШЫЬT›ЫJXЭЬ‹њ›ЫJH	‰€XЭЬ‹ќX[WЪY	‰€\™Щ]њ›ЫHOOH	ЬШ[\ЧШYЩ[ќ	И	‰€\™Щ]ќX[WЪYOOHXЭЬ‹ќX[WЪY
+JJNИBЫЫњЭ‘TСSђСWУУ“S‘WХТS‘ХЧУTИH€
+€Њ
+€LВЫЫњЭ‘TСSђСWРUРVWХТS‘ХЧУTИHMH
+€Њ
+€LВ™ќ[Э[Ы€\Щ\ђXЭ]љ]TЭ]\К\Щ\‹›ЭИH]K››ЭК
+JHВ€Y€
+]\Щ\€\Щ\‹њЭ]\ИOOH	ШXЭ]™IКH™]\›€	УЩ™›[™IОВ€ЫЫњЭX[ќX[HЭљ[™К\Щ\‹њ™\Щ[ЩWЬЭ]\ИXШЫЭ[ќ™Y™\™[Щ\Л™Щ]
+\Щ\‹љY
+OЛњ™\Щ[ЩWЬЭ]\ПЛњЭ]\И	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+NВ€Y€
+ЙЫЫ›[™IЛ	Ш]Ш^IЛ	ЫЩ™›[™IЧKљ[ЫY\КX[ќX[
+JH™]\›€	ЫX[ќX[њЫXЩJJKќХ\\ђШ\ЩJ
+_IЫX[ќX[њЫXЩJJ_XВ€Y€
+]\Щ\‹›\ЭЫЩЪ[—Ш]
+H™]\›€	УЩ™›[™IОВ€ЫЫњЭ\ЭXЭ]љ]HH]Kњ\њЩJ\Щ\‹›\ЭШXЭ]љ]WШ]\Щ\‹›\ЭЫЩЪ[—Ш]	ЙКNВ€Y€
+Sќ[X™\‹љ\Сљ[љ]J\ЭXЭ]љ]JJH™]\›€	УЩ™›[™IОВ€ЫЫњЭYЩHHX]›X^
+›ЭИH\ЭXЭ]љ]JNВ€Y€
+YЩHH‘TСSђСWУУ“S‘WХТS‘ХЧУTКH™]\›€	УЫ›[™IОВ€Y€
+YЩHH‘TСSђСWРUРVWХТS‘ХЧУTКH™]\›€	Р]Ш^IОВ€™]\›€	УЩ™›[™IОВџB™ќ[Э[Ы€\Щ\“X[YЩ[Y[ќљY]КXЭЬ‹\™Щ]
+HВ€ЫЫњЭШY™HHX›XХ\Щ\Љ\™Щ]
+NВ€™]\›€И‹‹њШY™Kќ[[YN€\™Щ]™ќ[Ы[YK]]\•\›€\™Щ]]]\—Э\››ЫSX™[€TСT—Ф“УWУP‘SЦЭ\™Щ]њ›ЫWH\™Щ]њ›ЫKX[RY€\™Щ]ќX[WЪY[™Yљ[™YX[S[YN€\Щ\•X[S[YJ\™Щ]ќX[WЪY
+H\™Щ]ќX[WЫ[YH	ЙЛЭ]\О€TСT—ФХUTЧУP‘SЦЭ\™Щ]њЭ]\ЧH\™Щ]њЭ]\Л[ќљ]TЭ]\О€\™Щ]љ[ќљ]WЬЭ]\И	У›ЭЩ[ќ	ЛXЭ]љ]TЭ]\О€\Щ\ђXЭ]љ]TЭ]\К\™Щ]
+K]\ЭЪ[™ЩT\ЬЭЫЬ™€›ЫЫX[Љ\™Щ]›]\ЭШЪ[™ЩWЬ\ЬЭЫЬ™
+K\Х[\Ь\ћT\ЬЭЫЬ™€›ЫЫX[Љ\™Щ]љ\ЧЭ[\Ь\ћWЬ\ЬЭЫЬ™
+K[\Ь\ћT\ЬЭЫЬ™^\™\Р]€\™Щ]ќ[\Ь\ћWЬ\ЬЭЫЬ™Щ^\™\ЧШ]XШЩ\ЬС[XZ[Щ[ќ]€\™Щ]XШЩ\ЬЧЩ[XZ[ЬЩ[ќШ][ќљ]PXШЩ\Y]€\™Щ]љ[ќљ]WШXШЩ\YШ]\ЭЩЪ[ђ]€\™Щ]›\ЭЫЩЪ[—Ш]\ЭXЭ]љ]P]€\™Щ]›\ЭШXЭ]љ]WШ]Ь™X]YћN€\™Щ]Ь™X]YШћH	Э\Ь—МIЛЬ™X]YћS[YN€\™Щ]Ь™X]YШћWЫ[YH	УZX[€Ш\X\И\ЪY‰ЛЬ™X]Y]€\™Щ]Ь™X]YШ]\]Y]€\™Щ]ќ\]YШ]Ш[“X[YЩN€\Щ\”ШЫЬYКXЭЬ‹\™Щ]
+KШ[‘[]N€XЭЬЏЛњ›ЫHOOH	ЬЭ\\—ШYZ[‰И	‰€\™Щ]њ›ЫHOOH	ЬЭ\\—ШYZ[‰И	‰€\™Щ]љYOOHXЭЬ‹љYШ[“Y\ЬШYЩN€Ш[“Y\ЬШYЩU\Щ\ЉXЭЬ‹\™Щ]
+K™\Ьќ]€Ь™\ЬќПШYЩ[ќYIЩ[ЫЩUT’PЫЫ\Ы™[ќ
+\™Щ]љY
+_XNВџB™ќ[Э[Ы€\Щ\“X[YЩ[Y[ќX[\КXЭЬЉHИ™]\›€X[\Л™љ[\ЉX[HO€XЭЬ‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰ИX[KљYOOHXЭЬ‹ќX[WЪY
+K›X\
+X[HO€
+ИY€X[KљY[YN€X[K›[YK\ШЬљ\[ЫЋ€X[K™\ШЬљ\[Ы‹X[YЩ\’Y€X[K›X[YЩ\—ЪYX[YЩ\“[YN€\Щ\њЛ™љ[™
+\Щ\€O€\Щ\‹љYOOHX[K›X[YЩ\—ЪY
+OЛ™ќ[Ы[YH	ЙЛY[X™\ђЫЭ[ќ€\Щ\њЛ™љ[\Љ\Щ\€O€\Щ\‹ќX[WЪYOOHX[KљY
+K›[™ЭJJNИB™ќ[Э[Ы€Щ[™\]U[\Ь\ћT\ЬЭЫЬ™
+
+HИ™]\›€]\™][IШЬћ\Лњ[™ЫPћ]\КX]›X^
+X]ЩZ[
+
+ќ[X™\ЉЮ\Э[TЩ][™ЬЛњЩXЭ\љ]OЛ›Z[љ[][WЬ\ЬЭЫЬ™Ы[™Э
+H
+HИЉJJKќФЭљ[™К	Ъ^	К_HNXИB™ќ[Э[Ы€[\Ь\ћT\ЬЭЫЬ™^\ћJ
+HИ™]\›€™]И]J]K››ЭК
+H
+И
+ќ[X™\ЉЮ\Э[TЩ][™ЬЛњЩXЭ\љ]OЛќ[\Ь\ћWЬ\ЬЭЫЬ™Щ^\ћWЪЭ\њКHМЉH
+€Њ
+€Њ
+€L
+KќТTУФЭљ[™К
+NИB™ќ[Э[Ы€\ЬЭЫЬ™ЫXЮTШ]\ЩљYY
+\ЬЭЫЬ™
+HИЫЫњЭЫXЮHHЮ\Э[TЩ][™ЬЛњЩXЭ\љ]HЯNИЫЫњЭ[YHHЭљ[™К\ЬЭЫЬ™	ЙКNИ™]\›€[YK›[™ЭЏHX]›X^
+ќ[X™\ЉЫXЮK›Z[љ[][WЬ\ЬЭЫЬ™Ы[™Э
+H
+H	‰€
+\ЫXЮKњ™\]Z\™WЭ\\Ш\ЩHЦРKV—KЛќ\Э
+[YJJH	‰€
+\ЫXЮKњ™\]Z\™WЫЭЩ\Ш\ЩHЦШK^—KЛќ\Э
+[YJJH	‰€
+\ЫXЮKњ™\]Z\™WЫќ[X™\€ЦМNWKЛќ\Э
+[YJJH	‰€
+\ЫXЮKњ™\]Z\™WЬЬXЪX[ШЪ\XЭ\€ЦЧђKVK^ЊNWKЛќ\Э
+[YJJNИB™ќ[Э[Ы€\Щ\ђ]Y]љY]К][JHИ™]\›€И‹‹љ][KЬ™X]Y]€][KЬ™X]YШ]XЭЬ•\Щ\’Y€][KXЭЬ—Э\Щ\—ЪYXЭЬ“[YN€\Щ\њЛ™љ[™
+\Щ\€O€\Щ\‹љYOOH][KXЭЬ—Э\Щ\—ЪY
+OЛ™ќ[Ы[YH][KXЭЬ—Ы[YH	Р]\™][HЫЬљЬЬXЩIИNИB‚™ќ[Э[Ы€™\Ьќ[™ФШЫЬU\Щ\Љ\Щ\ЉHИ™]\›€\РЫЫ\[ћQ]PXШЩ\ЬК\Щ\ЉHИИ‹‹ќ\Щ\‹›ЫN€	ЬЭ\\—ШYZ[‰ИH€\Щ\ЋИB™ќ[Э[Ы€Ш[•љY]УXY
+\Щ\‹XY
+HВ€™]\›€Ш[•љY]УЭЫ™Y™XЫЬ™
+™\Ьќ[™ФШЫЬU\Щ\Љ\Щ\ЉKXY	Ш\ЬЪYЫ™YШYЩ[ќЪY	Л	Ш\ЬЪYЫ™YЭX[WЪY	КNВџB‚™ќ[Э[Ы€XYљY]КXY
+HВ€XYњЭ]\ИHЭ]\ХYЬЛ››Ь›X[^™JXYњЭ]\КNВ€XYќYЬИHЭ]\ХYЬЛќЪ]Э]\КЧKXYќYЬКNВ€ЫЫњЭЭ\ЭЫY\’YH‘SУ—ФФSИXYЭ\ЭЫY\—ЪY€Э\ЭЫY\њЛ™љ[™
+][HO€][K›XYЪYOOHXYљY	‰€][K\ЬЪYЫ™YШYЩ[ќЪYOOHXY\ЬЪYЫ™YШYЩ[ќЪY	‰€][K\ЬЪYЫ™YЭX[WЪYOOHXY\ЬЪYЫ™YЭX[WЪY
+OЛљYВ€ЫЫњЭ\ЬЪYЫ™YX[S[YHHXY\ЬЪYЫ™YЭX[WЫ[YHX[\Л™љ[™
+X[HO€X[KљYOOHXY\ЬЪYЫ™YЭX[WЪY
+OЛ›[YH	ЙОВ€™]\›€И‹‹›XY\ЬЪYЫ™YЭX[WЫ[YN€\ЬЪYЫ™YX[S[YKЭ\ЭЫY\—ЪY€Э\ЭЫY\’Yќ[Y]N€	ЫXYњЫ™_H0­И	ЫXYЪ]_X[ќ\™\Э€XYљ[ќ\™\ЭYЪ[‹ќYЩ]€XYќYЩ]ЫЭ\ЩN€XY›XYЬЫЭ\ЩKYЩ[ќ€XY\ЬЪYЫ™YШYЩ[ќ	Х[\ЬЪYЫ™Y	ЛYО€XYќYЬПЛ–МH	ЙЛ™^€XY›™^Щ›ЫЭЧЭ\Ш]ЫЫќXЭY€XY›\ЭШЫЫќXЭYШ]NВџB‚™ќ[Э[Ы€YXYXЭ]љ]JXYY\Щ\’YXЭ]љ]U\K\ШЬљ\[Ы‹Y]Y]HHЯJHВ€ЫЫњЭ[ќљY\ИHXYXЭ]љ]Y\Л™Щ]
+XYY
+HЧNВ€[ќљY\Лќ[њЪYќ
+ИY€Ьћ\Лњ[™ЫUURQ
+
+KXYЪY€XYY\Щ\—ЪY€\Щ\’YXЭ]љ]WЭ\N€XЭ]љ]U\K\ШЬљ\[Ы‹Y]Y]KЬ™X]YШ]€™]И]J
+KќТTУФЭљ[™К
+HJNВ€XYXЭ]љ]Y\ЛњЩ]
+XYY[ќљY\КNВ€Y[[ЬћQ›ЫЭХ\ЫЬљЩ›ЭК
+KќЭXЪ
+XYYќ[\Щ\’YXЭ]љ]U\K\ШЬљ\[ЫЉNВџB‚™ќ[Э[Ы€љ[™XY
+Y
+HИ™]\›€XYЛ™љ[™
+XYO€XYљYOOHY
+NИB‚™ќ[Э[Ы€љ[™^\Э[™УY[[ЬћPЫЫќXЭ
+Иќ[[YHH	ЙЛЫ™HH	ЙЛЪ]Ш\H	ЙЛ[XZ[H	ЙЛ^\›[XYYH	ЙЛ›Ь›RYH	ЙИHHЯJHВ€ЫЫњЭYЪ]ИH[YHO€Эљ[™К[YH	ЙКKњ™\XЩJЧЩЛ	ЙКNВ€ЫЫњЭ›Ь›X[^™Y[YHHЭљ[™Кќ[[YH	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+NВ€ЫЫњЭ›Ь›X[^™Y[XZ[HЭљ[™К[XZ[	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+NВ€ЫЫњЭ›Ь›X[^™Y^\›[YHЭљ[™К^\›[XYY	ЙКKќљ[J
+NВ€ЫЫњЭ›Ь›X[^™Y›Ь›RYHЭљ[™К›Ь›RY	ЙКKќљ[J
+NВ€ЫЫњЭ\ФЭ›Ы™ТY[ќ]HH›ЫЫX[ЉYЪ]КЫ™JHYЪ]КЪ]Ш\
+H›Ь›X[^™Y[XZ[›Ь›X[^™Y^\›[Y›Ь›X[^™Y›Ь›RY
+NВ€ЫЫњЭX]Ъ\ИH][HO€В€ЫЫњЭЫ™U[Y\ИHЬЫ™KЪ]Ш\K›X\
+YЪ]КK™љ[\Љ›ЫЫX[ЉNВ€ЫЫњЭ][TЫ™\ИHЪ][KњЫ™K][KќЪ]Ш\Ыќ[X™\—K›X\
+YЪ]КK™љ[\Љ›ЫЫX[ЉNВ€™]\›€
+
+Z\ФЭ›Ы™ТY[ќ]H	‰€›Ь›X[^™Y[YJH	‰€Эљ[™К][K™ќ[Ы[YH	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+HOOH›Ь›X[^™Y[YJB€
+›Ь›X[^™Y[XZ[	‰€Эљ[™К][K™[XZ[	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+HOOH›Ь›X[^™Y[XZ[
+B€Ы™U[Y\ЛњЫЫYJ[YHO€][TЫ™\Лљ[ЫY\К[YJJB€
+›Ь›X[^™Y^\›[Y	‰€Эљ[™К][K™^\›[ЫXYЪY	ЙКKќљ[J
+HOOH›Ь›X[^™Y^\›[Y
+B€
+›Ь›X[^™Y›Ь›RY	‰€Эљ[™К][KњЫЭ\ЩWЩ›Ь›WЪY][K™›Ь›WЪY	ЙКKќљ[J
+HOOH›Ь›X[^™Y›Ь›RY
+NВ€NВ€ЫЫњЭЭ\ЭЫY\€HЭ\ЭЫY\њЛ™љ[™
+][HO€X]Ъ\К][JJNВ€Y€
+Э\ЭЫY\ЉH™]\›€И\N€	ШЭ\ЭЫY\‰ЛЭ\ЭЫY\‹XY€љ[™XY
+Э\ЭЫY\‹›XYЪY
+Hќ[NВ€ЫЫњЭXYHXYЛ™љ[™
+][HO€X]Ъ\К][JJNВ€™]\›€XYИИ\N€	ЫXY	ЛЭ\ЭЫY\Ћ€Э\ЭЫY\њЛ™љ[™
+][HO€][K›XYЪYOOHXYљY
+Hќ[XYH€ќ[ВџB‚™ќ[Э[Ы€[њЭ\™PЭ\ЭЫY\‘›Ь“XY
+\Щ\‹XY
+HВ€Y€
+[XYЭ]\ХYЬЛљ\Х\›Z[[
+XYњЭ]\ЛXYќYЬКJH™]\›€ќ[В€Y€
+[XY\ЬЪYЫ™YШYЩ[ќЪY
+H™]\›€ќ[В€Y€
+Z\РXЭ]™SY[[ЬћPЭ\ЭЫY\•YКXYќYЬКJH™]\›€ќ[В€ЫЫњЭ^\Э[™ИHЭ\ЭЫY\њЛ™љ[™
+][HO€][K›XYЪYOOHXYљY
+NВ€Y€
+^\Э[™КH™]\›€^\Э[™ОВ€ЫЫњЭ›ЭИH™]И]J
+KќТTУФЭљ[™К
+NВ€ЫЫњЭЭ\ЭЫY\€HВ€Y€Э\ЭЫY\—ЙФЭљ[™КЭ\ЭЫY\њЛ›[™Э
+ИJKњYЭ\ќ
+Л	М	К_X€XYЪY€XYљY€ќ[Ы[YN€XY™ќ[Ы[YK€Ы™N€XYњЫ™K€Ъ]Ш\Ыќ[X™\Ћ€XYќЪ]Ш\Ыќ[X™\€XYњЫ™K€[XZ[€XY™[XZ[€Ъ]N€XYЪ]K€\™XN€XY\™XK€™Y™\њ™YШЫЫќXЭЫY]Щ€XYњ™Y™\њ™YШЫЫќXЭЫY]Щ	ФЫ™HШ[	Л€[ќ\™\ЭYЪ[Ћ€XYљ[ќ\™\ЭYЪ[‹€›Ь\ќWЭ\N€XYњ›Ь\ќWЭ\K€ќYЩ]€XYќYЩ]€™Y™\њ™YЫШШ][ЫЋ€XYњ™Y™\њ™YЫШШ][Ы‹€\њЬЩN€XYњ\њЬЩK€ќ^Z[™ЧЭ[Y[[™N€XYќ^Z[™ЧЭ[Y[[™K€љ[[Ъ[™ЧЬ™\]Z\™Y€›ЫЫX[ЉXY™љ[[Ъ[™ЧЬ™\]Z\™Y
+K€Э\ЭЫY\—ЬЭ]\О€Э]\ХYЬЛ››Ь›X[^™JXYњЭ]\КK€XYЬЫЭ\ЩN€XY›XYЬЫЭ\ЩK€YЬО€Л‹‹ЉXYќYЬИЧJWK€\ЬЪYЫ™YШYЩ[ќЪY€XY\ЬЪYЫ™YШYЩ[ќЪY€\ЬЪYЫ™YШYЩ[ќ€XY\ЬЪYЫ™YШYЩ[ќ	Х[\ЬЪYЫ™Y	Л€\ЬЪYЫ™YЭX[WЪY€XY\ЬЪYЫ™YЭX[WЪY\Щ\‹ќX[WЪYќ[€Ь™X]YШћN€\Щ\‹љY€\ЭШЫЫќXЭYШ]€XY›\ЭШЫЫќXЭYШ]	У›ЭЫЫќXЭY	Л€™^Щ›ЫЭЧЭ\Ш]€XY›™^Щ›ЫЭЧЭ\Ш]	У›ЭШЪY[Y	Л€Ь™X]YШ]€›ЭЛ€\]YШ]€›ЭВ€NВ€Э\ЭЫY\њЛњ\Ъ
+Э\ЭЫY\ЉNВ€Э\ЭЫY\ђXЭ]љ]Y\ЛњЩ]
+Э\ЭЫY\‹љYЮИY€	ШЭ\ЭЫY\‹љYWШXЭ]љ]WМXXЭ]љ]WЭ\N€	РЭ\ЭЫY\€›Щљ[HЬ™X]Y	Л\ШЬљ\[ЫЋ€›Щљ[HЬ™X]Yњ›ЫHXY	ЫXYљYX\Щ\—ЪY€\Щ\‹љYЬ™X]YШ]€›ЭИWJNВ€Э\ЭЫY\“›Э\ЛњЩ]
+Э\ЭЫY\‹љYЧJNВ€Э\ЭЫY\‘›ЫЭХ\ЛњЩ]
+Э\ЭЫY\‹љYЧJNВ€YXYXЭ]љ]JXYљY\Щ\‹љY	РЭ\ЭЫY\€›Щљ[HЬ™X]Y	ЛЭ\ЭЫY\€›Щљ[HЬ™X]Yњ›ЫH	ЫXY™ќ[Ы[Y_X
+NВ€™]\›€Э\ЭЫY\ЋВџB‚™ќ[Э[Ы€\РXЭ]™SY[[ЬћPЭ\ЭЫY\•YКYЬКHВ€ЫЫњЭ[YH™]ИЩ]
+В€‹‹њЭ]\ХYЬЛќYХ[Y\Л€‹‹›XYYЬЛ™љ[\Љ][HO€][Kљ\ЧШXЭ]™HOOH[ЩJK›X\
+][HO€][K›[YJB€K›X\
+YИO€Эљ[™КYИ	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+JK™љ[\Љ›ЫЫX[ЉJNВ€™]\›€
+\њ^Kљ\Р\њ^JYЬКHИYЬИ€ЧJKњЫЫYJYИO€[Yљ\КЭљ[™КYИ	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+JJNВџB‚™ќ[Э[Ы€Ю[ХYЩЩYXY›ЫЭХ\
+\Щ\‹XY
+HВ€Y€
+[XYЭ]\ХYЬЛљ\Х\›Z[[
+XYњЭ]\ЛXYќYЬКJH™]\›ЋВ€ЫЫњЭYЩЩYH
+XYќYЬИЧJKњЫЫYJYИO€Эљ[™КYКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+HOOH	Щ›ЫЭЛ]\	ИЭљ[™КYКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+HOOH	Щ›ЫЭЛ]\™YYY	КNВ€ЫЫњЭ^\Э[™ИH›ЫЭХ\Л™љ[™
+][HO€][K›XYЪYOOHXYљY	‰€Z][KЫЫњЫЫY]YЪ[ќКNВ€Y€
+]YЩЩY
+H™]\›ЋВ€ЫЫњЭЭ\ЭЫY\€H[њЭ\™PЭ\ЭЫY\‘›Ь“XY
+\Щ\‹XY
+NВ€Y€
+XЭ\ЭЫY\€^\Э[™КH™]\›ЋВ€ЫЫњЭ]ИHЭљ[™КXY›™^Щ›ЫЭЧЭ\Ш]	ЙКNВ€ЫЫњЭYQ]HH]Л›X]Ъ
+ЧНKWМџKWМџKКOЛ–МH™]И]J]K››ЭК
+H
+ИЌ
+KќТTУФЭљ[™К
+KњЫXЩJL
+NВ€ЫЫњЭЫШЪИH]Л›X]Ъ
+КМKџJNЉМџJWКЉS_JOЛЪJNВ€]YU[YHH	МLЊ	ОВ€Y€
+ЫШЪКHИ]Э\€Hќ[X™\ЉЫШЪЦМWJNИY€
+ЫШЪЦМЧOЛќХ\\ђШ\ЩJ
+HOOH	ФIИ	‰€Э\€LЉHЭ\€
+ПHLЋИY€
+ЫШЪЦМЧOЛќХ\\ђШ\ЩJ
+HOOH	РSIИ	‰€Э\€OOHLЉHЭ\€HИYU[YHH	ФЭљ[™КЭ\ЉKњYЭ\ќ
+‹	М	К_N‰ШЫШЪЦМ—_XИB€ЫЫњЭ›ЭИH™]И]J
+KќТTУФЭљ[™К
+NВ€ЫЫњЭ][HHИY€›ЫЭЭ\ЭYЧЙЫXYљYXЭ\ЭЫY\—ЪY€Э\ЭЫY\‹љYXYЪY€XYљYЬ™X]YШћN€\Щ\‹љY›ЫЭЧЭ\Э\N€	СЩ[™\[›ЫЭЛ]\	ЛYWЩ]N€YQ]KYWЭ[YN€YU[YKљ[Ьљ]N€XYњљ[Ьљ]H	УYY][IЛЭ]\О€	Ф[™[™ЙЛ›Э\О€	РЬ™X]Y]]ЫX]XШ[Hњ›ЫHH›ЫЭЛ]\Э]\ИYЛ‰ЛЭ\ЭЫY\—Ы[YN€Э\ЭЫY\‹™ќ[Ы[YKЭ\ЭЫY\—ЬЫ™N€Э\ЭЫY\‹њЫ™K\ЬЪYЫ™YШYЩ[ќЪY€Э\ЭЫY\‹\ЬЪYЫ™YШYЩ[ќЪY\ЬЪYЫ™YШYЩ[ќ€Э\ЭЫY\‹\ЬЪYЫ™YШYЩ[ќ\ЬЪYЫ™YЭX[WЪY€Э\ЭЫY\‹\ЬЪYЫ™YЭX[WЪYXYЬЭ]\О€XYњЭ]\Л\ЭШXЭ]љ]N€XY›\ЭШЫЫќXЭYШ]	У›ЭЫЫќXЭY	ЛY]Y]N€ИЫЭ\ЩN€	Щ›ЫЭЛ]\]YЙИKЬ™X]YШ]€›ЭЛ\]YШ]€›ЭИNВ€›ЫЭХ\Лќ[њЪYќ
+][JNИ›ЫЭХ\XЭ]љ]Y\ЛњЩ]
+][KљYЧJNИY›ЫЭХ\XЭ]љ]J][K\Щ\‹љY	С›ЫЭЛ]\ШЪY[Y	Л	Ъ][K™›ЫЭЧЭ\Э\_HШЪY[Yњ›ЫHH›ЫЭЛ]\Э]\ИYЛ
+NИY›ЫЭХ\›ЭYљXШ][ЫЉ][K	Щ›ЫЭЧЭ\ЩYIКNИЭ\ЭЫY\‹›™^Щ›ЫЭЧЭ\Ш]H	ЩYQ]_H0­И	ЩYU[Y_XИЭ\ЭЫY\‘›ЫЭХ\ЛњЩ]
+Э\ЭЫY\‹љYЮИY€][KљY\N€][K™›ЫЭЧЭ\Э\KYWЩ]N€	ЩYQ]_H0­И	ЩYU[Y_XYЩ[ќ€][K\ЬЪYЫ™YШYЩ[ќЭ]\О€	Ф[™[™ЙЛ›ЭN€][K››Э\ИK‹‹ЉЭ\ЭЫY\‘›ЫЭХ\Л™Щ]
+Э\ЭЫY\‹љY
+HЧJWJNВџB‚™ќ[Э[Ы€Ш[•љY]РЭ\ЭЫY\Љ\Щ\‹Э\ЭЫY\ЉHИ™]\›€Ш[•љY]УЭЫ™Y™XЫЬ™
+™\Ьќ[™ФШЫЬU\Щ\Љ\Щ\ЉKЭ\ЭЫY\ЉNИB‚™ќ[Э[Ы€Э\ЭЫY\•љY]КЭ\ЭЫY\ЉHВ€Э\ЭЫY\‹Э\ЭЫY\—ЬЭ]\ИHЭ]\ХYЬЛ››Ь›X[^™JЭ\ЭЫY\‹Э\ЭЫY\—ЬЭ]\КNВ€Э\ЭЫY\‹ќYЬИHЭ]\ХYЬЛќЪ]Э]\КЧKЭ\ЭЫY\‹ќYЬКNВ€™]\›€И‹‹Э\ЭЫY\‹Y]N€	ШЭ\ЭЫY\‹њЫ™_H0­И	ШЭ\ЭЫY\‹Ъ]_X[ќ\™\Э€Э\ЭЫY\‹љ[ќ\™\ЭYЪ[‹ќYЩ]€Э\ЭЫY\‹ќYЩ]Э]\О€Э\ЭЫY\‹Э\ЭЫY\—ЬЭ]\ЛЫЭ\ЩN€Э\ЭЫY\‹›XYЬЫЭ\ЩKYЩ[ќ€Э\ЭЫY\‹\ЬЪYЫ™YШYЩ[ќ™^€Э\ЭЫY\‹›™^Щ›ЫЭЧЭ\Ш]\ЭШXЭ]љ]N€Э\ЭЫY\‹›\ЭШXЭ]љ]WЩ\ШЬљ\[Ы€	ЙЛ\ЭШXЭ]љ]WШ]€Э\ЭЫY\‹›\ЭШXЭ]љ]WШ]Э\ЭЫY\‹ќ\]YШ]NВџB‚™ќ[Э[Ы€YЭ\ЭЫY\ђXЭ]љ]JЭ\ЭЫY\’Y\Щ\’YXЭ]љ]U\K\ШЬљ\[Ы‹Y]Y]HHЯJHВ€ЫЫњЭ[ќљY\ИHЭ\ЭЫY\ђXЭ]љ]Y\Л™Щ]
+Э\ЭЫY\’Y
+HЧNВ€[ќљY\Лќ[њЪYќ
+ИY€Ьћ\Лњ[™ЫUURQ
+
+KЭ\ЭЫY\—ЪY€Э\ЭЫY\’Y\Щ\—ЪY€\Щ\’YXЭ]љ]WЭ\N€XЭ]љ]U\K\ШЬљ\[Ы‹Y]Y]KЬ™X]YШ]€™]И]J
+KќТTУФЭљ[™К
+HJNВ€Э\ЭЫY\ђXЭ]љ]Y\ЛњЩ]
+Э\ЭЫY\’Y[ќљY\КNВ€Y[[ЬћQ›ЫЭХ\ЫЬљЩ›ЭК
+KќЭXЪ
+ќ[Э\ЭЫY\’Y\Щ\’YXЭ]љ]U\K\ШЬљ\[ЫЉNВџB‚™ќ[Э[Ы€\SY[[ЬћSY™XЮXЫJ\Щ\‹XY]Ъ
+HВ€Y€
+[XY
+H™]\›€[ЩNВ€ЫЫњЭ™\]Y\ЭY\]ЪњЭ]\И]ЪЭ\ЭЫY\—ЬЭ]\ОВ€ЫЫњЭ™\]Y\ЭY\›Z[[\Э]\ХYЬЛљ\Х\›Z[[
+™\]Y\ЭYЧJNВ€ЫЫњЭYЩЩY\›Z[[H\™\]Y\ЭY	‰€Э]\ХYЬЛљ\Х\›Z[[
+	ЙЛ]ЪќYЬКNВ€ЫЫњЭ\›Z[[™\]Y\ЭY\™\]Y\ЭY\›Z[[YЩЩY\›Z[[В€ЫЫњЭ™XXЭ]][™П[XY›Y™XЮXЫWЭ™\њЪ[ЫЏЊ	‰€™\]Y\ЭY	‰€\™\]Y\ЭY\›Z[[В€ЫЫњЭЫЬЪ[™ПH\™XXЭ]][™И	‰€\›Z[[™\]Y\ЭYВ€Y€
+XЫЬЪ[™И	‰€JXY›Y™XЮXЫWЭ™\њЪ[Ы€€	‰€™\]Y\ЭY
+JH™]\›€[ЩNВ€ЫЫњЭ\™Щ]XЫЬЪ[™И	‰€™\]Y\ЭYOOH	РЫЬЩYЫЫ‰ИИ	У›Э[ќ\™\ЭY	И€
+™\]Y\ЭY	У›Э[ќ\™\ЭY	КNВ€Y€
+XYњЭ]\ПOO]\™Щ]	‰€XЫЬЪ[™КH™]\›€ќYNВ€ЫЫњЭ›ЭП[™]И]J
+KќТTУФЭљ[™К
+NВ€ЫЫњЭ™[]YXЭ\ЭЫY\њЛ™љ[\Љ][OOљ][K›XYЪYOO[XYљY
+NВ€ЫЫњЭЫX\•\›Z[[YЬИHYЬИO€
+\њ^Kљ\Р\њ^JYЬКHИYЬИ€ЧJK™љ[\ЉYИO€\Э]\ХYЬЛљ\Х\›Z[[
+	ЙЛЭYЧJJNВ€›Ь€
+ЫЫњЭ][HЩ€ЫXY‹‹њ™[]YJHШљ™XЭ\ЬЪYЫЉ][KЬЭ]\Оќ\™Щ]‹‹Љ][OOO[XYИЯH€ШЭ\ЭЫY\—ЬЭ]\Оќ\™Щ]JKYЬОњЭ]\ХYЬЛќЪ]Э]\КЧK][KќYЬКK‹‹Љ™XXЭ]][™ИИЭYЬОЫX\•\›Z[[YЬК][KќYЬК_H€ЯJKЫЬЭ\™WЬ™X\ЫЫЋЫЬЪ[™ИИ]ЪЫЬЭ\™WЬ™X\ЫЫ€	У›Э[ќ\™\ЭY	И€ќ[Y™XЮXЫWЭ™\њЪ[ЫЋЉ][K›Y™XЮXЫWЭ™\њЪ[Ы€
+JМK™^Щ›ЫЭЧЭ\Ш]›ќ[\]YШ]››ЭЯJNВ€Y€
+ЫЬЪ[™КHВ€ЫЫњЭYПVЧNВ€›Ь€
+ЫЫњЭ][HЩ€›ЫЭХ\КHY€
+
+][K›XYЪYOO[XYљY™[]YњЫЫYJПOЛљYOOZ][KЭ\ЭЫY\—ЪY
+JH	‰€VЙРЫЫ\]Y	Л	РШ[Щ[Y	ЧKљ[ЫY\К][KњЭ]\КJHВ€][KњЭ]\ПIРШ[Щ[Y	ОЪ][KШ[Щ[YШћWШЫЬЭ\™O]ќYNЪ][KШ[Щ[][Ы—Ь™X\ЫЫЏIУЬЬќ[љ]H›Э[ќ\™\ЭY	ОЪ][Kќ\]YШ][›ЭОЪYЛњ\Ъ
+][KљY
+NВ€Y›ЫЭХ\XЭ]љ]J][K\Щ\‹љY	С›ЫЭЛ]\Ш[Щ[Y	Л	УЬЬќ[љ]H›Э[ќ\™\ЭY	КNВ€B€›ЬЉЫЫњЭ\ЭЩ€›ЭYљXШ][ЫњЛќ[Y\К
+JH›ЬЉЫЫњЭ€Щ€\Э
+HYЉYЛљ[ЫY\К‹њ™[]YЩ[ќ]WЪY
+H	‰€ЙЩ›ЫЭЧЭ\ЩYIЛ	Щ›ЫЭЧЭ\ЫЭ™\™YIЧKљ[ЫY\К‹™]™[ќЭ\JJHЫ‹љ\ЧЬ™XY]ќYNЫ‹Ш[Щ[YШћWШЫЬЭ\™O]ќYNЯB€B€YXYXЭ]љ]JXYљY\Щ\‹љY	ФЭ]\ИЪ[™ЩY	Л\™Щ]
+И
+ЫЬЪ[™ИИ	О€	И
+И
+]ЪЫЬЭ\™WЬ™X\ЫЫ€	У›Э[ќ\™\ЭY	КH€	И
+™XXЭ]]Y
+IКJNВ€›ЬЉЫЫњЭИЩ€™[]Y
+HYЭ\ЭЫY\ђXЭ]љ]JЛљY\Щ\‹љY	ФЭ]\ИЪ[™ЩY	Л\™Щ]
+NВ€YXЭ]љ]SЩК\Щ\‹љY	ЫXY	ЛXYљYЫЬЪ[™ИИ	ЫЬЬќ[љ]WЫ›ЭЪ[ќ\™\ЭY	И€	ЫЬЬќ[љ]WЬ™XXЭ]]Y	Л\™Щ]
+NВ€Y€
+ЫЬЪ[™КHYЬЬќ[љ]S›Э[ќ\™\ЭY›ЭYљXШ][ЫЉXY\Щ\ЉNВ€\њЪ\ЭЭ]J
+NВ€™]\›€ќYNВџB‚™ќ[Э[Ы€Y[[ЬћQ›ЫЭХ\ЫЬљЩ›ЭК
+HИ™]\›€Ь™X]SY[[ЬћQ›ЫЭХ\ЫЬљЩ›ЭКИXYЛЭ\ЭЫY\њЛ›ЫЭХ\Л\Щ\њЛ›ЭYљXШ][ЫњЛЭ\ЭЫY\“›Э\ЛYXYXЭ]љ]KYЭ\ЭЫY\ђXЭ]љ]KY›ЫЭХ\XЭ]љ]KШ[•љY]С›ЫЭХ\JNИB‚™ќ[Э[Ы€Ш[•љY]С›ЫЭХ\
+\Щ\‹][K[ЫYPЫЬЩYH[ЩJHВ€ЫЫњЭЭ\ЭЫY\€HЭ\ЭЫY\њЛ™љ[™
+™XЫЬ™O€™XЫЬ™љYOOH][KЭ\ЭЫY\—ЪY
+Z][KЭ\ЭЫY\—ЪY	‰€™XЫЬ™›XYЪYOOH][K›XYЪY
+JNВ€Y€
+XЭ\ЭЫY\€
+][K›XYЪY	‰€][K›XYЪYOOHЭ\ЭЫY\‹›XYЪY
+B€][K\ЬЪYЫ™YШYЩ[ќЪYOOHЭ\ЭЫY\‹\ЬЪYЫ™YШYЩ[ќЪY][K\ЬЪYЫ™YЭX[WЪYOOHЭ\ЭЫY\‹\ЬЪYЫ™YЭX[WЪY
+H™]\›€[ЩNВ€Y€
+Z[ЫYPЫЬЩY	‰€Э]\ХYЬЛљ\Х\›Z[[
+Э\ЭЫY\‹Э\ЭЫY\—ЬЭ]\ЛЭ\ЭЫY\‹ќYЬКJH™]\›€[ЩNВ€™]\›€Ш[•љY]УЭЫ™Y™XЫЬ™
+™\Ьќ[™ФШЫЬU\Щ\Љ\Щ\ЉK][JH	‰€Ш[•љY]РЭ\ЭЫY\Љ\Щ\‹Э\ЭЫY\ЉNВџB‚™ќ[Э[Ы€™Yњ™\Ъ›ЫЭХ\Э]\Щ\К
+HВ€ЫЫњЭ›ЭИH]K››ЭК
+NВ€›ЫЭХ\Л™›Ь‘XXЪ
+][HO€В€ЫЫњЭЭ\ЭЫY\€HЭ\ЭЫY\њЛ™љ[™
+™XЫЬ™O€™XЫЬ™љYOOH][KЭ\ЭЫY\—ЪY
+Z][KЭ\ЭЫY\—ЪY	‰€™XЫЬ™›XYЪYOOH][K›XYЪY
+JNВ€ЫЫњЭXYHЭ\ЭЫY\€ИXYЛ™љ[™
+™XЫЬ™O€™XЫЬ™љYOOHЭ\ЭЫY\‹›XYЪY
+H€XYЛ™љ[™
+™XЫЬ™O€™XЫЬ™љYOOH][K›XYЪY
+NВ€Y€
+Э]\ХYЬЛљ\Х\›Z[[
+Э\ЭЫY\ЏЛЭ\ЭЫY\—ЬЭ]\ИXYЛњЭ]\ЛЭ\ЭЫY\ЏЛќYЬИXYЛќYЬКH	‰€VЙРЫЫ\]Y	Л	РШ[Щ[Y	ЧKљ[ЫY\К][KњЭ]\КJHВ€][KњЭ]\ИH	РШ[Щ[Y	ОИ][KШ[Щ[YШћWШЫЬЭ\™HHќYNИ][KШ[Щ[][Ы—Ь™X\ЫЫ€H	УЬЬќ[љ]HЫЬЩY	ОИ][Kќ\]YШ]H™]И]J
+KќТTУФЭљ[™К
+NВ€B€Y€
+VЙФ[™[™ЙЛ	Ф™\ШЪY[Y	Л	УЭ™\™YIЧKљ[ЫY\К][KњЭ]\КH][KШ[Щ[YШћWШЫЬЭ\™JH™]\›ЋВ€ЫЫњЭYHH›ЫЭХ\]\ЛќТ[њЭ[ќ
+][K™YWЩ]K][K™YWЭ[YJNВ€Y€
+Sќ[X™\‹љ\УSЉYJH	‰€YHH›ЭИ	‰€][KњЭ]\ИOOH	УЭ™\™YIКHИ][KњЭ]\ИH	УЭ™\™YIОИY›ЫЭХ\›ЭYљXШ][ЫЉ][K	Щ›ЫЭЧЭ\ЫЭ™\™YIКNИB€JNВџB‚™ќ[Э[Ы€›ЫЭХ\љY]К][JHВ€ЫЫњЭ™[]YS‘SУ—Ф‘TФТUФ–HИЯH€Э\ЭЫY\њЛ™љ[™
+™XЫЬ™Oњ™XЫЬ™љYOOZ][KЭ\ЭЫY\—ЪY
+HXYЛ™љ[™
+™XЫЬ™Oњ™XЫЬ™љYOOZ][K›XYЪY
+HЯNВ€™]\›€И‹‹љ][K›ЫЭЭ\ЭYЬО€\њ^Kљ\Р\њ^J™[]YќYЬКHИ™[]YќYЬЛ™љ[\ЉЭ]\ХYЬЛљ\Х[YYКH€][K™›ЫЭЭ\ЭYЬИ
+][K™›ЫЭЭ\ЭYИИЪ][K™›ЫЭЭ\ЭYЧH€ЧJKXYЬЭ]\О€Э]\ХYЬЛ››Ь›X[^™J™[]YЭ\ЭЫY\—ЬЭ]\И™[]YњЭ]\И][K›XYЬЭ]\КKY™XЮXЫWЬЭ]\Ољ][K›Y™XЮXЫWЬЭ]\И][KњЭ]\ЛЭ]\О™\Ь^TЭ]\К][JK\ЭШXЭ]љ]Nњ™[]Y›\ЭШXЭ]љ]WЩ\ШЬљ\[Ы€][K›\ЭШXЭ]љ]WЩ\ШЬљ\[Ы€	ЙЛ\ЭШXЭ]љ]WЩ\ШЬљ\[ЫЋњ™[]Y›\ЭШXЭ]љ]WЩ\ШЬљ\[Ы€][K›\ЭШXЭ]љ]WЩ\ШЬљ\[Ы€	ЙЛ\ЭШXЭ]љ]WШ]њ™[]Y›\ЭШXЭ]љ]WШ]][K›\ЭШXЭ]љ]WШ]][Kќ\]YШ]\ЭШXЭ]љ]WШћNњ™[]Y›\ЭШXЭ]љ]WШћH][K›\ЭШXЭ]љ]WШћH	ЙЛYWШ]€	Ъ][K™YWЩ]_H]	Ъ][K™YWЭ[Y_X\N€][K™›ЫЭЧЭ\Э\KЭ\ЭЫY\Ћ€][KЭ\ЭЫY\—Ы[YKЫ™N€][KЭ\ЭЫY\—ЬЫ™KYЩ[ќ€][K\ЬЪYЫ™YШYЩ[ќNВџB‚™ќ[Э[Ы€љ[™›ЫЭХ\
+Y
+HИ™]\›€›ЫЭХ\Л™љ[™
+][HO€][KљYOOHY
+NИB‚™ќ[Э[Ы€Y›ЫЭХ\XЭ]љ]J][K\Щ\’YXЭ]љ]U\K\ШЬљ\[Ы‹Y]Y]HHЯJHВ€ЫЫњЭ[ќљY\ИH›ЫЭХ\XЭ]љ]Y\Л™Щ]
+][KљY
+HЧNВ€[ќљY\Лќ[њЪYќ
+ИY€Ьћ\Лњ[™ЫUURQ
+
+K›ЫЭЧЭ\ЪY€][KљY\Щ\—ЪY€\Щ\’YXЭ]љ]WЭ\N€XЭ]љ]U\K\ШЬљ\[Ы‹Y]Y]KЬ™X]YШ]€™]И]J
+KќТTУФЭљ[™К
+HJNВ€›ЫЭХ\XЭ]љ]Y\ЛњЩ]
+][KљY[ќљY\КNВ€YЭ\ЭЫY\ђXЭ]љ]J][KЭ\ЭЫY\—ЪY\Щ\’YXЭ]љ]U\K\ШЬљ\[Ы‹Y]Y]JNВ€ЫЫњЭЭ\ЭЫY\€HЭ\ЭЫY\њЛ™љ[™
+[ќћHO€[ќћKљYOOH][KЭ\ЭЫY\—ЪY
+NВ€Y€
+Э\ЭЫY\ЏЛ›XYЪY
+HYXYXЭ]љ]JЭ\ЭЫY\‹›XYЪY\Щ\’YXЭ]љ]U\K\ШЬљ\[Ы‹Y]Y]JNВџB‚™ќ[Э[Ы€Y›ЫЭХ\›ЭYљXШ][ЫЉ][K]™[ќЩ^HH	Щ›ЫЭЧЭ\ЩYIКHВ€ЫЫњЭ\Щ\’YH][OЛ\ЬЪYЫ™YШYЩ[ќЪYВ€Y€
+]\Щ\’Y
+H™]\›ЋВ€ЫЫњЭЩ][™ИH
+›ЭYљXШ][Ы”Щ][™ЬЛ™Щ]
+\Щ\’Y
+HЧJK™љ[™
+[ќћHO€[ќћK™]™[ќЪЩ^HOOH]™[ќЩ^JNВ€Y€
+Щ][™И	‰€Щ][™Лљ[—Ш\Щ[X›YOOH[ЩJH™]\›ЋВ€Y€
+XШЫЭ[ќ™Y™\™[Щ\Л™Щ]
+\Щ\’Y
+OЛ››ЭYљXШ][ЫњПЛ–Щ]™[ќЩ^WHOOH[ЩJH™]\›ЋВ€ЫЫњЭ\ЭH›ЭYљXШ][ЫњЛ™Щ]
+\Щ\’Y
+HЧNВ€ЫЫњЭY\RЩ^HH	Щ]™[ќЩ^_N‰Ъ][KљYN‰Ъ][K™YWЩ]_N‰Ъ][K™YWЭ[Y_XВ€Y€
+\ЭњЫЫYJ[ќћHO€[ќћK™Y\WЪЩ^HOOHY\RЩ^JJH™]\›ЋВ€ЫЫњЭЭ\ЭЫY\€H][KЭ\ЭЫY\—Ы[YH	РЭ\ЭЫY\‰ОВ€ЫЫњЭ\HH][K™›ЫЭЧЭ\Э\H][Kќ\H	С›ЫЭЛ]\	ОВ€ЫЫњЭYHH][K™YWЩ]HИYH	Ъ][K™YWЩ]_IЪ][K™YWЭ[YHИ]	Ъ][K™YWЭ[Y_X€	ЙЯX€	ЙОВ€ЫЫњЭ]HH]™[ќЩ^HOOH	Щ›ЫЭЧЭ\ЫЭ™\™YIИИ	С›ЫЭЛ]\Э™\™YIИ€]™[ќЩ^HOOH	Щ›ЫЭЧЭ\ШЫЫ\]Y	ИИ	С›ЫЭЛ]\ЫЫ\]Y	И€	С›ЫЭЛ]\ШЪY[Y	ОВ€ЫЫњЭY\ЬШYЩHH]™[ќЩ^HOOH	Щ›ЫЭЧЭ\ЫЭ™\™YIИИ	ШЭ\ЭЫY\џH8 %	Э\_H\ИЭ™\™YK€]™[ќЩ^HOOH	Щ›ЫЭЧЭ\ШЫЫ\]Y	ИИ	ШЭ\ЭЫY\џH8 %	Э\_HШ\ИЫЫ\]Y€	ШЭ\ЭЫY\џH8 %	Э\_HШЪY[Y	ЩY_KВ€ЫЫњЭ›ЭYљXШ][Ы€HИY€	Э\Щ\’YWЙЩY\RЩ^_XY\WЪЩ^N€Y\RЩ^K]™[ќЭ\N€]™[ќЩ^K]KY\ЬШYЩK™[]YЩ[ќ]WЭ\N€	Щ›ЫЭЧЭ\	Л™[]YЩ[ќ]WЪY€][KљY\ЧЬ™XY€[ЩKЬ™X]YШ]€™]И]J
+KќТTУФЭљ[™К
+HNВ€\Эќ[њЪYќ
+›ЭYљXШ][ЫЉNВ€›ЭYљXШ][ЫњЛњЩ]
+\Щ\’Y\ЭњЫXЩJL
+JNВ€Щ[™Y[[ЬћT\Ъ
+\Щ\’Y›ЭYљXШ][Ы‹	ЛКXњКKЩ›ЫЭЛ]\ЙЛ][KљY
+NВџB‚™ќ[Э[Ы€Y™]УXY›ЭYљXШ][ЫњКXYЫЭ\ЩHH	УY]HXYYЙЛ™[]Y[ќ]U\HH	ЫXY	КHВ€Y€
+[XYЛљY
+H™]\›ЋВ€ЫЫњЭ™XЪ\Y[ќИHXY\ЬЪYЫ™YШYЩ[ќЪYИЫXY\ЬЪYЫ™YШYЩ[ќЪYH€\Щ\њЛ™љ[\Љ\Щ\€O€\Щ\‹њЭ]\ИOOH	ШXЭ]™IИ	‰€
+\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И\ФШ[\УX[YЩ\”ШЫЬT›ЫJ\Щ\‹њ›ЫJJH	‰€
+[XY\ЬЪYЫ™YЭX[WЪY\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И\Щ\‹ќX[WЪYOOHXY\ЬЪYЫ™YЭX[WЪY
+JK›X\
+\Щ\€O€\Щ\‹љY
+NВ€ЫЫњЭY\RЩ^HH™]ЧЫXYЬ™XЩZ]™Y‰ЫXYљYXВ€™XЪ\Y[ќЛ™›Ь‘XXЪ
+\Щ\’YO€В€ЫЫњЭЩ][™ИH
+›ЭYљXШ][Ы”Щ][™ЬЛ™Щ]
+\Щ\’Y
+HЧJK™љ[™
+[ќћHO€[ќћK™]™[ќЪЩ^HOOH	Ы™]ЧЫXYЬ™XЩZ]™Y	КNВ€Y€
+Щ][™И	‰€Щ][™Лљ[—Ш\Щ[X›YOOH[ЩJH™]\›ЋВ€Y€
+XШЫЭ[ќ™Y™\™[Щ\Л™Щ]
+\Щ\’Y
+OЛ››ЭYљXШ][ЫњПЛ›™]ЧЫXYЬ™XЩZ]™YOOH[ЩJH™]\›ЋВ€ЫЫњЭ\ЭH›ЭYљXШ][ЫњЛ™Щ]
+\Щ\’Y
+HЧNВ€Y€
+\ЭњЫЫYJ[ќћHO€[ќћK™Y\WЪЩ^HOOHY\RЩ^JJH™]\›ЋВ€ЫЫњЭ\ЬЪYЫ›Y[ќHXY\ЬЪYЫ™YШYЩ[ќЪYИ\ЬЪYЫ™YИ	ЫXY\ЬЪYЫ™YШYЩ[ќ	Ш[€Yљ\ЫЬ‰ЯX€	ШЭ\њ™[ќH[\ЬЪYЫ™Y	ОВ€ЫЫњЭ›ЭYљXШ][Ы€HИY€	Э\Щ\’YWЙЩY\RЩ^_XY\WЪЩ^N€Y\RЩ^K]™[ќЭ\N€	Ы™]ЧЫXYЬ™XЩZ]™Y	Л]N€	У™]ИXY™XЩZ]™Y	ЛY\ЬШYЩN€	ЫXY™ќ[Ы[YH	РH™]ИXY	ЯH™XЩZ]™Yњ›ЫH	ЬЫЭ\Щ_NИ	Ш\ЬЪYЫ›Y[ќK™[]YЩ[ќ]WЭ\N€™[]Y[ќ]U\K™[]YЩ[ќ]WЪY€XYљY\ЧЬ™XY€[ЩKЬ™X]YШ]€™]И]J
+KќТTУФЭљ[™К
+HNВ€\Эќ[њЪYќ
+›ЭYљXШ][ЫЉNВ€›ЭYљXШ][ЫњЛњЩ]
+\Щ\’Y\ЭњЫXЩJL
+JNВ€Щ[™Y[[ЬћT\Ъ
+\Щ\’Y›ЭYљXШ][Ы‹™[]Y[ќ]U\HOOH	ЫY]WЫXYЬЭYЪ[™ЙИИ	ЫY]KZ[›Ю	И€	ЫXYЙЛXYљY
+NВ€JNВџB‚™ќ[Э[Ы€YЬЬќ[љ]S›Э[ќ\™\ЭY›ЭYљXШ][ЫЉXYXЭЬЉHВ€Y€
+[XYЛљY
+H™]\›ЋВ€ЫЫњЭ™XЪ\Y[ќИH™]ИЩ]
+
+NВ€Y€
+XY\ЬЪYЫ™YШYЩ[ќЪY
+H™XЪ\Y[ќЛY
+XY\ЬЪYЫ™YШYЩ[ќЪY
+NВ€\Щ\њЛ™љ[\Љ\Щ\€O€\Щ\‹њЭ]\ИOOH	ШXЭ]™IИ	‰€
+\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И
+\ФШ[\УX[YЩ\”ШЫЬT›ЫJ\Щ\‹њ›ЫJH	‰€
+[XY\ЬЪYЫ™YЭX[WЪY\Щ\‹ќX[WЪYOOHXY\ЬЪYЫ™YЭX[WЪY
+JJJK™›Ь‘XXЪ
+\Щ\€O€™XЪ\Y[ќЛY
+\Щ\‹љY
+JNВ€ЫЫњЭY\RЩ^HHЬЬќ[љ]WЫ›ЭЪ[ќ\™\ЭY‰ЫXYљYN‰ЫXY›Y™XЮXЫWЭ™\њЪ[Ы€_XВ€™XЪ\Y[ќЛ™›Ь‘XXЪ
+\Щ\’YO€В€ЫЫњЭЩ][™ИH
+›ЭYљXШ][Ы”Щ][™ЬЛ™Щ]
+\Щ\’Y
+HЧJK™љ[™
+[ќћHO€[ќћK™]™[ќЪЩ^HOOH	ЫЬЬќ[љ]WЫ›ЭЪ[ќ\™\ЭY	КNВ€Y€
+Щ][™ПЛљ[—Ш\Щ[X›YOOH[ЩHXШЫЭ[ќ™Y™\™[Щ\Л™Щ]
+\Щ\’Y
+OЛ››ЭYљXШ][ЫњПЛ›ЬЬќ[љ]WЫ›ЭЪ[ќ\™\ЭYOOH[ЩJH™]\›ЋВ€ЫЫњЭ\ЭH›ЭYљXШ][ЫњЛ™Щ]
+\Щ\’Y
+HЧNВ€Y€
+\ЭњЫЫYJ[ќћHO€[ќћK™Y\WЪЩ^HOOHY\RЩ^JJH™]\›ЋВ€ЫЫњЭ›ЭYљXШ][Ы€HИY€	Э\Щ\’YWЙЩY\RЩ^_XY\WЪЩ^N€Y\RЩ^K]™[ќЭ\N€	ЫЬЬќ[љ]WЫ›ЭЪ[ќ\™\ЭY	Л]N€	УXYX\љЩY›Э[ќ\™\ЭY	ЛY\ЬШYЩN€	ЫXY™ќ[Ы[YH	РHXY	ЯHШ\ИX\љЩY›Э[ќ\™\ЭY	ШXЭЬЏЛ™ќ[Ы[YHИћH	ШXЭЬ‹™ќ[Ы[Y_X€	ЙЯK™[]YЩ[ќ]WЭ\N€	ЫXY	Л™[]YЩ[ќ]WЪY€XYљY\ЧЬ™XY€[ЩKЬ™X]YШ]€™]И]J
+KќТTУФЭљ[™К
+HNВ€\Эќ[њЪYќ
+›ЭYљXШ][ЫЉNВ€›ЭYљXШ][ЫњЛњЩ]
+\Щ\’Y\ЭњЫXЩJL
+JNВ€Щ[™Y[[ЬћT\Ъ
+\Щ\’Y›ЭYљXШ][Ы‹	ЫXYЙЛXYљY
+NВ€JNВџB‚™ќ[Э[Ы€Щ[™Y[[ЬћT\Ъ
+\Щ\’Y›ЭYљXШ][Ы‹›Э]K[ќ]RY
+HВ€ЫЫњЭ]љXЩ\ИH[Шљ[T\ЪЪЩ[њЛ™Щ]
+\Щ\’Y
+HЧNВ€Щ[™^Ф\ЪY\ЬШYЩ\К]љXЩ\Л›X\
+]љXЩHO€
+ИО€]љXЩKќЪЩ[‹]N€›ЭYљXШ][Ы‹ќ]K›ЩN€›ЭYљXШ][Ы‹›Y\ЬШYЩK]N€И›Э]K›ЭYљXШ][Ы’Y€›ЭYљXШ][Ы‹љY[ќ]RYHJJJKШ]Ъ
+\њ›Ь€O€ЫЫњЫЫK™\њ›ЬЉ	У[Шљ[H\Ъ[]™\ћHZ[Y‰Л\њ›Ь‹›Y\ЬШYЩJJNВ€ЫЫњЭЭXњШЬљ\[ЫњИHЩX”\ЪЭXњШЬљ\[ЫњЛ™Щ]
+\Щ\’Y
+HЧNВ€Щ[™ЩX”\ЪY\ЬШYЩ\КЭXњШЬљ\[ЫњЛИ]N€›ЭYљXШ][Ы‹ќ]K›ЩN€›ЭYљXШ][Ы‹›Y\ЬШYЩKљ[Ьљ]N€	ЪYЪ	Л]N€И›Э]N€ЙЬ›Э]Kњ™\XЩJЧ—КЛЛ	ЙК_X›ЭYљXШ][Ы’Y€›ЭYљXШ][Ы‹љY[ќ]RYHJKШ]Ъ
+\њ›Ь€O€ЫЫњЫЫK™\њ›ЬЉ	Рњ›ЭЬЩ\€\Ъ[]™\ћHZ[Y‰Л\њ›Ь‹›Y\ЬШYЩJJNВџB‚™ќ[Э[Ы€\Ъ›Ш\™ќYЩ]Z[[ЫњК[YJHВ€ЫЫњЭX]ЪHЭљ[™К[YH	ЙКKњ™\XЩJЛЩЛ	ЙКK›X]Ъ
+К
+КО——
+КOКWК“KЪJNВ€™]\›€X]ЪИќ[X™\ЉX]ЪМWJH€ВџB‚™ќ[Э[Ы€\Ъ›Ш\™›ЫЪЪ[™Х›Ы[YJљ\ЪX›SXYКHВ€ЫЫњЭЭ[Hљ\ЪX›SXYЛ™љ[\Љ][HO€ЙУ™YЫЭX][Ы‰Л	РЫЬЩYЫЫ‰ЧKљ[ЫY\К][KњЭ]\КJKњ™YXЩJ
+Э[K][JHO€Э[H
+И\Ъ›Ш\™ќYЩ]Z[[ЫњК][KќYЩ]
+K
+NВ€™]\›€Ф€	Уќ[X™\ЉЭ[ќСљ^Y
+JJ_SXВџB‚™ќ[Э[Ы€\Ъ›Ш\™]PќXЪЩ]К›Э[™КHВ€ЫЫњЭЭ\ќH™]И]J	Ш›Э[™ЛњЭ\ќ]_UЊЊ
+NВ€ЫЫњЭ[™H™]И]J	Ш›Э[™Л™[™]_UЊЊ
+NВ€ЫЫњЭ^\ИHX]њ›Э[™
+
+[™HЭ\ќ
+HИЌ
+H
+ИNВ€Y€
+^\И€JHВ€ЫЫњЭќXЪЩ]ИHЧNВ€ЫЫњЭЭ\њЫЬ€H™]И]J]K•UКЭ\ќ™Щ]UСќ[YX\Љ
+KЭ\ќ™Щ]UУ[Ыќ
+
+KJJNВ€Ъ[H
+Э\њЫЬ€H[™
+HВ€ЫЫњЭ[ЫќЭ\ќH™]И]JЭ\њЫЬЉNВ€ЫЫњЭ[Ыќ[™H™]И]J]K•UКЭ\њЫЬ‹™Щ]UСќ[YX\Љ
+KЭ\њЫЬ‹™Щ]UУ[Ыќ
+
+H
+ИK
+JNВ€ќXЪЩ]Лњ\Ъ
+ИX™[€Э\њЫЬ‹ќУШШ[Q]TЭљ[™К	Щ[‹UTЙЛИ[Ыќ€	ЬЪЬќ	ЛYX\Ћ€	М‹YYЪ]	Л[YV›Ы™N€	ХUЙИJKЭ\ќ€[ЫќЭ\ќ[™€[Ыќ[™€[™И[™€[Ыќ[™JNВ€Э\њЫЬ‹њЩ]UУ[Ыќ
+Э\њЫЬ‹™Щ]UУ[Ыќ
+
+H
+ИJNВ€B€™]\›€ќXЪЩ]ОВ€B€Y€
+^\И€M
+HВ€ЫЫњЭќXЪЩ]ИHЧNВ€ЫЫњЭЭ\њЫЬ€H™]И]JЭ\ќ
+NВ€Ъ[H
+Э\њЫЬ€H[™
+HВ€ЫЫњЭќXЪЩ]Э\ќH™]И]JЭ\њЫЬЉNВ€ЫЫњЭќXЪЩ][™H™]И]JЭ\њЫЬЉNВ€ќXЪЩ][™њЩ]UС]JќXЪЩ][™™Щ]UС]J
+H
+ИЉNВ€Y€
+ќXЪЩ][™€[™
+HќXЪЩ][™њЩ][YJ[™™Щ][YJ
+JNВ€ЫЫњЭЭ\ќX™[HќXЪЩ]Э\ќќУШШ[Q]TЭљ[™К	Щ[‹UTЙЛИ[Ыќ€	ЬЪЬќ	Л^N€	М‹YYЪ]	Л[YV›Ы™N€	ХUЙИJNВ€ЫЫњЭ[™X™[HќXЪЩ][™ќУШШ[Q]TЭљ[™К	Щ[‹UTЙЛИ[Ыќ€	ЬЪЬќ	Л^N€	М‹YYЪ]	Л[YV›Ы™N€	ХUЙИJNВ€ќXЪЩ]Лњ\Ъ
+ИX™[€Э\ќX™[њЫXЩJ
+HOOH[™X™[њЫXЩJ
+HИ	ЬЭ\ќX™[x $ЙЩ[™X™[њЫXЩJ
+_X€	ЬЭ\ќX™[x $ЙЩ[™X™[XЭ\ќ€ќXЪЩ]Э\ќ[™€ќXЪЩ][™JNВ€Э\њЫЬ‹њЩ]UС]JЭ\њЫЬ‹™Щ]UС]J
+H
+ИКNВ€B€™]\›€ќXЪЩ]ОВ€B€™]\›€\њ^K™њ›ЫJИ[™Э€X]›X^
+^\ЛJHK
+Л[™^
+HO€В€ЫЫњЭ]HH™]И]JЭ\ќ
+NВ€]KњЩ]UС]JЭ\ќ™Щ]UС]J
+H
+И[™^
+NВ€™]\›€ИX™[€^\ИOOHHИ	ХЩ^IИ€]KќУШШ[Q]TЭљ[™К	Щ[‹UTЙЛИЩYZЩ^N€	ЬЪЬќ	Л^N€	М‹YYЪ]	Л[YV›Ы™N€	ХUЙИJKЭ\ќ€]K[™€]HNВ€JNВџB‚™ќ[Э[Ы€\Ъ›Ш\™XY[™›ЭКљ\ЪX›SXYЛ›Э[™КHВ€™]\›€\Ъ›Ш\™]PќXЪЩ]К›Э[™КK›X\
+ќXЪЩ]O€
+В€X™[€ќXЪЩ]›X™[€XYО€љ\ЪX›SXYЛ™љ[\Љ][HO€В€ЫЫњЭ]HH™\Ьќ[YQ]J][KЬ™X]YШ]][Kќ\]YШ]
+NВ€ЫЫњЭШ[[™\‘]HH]HИ™\ЬќШ[[™\‘]J]JH€	ЙОВ€™]\›€Ш[[™\‘]HЏHќXЪЩ]њЭ\ќќТTУФЭљ[™К
+KњЫXЩJL
+H	‰€Ш[[™\‘]HHќXЪЩ]™[™ќТTУФЭљ[™К
+KњЫXЩJL
+NВ€JK›[™Э€JJNВџB‚™ќ[Э[Ы€\Ъ›Ш\™YЩ[ќ\™›Ь›X[ЩJ\Щ\‹›Э[™КHВ€ЫЫњЭШЫЬYYЩ[ќИH\Щ\њЛ™љ[\ЉYЩ[ќO€YЩ[ќњ›ЫHOOH	ЬШ[\ЧШYЩ[ќ	И	‰€
+\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰ИYЩ[ќќX[WЪYOOH\Щ\‹ќX[WЪY
+JNВ€™]\›€ШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€В€ЫЫњЭYЩ[ќXYИHXYЛ™љ[\Љ][HO€][K\ЬЪYЫ™YШYЩ[ќЪYOOHYЩ[ќљY	‰€™\Ьќ[”[™ЩJ][KЬ™X]YШ]][Kќ\]YШ]›Э[™КJNВ€ЫЫњЭYЩ[ќ›ЫЭХ\ИH[љ\]YQ›ЫЭХ\К›ЫЭХ\Л›X\
+›ЫЭХ\љY]КJK™љ[\Љ][HO€][K\ЬЪYЫ™YШYЩ[ќЪYOOHYЩ[ќљY	‰€™\Ьќ[”[™ЩJ	Ъ][K™YWЩ]_U	Ъ][K™YWЭ[YH	МЊ	ЯNЊ
+МNЊ›Э[™КJNВ€ЫЫњЭЫЬЩYX[ИHYЩ[ќXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	РЫЬЩYЫЫ‰КK›[™ЭВ€ЫЫњЭЫЫќ™\њЪ[Ы”]HHYЩ[ќXYЛ›[™ЭИќ[X™\Љ
+
+ЫЬЩYX[ИИYЩ[ќXYЛ›[™Э
+H
+€L
+KќСљ^Y
+JJH€В€™]\›€ИYЩ[ќY€YЩ[ќљYYЩ[ќ[YN€YЩ[ќ™ќ[Ы[YKX[S[YN€\Щ\•X[S[YJYЩ[ќќX[WЪY
+K\ЬЪYЫ™YXYО€YЩ[ќXYЛ›[™ЭЫЫќXЭYXYО€YЩ[ќXYЛ™љ[\Љ][HO€‘TФ•РУУ•PХQФХUTСTЛљ[ЫY\К][KњЭ]\КH][K›\ЭШЫЫќXЭYШ]OOH	У›ЭЫЫќXЭY	КK›[™ЭЫЫ\]Y›ЫЭХ\О€YЩ[ќ›ЫЭХ\Л™љ[\Љ][HO€\РЫЫ\]Y›ЫЭХ\
+][JJK›[™ЭЭ™\™YQ›ЫЭХ\О€YЩ[ќ›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	УЭ™\™YIКK›[™ЭЫЬЩYX[ЛЫЫќ™\њЪ[Ы”]K™\Щ[ЩTЭ]\О€\Щ\ђXЭ]љ]TЭ]\КYЩ[ќ
+K\ЭXЭ]љ]P]€YЩ[ќ›\ЭШXЭ]љ]WШ]YЩ[ќ›\ЭЫЩЪ[—Ш]ќ[NВ€JNВџB‚™ќ[Э[Ы€\Ъ›Ш\™›Ь•\Щ\Љ\Щ\‹ЩX\Ъ\[\ИH™]ИT“ЩX\Ъ\[\К
+JHВ€™Yњ™\Ъ›ЫЭХ\Э]\Щ\К
+NВ€ЫЫњЭ›Э[™ИH™\Ьќ]P›Э[™КШљ™XЭ™њ›ЫQ[ќљY\КЩX\Ъ\[\Л™[ќљY\К
+JJNВ€ЛИ€™XЩZ]™\ИЫЫ\[ћK[]™[\Ъ›Ш\™YЩЬ™YШ]\Лќ]H™XЫЬ™Ш\™В€ЛИ™[ЭИ™[XZ[€™YXЭYЫИXYШЭ\ЭЫY\‹Щ›ЫЭЛ]\RH\И™]™\€™]\›™Y‚€ЫЫњЭ\Ъ›Ш\™ШЫЬU\Щ\€H\Щ\‹њ›ЫHOOH	Ъ‰ИИИ‹‹ќ\Щ\‹›ЫN€	ЬЭ\\—ШYZ[‰ИH€\Щ\ЋВ€ЫЫњЭљ\ЪX›SXYИHXYЛ™љ[\Љ][HO€Ш[•љY]УXY
+\Ъ›Ш\™ШЫЬU\Щ\‹][JH	‰€™\Ьќ[”[™ЩJ][KЬ™X]YШ]][Kќ\]YШ]›Э[™КJNВ€ЫЫњЭљ\ЪX›PЭ\ЭЫY\њИHЭ\ЭЫY\њЛ™љ[\Љ][HO€Ш[•љY]РЭ\ЭЫY\Љ\Ъ›Ш\™ШЫЬU\Щ\‹][JH	‰€™\Ьќ[”[™ЩJ][KЬ™X]YШ]][Kќ\]YШ]›Э[™КJNВ€ЫЫњЭљ\ЪX›Q›ЫЭХ\ИH[љ\]YQ›ЫЭХ\К›ЫЭХ\Л›X\
+›ЫЭХ\љY]КJK™љ[\Љ][HO€Ш[•љY]С›ЫЭХ\
+\Ъ›Ш\™ШЫЬU\Щ\‹][JH	‰€™\Ьќ[”[™ЩJ	Ъ][K™YWЩ]_U	Ъ][K™YWЭ[YH	МЊ	ЯNЊ
+МNЊ›Э[™КJNВ€ЫЫњЭЫЫ\]YHљ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€\РЫЫ\]Y›ЫЭХ\
+][JJK›[™ЭВ€ЫЫњЭЭ™\™YHHљ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	УЭ™\™YIКK›[™ЭВ€ЫЫњЭ[™[™ИHљ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€ЙФ[™[™ЙЛ	Ф™\ШЪY[Y	Л	РЫЫќXЭY	ЧKљ[ЫY\К][KњЭ]\КH	‰€Z][KЫЫ\]YШ]
+K›[™ЭВ€ЫЫњЭЫЬЩYHљ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	РЫЬЩYЫЫ‰КK›[™ЭВ€ЫЫњЭЫЭ\ЩPЫЭ[ќИH™]ИX\
+
+NВ€љ\ЪX›SXYЛ™›Ь‘XXЪ
+][HO€ЫЭ\ЩPЫЭ[ќЛњЩ]
+][K›XYЬЫЭ\ЩH	УX[ќX[[ќћIЛ
+ЫЭ\ЩPЫЭ[ќЛ™Щ]
+][K›XYЬЫЭ\ЩH	УX[ќX[[ќћIКH
+H
+ИJJNВ€ЫЫњЭЭ[XYИHљ\ЪX›SXYЛ›[™ЭВ€ЫЫњЭXYЫЭ\Щ\ИHЛ‹‹њЫЭ\ЩPЫЭ[ќЛ™[ќљY\К
+WKњЫЬќ
+
+KЉHO€–МWHHVМWJK›X\
+
+Ы[YK[YWJHO€
+И[YK[YKЫЭ[ќ€[YK\Щ[ќYЩN€Э[XYИИќ[X™\Љ
+
+[YHИЭ[XYКH
+€L
+KќСљ^Y
+JJH€JJNВ€ЫЫњЭЫЫќ™\њЪ[Ы“Э™\ќљY]ИH‘TФ•РУУ•‘T”ТSУ—ФХQСTЛ›X\
+[YHO€ИЫЫњЭ[YHHљ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH[YJK›[™ЭИ™]\›€И[YK[YKЭYЩN€[YKЫЭ[ќ€[YK\Щ[ќYЩN€Э[XYИИќ[X™\Љ
+
+[YHИЭ[XYКH
+€L
+KќСљ^Y
+JJH€NИJNВ€ЫЫњЭЩ^Q›ЫЭХ\ИH\Щ\‹њ›ЫHOOH	Ъ‰ИИЧH€Л‹‹ќљ\ЪX›Q›ЫЭХ\ЧKњЫЬќ
+
+KЉHO€	ШK™YWЩ]_H	ШK™YWЭ[Y_X›ШШ[PЫЫ\\™J	Ш‹™YWЩ]_H	Ш‹™YWЭ[Y_X
+JKњЫXЩJ
+K›X\
+][HO€
+ИY€][KљY[YN€][K™YWЭ[YKYQ]N€][K™YWЩ]KЭ\ЭЫY\Ћ€][KЭ\ЭЫY\—Ы[YK\N€][K™›ЫЭЧЭ\Э\KYЩ[ќ€][K\ЬЪYЫ™YШYЩ[ќЭ]\О€][KњЭ]\ИJJNВ€ЫЫњЭ\ЬЪYЫ™YYЩ[ќYHЩX\Ъ\[\Л™Щ]
+	Ш\ЬЪYЫ™YYЩ[ќY	КH	ЙОВ€ЫЫњЭ™XЩ[ќXYИH\Щ\‹њ›ЫHOOH	Ъ‰ИИЧH€Л‹‹ќљ\ЪX›SXYЧK™љ[\Љ][HO€X\ЬЪYЫ™YYЩ[ќY][K\ЬЪYЫ™YШYЩ[ќЪYOOH\ЬЪYЫ™YYЩ[ќY
+KњЫЬќ
+
+KЉHO€Эљ[™К‹Ь™X]YШ]
+K›ШШ[PЫЫ\\™JЭљ[™КKЬ™X]YШ]
+JJKњЫXЩJ
+K›X\
+][HO€
+ИY€][KљY[YN€][K™ќ[Ы[YK[љ]X[О€][Kљ[љ]X[ЛЫ™N€][KњЫ™KЫЭ\ЩN€][K›XYЬЫЭ\ЩK[ќ\™\Э€][Kљ[ќ\™\ЭYЪ[‹\ЬЪYЫ™YYЩ[ќY€][K\ЬЪYЫ™YШYЩ[ќЪYYЩ[ќ€][K\ЬЪYЫ™YШYЩ[ќЭ]\О€][KњЭ]\ЛЬ™X]Y€][KЬ™X]YШ]JJNВ€ЫЫњЭ\ЩHH\Ъ›Ш\™ћT›ЫVЭ\Щ\‹њ›ЫWH\Ъ›Ш\™ћT›ЫKњШ[\ЧШYЩ[ќВ€ЫЫњЭЭ[[X\ћHHИЭ[XYЛ™]УXYО€љ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	У™]ЙКK›[™ЭЭXYО€љ\ЪX›SXYЛ™љ[\Љ][HO€ЙТЭ	Л	У™YЫЭX][Ы‰ЧKљ[ЫY\К][KњЭ]\КJK›[™Э›ЫЭХ\СYN€[™[™ЛЭ™\™YQ›ЫЭХ\О€Э™\™YKXЭ]™PЭ\ЭЫY\њО€љ\ЪX›PЭ\ЭЫY\њЛ™љ[\Љ][HO€VЙРЫЬЩYЫЫ‰Л	У›Э[ќ\™\ЭY	Л	Т[ќ[Y	ЧKљ[ЫY\К][KЭ\ЭЫY\—ЬЭ]\КJK›[™ЭЫЬЩYX[О€ЫЬЩYЫЫќ™\њЪ[Ы”]N€Э[XYИИќ[X™\Љ
+
+ЫЬЩYИЭ[XYКH
+€L
+KќСљ^Y
+JJH€›ЫЪЪ[™Х›Ы[YN€\Ъ›Ш\™›ЫЪЪ[™Х›Ы[YJљ\ЪX›SXYКHNВ€™]\›€И‹‹\ЩKШЫЬSX™[€\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰ИИ	РЫЫ\[ћK]ЪYH]IИ€\ФШ[\УX[YЩ\”ШЫЬT›ЫJ\Щ\‹њ›ЫJHИ	Э\Щ\•X[S[YJ\Щ\‹ќX[WЪY
+H	ФШ[\ИX[IЯH0­ИX[H]X€\Щ\‹њ›ЫHOOH	Ъ‰ИИ	Ф[ЬHЬ\][ЫњИЭ™\ќљY]ЙИ€	У^H]HЫ›IЛЭ[[X\ћKXY[™›ЭО€\Ъ›Ш\™XY[™›ЭКљ\ЪX›SXYЛ›Э[™КKXYЫЭ\Щ\ЛЫЫќ™\њЪ[Ы“Э™\ќљY]ЛYЩ[ќ\™›Ь›X[ЩN€ЙЬШ[\ЧШYЩ[ќ	Л	Ъ‰ЧKљ[ЫY\К\Щ\‹њ›ЫJHИќ[€\Ъ›Ш\™YЩ[ќ\™›Ь›X[ЩJ\Ъ›Ш\™ШЫЬU\Щ\‹›Э[™КKЩ^Q›ЫЭХ\Л™XЩ[ќXYЛ›ЫЭХ\\™›Ь›X[ЩN€ЮИ[YN€	РЫЫ\]Y	Л[YN€ЫЫ\]YKИ[YN€	Ф[™[™ЙЛ[YN€[™[™ИKИ[YN€	УЭ™\™YIЛ[YN€Э™\™YHKИ[YN€	УZ\ЬЩY	Л[YN€љ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	УZ\ЬЩY	КK›[™ЭKИ[YN€	Ф™\ШЪY[Y	Л[YN€љ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	Ф™\ШЪY[Y	КK›[™ЭWK]T[™ЩN€›Э[™Л™]T[™ЩKY]N€ИЩ[™\]Y]€™]И]J
+KќТTУФЭљ[™К
+K[Y^›Ы™N€‘TФ•ХSQV“У‘KЭ\ќ]N€›Э[™ЛњЭ\ќ]K[™]N€›Э[™Л™[™]HHNВџB‚ЫЫњЭЪ]Ъ[›™[ИHВ€ИY€	ШЪ[›™[ЩЩ[™\[	Л[YN€	СЩ[™\[	Л\ШЬљ\[ЫЋ€	РЫЫ\[ћK]ЪYH[ќ\›[\]\И[™[ќ[ЫЫќ^‰Лљ\ЪXљ[]N€	ЬX›XЙЛY[X™\њО€ЙЭ\Ь—МIЛ	Э\Ь—М‰Л	Э\Ь—МЙЧHK€ИY€	ШЪ[›™[ЬШ[\ЙЛ[YN€	ФШ[\ИX[IЛ\ШЬљ\[ЫЋ€	СZ[HШ[\ИЫЫЬ™[][Ы€[™\[[™H[Э™[Y[ќ‰Лљ\ЪXљ[]N€	ЬX›XЙЛY[X™\њО€ЙЭ\Ь—МIЛ	Э\Ь—М‰Л	Э\Ь—МЙЧHK€ИY€	ШЪ[›™[Ш[››Э[Щ[Y[ќЙЛ[YN€	Р[››Э[Щ[Y[ќЙЛ\ШЬљ\[ЫЋ€	Т[\Ьќ[ќ\]\Ињ›ЫHШ[\ИXY\њЪ\‰Лљ\ЪXљ[]N€	ЬX›XЙЛY[X™\њО€ЙЭ\Ь—МIЛ	Э\Ь—М‰Л	Э\Ь—МЙЧHK€ИY€	ШЪ[›™[Щ›ЫЭЭ\ЙЛ[YN€	С›ЫЭЛ]\ЙЛ\ШЬљ\[ЫЋ€	РЫЫЬ™[]HZ[HЫY[ќЭXЪЪ[ќИ[™™XЫЭ™\ћHXЭ[ЫњЛ‰Лљ\ЪXљ[]N€	ЬX›XЙЛY[X™\њО€ЙЭ\Ь—МIЛ	Э\Ь—М‰Л	Э\Ь—МЙЧHK€ИY€	ШЪ[›™[Ш›ЫЪЪ[™ЬЙЛ[YN€	Р›ЫЪЪ[™ЬЙЛ\ШЬљ\[ЫЋ€	Т[ќ\›[›ЫЪЪ[™И[™™\Щ\ќ][Ы€ЫЫЬ™[][Ы‹‰Лљ\ЪXљ[]N€	ЬX›XЙЛY[X™\њО€ЙЭ\Ь—МIЛ	Э\Ь—М‰Л	Э\Ь—МЙЧHK€ИY€	ШЪ[›™[ЫX[YЩ[Y[ќ	Л[YN€	УX[YЩ[Y[ќ	Л\ШЬљ\[ЫЋ€	Фљ]]HX[YЩ[Y[ќ[]™[Ш[\ИЬ\][ЫњЛ‰Лљ\ЪXљ[]N€	ЫX[YЩ[Y[ќ	ЛY[X™\њО€ЙЭ\Ь—МIЛ	Э\Ь—М‰ЧHB—NВЫЫњЭЪ]Y\ЬШYЩ\ИH™]ИX\
+В€ЙШЪ[›™[ЩЩ[™\[	ЛЮИY€	Ы\ЩЧЩЩ[™\[МIЛЩ[™\—ЪY€	Э\Ь—М‰ЛY\ЬШYЩWЭ^€	ХЩ[ЫЫYHИH]\™][H[ќ\›[ЫЬљЬЬXЩK€ЩY\ЫY[ќ\]\ИЫX\€[™XЭ[ЫX›K‰ЛЬ™X]YШ]€	МЊЌ‹LLLЊМЊЊ‰ИWWK€ЙШЪ[›™[ЬШ[\ЙЛЮИY€	Ы\ЩЧЬШ[\ЧМIЛЩ[™\—ЪY€	Э\Ь—МЙЛY\ЬШYЩWЭ^€	РZYYЪ[€™\]Y\ЭYH^[Y[ќ[€›Ь€HH™Y\\ќY[ќ‰ЛЬ™X]YШ]€	МЊЌ‹LLLLЊЊЊЊ‰ИKИY€	Ы\ЩЧЬШ[\ЧМ‰ЛЩ[™\—ЪY€	Э\Ь—М‰ЛY\ЬШYЩWЭ^€	ТHЪ[Ъ\™HH\]YШЪY[H™Y›Ь™HHH›ЫЭЛ]\‰ЛЬ™X]YШ]€	МЊЌ‹LLLLЊЌЊЊ‰ИWWK€ЙШЪ[›™[Ш[››Э[Щ[Y[ќЙЛЮИY€	Ы\ЩЧШ[››Э[Щ[Y[ќМIЛЩ[™\—ЪY€	Э\Ь—МIЛY\ЬШYЩWЭ^€	УШЭШ™\€Ш[\И™]љY]ИЪ[ZЩHXЩH\ИњљY^H]K‰ЛЬ™X]YШ]€	МЊЌ‹LLLNЊЊЊ‰ИWWK€ЙШЪ[›™[Щ›ЫЭЭ\ЙЛЮИY€	Ы\ЩЧЩ›ЫЭЭ\ЧМIЛЩ[™\—ЪY€	Э\Ь—М‰ЛY\ЬШYЩWЭ^€	ФX\ЩH™XЫЭ™\€Э™\™YH^[Y[ќ\[€›ЫЭЛ]\И™Y›Ь™HЫЬЩHЩ€^K‰ЛЬ™X]YШ]€	МЊЌ‹LLLNЌNЊЊ‰ИWWK€ЙШЪ[›™[Ш›ЫЪЪ[™ЬЙЛЮИY€	Ы\ЩЧШ›ЫЪЪ[™ЬЧМIЛЩ[™\—ЪY€	Э\Ь—МЙЛY\ЬШYЩWЭ^€	ХHZYYЪ[€Ъ]Hљ\Ъ]\ИЫЫ™љ\›YY›Ь€\ИYќ\››ЫЫ‹‰ЛЬ™X]YШ]€	МЊЌ‹LLLLЊNЊЊ‰ИWWK€ЙШЪ[›™[ЫX[YЩ[Y[ќ	ЛЮИY€	Ы\ЩЧЫX[YЩ[Y[ќМIЛЩ[™\—ЪY€	Э\Ь—МIЛY\ЬШYЩWЭ^€	УX[YЩ[Y[ќ™]љY]О€X[HЫЫќ™\њЪ[Ы€\ИXЪЪ[™ИYШZ[њЭHШЭШ™\€\™Щ]‰ЛЬ™X]YШ]€	МЊЌ‹LLLЌLЊЊ‰ИWWB—JNВЫЫњЭ\™XЭY\ЬШYЩ\ИH™]ИX\
+
+NВЫЫњЭЪ]™XY™XЩZ\ИH™]ИX\
+
+NВЫЫњЭЬ›Э\Ъ]ИHВ€ИY€	ЩЬ›Э\ЪЭЫXYЙЛЬ›Э\Ы[YN€	ТЭXYИX[IЛ\ШЬљ\[ЫЋ€	ТYЪZ[ќ[ќЬЬќ[љ]Y\И™\]Z\љ[™ИЫЫЬ™[]Y][ќ[Ы‹‰ЛЬ™X]YШћN€	Э\Ь—М‰ЛY[X™\—ЪYО€ЙЭ\Ь—МIЛ	Э\Ь—М‰Л	Э\Ь—МЙЛ	Э\Ь—М	ЧK\ЧШ\Ъ]™Y€[ЩKЬ™X]YШ]€	МЊЌ‹LLLЊЊЊ‰Л\]YШ]€	МЊЌ‹LLLLЊЌЊЊ‰ИK€ИY€	ЩЬ›Э\Щ›ЫЭЭ\ЧЭЩ^IЛЬ›Э\Ы[YN€	ХЩ^H›ЫЭЛ]\ЙЛ\ШЬљ\[ЫЋ€	Х[YK\Щ[њЪ]]™HЫY[ќЭXЪЪ[ќИ›Ь€Щ^K‰ЛЬ™X]YШћN€	Э\Ь—М‰ЛY[X™\—ЪYО€ЙЭ\Ь—МIЛ	Э\Ь—М‰Л	Э\Ь—МЙЛ	Э\Ь—МIЧK\ЧШ\Ъ]™Y€[ЩKЬ™X]YШ]€	МЊЌ‹LLLЊLЊЊ‰Л\]YШ]€	МЊЌ‹LLLNЌNЊЊ‰ИK€ИY€	ЩЬ›Э\Ш›ЫЪЪ[™ЬЙЛЬ›Э\Ы[YN€	Р›ЫЪЪ[™И\ШЭ\ЬЪ[Ы‰Л\ШЬљ\[ЫЋ€	Р›ЫЪЪ[™И™XY[™\ЬЛШЭ[Y[ќЛ[™[™Щ™њЛ‰ЛЬ™X]YШћN€	Э\Ь—МIЛY[X™\—ЪYО€ЙЭ\Ь—МIЛ	Э\Ь—М‰Л	Э\Ь—МЙЛ	Э\Ь—МIЧK\ЧШ\Ъ]™Y€[ЩKЬ™X]YШ]€	МЊЌ‹LLLЊЊЊЊ‰Л\]YШ]€	МЊЌ‹LLLLЊNЊЊ‰ИB—NВЫЫњЭЬ›Э\Y\ЬШYЩ\ИH™]ИX\
+В€ЙЩЬ›Э\ЪЭЫXYЙЛЮИY€	Ы\ЩЧЩЬ›Э\ЪЭМIЛЬ›Э\ЪY€	ЩЬ›Э\ЪЭЫXYЙЛЩ[™\—ЪY€	Э\Ь—М‰ЛY\ЬШYЩWЭ^€	ФX\ЩHЩY\HYЪZ[ќ[ќ\\ќY[ќ[њ]Z\љY\И\]Y™Y›Ь™HHYќ\››ЫЫ€™]љY]Л‰ЛЬ™X]YШ]€	МЊЌ‹LLLLЊMNЊЊ‰ИWWK€ЙЩЬ›Э\Щ›ЫЭЭ\ЧЭЩ^IЛЮИY€	Ы\ЩЧЩЬ›Э\Щ›ЫЭЧМIЛЬ›Э\ЪY€	ЩЬ›Э\Щ›ЫЭЭ\ЧЭЩ^IЛЩ[™\—ЪY€	Э\Ь—МЙЛY\ЬШYЩWЭ^€	ТH]™HЫЫ™љ\›YYZYYЪ[€›Ь€HH^[Y[ќ\[€›ЫЭЛ]\‰ЛЬ™X]YШ]€	МЊЌ‹LLLNЌNЊЊ‰ИWWK€ЙЩЬ›Э\Ш›ЫЪЪ[™ЬЙЛЮИY€	Ы\ЩЧЩЬ›Э\Ш›ЫЪЪ[™ЧМIЛЬ›Э\ЪY€	ЩЬ›Э\Ш›ЫЪЪ[™ЬЙЛЩ[™\—ЪY€	Э\Ь—МIЛY\ЬШYЩWЭ^€	Х\ЩH\ИЬ›Э\›Ь€›ЫЪЪ[™ИШЭ[Y[ќИ[™™\Щ\ќ][Ы€[™Щ™њЛ‰ЛЬ™X]YШ]€	МЊЌ‹LLLLЊNЊЊ‰ИWWB—JNВЫЫњЭЪ]]XЪY[ќИH™]ИX\
+В€ЙШЪ[›™[ЬШ[\ЙЛЮИY€	Ш]XЪY[ќЬШ[\ЧМIЛЪ]ЪY€	ШЪ[›™[ЬШ[\ЙЛY\ЬШYЩWЪY€	Ы\ЩЧЬШ[\ЧМ‰Лљ[WЫ[YN€	УШЭШ™\‹\^[Y[ќ\[‹њ‰Лљ[WЭ\N€	Ь‰Лљ[WЬЪ^™N€	МKЋP‰Л\ШYYШћN€	Э\Ь—М‰Л\ШYYШ]€	МЊЌ‹LLLLЊЌЊЊ‰ИWWK€ЙЩЬ›Э\Ш›ЫЪЪ[™ЬЙЛЮИY€	Ш]XЪY[ќШ›ЫЪЪ[™ЧМIЛЪ]ЪY€	ЩЬ›Э\Ш›ЫЪЪ[™ЬЙЛY\ЬШYЩWЪY€	Ы\ЩЧЩЬ›Э\Ш›ЫЪЪ[™ЧМIЛљ[WЫ[YN€	Р›ЫЪЪ[™ЛXЪXЪЫ\Э™ШЮ	Лљ[WЭ\N€	ЩШЭ[Y[ќ	Лљ[WЬЪ^™N€	МЌР‰Л\ШYYШћN€	Э\Ь—МIЛ\ШYYШ]€	МЊЌ‹LLLLЊNЊЊ‰ИWWB—JNВЫЫњЭЪ][љЬИH™]ИX\
+В€ЙШЪ[›™[ЬШ[\ЙЛЮИY€	Ы[љЧЬШ[\ЧМIЛЪ]ЪY€	ШЪ[›™[ЬШ[\ЙЛ]N€	Р]\™][H^[Y[ќ[€ЫЬљЬЬXЩIЛ\›€	ЪО‹ЛШ]\™][K™^[\KЪ[ќ\›[Ь^[Y[ќ\[‰ЛЪ\™YШћN€	Э\Ь—М‰ЛЪ\™YШ]€	МЊЌ‹LLLLЊЌЊЊ‰ИWWK€ЙЩЬ›Э\ЪЭЫXYЙЛЮИY€	Ы[љЧЪЭМIЛЪ]ЪY€	ЩЬ›Э\ЪЭЫXYЙЛ]N€	ТЭXY™]љY]И›Ш\™	Л\›€	ЪО‹ЛШ]\™][K™^[\KЪ[ќ\›[ЪЭ[XYЙЛЪ\™YШћN€	Э\Ь—М‰ЛЪ\™YШ]€	МЊЌ‹LLLLЊMNЊЊ‰ИWWB—JNВ™ќ[Э[Ы€\њЪ\Э[ЩTЫ\ЪЭ
+
+HВ€™]\›€В€™\њЪ[ЫЋ€‹€\Щ\њЛ€\ЪЬЛ€ЫШ[Л€™]›ЪЩYЩ\ЬЪ[ЫњО€Л‹‹њ™]›ЪЩYЩ\ЬЪ[ЫњЛ™[ќљY\К
+WK€X[\Л€Ъ]Ъ[›™[Л€\Щ\’[ќљ]\О€Л‹‹ќ\Щ\’[ќљ]\Л™[ќљY\К
+WK€\Щ\ђ]Y]ЩЬО€Л‹‹ќ\Щ\ђ]Y]ЩЬЛ™[ќљY\К
+WK€XYЛ€XYXЭ]љ]Y\О€Л‹‹›XYXЭ]љ]Y\Л™[ќљY\К
+WK€Э\ЭЫY\њЛ€Э\ЭЫY\ђXЭ]љ]Y\О€Л‹‹Э\ЭЫY\ђXЭ]љ]Y\Л™[ќљY\К
+WK€Э\ЭЫY\“›Э\О€Л‹‹Э\ЭЫY\“›Э\Л™[ќљY\К
+WK€Э\ЭЫY\‘›ЫЭХ\О€Л‹‹Э\ЭЫY\‘›ЫЭХ\Л™[ќљY\К
+WK€›ЫЭХ\Л€›ЫЭХ\XЭ]љ]Y\О€Л‹‹™›ЫЭХ\XЭ]љ]Y\Л™[ќљY\К
+WK€Ъ]Y\ЬШYЩ\О€Л‹‹Ъ]Y\ЬШYЩ\Л™[ќљY\К
+WK€Ъ]™XY™XЩZ\О€Л‹‹Ъ]™XY™XЩZ\Л™[ќљY\К
+WK€Ь›Э\Ъ]Л€Ь›Э\Y\ЬШYЩ\О€Л‹‹™Ь›Э\Y\ЬШYЩ\Л™[ќљY\К
+WK€\™XЭY\ЬШYЩ\О€Л‹‹™\™XЭY\ЬШYЩ\Л™[ќљY\К
+WK€Ъ]]XЪY[ќО€Л‹‹Ъ]]XЪY[ќЛ™[ќљY\К
+WK€Ъ][љЬО€Л‹‹Ъ][љЬЛ™[ќљY\К
+WK€\Щ\ђXЭ]љ]Y\О€Л‹‹ќ\Щ\ђXЭ]љ]Y\Л™[ќљY\К
+WK€Ю\Э[TЩ][™ЬЛ€XШЫЭ[ќ™Y™\™[Щ\О€Л‹‹XШЫЭ[ќ™Y™\™[Щ\Л™[ќљY\К
+WK€XYЭ]\Щ\Л€XYYЬЛ€XYЫЭ\Щ\Л€›ЭYљXШ][Ы‘Yљ[љ][ЫњЛ€›ЭYљXШ][Ы”Щ][™ЬО€Л‹‹››ЭYљXШ][Ы”Щ][™ЬЛ™[ќљY\К
+WK€›ЭYљXШ][ЫњО€Л‹‹››ЭYљXШ][ЫњЛ™[ќљY\К
+WK€[Шљ[T\ЪЪЩ[њО€Л‹‹›[Шљ[T\ЪЪЩ[њЛ™[ќљY\К
+WK€ЩX”\ЪЭXњШЬљ\[ЫњО€Л‹‹ќЩX”\ЪЭXњШЬљ\[ЫњЛ™[ќљY\К
+WK€XЭ]љ]SЩЬЛ€ЩXљЫЪРЫЫ›™XЭ[ЫњЛ€ЩXљЫЪУЩЬЛ€Z[YЩXљЫЪУXYВ€NВџB‚›]™[Ы”ШЪ[XT›ЫZ\ЩNВ›]™[][Ы[Ю[Ф]Y]YHH›ЫZ\ЩKњ™\ЫЫ™J
+NВ›]™[][Ы[Ю[Ф]Y]YYH[ЩNВ›]™[][Ы[Ю[У\Э]Y]YY]HВ‚™ќ[Э[Ы€]Y]YT™[][Ы[Ю[К
+HВ€Y€
+S‘SУ—ФФS
+H™]\›ЋВ€Y€
+™[][Ы[Ю[Ф]Y]YY]K››ЭК
+HH™[][Ы[Ю[У\Э]Y]YY]L
+H™]\›ЋВ€™[][Ы[Ю[Ф]Y]YYHќYNВ€™[][Ы[Ю[У\Э]Y]YY]H]K››ЭК
+NВ€™[][Ы[Ю[Ф]Y]YHH™[][Ы[Ю[Ф]Y]YB€Ш]Ъ
+
+
+HO€[™Yљ[™Y
+B€ќ[Љ
+
+HO€Ю[РЬ›TЫ\ЪЭ
+‘SУ—ФФS\њЪ\Э[ЩTЫ\ЪЭ
+
+JJB€Ш]Ъ
+\њ›Ь€O€ЫЫњЫЫK™\њ›ЬЉ	РФ“H™[][Ы[™XЫЫЪ[X][Ы€Z[Y‰Л\њ›Ь‹›Y\ЬШYЩJJB€™љ[[J
+
+HO€И™[][Ы[Ю[Ф]Y]YYH[ЩNИJNВџB‚™ќ[Э[Ы€[њЭ\™S™[Ы”ШЪ[XJ
+HВ€Y€
+S‘SУ—ФФS
+H™]\›€›ЫZ\ЩKњ™\ЫЫ™J
+NВ€Y€
+[™[Ы”ШЪ[XT›ЫZ\ЩJHВ€™[Ы”ШЪ[XT›ЫZ\ЩHH‘SУ—ФФSФ‘PUHP“HQ€“ХVTХИ]\™][WШЬ›WЬЭ]H
+Y^’SPT–HСVK™\њЪ[Ы€[ќYЩ\€“Х•SЭ]HњЫЫ€“Х•S\]YШ][Y\Э[\€“Х•SQђUS›ЭК
+JXВ€B€™]\›€™[Ы”ШЪ[XT›ЫZ\ЩNВџB‚\Ю[Иќ[Э[Ы€\њЪ\Э™[Ы”Э]J
+HВ€]ШZ][њЭ\™S™[Ы”ШЪ[XJ
+NВ€ЫЫњЭЫ\ЪЭH”УУ‹њЭљ[™ЪYћJ\њЪ\Э[ЩTЫ\ЪЭ
+
+JNВ€]ШZ]‘SУ—ФФSS”СT•S•И]\™][WШЬ›WЬЭ]H
+Y™\њЪ[Ы‹Э]K\]YШ]
+HђSQTИ
+	У‘SУ—ФХUWТQK‹	ЬЫ\ЪЭNЋљњЫЫ‹›ЭК
+JHУ€УУ‘“PХ
+Y
+HИTUHСU™\њЪ[Ы€HVУQQќ™\њЪ[Ы‹Э]HHVУQQњЭ]K\]YШ]HVУQQќ\]YШ]ВџB‚™ќ[Э[Ы€™\XЩP\њ^J\™Щ]ЫЭ\ЩJHВ€Y€
+\њ^Kљ\Р\њ^JЫЭ\ЩJJH\™Щ]њЬXЩJ\™Щ]›[™Э‹‹њЫЭ\ЩJNВџB‚™ќ[Э[Ы€™\XЩSX\
+\™Щ][ќљY\КHВ€Y€
+P\њ^Kљ\Р\њ^J[ќљY\КJH™]\›ЋВ€\™Щ]ЫX\Љ
+NВ€[ќљY\Л™›Ь‘XXЪ
+
+ЪY[YWJHO€\™Щ]њЩ]
+Y[YJJNВџB‚™ќ[Э[Ы€\TЭЬ™YЭ]JШ]™Y
+HВ€Y€
+\Ш]™Y\[Щ€Ш]™YOOH	ЫШљ™XЭ	КH™]\›ЋВ€™\XЩP\њ^J\Щ\њЛШ]™Yќ\Щ\њКNВ€™\XЩP\њ^J\ЪЬЛШ]™Yќ\ЪЬКNВ€™\XЩP\њ^JЫШ[ЛШ]™Y™ЫШ[КNВ€™\XЩSX\
+™]›ЪЩYЩ\ЬЪ[ЫњЛШ]™Yњ™]›ЪЩYЩ\ЬЪ[ЫњКNВ€™\XЩP\њ^JX[\ЛШ]™YќX[\КNВ€™\XЩP\њ^JЪ]Ъ[›™[ЛШ]™YЪ]Ъ[›™[КNВ€™\XЩSX\
+\Щ\’[ќљ]\ЛШ]™Yќ\Щ\’[ќљ]\КNВ€™\XЩSX\
+\Щ\ђ]Y]ЩЬЛШ]™Yќ\Щ\ђ]Y]ЩЬКNВ€Y€
+\њ^Kљ\Р\њ^JШ]™Y›XYКJHXYИHШ]™Y›XYЛ›X\
+XYO€
+И‹‹›XYЭ]\О€Э]\ХYЬЛ››Ь›X[^™JXYњЭ]\КHJJNВ€™\XЩSX\
+XYXЭ]љ]Y\ЛШ]™Y›XYXЭ]љ]Y\КNВ€Y€
+\њ^Kљ\Р\њ^JШ]™YЭ\ЭЫY\њКJHЭ\ЭЫY\њИHШ]™YЭ\ЭЫY\њЛ›X\
+Э\ЭЫY\€O€
+И‹‹Э\ЭЫY\‹Э\ЭЫY\—ЬЭ]\О€Э]\ХYЬЛ››Ь›X[^™JЭ\ЭЫY\‹Э\ЭЫY\—ЬЭ]\КHJJNВ€™\XЩSX\
+Э\ЭЫY\ђXЭ]љ]Y\ЛШ]™YЭ\ЭЫY\ђXЭ]љ]Y\КNВ€™\XЩSX\
+Э\ЭЫY\“›Э\ЛШ]™YЭ\ЭЫY\“›Э\КNВ€™\XЩSX\
+Э\ЭЫY\‘›ЫЭХ\ЛШ]™YЭ\ЭЫY\‘›ЫЭХ\КNВ€Y€
+\њ^Kљ\Р\њ^JШ]™Y™›ЫЭХ\КJH›ЫЭХ\ИHШ]™Y™›ЫЭХ\ОВ€™\XЩSX\
+›ЫЭХ\XЭ]љ]Y\ЛШ]™Y™›ЫЭХ\XЭ]љ]Y\КNВ€™\XЩSX\
+Ъ]Y\ЬШYЩ\ЛШ]™YЪ]Y\ЬШYЩ\КNВ€™\XЩSX\
+Ъ]™XY™XЩZ\ЛШ]™YЪ]™XY™XЩZ\КNВ€™\XЩP\њ^JЬ›Э\Ъ]ЛШ]™Y™Ь›Э\Ъ]КNВ€™\XЩSX\
+Ь›Э\Y\ЬШYЩ\ЛШ]™Y™Ь›Э\Y\ЬШYЩ\КNВ€™\XЩSX\
+\™XЭY\ЬШYЩ\ЛШ]™Y™\™XЭY\ЬШYЩ\КNВ€™\XЩSX\
+Ъ]]XЪY[ќЛШ]™YЪ]]XЪY[ќКNВ€™\XЩSX\
+Ъ][љЬЛШ]™YЪ][љЬКNВ€™\XЩSX\
+\Щ\ђXЭ]љ]Y\ЛШ]™Yќ\Щ\ђXЭ]љ]Y\КNВ€Y€
+Ш]™YњЮ\Э[TЩ][™ЬИ	‰€\[Щ€Ш]™YњЮ\Э[TЩ][™ЬИOOH	ЫШљ™XЭ	КHВ€Шљ™XЭљЩ^\КЮ\Э[TЩ][™ЬКK™›Ь‘XXЪ
+Щ^HO€В€Y€
+Ш]™YњЮ\Э[TЩ][™ЬЦЪЩ^WHOOH[™Yљ[™Y
+HЮ\Э[TЩ][™ЬЦЪЩ^WHHШ]™YњЮ\Э[TЩ][™ЬЦЪЩ^WNВ€JNВ€B€™\XЩSX\
+XШЫЭ[ќ™Y™\™[Щ\ЛШ]™YXШЫЭ[ќ™Y™\™[Щ\КNВ€ЛИXYЭ]\Щ\И\Щ\ИHЪ\™YФ“HЭ]\ИYЬЛ‚€ЛИXYYЬИ\Щ\ИHЪ\™YФ“HЭ]\ИYЬЛ‚€™\XЩP\њ^JXYЫЭ\Щ\ЛШ]™Y›XYЫЭ\Щ\КNВ€™\XЩSX\
+›ЭYљXШ][Ы”Щ][™ЬЛШ]™Y››ЭYљXШ][Ы”Щ][™ЬКNВ€ЫЫњЭ[›Э[™XYYљ[љ][Ы€H›ЭYљXШ][Ы‘Yљ[љ][ЫњЛ™љ[™
+][HO€][K™]™[ќЪЩ^HOOH	Ы™]ЧЫXYЬ™XЩZ]™Y	КNВ€Y€
+[›Э[™XYYљ[љ][ЫЉH\Щ\њЛ™›Ь‘XXЪ
+\Щ\€O€ИЫЫњЭЩ][™ЬИH›ЭYљXШ][Ы”Щ][™ЬЛ™Щ]
+\Щ\‹љY
+HЧNИY€
+\Щ][™ЬЛњЫЫYJ][HO€][K™]™[ќЪЩ^HOOH[›Э[™XYYљ[љ][Ы‹™]™[ќЪЩ^JJHЩ][™ЬЛњ\Ъ
+И‹‹љ[›Э[™XYYљ[љ][Ы€JNИ›ЭYљXШ][Ы”Щ][™ЬЛњЩ]
+\Щ\‹љYЩ][™ЬКNИJNВ€™\XЩSX\
+›ЭYљXШ][ЫњЛШ]™Y››ЭYљXШ][ЫњКNВ€™\XЩSX\
+[Шљ[T\ЪЪЩ[њЛШ]™Y›[Шљ[T\ЪЪЩ[њКNВ€™\XЩSX\
+ЩX”\ЪЭXњШЬљ\[ЫњЛШ]™YќЩX”\ЪЭXњШЬљ\[ЫњКNВ€™\XЩP\њ^JXЭ]љ]SЩЬЛШ]™YXЭ]љ]SЩЬКNВ€™\XЩP\њ^JЩXљЫЪРЫЫ›™XЭ[ЫњЛШ]™YќЩXљЫЪРЫЫ›™XЭ[ЫњКNВ€™\XЩP\њ^JЩXљЫЪУЩЬЛШ]™YќЩXљЫЪУЩЬКNВ€™\XЩP\њ^JZ[YЩXљЫЪУXYЛШ]™Y™Z[YЩXљЫЪУXYКNВџB‚™ќ[Э[Ы€\њЪ\ЭЭ]J
+HВ€Y€
+‘SУ—ФФS
+HВ€\њЪ\Э™[Ы”Э]J
+KШ]Ъ
+\њ›Ь€O€ЫЫњЫЫK™\њ›ЬЉ	С]X\ЩH\њЪ\Э[ЩHЬљ]HZ[Y‰Л\њ›Ь‹›Y\ЬШYЩJJNВ€™]\›ЋВ€B€Y€
+TT”ТTХSђСWСSђP“Q
+H™]\›ЋВ€ћHВ€њЛ›ZЩ\”Ю[К]™\›[YJT”ТTХSђСWС’SJKИ™XЭ\њЪ]™N€ќYHJNВ€ЫЫњЭ[\Ь\ћQљ[HH	ФT”ТTХSђСWС’S_K‰Ь›ШЩ\ЬЛњYKќ\В€њЛќЬљ]Qљ[TЮ[К[\Ь\ћQљ[K”УУ‹њЭљ[™ЪYћJ\њЪ\Э[ЩTЫ\ЪЭ
+
+Kќ[ЉK	Э]Ћ	КNВ€њЛњ™[[YTЮ[К[\Ь\ћQљ[KT”ТTХSђСWС’SJNВ€HШ]Ъ
+\њ›ЬЉHИЫЫњЫЫK™\њ›ЬЉ	РФ“H\њЪ\Э[ЩHЬљ]HZ[Y‰Л\њ›Ь‹›Y\ЬШYЩJNИBџB™ќ[Э[Ы€Y]T\њЪ\Э[ќЭ]J
+HВ€Y€
+‘SУ—ФФSTT”ТTХSђСWСSђP“QYњЛ™^\ЭФЮ[КT”ТTХSђСWС’SJJH™]\›ЋВ€ћHВ€ЫЫњЭШ]™YH”УУ‹њ\њЩJњЛњ™XYљ[TЮ[КT”ТTХSђСWС’SK	Э]Ћ	КJNВ€\TЭЬ™YЭ]JШ]™Y
+NВ€HШ]Ъ
+\њ›ЬЉHИЫЫњЫЫK™\њ›ЬЉ	РФ“H\њЪ\Э[ЩHШYZ[Y‰Л\њ›Ь‹›Y\ЬШYЩJNИBџBЫЫњЭ\Щ\ђXЭ]љ]Y\ИH™]ИX\
+\Щ\њЛ›X\
+\Щ\€O€Э\Щ\‹љYЮИY€	Э\Щ\‹љYWШXЭ]љ]WМXXЭ]љ]WЭ\N€	Х\Щ\€›Щљ[HXЭ]™IЛ\ШЬљ\[ЫЋ€	Э\Щ\‹™ќ[Ы[Y_H\И]Z[X›H[€H]\™][HЫЬљЬЬXЩKЬ™X]YШ]€	МЊЌ‹LLLЊЊЊ‰ИWWJJNВ‚ЫЫњЭЮ\Э[TЩ][™ЬИHВ€ЫЫ\[ћN€ИЫЫ\[ћWЫ[YN€	Р]\™][HX[	€™\ЪY[Щ\ЙЛЬ›WЫ[YN€	Р]\™][HШ[\ИФ“IЛЩЫЧЭ\›€	ЙЛ[XZ[€	Ъ[Р]\™][KЫЫIЛЫ™N€	ММL	ЛY™\ЬО€	Р]\™][HX[	€™\ЪY[Щ\ЛZЬ™IЛ[Y^›Ы™N€	Р\ЪXKТШ\XЪIЛЭ\њ™[ЮN€	ФФ‰ИK€™Y™\™[Щ\О€ИY][ЫXYЬЭ]\О€	У™]ЙЛY][ЫXYЬЫЭ\ЩN€	УX[ќX[[ќћIЛY][Щ\Ъ›Ш\™Ь[™ЩN€	Х\И[Ыќ	ЛY][Э[Y^›Ы™N€	Р\ЪXKТШ\XЪIЛY][ШЭ\њ™[ЮN€	ФФ‰ЛY][ЭX›WЬYЩWЬЪ^™N€ЌKY][Щ›ЫЭЧЭ\Ь™[Z[™\—ЫZ[ќ]\О€МK€ЩXЭ\љ]N€И[\Ь\ћWЬ\ЬЭЫЬ™Щ^\ћWЪЭ\њО€М‹›ЬЩWЬ\ЬЭЫЬ™ШЪ[™ЩWЩљ\њЭЫЩЪ[Ћ€ќYKZ[љ[][WЬ\ЬЭЫЬ™Ы[™Э€™\]Z\™WЭ\\Ш\ЩN€ќYK™\]Z\™WЫЭЩ\Ш\ЩN€ќYK™\]Z\™WЫќ[X™\Ћ€ќYK™\]Z\™WЬЬXЪX[ШЪ\XЭ\Ћ€ќYK›ШЪЧЪ[XЭ]™WЬЭ\Ь[™YЫЩЪ[Ћ€ќYHK€[XZ[ШXШЩ\ЬО€ИЩ[™\—Ы[YN€	Р]\™][HШ[\ИФ“IЛЩ[™\—Щ[XZ[€	Ы›Ь™\P]\™][KЫЫIЛXШЩ\ЬЧЩ[XZ[ЬЭXљ™XЭ€	Ц[Э\€]\™][HФ“HXШЩ\ЬЙЛXШЩ\ЬЧЩ[XZ[Э[\]N€	ХЩ[ЫЫYHИH]\™][HШ[\ИФ“HЫЬљЬЬXЩK€\ЩHHЩXЭ\™HXШЩ\ЬИ]Z[И›ЭљYYћH[Э\€YZ[љ\Э]Ь‹‰Л\ЬЭЫЬ™Ь™\Щ]ЬЭXљ™XЭ€	Ц[Э\€]\™][HФ“H\ЬЭЫЬ™Ш\И™\Щ]	Л\ЬЭЫЬ™Ь™\Щ]Э[\]N€	Ц[Э\€[\Ь\ћH\ЬЭЫЬ™\И™Y[€™\Щ]€ЪYЫ€[€[™Ъ[™ЩH][[YYX][K‰Л[XZ[Щ[X›Y€ќYHBџNВЫЫњЭXШЫЭ[ќ™Y™\™[Щ\ИH™]ИX\
+\Щ\њЛ›X\
+\Щ\€O€Э\Щ\‹љYВ€›ЭYљXШ][ЫњО€И™]ЧЫXYШ\ЬЪYЫ™Y€ќYK™]ЧЫXYЬ™XЩZ]™Y€ќYK›ЫЭЧЭ\ЩYN€ќYK›ЫЭЧЭ\ЫЭ™\™YN€ќYK›ЫЭЧЭ\ШЫЫ\]Y€ќYKЬЬќ[љ]WЫ›ЭЪ[ќ\™\ЭY€ќYKX[WШЪ]ЫY\ЬШYЩN€ќYKZ[WЩYЩ\Э€[ЩHK€\X\[ЩN€И[YN€	ЫYЪ	ЛЫЫ\XЭЫ[ЩN€[ЩKЪYX\—ШЫЫ\ЩY€[ЩHK€\Ь^N€И[™ЭXYЩN€	С[™Ы\Ъ	Л[Y^›Ы™N€	Р\ЪXKТШ\XЪIЛ]WЩ›Ь›X]€	СSSHVVVIЛ[YWЩ›Ь›X]€	МL‹ZЭ\‰ИBџWJJNВЫЫњЭXYЭ]\Щ\ИHЭ]\ХYЬЛќ[Y\Л›X\
+[YHO€Ы[YKЭ]\ХYЬЛЫЫЬњЦЫ[YWWJK›X\
+
+][K[™^
+HO€
+ИY€Э]\ЧЙФЭљ[™К[™^
+ИJKњYЭ\ќ
+Л	М	К_X[YN€][VМKЫYО€][VМKќУЭЩ\ђШ\ЩJ
+Kњ™\XЩJЦЧK^ЊNWJЛЩЛ	ЛIКKЫЫЬЋ€][VМWKЫЬќЫЬ™\Ћ€[™^
+ИK\ЧШXЭ]™N€ќYK\ЧЩY][€][VМHOOH	У™]ЙЛЬ™X]YШ]€	МЊЌ‹LLLЊЊЊ‰Л\]YШ]€	МЊЌ‹LLLЊЊЊ‰ИJJNВЫЫњЭЭ\ЭЫY\”Э]\Щ\ИHЭ]\ХYЬЛќ[Y\Л›X\
+[YHO€Ы[YKЭ]\ХYЬЛЫЫЬњЦЫ[YWWJK›X\
+
+][K[™^
+HO€
+ИY€Э\ЭЫY\—ЬЭ]\ЧЙФЭљ[™К[™^
+ИJKњYЭ\ќ
+Л	М	К_X[YN€][VМKЫYО€][VМKќУЭЩ\ђШ\ЩJ
+Kњ™\XЩJЦЧK^ЊNWJЛЩЛ	ЛIКKњ™\XЩJЧ‹_IЩЛ	ЙКKЫЫЬЋ€][VМWKЫЬќЫЬ™\Ћ€[™^
+ИK\ЧШXЭ]™N€ќYK\ЧЩY][€ќYKЬ™X]YШ]€	МЊЌ‹LLLNЊЊЊ‰Л\]YШ]€	МЊЌ‹LLLNЊЊЊ‰ИJJNВЫЫњЭXYYЬИHЭ]\ХYЬЛќYХ[Y\Л›X\
+
+[YK[™^
+HO€
+ИY€YЧЙФЭљ[™К[™^
+ИJKњYЭ\ќ
+Л	М	К_X[YKЫYО€[YKќУЭЩ\ђШ\ЩJ
+Kњ™\XЩJЦЧK^ЊNWJЛЩЛ	ЛIКKЫЫЬЋ€[™^	H€И	ИШЌЋL‰И€	ИОНЌN	ЛYЧЭ\N€	ЫXY	Л\ЧШXЭ]™N€ќYKЬ™X]YШ]€	МЊЌ‹LLLЊЊЊ‰Л\]YШ]€	МЊЌ‹LLLЊЊЊ‰ИJJNВЫЫњЭXYЫЭ\Щ\ИHЙХЩXњЪ]IЛ	ХЪ]Р\	Л	СXЩX›ЫЪЙЛ	ФШ[\И\ќ™\‰Л	ХШ[ЛZ[‰Л	Ф™Y™\њ[	Л	УX[ќX[[ќћIЧK›X\
+
+[YK[™^
+HO€
+ИY€ЫЭ\ЩWЙФЭљ[™К[™^
+ИJKњYЭ\ќ
+Л	М	К_X[YKЫYО€[YKќУЭЩ\ђШ\ЩJ
+Kњ™\XЩJЦЧK^ЊNWJЛЩЛ	ЛIКK\ЧШXЭ]™N€ќYK\ЧЩY][€[YHOOH	УX[ќX[[ќћIЛЬ™X]YШ]€	МЊЌ‹LLLЊЊЊ‰Л\]YШ]€	МЊЌ‹LLLЊЊЊ‰ИJJNВЫЫњЭ›ЭYљXШ][Ы‘Yљ[љ][ЫњИHВ€ЙЫ™]ЧЫXYШ\ЬЪYЫ™Y	Л	У™]ИXY\ЬЪYЫ™Y	ЧKЙЫ™]ЧЫXYЬ™XЩZ]™Y	Л	У™]ИXY™XЩZ]™Y	ЧKЙЩ›ЫЭЧЭ\ЩYIЛ	С›ЫЭЛ]\YIЧKЙЩ›ЫЭЧЭ\ЫЭ™\™YIЛ	С›ЫЭЛ]\Э™\™YIЧKЙЩ›ЫЭЧЭ\ШЫЫ\]Y	Л	С›ЫЭЛ]\ЫЫ\]Y	ЧKЙЭ\ЪЧШ\ЬЪYЫ™Y	Л	Х\ЪИ\ЬЪYЫ™Y	ЧKЙЫXYЬЭ]\ЧШЪ[™ЩY	Л	УXYЭ]\ИЪ[™ЩY	ЧKЙШЭ\ЭЫY\—Ы›ЭWШYY	Л	РЭ\ЭЫY\€›ЭHYY	ЧKЙЭX[WШЪ]ЫY\ЬШYЩIЛ	У™]ИX[HЪ]Y\ЬШYЩIЧKЙЭ\Щ\—ШYY	Л	Х\Щ\€YY	ЧKЙЩX[ШЫЬЩYЭЫЫ‰Л	СX[ЫЬЩYЫЫ‰ЧKЙЫЬЬќ[љ]WЫ›ЭЪ[ќ\™\ЭY	Л	У›Э[ќ\™\ЭYЭ]ЫЫYIЧB—K›X\
+
+Щ]™[ќЪЩ^K]™[ќЫ[YWJHO€
+И]™[ќЪЩ^K]™[ќЫ[YK[—Ш\Щ[X›Y€ќYK[XZ[Щ[X›Y€[ЩKЪ]Ш\Щ[X›Y€[ЩKЫ\ЧЩ[X›Y€[ЩHJJNВЫЫњЭ›ЭYљXШ][Ы”Щ][™ЬИH™]ИX\
+\Щ\њЛ›X\
+\Щ\€O€Э\Щ\‹љY›ЭYљXШ][Ы‘Yљ[љ][ЫњЛ›X\
+][HO€
+И‹‹љ][HJJWJJNВЫЫњЭ[Шљ[T\ЪЪЩ[њИH™]ИX\
+
+NВЫЫњЭЩX”\ЪЭXњШЬљ\[ЫњИH™]ИX\
+
+NВЫЫњЭ›ЭYљXШ][ЫњИH™]ИX\
+\Щ\њЛ›X\
+\Щ\€O€Э\Щ\‹љYВ€ИY€	Э\Щ\‹љYWЫ›ЭYљXШ][Ы—МX]™[ќЭ\N€	Щ›ЫЭЧЭ\ЩYIЛ]N€	С›ЫЭЛ]\YHЩ^IЛY\ЬШYЩN€	Ф™]љY]ИH™^›ЫZ\ЩYЭ\ЭЫY\€ЭXЪЪ[ќ[€[Э\€ЫЬљЬЬXЩK‰Л™[]YЩ[ќ]WЭ\N€	Щ›ЫЭЧЭ\	Л™[]YЩ[ќ]WЪY€	Щ›ЫЭЭ\МIЛ\ЧЬ™XY€[ЩKЬ™X]YШ]€	МЊЌ‹LLLЊМЊЊ‰ИK€ИY€	Э\Щ\‹љYWЫ›ЭYљXШ][Ы—М]™[ќЭ\N€	ЭX[WШЪ]ЫY\ЬШYЩIЛ]N€	ХX[HЪ]\]IЛY\ЬШYЩN€	ФШ[\ИX[H\ИH™]И[ќ\›[Y\ЬШYЩK‰Л™[]YЩ[ќ]WЭ\N€	ШЪ[›™[	Л™[]YЩ[ќ]WЪY€	ШЪ[›™[ЬШ[\ЙЛ\ЧЬ™XY€\Щ\‹њ›ЫHOOH	ЬШ[\ЧШYЩ[ќ	ЛЬ™X]YШ]€	МЊЌ‹LLLЊMNЊЊ‰ИB—WJJNВЫЫњЭXЭ]љ]SЩЬИHЮИY€	Ш]Y]МIЛXЭЬ—Э\Щ\—ЪY€	Э\Ь—МIЛ[ќ]WЭ\N€	ЬЮ\Э[IЛ[ќ]WЪY€	ЬЩ][™ЬЙЛXЭ[Ы—Э\N€	ХЫЬљЬЬXЩH[љ]X[^™Y	Л\ШЬљ\[ЫЋ€	Р]\™][HШ[\ИФ“HЫЬљЬЬXЩH[љ]X[^™Y‰ЛY]Y]N€ЯKЬ™X]YШ]€	МЊЌ‹LLLЊЊЊ‰ИWNВЫЫњЭ\›Z\ЬЪ[ЫђШ][ЩИHВ€ЙЩ\Ъ›Ш\™ќљY]ЙЛ	ХљY]И\Ъ›Ш\™	ЧKЙЫXYЛќљY]ЧШ[	Л	ХљY]И[XYЙЧKЙЫXYЛќљY]ЧЫЭЫ‰Л	ХљY]ИЭЫ€XYЙЧKЙЫXYЛЬ™X]IЛ	РY™]ИXY	ЧKЙЫXYЛ\ЬЪYЫ‰Л	Р\ЬЪYЫ€XYЙЧKЙШЭ\ЭЫY\њЛќљY]ЙЛ	ХљY]ИЭ\ЭЫY\њЙЧKЙЩ›ЫЭЭ\Л›X[YЩIЛ	УX[YЩH›ЫЭЛ]\ЙЧKЙШЪ]ќ\ЩIЛ	Х\ЩHX[HЪ]	ЧKЙЬ™\ЬќЛќљY]ЙЛ	ХљY]И™\ЬќЙЧKЙШYЩ[ќЛ›X[YЩIЛ	УX[YЩHYЩ[ќЙЧKЙЬЩ][™ЬЛ›X[YЩIЛ	РXШЩ\ЬИЩ][™ЬЙЧB—NВ‚™ќ[Э[Ы€YXЭ]љ]SЩКXЭЬ•\Щ\’Y[ќ]U\K[ќ]RYXЭ[Ы•\K\ШЬљ\[Ы‹Y]Y]HHЯJHВ€XЭ]љ]SЩЬЛќ[њЪYќ
+ИY€Ьћ\Лњ[™ЫUURQ
+
+KXЭЬ—Э\Щ\—ЪY€XЭЬ•\Щ\’Y[ќ]WЭ\N€[ќ]U\K[ќ]WЪY€[ќ]RYXЭ[Ы—Э\N€XЭ[Ы•\K\ШЬљ\[Ы‹Y]Y]KЬ™X]YШ]€™]И]J
+KќТTУФЭљ[™К
+HJNВџB™ќ[Э[Ы€Y\Щ\ђ]Y]
+\™Щ]YXЭЬ’YXЭ[Ы‹\ШЬљ\[ЫЉHИЫЫњЭ[ќћHHИY€Ьћ\Лњ[™ЫUURQ
+
+K\Щ\—ЪY€\™Щ]YXЭ[Ы‹\ШЬљ\[Ы‹XЭЬ—Э\Щ\—ЪY€XЭЬ’YXЭЬ—Ы[YN€\Щ\њЛ™љ[™
+\Щ\€O€\Щ\‹љYOOHXЭЬ’Y
+OЛ™ќ[Ы[YH	Р]\™][HЫЬљЬЬXЩIЛЬ™X]YШ]€™]И]J
+KќТTУФЭљ[™К
+HNИ\Щ\ђ]Y]ЩЬЛњЩ]
+\™Щ]YЩ[ќћK‹‹Љ\Щ\ђ]Y]ЩЬЛ™Щ]
+\™Щ]Y
+HЧJWJNИYXЭ]љ]SЩКXЭЬ’Y	Э\Щ\‰Л\™Щ]YXЭ[Ы‹\ШЬљ\[ЫЉNИ™]\›€[ќћNИB™ќ[Э[Ы€\Щ\‘]Z[^[ШY
+XЭЬ‹\™Щ]
+HИ™]\›€И\Щ\Ћ€\Щ\“X[YЩ[Y[ќљY]КXЭЬ‹\™Щ]
+K]Y]ЩЬО€
+\Щ\ђ]Y]ЩЬЛ™Щ]
+\™Щ]љY
+HЧJK›X\
+\Щ\ђ]Y]љY]КKњЫЬќ
+
+KЉHO€Эљ[™К‹Ь™X]Y]
+K›ШШ[PЫЫ\\™JЭљ[™КKЬ™X]Y]
+JJHNИB™ќ[Э[Ы€›Ь›X[^™U\Щ\”Э]\К[YJHИЫЫњЭ]ИHЭљ[™К[YH	ЙКKќљ[J
+NИ™]\›€
+ИXЭ]™N€	ШXЭ]™IЛ[XЭ]™N€	Ъ[XЭ]™IЛ[™[™О€	Ь[™[™ЙЛЭ\Ь[™Y€	ЬЭ\Ь[™Y	ЛXЭ]™N€	ШXЭ]™IЛ[XЭ]™N€	Ъ[XЭ]™IЛ[™[™О€	Ь[™[™ЙЛЭ\Ь[™Y€	ЬЭ\Ь[™Y	ИJVЬ]ЧH	ШXЭ]™IОИB™ќ[Э[Ы€Ш[ђЬ™X]SX[YЩY\Щ\ЉXЭЬ‹›ЫJHИ™]\›€›ЫЫX[ЉXЭЬ€	‰€ЙЬШ[\ЧЫX[YЩ\‰Л	ЬШ[\ЧШYЩ[ќ	Л	Ъ‰Л	Ь›Ъ™XЭЫX[YЩ\‰ЧKљ[ЫY\К›ЫJH	‰€
+XЭЬ‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И
+\ФШ[\УX[YЩ\”ШЫЬT›ЫJXЭЬ‹њ›ЫJH	‰€›ЫHOOH	ЬШ[\ЧШYЩ[ќ	КJJNИB™ќ[Э[Ы€Ш[“X[YЩUX[JXЭЬ‹X[RY
+HИ™]\›€›ЫЫX[ЉXЭЬЏЛњ›ЫHOOH	ЬЭ\\—ШYZ[‰И
+\ФШ[\УX[YЩ\”ШЫЬT›ЫJXЭЬЏЛњ›ЫJH	‰€
+]X[RYX[RYOOHXЭЬ‹ќX[WЪY
+JJNИB™ќ[Э[Ы€Щ[™\Щ\ђXШЩ\ЬС[XZ[
+XЭЬ‹\™Щ]XЭ[Ы€H	ШXШЩ\ЬЧЩ[XZ[ЬЩ[ќ	КHИЫЫњЭ[\Ь\ћT\ЬЭЫЬ™HЩ[™\]U[\Ь\ћT\ЬЭЫЬ™
+
+NИ\™Щ]њ\ЬЭЫЬ™Ъ\ЪH\ЬЭЫЬ™\Ъ
+[\Ь\ћT\ЬЭЫЬ™
+NИ\™Щ]›]\ЭШЪ[™ЩWЬ\ЬЭЫЬ™HќYNИ\™Щ]љ\ЧЭ[\Ь\ћWЬ\ЬЭЫЬ™HќYNИ\™Щ]ќ[\Ь\ћWЬ\ЬЭЫЬ™Щ^\™\ЧШ]H[\Ь\ћT\ЬЭЫЬ™^\ћJ
+NИ\™Щ]љ[ќљ]WЬЭ]\ИH	ФЩ[ќ	ОИ\™Щ]XШЩ\ЬЧЩ[XZ[ЬЩ[ќШ]H™]И]J
+KќТTУФЭљ[™К
+NИ\™Щ]ќ\]YШ]H™]И]J
+KќТTУФЭљ[™К
+NИЩЪ[ђ][\Л™[]J\Щ\Ћ‰Э\™Щ]љYX
+NИ\Щ\’[ќљ]\ЛњЩ]
+\™Щ]љYИ\Щ\’Y€\™Щ]љY\ЬЭЫЬ™\Ъ€\™Щ]њ\ЬЭЫЬ™Ъ\ЪЩ[ќ]€\™Щ]XШЩ\ЬЧЩ[XZ[ЬЩ[ќШ]Э]\О€	ЬЩ[ќ	Л^\™\Р]€\™Щ]ќ[\Ь\ћWЬ\ЬЭЫЬ™Щ^\™\ЧШ]JNИY\Щ\ђ]Y]
+\™Щ]љYXЭЬ‹љYXЭ[Ы‹	ШXЭ[Ы€OOH	Ь\ЬЭЫЬ™Ь™\Щ]	ИИ	Х[\Ь\ћH\ЬЭЫЬ™™\Щ]	И€	РXШЩ\ЬИ[XZ[Щ[ќ	ЯH›Ь€	Э\™Щ]™ќ[Ы[Y_K
+NИ™]\›€ИЭXШЩ\ЬО€ќYKЭ]\О€	ЬЩ[ќ	ЛY\ЬШYЩN€	РXШЩ\ЬИ[XZ[Щ[ќЭXШЩ\ЬЩќ[K‰ЛЩ[ќ]€\™Щ]XШЩ\ЬЧЩ[XZ[ЬЩ[ќШ]NИB™ќ[Э[Ы€Щ][™ЬХљY]К
+HИ™]\›€ИЫЫ\[ћN€И‹‹њЮ\Э[TЩ][™ЬЛЫЫ\[ћHK™Y™\™[Щ\О€И‹‹њЮ\Э[TЩ][™ЬЛњ™Y™\™[Щ\ИKЩXЭ\љ]N€И‹‹њЮ\Э[TЩ][™ЬЛњЩXЭ\љ]HK[XZ[XШЩ\ЬО€И‹‹њЮ\Э[TЩ][™ЬЛ™[XZ[ШXШЩ\ЬИHNИB™ќ[Э[Ы€Щ][™ФЫYК[YJHИ™]\›€Эљ[™К[YH	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+Kњ™\XЩJЦЧK^ЊNWJЛЩЛ	ЛIКKњ™\XЩJЧ‹_IЩЛ	ЙКNИB™ќ[Э[Ы€›ЭYљXШ][Ы•љY]К][JHВ€ЫЫњЭYШXЮSЭ]ЫЫYHHЙЩX[ШЫЬЩYЫЬЭ	Л	ЫЬЬќ[љ]WШЫЬЩYЫЬЭ	ЧKљ[ЫY\К][OЛ™]™[ќЭ\JNВ€Y€
+[YШXЮSЭ]ЫЫYJH™]\›€И‹‹љ][KXЭЬЋ€\Щ\њЛ™љ[™
+\Щ\€O€\Щ\‹љYOOH][KXЭЬ—Э\Щ\—ЪY
+OЛ™ќ[Ы[YH	Р]\™][HЫЬљЬЬXЩIИNВ€™]\›€И‹‹љ][K]™[ќЭ\N€	ЫЬЬќ[љ]WЫ›ЭЪ[ќ\™\ЭY	Л]N€	УXYX\љЩY›Э[ќ\™\ЭY	ЛY\ЬШYЩN€Эљ[™К][K›Y\ЬШYЩH	ЙКKњ™\XЩJШЫЬЩYЬЭЩЪK	У›Э[ќ\™\ЭY	КKXЭЬЋ€\Щ\њЛ™љ[™
+\Щ\€O€\Щ\‹љYOOH][KXЭЬ—Э\Щ\—ЪY
+OЛ™ќ[Ы[YH	Р]\™][HЫЬљЬЬXЩIИNВџB‚ЫЫњЭСP’УТЧФУХTђСWХTTИHЙЫY]WЫXYШYЙЛ	ЩXЩX›ЫЪЧЩ›Ь›IЛ	Ъ[њЭYЬ[WЩ›Ь›IЛ	ЭЩXњЪ]WЩ›Ь›IЛ	ЫЋ‰Л	Ю\Y\—ЬXЩZЫ\‰Л	ЫXZЩWЬXЩZЫ\‰Л	ШЭ\ЭЫWЭЩXљЫЪЙЧNВЫЫњЭСP’УТЧФU“Ф“TИHЙЫY]IЛ	ЩXЩX›ЫЪЙЛ	Ъ[њЭYЬ[IЛ	ЭЩXњЪ]IЛ	ЫЋ‰Л	Ю\Y\‰Л	ЫXZЩIЛ	ШЭ\ЭЫIЧNВЫЫњЭСP’УТЧФХUTСTИHЙРXЭ]™IЛ	Т[XЭ]™IЛ	Х\Э[™ЙЛ	СZ[Y	ЧNВЫЫњЭСP’УТЧУСЧФХUTСTИHЙФЭXШЩ\ЬЙЛ	С\XШ]IЛ	СZ[Y	Л	Ф™Z™XЭY	Л	Х[]]Ьљ^™Y	ЧNВЫЫњЭСP’УТЧСTPРUWФ•STИHЙЩ^\›[XYY	Л	ЪY[\Э[ЮRЩ^IЛ	Ь^[ШY\Ъ	Л	ЬЫ™IЛ	ЭЪ]Ш\	Л	Щ[XZ[	ЧNВ™ќ[Э[Ы€ЩXљЫЪТ\Ъ
+[YJHИ™]\›€Ьћ\ЛЬ™X]R\Ъ
+	ЬЪLЌM‰КKќ\]JЭљ[™К[YH	ЙКJK™YЩ\Э
+	Ъ^	КNИB™ќ[Э[Ы€›Ь›X[^™UЩXљЫЪРЫЫќXЭ
+[YJHИ™]\›€Эљ[™К[YHПИ	ЙКKќљ[J
+Kњ™\XЩJЧЏKЛ	ЙКKњ™\XЩJЧњ‹ЪK	ЙКKњ™\XЩJЧЊ	Л	ЙКKќљ[J
+NИB™ќ[Э[Ы€Ш[›ЫљXШ[ЩXљЫЪФЫЭ\ЩS[YJ]ЛЫЫ›™XЭ[ЫЉHИЫЫњЭЪ[›™[HЭљ[™К]ЛњЫЭ\ЩWШЪ[›™[]ЛЪ[›™[	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+NИЫЫњЭ]›Ь›HHЭљ[™К]Лњ]›Ь›HЫЫ›™XЭ[ЫЏЛњЫЭ\ЩWЬ]›Ь›H	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+NИЫЫњЭ™\]Y\ЭYHЭљ[™К]Л›XYЬЫЭ\ЩH]ЛњЫЭ\ЩHЫЫ›™XЭ[ЫЏЛ™Y][ЫXYЬЫЭ\ЩH	ХЩXљЫЪЙКKќљ[J
+NИY€
+Ъ[›™[љ[ЫY\К	Ъ[њЭYЬ[IКHЙЪYЙЛ	Ъ[њЭYЬ[IЧKљ[ЫY\К]›Ь›JJH™]\›€	Т[њЭYЬ[IОИY€
+Ъ[›™[љ[ЫY\К	ЩXЩX›ЫЪЙКHЙЩ‰Л	ЩXЩX›ЫЪЙЛ	ЫY]IЧKљ[ЫY\К]›Ь›JH™\]Y\ЭYќУЭЩ\ђШ\ЩJ
+HOOH	ЫY]HXYYЙКH™]\›€	СXЩX›ЫЪЙОИ™]\›€™\]Y\ЭY	ХЩXљЫЪЙОИB™ќ[Э[Ы€ЩXљЫЪФЩXЬ™]
+
+HИ™]\›€]\™][WЭЪЙШЬћ\Лњ[™ЫPћ]\КЌ
+KќФЭљ[™К	Ъ^	К_XИB™ќ[Э[Ы€X\ЪФЩ[њЪ]]™PЫЫќXЭ
+[YJHИЫЫњЭ]ИHЭљ[™К[YH	ЙКNИY€
+\]КH™]\›€	ЙОИ™]\›€]Л›[™ЭHИ	ш (ё (ё (ё (‰И€	Ь]ЛњЫXЩJЉ_x (ё (ё (ё (‰Ь]ЛњЫXЩJLЉ_XИB™ќ[Э[Ы€ЭX›RњЫЫЉ[YJHИY€
+\њ^Kљ\Р\њ^J[YJJH™]\›€ЙЭ[YK›X\
+ЭX›RњЫЫЉKљ›Ъ[Љ	Л	К_WXИY€
+[YH	‰€\[Щ€[YHOOH	ЫШљ™XЭ	КH™]\›€ЙУШљ™XЭљЩ^\К[YJKњЫЬќ
+
+K›X\
+Щ^HO€	Т”УУ‹њЭљ[™ЪYћJЩ^J_N‰ЬЭX›RњЫЫЉ[YVЪЩ^WJ_X
+Kљ›Ъ[Љ	Л	К__XИ™]\›€”УУ‹њЭљ[™ЪYћJ[YJNИB™ќ[Э[Ы€ШY™T^[ШY™]љY]К^[ШY
+HИЫЫњЭ[ЭЩYHЙЬЫЭ\ЩIЛ	Ь]›Ь›IЛ	Щ›Ь›WЫ[YIЛ	Щ›Ь›WЪY	Л	Щ^\›[ЫXYЪY	Л	ЫY]WЫXYЪY	Л	ЪY[\Э[ЮWЪЩ^IЛ	Щќ[Ы[YIЛ	Ы[YIЛ	ШЪ]IЛ	Ш\™XIЛ	Ъ[ќ\™\ЭYЪ[‰Л	Ь›Ь\ќWЭ\IЛ	ШќYЩ]	Л	Ь\њЬЩIЛ	Шќ^Z[™ЧЭ[Y[[™IЛ	ШШ[\ZYЫ—Ы[YIЛ	ШYЫ[YIЧNИ™]\›€Шљ™XЭ™њ›ЫQ[ќљY\К[ЭЩY™љ[\ЉЩ^HO€^[ШYЛ–ЪЩ^WHOOH[™Yљ[™Y
+K›X\
+Щ^HO€ЪЩ^KШY™U^
+^[ШYЪЩ^WKЌ
+WJJNИB™ќ[Э[Ы€ЩXљЫЪРЫЫ›™XЭ[Ы•љY]КЫЫ›™XЭ[ЫЉHВ€ЫЫњЭИЩXЬ™]Ъ\Ъ‹‹њШY™HHHЫЫ›™XЭ[ЫЋВ€™]\›€И‹‹њШY™KЫЫ›™XЭ[Ы“[YN€ЫЫ›™XЭ[Ы‹ЫЫ›™XЭ[Ы—Ы[YKЫЭ\ЩU\N€ЫЫ›™XЭ[Ы‹њЫЭ\ЩWЭ\KЫЭ\ЩT]›Ь›N€ЫЫ›™XЭ[Ы‹њЫЭ\ЩWЬ]›Ь›KЩXљЫЪХ\›€ЫЫ›™XЭ[Ы‹ќЩXљЫЪЧЭ\›ЩXЬ™]ЪЩ[“X\ЪЩY€ЫЫ›™XЭ[Ы‹њЩXЬ™]ЭЪЩ[—ЫX\ЪЩY	ш (ё (ё (ё (ё (ё (ё (ё (‰ЛY][XYЫЭ\ЩN€ЫЫ›™XЭ[Ы‹™Y][ЫXYЬЫЭ\ЩKY][XYЭ]\О€ЫЫ›™XЭ[Ы‹™Y][ЫXYЬЭ]\ЛY][YЬО€ЫЫ›™XЭ[Ы‹™Y][ЭYЬЛY][\ЬЪYЫ™YX[N€ЫЫ›™XЭ[Ы‹™Y][Ш\ЬЪYЫ™YЭX[KY][\ЬЪYЫ™YYЩ[ќ€ЫЫ›™XЭ[Ы‹™Y][Ш\ЬЪYЫ™YШYЩ[ќ]]Р\ЬЪYЫ“XY€ЫЫ›™XЭ[Ы‹]]ЧШ\ЬЪYЫ—ЫXY\XШ]PЪXЪФќ[N€ЫЫ›™XЭ[Ы‹™\XШ]WШЪXЪЧЬќ[KљY[X\[™ЬО€ЫЫ›™XЭ[Ы‹™љY[ЫX\[™ЬИЯKЬ™X]YћN€ЫЫ›™XЭ[Ы‹Ь™X]YШћKЬ™X]Y]€ЫЫ›™XЭ[Ы‹Ь™X]YШ]\]Y]€ЫЫ›™XЭ[Ы‹ќ\]YШ]\Э™XЩZ]™Y]€ЫЫ›™XЭ[Ы‹›\ЭЬ™XЩZ]™YШ]ќ[X[Э]\О€ЩXљЫЪТX[
+ЫЫ›™XЭ[ЫЉHNВџB™ќ[Э[Ы€ЩXљЫЪТX[
+ЫЫ›™XЭ[ЫЉHИY€
+ЫЫ›™XЭ[Ы‹њЭ]\ИOOH	Т[XЭ]™IКH™]\›€	С\ШX›Y	ОИY€
+ЫЫ›™XЭ[Ы‹™Z[YШ][\ИЏHКH™]\›€	СZ[[™ЙОИY€
+ЫЫ›™XЭ[Ы‹ќ[]]Ьљ^™YШ][\ИЏHКH™]\›€	Х[]]Ьљ^™Y][\И]XЭY	ОИY€
+XЫЫ›™XЭ[Ы‹›\ЭЬ™XЩZ]™YШ]
+H™]\›€	У›И™XЩ[ќ]IОИ™]\›€]K››ЭК
+HH™]И]JЫЫ›™XЭ[Ы‹›\ЭЬ™XЩZ]™YШ]
+K™Щ][YJ
+HHИ
+€Ќ
+€Њ
+€Њ
+€LИ	ТX[IИ€	У›И™XЩ[ќ]IОИB™ќ[Э[Ы€ЩXљЫЪРЫЫ›™XЭ[ЫђћRY
+Y
+HИ™]\›€ЩXљЫЪРЫЫ›™XЭ[ЫњЛ™љ[™
+][HO€][KљYOOHY
+NИB™ќ[Э[Ы€ЩXљЫЪХЪЩ[“X]Ъ\КЫЫ›™XЭ[Ы‹ЪЩ[ЉHИЫЫњЭЭ\YYHќY™™\‹™њ›ЫJЩXљЫЪТ\Ъ
+ЪЩ[ЉJNИЫЫњЭ^XЭYHќY™™\‹™њ›ЫJЫЫ›™XЭ[ЫЏЛњЩXЬ™]Ъ\Ъ	ЙКNИ™]\›€›ЫЫX[ЉЫЫ›™XЭ[Ы€	‰€ЪЩ[€	‰€Э\YY›[™ЭOOH^XЭY›[™Э	‰€Ьћ\Лќ[Z[™ФШY™Q\]X[
+Э\YY^XЭY
+JNИB™ќ[Э[Ы€ЩXљЫЪУЩХљY]К][JHИ™]\›€И‹‹љ][KXY[YN€][K›XYЫ[YHќ[XYЫ™N€X\ЪФЩ[њЪ]]™PЫЫќXЭ
+][K›XYЬЫ™JKXY[XZ[€X\ЪФЩ[њЪ]]™PЫЫќXЭ
+][K›XYЩ[XZ[
+K™XЩZ]™Y]€][Kњ™XЩZ]™YШ]ЫЫ›™XЭ[Ы“[YN€][KЫЫ›™XЭ[Ы—Ы[YK^\›[XYY€][K™^\›[ЫXYЪYќ[ЫЭ\ЩQ›Ь›S[YN€][KњЫЭ\ЩWЩ›Ь›WЫ[YHќ[^[ШY™]љY]О€][Kњ^[ШYЬ™]љY]ИЯK\њ›Ь“Y\ЬШYЩN€][K™\њ›Ь—ЫY\ЬШYЩHќ[][\ќ[X™\Ћ€][K][\Ыќ[X™\€K\Э][\]€][K›\ЭШ][\Ш]][Kњ™XЩZ]™YШ]™]ћTЭ]\О€][Kњ™]ћWЬЭ]\И	Ы›ЭЬ™\]Z\™Y	ИNИB™ќ[Э[Ы€ЩXљЫЪФ^[ШYљY[КЫЫ›™XЭ[Ы‹^[ШY
+HВ€ЫЫњЭ]ИH^[ШY	‰€\[Щ€^[ШYOOH	ЫШљ™XЭ	И	‰€^[ШY™]H	‰€\[Щ€^[ШY™]HOOH	ЫШљ™XЭ	ИИИ‹‹њ^[ШY‹‹њ^[ШY™]HH€^[ШYЯNВ€ЫЫњЭќ[[YHHШY™U^
+]Л™ќ[Ы[YH]Л›[YH]Л™ќ[[YKLЊ
+NВ€ЫЫњЭЫ™HHШY™U^
+›Ь›X[^™UЩXљЫЪРЫЫќXЭ
+]ЛњЫ™H]ЛњЫ™WЫќ[X™\€]Л›[Шљ[JKМЉNВ€ЫЫњЭЪ]Ш\HШY™U^
+›Ь›X[^™UЩXљЫЪРЫЫќXЭ
+]ЛќЪ]Ш\]ЛќЪ]Ш\Ыќ[X™\€]ЛќЪ]Ш\ЬЫ™HЫ™JKМЉNВ€ЫЫњЭ[XZ[HШY™U^
+]Л™[XZ[MЊ
+KќУЭЩ\ђШ\ЩJ
+NВ€ЫЫњЭ^\›[XYYHШY™U^
+]Л™^\›[ЫXYЪY]Л›Y]WЫXYЪY]Л›XYЪY]ЛљYMЊ
+NВ€ЫЫњЭY[\Э[ЮRЩ^HHШY™U^
+]ЛљY[\Э[ЮWЪЩ^H]ЛљY[\Э[ЮRЩ^H]Л™]™[ќЪYMЊ
+NВ€ЫЫњЭ^[ШY\ЪHШY™U^
+]Лњ^[ШYЪ\ЪMЊ
+HЩXљЫЪТ\Ъ
+ЭX›RњЫЫЉ]КJNВ€ЫЫњЭЫЭ\ЩQ›Ь›S[YHHШY™U^
+]ЛњЫЭ\ЩWЩ›Ь›H]ЛњЫЭ\ЩWЩ›Ь›WЫ[YH]Л™›Ь›WЫ[YH]Л™›Ь›S[YKMЊ
+NВ€™]\›€И]Лќ[[YKЫ™KЪ]Ш\[XZ[^\›[XYYY[\Э[ЮRЩ^K^[ШY\ЪЫЭ\ЩQ›Ь›S[YKЫЭ\ЩT]›Ь›N€ШY™U^
+]Лњ]›Ь›HЫЫ›™XЭ[Ы‹њЫЭ\ЩWЬ]›Ь›K
+KЪ]N€ШY™U^
+]ЛЪ]K
+K\™XN€ШY™U^
+]Л\™XK
+K[ќ\™\ЭY[Ћ€ШY™U^
+]Лљ[ќ\™\ЭYЪ[€]Лљ[ќ\™\ЭMЊ
+K›Ь\ќU\N€ШY™U^
+]Лњ›Ь\ќWЭ\K
+KќYЩ]€ШY™U^
+]ЛќYЩ]
+K\њЬЩN€ШY™U^
+]Лњ\њЬЩK
+Kќ^Z[™Х[Y[[™N€ШY™U^
+]Лќ^Z[™ЧЭ[Y[[™K
+K›Э\О€ШY™U^
+]Л›Y\ЬШYЩH]Л››Э\ЛЊ
+KШ[\ZYЫ“[YN€ШY™U^
+]ЛШ[\ZYЫ—Ы[YH]ЛШ[\ZYЫ‹MЊ
+K›Ь›RY€ШY™U^
+]Л™›Ь›WЪYMЊ
+K™XЩZ]™Y]€]Лњ™XЩZ]™YШ]]ЛЬ™X]YЭ[YH™]И]J
+KќТTУФЭљ[™К
+HNВџB™ќ[Э[Ы€љ[™ЩXљЫЪС\XШ]JљY[КHВ€ЫЫњЭX]Ъ\ИH
+XYљY[[YJHO€›ЫЫX[Љ[YH	‰€Эљ[™КXYЩљY[H	ЙКKќУЭЩ\ђШ\ЩJ
+HOOHЭљ[™К[YJKќУЭЩ\ђШ\ЩJ
+JNВ€™]\›€XYЛ™љ[™
+XYO€X]Ъ\КXY	Щ^\›[ЫXYЪY	ЛљY[Л™^\›[XYY
+HX]Ъ\КXY	ЪY[\Э[ЮWЪЩ^IЛљY[ЛљY[\Э[ЮRЩ^JHX]Ъ\КXY	Ь^[ШYЪ\Ъ	ЛљY[Лњ^[ШY\Ъ
+HX]Ъ\КXY	ЬЫ™IЛљY[ЛњЫ™JHX]Ъ\КXY	ЭЪ]Ш\Ыќ[X™\‰ЛљY[ЛќЪ]Ш\
+HX]Ъ\КXY	Щ[XZ[	ЛљY[Л™[XZ[
+JNВџB™ќ[Э[Ы€Ь™X]UЩXљЫЪУЩКЫЫ›™XЭ[Ы‹Э]\Л™\Э[љY[Л\њ›Ь“Y\ЬШYЩHH	ЙЛXYHќ[XЭЬ’YH	ЬЮ\Э[IКHВ€ЫЫњЭ[ќћHHИY€ЪЩЧЙШЬћ\Лњ[™ЫUURQ
+
+KњЫXЩJL
+_XЫЫ›™XЭ[Ы—ЪY€ЫЫ›™XЭ[ЫЏЛљYќ[ЫЫ›™XЭ[Ы—Ы[YN€ЫЫ›™XЭ[ЫЏЛЫЫ›™XЭ[Ы—Ы[YH	Х[љЫ›ЭЫ€ЫЫ›™XЭ[Ы‰ЛЫЭ\ЩN€ЫЫ›™XЭ[ЫЏЛ™Y][ЫXYЬЫЭ\ЩHљY[ПЛњЫЭ\ЩT]›Ь›H	ХЩXљЫЪЙЛ]›Ь›N€ЫЫ›™XЭ[ЫЏЛњЫЭ\ЩWЬ]›Ь›HљY[ПЛњЫЭ\ЩT]›Ь›H	ШЭ\ЭЫIЛ™XЩZ]™YШ]€™]И]J
+KќТTУФЭљ[™К
+KXYЪY€XYЛљYќ[XYЫ[YN€XYЛ™ќ[Ы[YHљY[ПЛ™ќ[[YHќ[XYЬЫ™N€XYЛњЫ™HљY[ПЛњЫ™Hќ[XYЩ[XZ[€XYЛ™[XZ[љY[ПЛ™[XZ[ќ[Э]\Л™\Э[€ШY™U^
+™\Э[Ќ
+K\њ›Ь—ЫY\ЬШYЩN€ШY™U^
+\њ›Ь“Y\ЬШYЩKL
+K^\›[ЫXYЪY€љY[ПЛ™^\›[XYYќ[ЫЭ\ЩWЩ›Ь›WЫ[YN€љY[ПЛњЫЭ\ЩQ›Ь›S[YHќ[^[ШYЬ™]љY]О€ШY™T^[ШY™]љY]КљY[ПЛњ]ИЯJK][\Ыќ[X™\Ћ€K\ЭШ][\Ш]€™]И]J
+KќТTУФЭљ[™К
+K™]ћWЬЭ]\О€Э]\ИOOH	СZ[Y	ИИ	Щ[YЪX›IИ€	Ы›ЭЬ™\]Z\™Y	ЛXЭЬ—ЪY€XЭЬ’YNВ€ЩXљЫЪУЩЬЛќ[њЪYќ
+[ќћJNВ€Y€
+ЫЫ›™XЭ[ЫЉHИЫЫ›™XЭ[Ы‹›\ЭЬ™XЩZ]™YШ]H[ќћKњ™XЩZ]™YШ]ИY€
+Э]\ИOOH	СZ[Y	КHЫЫ›™XЭ[Ы‹™Z[YШ][\ИH
+ЫЫ›™XЭ[Ы‹™Z[YШ][\И
+H
+ИNИY€
+Э]\ИOOH	Х[]]Ьљ^™Y	КHЫЫ›™XЭ[Ы‹ќ[]]Ьљ^™YШ][\ИH
+ЫЫ›™XЭ[Ы‹ќ[]]Ьљ^™YШ][\И
+H
+ИNИY€
+Э]\ИOOH	ФЭXШЩ\ЬЙИЭ]\ИOOH	С\XШ]IКHЫЫ›™XЭ[Ы‹™Z[YШ][\ИHИЫЫ›™XЭ[Ы‹ќ\]YШ]H[ќћKњ™XЩZ]™YШ]ИB€™]\›€[ќћNВџB™ќ[Э[Ы€Ш]™QZ[YЩXљЫЪКЫЫ›™XЭ[Ы‹^[ШYљY[Л™X\ЫЫЉHИЫЫњЭ][HHИY€Z[YЭЪЙШЬћ\Лњ[™ЫUURQ
+
+KњЫXЩJL
+_XЫЫ›™XЭ[Ы—ЪY€ЫЫ›™XЭ[ЫЏЛљYќ[ЫЫ›™XЭ[Ы—Ы[YN€ЫЫ›™XЭ[ЫЏЛЫЫ›™XЭ[Ы—Ы[YH	Х[љЫ›ЭЫ€ЫЫ›™XЭ[Ы‰Л™XЩZ]™YШ]€™]И]J
+KќТTУФЭљ[™К
+K™X\ЫЫЋ€ШY™U^
+™X\ЫЫ‹L
+K›Ь›X[^™YЬ™]љY]О€Иќ[[YN€љY[ПЛ™ќ[[YH	ЙЛЫ™N€љY[ПЛњЫ™H	ЙЛ[XZ[€љY[ПЛ™[XZ[	ЙЛЫЭ\ЩN€ЫЫ›™XЭ[ЫЏЛ™Y][ЫXYЬЫЭ\ЩH	ХЩXљЫЪЙИK^[ШYЬ™]љY]О€ШY™T^[ШY™]љY]К^[ШY
+K^[ШY€^[ШY	‰€\[Щ€^[ШYOOH	ЫШљ™XЭ	ИИ”УУ‹њ\њЩJ”УУ‹њЭљ[™ЪYћJ^[ШY
+JH€ЯKЫЫќ™\ќY€[ЩKЫЫќ™\ќYЫXYЪY€ќ[NИZ[YЩXљЫЪУXYЛќ[њЪYќ
+][JNИ™]\›€][NИB™ќ[Э[Ы€[™Щ\ЭЩXљЫЪУXY
+ЫЫ›™XЭ[Ы‹^[ШYЬ[ЫњИHЯJHВ€ЫЫњЭљY[ИHЩXљЫЪФ^[ШYљY[КЫЫ›™XЭ[Ы‹^[ШY
+NВ€Y€
+YљY[Л™ќ[[YH	‰€YљY[ЛњЫ™H	‰€YљY[Л™[XZ[
+HИЫЫњЭZ[YHШ]™QZ[YЩXљЫЪКЫЫ›™XЭ[Ы‹^[ШYљY[Л	Ф^[ШY]\Э[ЫYHH[YKЫ™KЬ€[XZ[‰КNИЬ™X]UЩXљЫЪУЩКЫЫ›™XЭ[Ы‹	Ф™Z™XЭY	Л	Ф^[ШYZ\ЬЪ[™ИЫЫќXЭY[ќ]IЛљY[Л	УZ\ЬЪ[™ИЫЫќXЭY[ќ]IЛќ[Ь[ЫњЛXЭЬ’Y
+NИ™]\›€ИЪО€[ЩKЭ]\РЫЩN€Њ‹\њ›ЬЋ€	Ф^[ШYЩ\И›ЭЫЫќZ[€H\ШX›HXYY[ќ]K‰ЛљY[ЛZ[YNИB€ЫЫњЭ\XШ]HHљ[™ЩXљЫЪС\XШ]JљY[КNВ€Y€
+\XШ]JHИY€
+[Ь[ЫњЛ™ћTќ[ЉHYXYXЭ]љ]J\XШ]KљYЬ[ЫњЛXЭЬ’Y	ЬЮ\Э[IЛ	С\XШ]HЩXљЫЪИ™XЩZ]™Y	Л\XШ]H[›Э[™XYX]ЪY^\Э[™И™XЫЬ™	Щ\XШ]KљYKИЫЫ›™XЭ[Ы—ЪY€ЫЫ›™XЭ[Ы‹љY^\›[ЫXYЪY€љY[Л™^\›[XYY[™Yљ[™YJNИЬ™X]UЩXљЫЪУЩКЫЫ›™XЭ[Ы‹	С\XШ]IЛ	УX]ЪY^\Э[™ИXYИ›И\XШ]HЬ™X]Y	ЛљY[Л	ЙЛ\XШ]KЬ[ЫњЛXЭЬ’Y
+NИ™]\›€ИЪО€ќYK\XШ]N€ќYKXY€XYљY]К\XШ]JKљY[ИNИB€Y€
+Ь[ЫњЛ™ћTќ[ЉH™]\›€ИЪО€ќYK\XШ]N€[ЩKљY[Л™]љY]О€Иќ[Ы[YN€љY[Л™ќ[[YH	Т[›Э[™XY	ЛЫ™N€љY[ЛњЫ™K[XZ[€љY[Л™[XZ[ЫЭ\ЩN€ЫЫ›™XЭ[Ы‹™Y][ЫXYЬЫЭ\ЩKЭ]\О€ЫЫ›™XЭ[Ы‹™Y][ЫXYЬЭ]\ЛYЬО€ЫЫ›™XЭ[Ы‹™Y][ЭYЬИHNВ€ЫЫњЭ\ЬЪYЫ™YHЫЫ›™XЭ[Ы‹]]ЧШ\ЬЪYЫ—ЫXYИ\Щ\њЛ™љ[™
+][HO€][KљYOOHЫЫ›™XЭ[Ы‹™Y][Ш\ЬЪYЫ™YШYЩ[ќ	‰€][KњЭ]\ИOOH	ШXЭ]™IИ	‰€ЙЬШ[\ЧШYЩ[ќ	Л	ЬШ[\ЧЫX[YЩ\‰ЧKљ[ЫY\К][Kњ›ЫJJH€ќ[В€ЫЫњЭYЬИHЛ‹‹›™]ИЩ]
+Л‹‹ЉЫЫ›™XЭ[Ы‹™Y][ЭYЬИЧJK	Т[\ЬќYXY	Л	ХЩXљЫЪИXY	ЛЫЫ›™XЭ[Ы‹њЫЭ\ЩWЬ]›Ь›HOOH	ЫY]IИИ	УY]HXY	И€	ЙЧK™љ[\Љ›ЫЫX[ЉJWKњЫXЩJЊ
+NВ€ЫЫњЭXYHИY€XYЙФЭљ[™КXYЛ›[™Э
+ИJKњYЭ\ќ
+Л	М	К_Xќ[Ы[YN€љY[Л™ќ[[YH	Т[›Э[™XY	Л[љ]X[О€
+љY[Л™ќ[[YH	Т[›Э[™XY	КKњЬ]
+	И	КK›X\
+\ќO€\ќМJKњЫXЩJЉKљ›Ъ[Љ	ЙКKќХ\\ђШ\ЩJ
+KЫ™N€љY[ЛњЫ™HљY[ЛќЪ]Ш\	ЙЛЪ]Ш\Ыќ[X™\Ћ€љY[ЛќЪ]Ш\љY[ЛњЫ™H	ЙЛ[XZ[€љY[Л™[XZ[Ъ]N€љY[ЛЪ]K\™XN€љY[Л\™XK[ќ\™\ЭYЪ[Ћ€љY[Лљ[ќ\™\ЭY[€	У›ЭЬXЪYљYY	Л›Ь\ќWЭ\N€љY[Лњ›Ь\ќU\H	У›ЭЬXЪYљYY	ЛќYЩ]€љY[ЛќYЩ]	У›ЭЬXЪYљYY	Л™Y™\њ™YЫШШ][ЫЋ€	ЙЛ\њЬЩN€љY[Лњ\њЬЩH	У›ЭЬXЪYљYY	Лќ^Z[™ЧЭ[Y[[™N€љY[Лќ^Z[™Х[Y[[™H	У›ЭЬXЪYљYY	Лљ[[Ъ[™ЧЬ™\]Z\™Y€[ЩKXYЬЫЭ\ЩN€Ш[›ЫљXШ[ЩXљЫЪФЫЭ\ЩS[YJљY[Лњ]ЛЫЫ›™XЭ[ЫЉKЭ]\О€ЫЫ›™XЭ[Ы‹™Y][ЫXYЬЭ]\И	У™]ЙЛљ[Ьљ]N€	УYY][IЛYЬЛ\ЬЪYЫ™YШYЩ[ќЪY€\ЬЪYЫ™YЛљYќ[\ЬЪYЫ™YШYЩ[ќ€\ЬЪYЫ™YЛ™ќ[Ы[YH	Х[\ЬЪYЫ™Y	Л\ЬЪYЫ™YЭX[WЪY€\ЬЪYЫ™YЛќX[WЪYќ[Ь™X]YШћN€	ЬЮ\Э[IЛ\ЭШЫЫќXЭYШ]€	У›ЭЫЫќXЭY	Л™^Щ›ЫЭЧЭ\Ш]€	У›ЭШЪY[Y	ЛЬ™X]YШ]€™]И]J
+KќТTУФЭљ[™К
+K\]YШ]€™]И]J
+KќТTУФЭљ[™К
+K\ЧЪ[\ЬќY€ќYK[\ЬќYЩњ›ЫN€ЫЫ›™XЭ[Ы‹њЫЭ\ЩWЬ]›Ь›KЩXљЫЪЧШЫЫ›™XЭ[Ы—ЪY€ЫЫ›™XЭ[Ы‹љY^\›[ЫXYЪY€љY[Л™^\›[XYYќ[Y[\Э[ЮWЪЩ^N€љY[ЛљY[\Э[ЮRЩ^Hќ[^[ШYЪ\Ъ€љY[Лњ^[ШY\ЪЫЭ\ЩWЬ]›Ь›N€љY[ЛњЫЭ\ЩT]›Ь›KЫЭ\ЩWЩ›Ь›WЪY€љY[Л™›Ь›RYќ[ЫЭ\ЩWЩ›Ь›WЫ[YN€љY[ЛњЫЭ\ЩQ›Ь›S[YHќ[ЫЭ\ЩWЩ›Ь›N€љY[ЛњЫЭ\ЩQ›Ь›S[YHќ[Ш[\ZYЫ—Ы[YN€љY[ЛШ[\ZYЫ“[YHќ[ЩXљЫЪЧЬ™XЩZ]™YШ]€™]И]J
+KќТTУФЭљ[™К
+K\XШ]WШЪXЪЩY€ќYHNВ€XYЛќ[њЪYќ
+XY
+NИXYXЭ]љ]Y\ЛњЩ]
+XYљYЧJNИYXYXЭ]љ]JXYљYЬ[ЫњЛXЭЬ’Y	ЬЮ\Э[IЛ	ХЩXљЫЪИXYЬ™X]Y	ЛXY[\ЬќYњ›ЫH	ШЫЫ›™XЭ[Ы‹ЫЫ›™XЭ[Ы—Ы[Y_KИЫЫ›™XЭ[Ы—ЪY€ЫЫ›™XЭ[Ы‹љYЫЭ\ЩWЩ›Ь›WЫ[YN€љY[ЛњЫЭ\ЩQ›Ь›S[YH[™Yљ[™YJNИY™]УXY›ЭYљXШ][ЫњКXYЫЫ›™XЭ[Ы‹њЫЭ\ЩWЬ]›Ь›HOOH	ЫY]IИИ	УY]HXYYЙИ€ЫЫ›™XЭ[Ы‹ЫЫ›™XЭ[Ы—Ы[YJNИ\њЪ\ЭЭ]J
+NИЬ™X]UЩXљЫЪУЩКЫЫ›™XЭ[Ы‹	ФЭXШЩ\ЬЙЛ	УXYЬ™X]Yњ›ЫHЩXљЫЪИ^[ШY	ЛљY[Л	ЙЛXYЬ[ЫњЛXЭЬ’Y
+NИ™]\›€ИЪО€ќYK\XШ]N€[ЩKXY€XYљY]КXY
+KљY[ИNВџB‚ЫЫњЭ[[ХЩXљЫЪФЩXЬ™]\ЪHЩXљЫЪТ\Ъ
+	Ш]\™][KY[[Л]ЩXљЫЪЛ\ЩXЬ™]	КNВќЩXљЫЪРЫЫ›™XЭ[ЫњЛњ\Ъ
+ИY€	ЭЪЩ[[ЧЫY]IЛЫЫ›™XЭ[Ы—Ы[YN€	УY]HXYYИ0­И[[И[ќZЩIЛЫЭ\ЩWЭ\N€	ЫY]WЫXYШYЙЛЫЭ\ЩWЬ]›Ь›N€	ЫY]IЛЩXљЫЪЧЭ\›€	ЛШ\KЭЩXљЫЪЬЛЫXYЛЭЪЩ[[ЧЫY]IЛЩXЬ™]Ъ\Ъ€[[ХЩXљЫЪФЩXЬ™]\ЪЩXЬ™]ЭЪЩ[—ЫX\ЪЩY€	ш (ё (ё (ё (ё (ё (ё (ё (‰ЛЭ]\О€	Т[XЭ]™IЛY][ЫXYЬЫЭ\ЩN€	УY]HXYYЙЛY][ЫXYЬЭ]\О€	У™]ЙЛY][ЭYЬО€ЙУY]HXY	Л	Т[\ЬќYXY	ЧKY][Ш\ЬЪYЫ™YЭX[N€ќ[Y][Ш\ЬЪYЫ™YШYЩ[ќ€ќ[]]ЧШ\ЬЪYЫ—ЫXY€[ЩK\XШ]WШЪXЪЧЬќ[N€	Щ^\›[XYY	ЛљY[ЫX\[™ЬО€ЯKZ[YШ][\О€[]]Ьљ^™YШ][\О€Ь™X]YШћN€	Э\Ь—МIЛЬ™X]YШ]€	МЊЌ‹LLLЊЊЊ‰Л\]YШ]€	МЊЌ‹LLLЊЊЊ‰ИJNВ‚™ќ[Э[Ы€Ш[•љY]РЪ[›™[
+\Щ\‹Ъ[›™[
+HИ™]\›€›ЫЫX[Љ\Щ\€	‰€
+Ъ[›™[ќљ\ЪXљ[]HOOH	ЫX[YЩ[Y[ќ	И\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И\ФШ[\УX[YЩ\”ШЫЬT›ЫJ\Щ\‹њ›ЫJJJNИB™ќ[Э[Ы€Ъ]\Щ\•љY]К\Щ\ЉHИЫЫњЭ™\Щ[ЩTЭ]\ИH\Щ\ђXЭ]љ]TЭ]\К\Щ\ЉNИ™]\›€ИY€\Щ\‹љYќ[Ы[YN€\Щ\‹™ќ[Ы[YK[љ]X[О€\Щ\‹™ќ[Ы[YKњЬ]
+	И	КK›X\
+\ќO€\ќМJKњЫXЩJЉKљ›Ъ[Љ	ЙКKќХ\\ђШ\ЩJ
+K›ЫN€\Щ\‹њ›ЫKЭ]\О€\Щ\‹њЭ]\ЛЫ›[™N€™\Щ[ЩTЭ]\ИOOH	УЫ›[™IЛ™\Щ[ЩTЭ]\Л\ЭXЭ]љ]P]€\Щ\‹›\ЭШXЭ]љ]WШ]\Щ\‹›\ЭЫЩЪ[—Ш]ќ[NИB™ќ[Э[Ы€Ъ]Y\ЬШYЩUљY]КY\ЬШYЩJHИЫЫњЭЩ[™\€H\Щ\њЛ™љ[™
+\Щ\€O€\Щ\‹љYOOHY\ЬШYЩKњЩ[™\—ЪY
+NИ™]\›€И‹‹›Y\ЬШYЩKЩ[™\Ћ€Щ[™\€ИЪ]\Щ\•љY]КЩ[™\ЉH€Иќ[Ы[YN€	Х[љЫ›ЭЫ€\Щ\‰Л[љ]X[О€	ППЙИHNИBЫЫњЭЪ]Y][[њ™XYHИЪ[›™[ЩЩ[™\[€Ъ[›™[ЬШ[\О€Ъ[›™[Ш[››Э[Щ[Y[ќО€Ъ[›™[Щ›ЫЭЭ\О€‹Ъ[›™[Ш›ЫЪЪ[™ЬО€Ъ[›™[ЫX[YЩ[Y[ќ€HNВ™ќ[Э[Ы€Ъ]™XYЩ^J\Щ\’YЪ]Y
+HИ™]\›€	Э\Щ\’YN‰ШЪ]YXИB™ќ[Э[Ы€X\љРЪ]™XY
+\Щ\‹Ъ]Y
+HИY€
+\Щ\ЏЛљY	‰€Ъ]Y
+HЪ]™XY™XЩZ\ЛњЩ]
+Ъ]™XYЩ^J\Щ\‹љYЪ]Y
+K™]И]J
+KќТTУФЭљ[™К
+JNИB™ќ[Э[Ы€Ъ][њ™XYЫЭ[ќ
+\Щ\‹Ъ]YY\ЬШYЩ\Л[XЪИH
+HИЫЫњЭ™XY]HЪ]™XY™XЩZ\Л™Щ]
+Ъ]™XYЩ^J\Щ\ЏЛљYЪ]Y
+JNИY€
+™XY]
+H™]\›€Y\ЬШYЩ\Л™љ[\ЉY\ЬШYЩHO€Y\ЬШYЩKњЩ[™\—ЪYOOH\Щ\‹љY	‰€Эљ[™КY\ЬШYЩKЬ™X]YШ]
+H€™XY]
+K›[™ЭИ™]\›€ќ[X™\‹љ\Сљ[љ]Jќ[X™\Љ[XЪКJHИќ[X™\Љ[XЪКH€Y\ЬШYЩ\Л™љ[\ЉY\ЬШYЩHO€Y\ЬШYЩKњЩ[™\—ЪYOOH\Щ\ЏЛљY
+K›[™ЭИB™ќ[Э[Ы€Ъ]]XЪY[ќ^[ШY
+›ЩJHВ€ЫЫњЭ[YHHШY™U^
+›ЩK]XЪY[ќЫ[YKN
+NВ€Y€
+[[YJH™]\›€ќ[В€Y€
+KЧЉџ™ЯњOЩЯШЮЯЮЯЬЭџ
+IЪKќ\Э
+[YJJH™]\›€И\њ›ЬЋ€	Р]XЪY[ќ[YH]\Э\ЩH[€[ЭЩYљ[H\K‰ИNВ€ЫЫњЭЫЫќ[ќH\[Щ€›ЩK]XЪY[ќШЫЫќ[ќOOH	ЬЭљ[™ЙИИ›ЩK]XЪY[ќШЫЫќ[ќ€	ЙОВ€Y€
+XЫЫќ[ќњЭ\ќХЪ]
+	Щ]N‰КHЫЫќ[ќ›[™Э€Ќ
+H™]\›€И\њ›ЬЋ€	Р]XЪY[ќЫЫќ[ќ\ИZ\ЬЪ[™ИЬ€^ЩYYИHKЌHP€[Z]‰ИNВ€™]\›€И[YK\›€ЫЫќ[ќ\N€ШY™U^
+›ЩK]XЪY[ќЫZ[YH	Ш\XШ][Ы‹ЫШЭ]\Э™X[IЛLЊ
+KЪ^™N€ќ[X™\Љ›ЩK]XЪY[ќЬЪ^™JHNВџB™ќ[Э[Ы€\™XЭЩ^Jљ\њЭЩXЫЫ™
+HИ™]\›€Щљ\њЭЩXЫЫ™KњЫЬќ
+
+Kљ›Ъ[Љ	О‰КNИB™ќ[Э[Ы€Ш[“Y\ЬШYЩU\Щ\Љ\Щ\‹\™Щ]
+HИ™]\›€›ЫЫX[Љ\Щ\€	‰€\™Щ]	‰€\Щ\‹љYOOH\™Щ]љY	‰€
+\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И\™Щ]ќX[WЪYOOH\Щ\‹ќX[WЪY
+JNИB™ќ[Э[Ы€Ш[ђЬ™X]QЬ›Э\
+\Щ\ЉHИ™]\›€›ЫЫX[Љ\Щ\€	‰€
+\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И\ФШ[\УX[YЩ\”ШЫЬT›ЫJ\Щ\‹њ›ЫJJJNИB™ќ[Э[Ы€Ш[“X[YЩQЬ›Э\
+\Щ\‹Ь›Э\
+HИ™]\›€›ЫЫX[Љ\Щ\€	‰€Ь›Э\	‰€
+\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И\ФШ[\УX[YЩ\”ШЫЬT›ЫJ\Щ\‹њ›ЫJJJNИB™ќ[Э[Ы€Ш[ђXШЩ\ЬСЬ›Э\
+\Щ\‹Ь›Э\
+HИ™]\›€›ЫЫX[Љ\Щ\€	‰€Ь›Э\	‰€YЬ›Э\љ\ЧШ\Ъ]™Y	‰€Ь›Э\›Y[X™\—ЪYЛљ[ЫY\К\Щ\‹љY
+JNИB™ќ[Э[Ы€Ш[ђYЬ›Э\Y[X™\Љ\Щ\‹\™Щ]
+HИ™]\›€›ЫЫX[Љ\Щ\€	‰€\™Щ]	‰€
+\Щ\‹њ›ЫHOOH	ЬЭ\\—ШYZ[‰И
+\ФШ[\УX[YЩ\”ШЫЬT›ЫJ\Щ\‹њ›ЫJH	‰€\™Щ]ќX[WЪYOOH\Щ\‹ќX[WЪY
+JJNИB™ќ[Э[Ы€Ь›Э\љY]К\Щ\‹Ь›Э\
+HВ€ЫЫњЭY\ЬШYЩ\ИHЬ›Э\Y\ЬШYЩ\Л™Щ]
+Ь›Э\љY
+HЧNИЫЫњЭ\ЭHY\ЬШYЩ\ЦЫY\ЬШYЩ\Л›[™ЭHWNИЫЫњЭЬ™X]Ь€H\Щ\њЛ™љ[™
+][HO€][KљYOOHЬ›Э\Ь™X]YШћJNВ€™]\›€ИY€Ь›Э\љYЬ›Э\[YN€Ь›Э\™Ь›Э\Ы[YK\ШЬљ\[ЫЋ€Ь›Э\™\ШЬљ\[Ы‹Ь™X]YћN€Ь›Э\Ь™X]YШћKЬ™X]YћS[YN€Ь™X]ЬЏЛ™ќ[Ы[YH	Р]\™][H\Щ\‰ЛЭЫ™\”›ЫN€Ь™X]ЬЏЛњ›ЫH	ЬШ[\ЧЫX[YЩ\‰ЛY[X™\’YО€Л‹‹™Ь›Э\›Y[X™\—ЪYЧKY[X™\њО€Ь›Э\›Y[X™\—ЪYЛ›X\
+YO€\Щ\њЛ™љ[™
+][HO€][KљYOOHY
+JK™љ[\Љ›ЫЫX[ЉK›X\
+Ъ]\Щ\•љY]КK\Р\Ъ]™Y€Ь›Э\љ\ЧШ\Ъ]™YЬ™X]Y]€Ь›Э\Ь™X]YШ]\]Y]€Ь›Э\ќ\]YШ]\ЭY\ЬШYЩN€\ЭИИY\ЬШYЩRY€\ЭљYЩ[™\’Y€\ЭњЩ[™\—ЪYЩ[™\“[YN€\Щ\њЛ™љ[™
+][HO€][KљYOOH\ЭњЩ[™\—ЪY
+OЛ™ќ[Ы[YH	Р]\™][H\Щ\‰Л›ЩN€\Э›Y\ЬШYЩWЭ^Y\ЬШYЩU\N€\Э›Y\ЬШYЩWЭ\H	Э^	ЛЬ™X]Y]€\ЭЬ™X]YШ]H€[™Yљ[™Y[њ™XYЫЭ[ќ€Ъ][њ™XYЫЭ[ќ
+\Щ\‹Ь›Э\љYY\ЬШYЩ\ЛY\ЬШYЩ\Л™љ[\ЉY\ЬШYЩHO€Y\ЬШYЩKњЩ[™\—ЪYOOH\Щ\ЏЛљY
+K›[™Э
+KШ[“X[YЩN€Ш[“X[YЩQЬ›Э\
+\Щ\‹Ь›Э\
+HNВџB™ќ[Э[Ы€Ъ]]XЪY[ќљY]К]XЪY[ќ
+HИЫЫњЭ\ШY\€H\Щ\њЛ™љ[™
+][HO€][KљYOOH]XЪY[ќќ\ШYYШћJNИ™]\›€И‹‹]XЪY[ќљ[S[YN€]XЪY[ќ™љ[WЫ[YKљ[U\N€]XЪY[ќ™љ[WЭ\Kљ[TЪ^™N€]XЪY[ќ™љ[WЬЪ^™K\ШYYћN€]XЪY[ќќ\ШYYШћK\ШYYћS[YN€\ШY\ЏЛ™ќ[Ы[YH	Р]\™][H\Щ\‰Л\ШYY]€]XЪY[ќќ\ШYYШ]NИB™ќ[Э[Ы€Ъ][љХљY]К[љКHИЫЫњЭЪ\™\€H\Щ\њЛ™љ[™
+][HO€][KљYOOH[љЛњЪ\™YШћJNИ™]\›€И‹‹›[љЛЪ\™YћN€[љЛњЪ\™YШћKЪ\™YћS[YN€Ъ\™\ЏЛ™ќ[Ы[YH	Р]\™][H\Щ\‰ЛЪ\™Y]€[љЛњЪ\™YШ]NИB‚™ќ[Э[Ы€™\Ьќ\Щ\њС›ЬЉ\Щ\ЉHИЫЫњЭЫЫ\[ћTШЫЬHHЙЬЭ\\—ШYZ[‰Л	Ъ‰ЧKљ[ЫY\К\Щ\‹њ›ЫJNИ™]\›€\Щ\њЛ™љ[\Љ][HO€ЙЬШ[\ЧШYЩ[ќ	Л	ЬШ[\ЧЫX[YЩ\‰ЧKљ[ЫY\К][Kњ›ЫJH	‰€
+ЫЫ\[ћTШЫЬH][KќX[WЪYOOH\Щ\‹ќX[WЪY
+JNИB™ќ[Э[Ы€™\Ьќ›ЭЬС›ЬЉ\Щ\ЉHВ€™]\›€™\Ьќ\Щ\њС›ЬЉ\Щ\ЉK›X\
+YЩ[ќO€В€ЫЫњЭYЩ[ќXYИHXYЛ™љ[\ЉXYO€XY\ЬЪYЫ™YШYЩ[ќЪYOOHYЩ[ќљY
+NВ€ЫЫњЭYЩ[ќ›ЫЭХ\ИH[љ\]YQ›ЫЭХ\К›ЫЭХ\Л›X\
+›ЫЭХ\љY]КJK™љ[\Љ][HO€][K\ЬЪYЫ™YШYЩ[ќЪYOOHYЩ[ќљY
+NВ€ЫЫњЭЫЬЩYHYЩ[ќXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	РЫЬЩYЫЫ‰КK›[™ЭВ€ЫЫњЭЫЫќXЭYHYЩ[ќXYЛ™љ[\ЉXYO€VЙУ™]ЙЛ	У›ЭЫЫќXЭY	ЧKљ[ЫY\КXYњЭ]\КH	‰€XY›\ЭШЫЫќXЭYШ]OOH	У›ЭЫЫќXЭY	КK›[™ЭВ€ЫЫњЭЭ™\™YHHYЩ[ќ›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	УЭ™\™YIКK›[™ЭВ€ЫЫњЭЫЫ\]YHYЩ[ќ›ЫЭХ\Л™љ[\Љ][HO€\РЫЫ\]Y›ЫЭХ\
+][JJK›[™ЭВ€ЫЫњЭЫЫќ™\њЪ[Ы€HYЩ[ќXYЛ›[™ЭИќ[X™\Љ
+
+ЫЬЩYИYЩ[ќXYЛ›[™Э
+H
+€L
+KќСљ^Y
+JJH€В€ЫЫњЭ\™›Ь›X[ЩHHЫЫќ™\њЪ[Ы€ЏHЊ	‰€Э™\™YHHHИ	С^Щ[[ќ	И€ЫЫќ™\њЪ[Ы€ЏHL€	‰€Э™\™YHH€И	СЫЫЩ	И€ЫЫќ™\њЪ[Ы€€И	Р]™\YЩIИ€	У™YYИ][ќ[Ы‰ОВ€™]\›€ИY€YЩ[ќљY[YN€YЩ[ќ™ќ[Ы[YK[љ]X[О€YЩ[ќ™ќ[Ы[YKњЬ]
+	И	КK›X\
+\ќO€\ќМJKњЫXЩJЉKљ›Ъ[Љ	ЙКKќХ\\ђШ\ЩJ
+K[XZ[€YЩ[ќ™[XZ[Ы™N€YЩ[ќњЫ™K›ЫN€YЩ[ќњ›ЫKX[N€YЩ[ќќX[WЪY	Х[\ЬЪYЫ™Y	ЛЭ]\О€YЩ[ќњЭ]\Л\ЬЪYЫ™YXYО€YЩ[ќXYЛ›[™ЭXЭ]™SXYО€YЩ[ќXYЛ™љ[\ЉXYO€VЙРЫЬЩYЫЫ‰Л	У›Э[ќ\™\ЭY	Л	Т[ќ[Y	ЧKљ[ЫY\КXYњЭ]\КJK›[™ЭЫЫќXЭYXYО€ЫЫќXЭYЭXYО€YЩ[ќXYЛ™љ[\ЉXYO€ЙТЭ	Л	У™YЫЭX][Ы‰ЧKљ[ЫY\КXYњЭ]\КJK›[™Э›ЫЭХ\РЫЫ\]Y€ЫЫ\]Y›ЫЭХ\СYN€YЩ[ќ›ЫЭХ\Л™љ[\Љ][HO€ЙФ[™[™ЙЛ	Ф™\ШЪY[Y	Л	РЫЫќXЭY	ЧKљ[ЫY\К][KњЭ]\КH	‰€Z][KЫЫ\]YШ]
+K›[™ЭЭ™\™YQ›ЫЭХ\О€Э™\™YKЫЬЩYX[О€ЫЬЩYЬЭXYО€YЩ[ќXYЛ™љ[\ЉXYO€ЙУ›Э[ќ\™\ЭY	Л	Т[ќ[Y	ЧKљ[ЫY\КXYњЭ]\КJK›[™ЭЫЫќ™\њЪ[Ы”]N€	ШЫЫќ™\њЪ[ЫџIX\™›Ь›X[ЩK\ЭXЭ]љ]N€YЩ[ќ›\ЭЫЩЪ[—Ш]	ХЩ^IИNВ€JNВџB‚™ќ[Э[Ы€YЩ[ќ[”ШЫЬJXЭЬ‹\™Щ]
+HИ™]\›€›ЫЫX[ЉXЭЬ€	‰€\™Щ]	‰€
+ЙЬЭ\\—ШYZ[‰Л	Ъ‰ЧKљ[ЫY\КXЭЬ‹њ›ЫJHЙЬШ[\ЧЫX[YЩ\‰Л	Ь›Ъ™XЭЫX[YЩ\‰ЧKљ[ЫY\КXЭЬ‹њ›ЫJH	‰€\™Щ]ќX[WЪYOOHXЭЬ‹ќX[WЪY
+JNИB™ќ[Э[Ы€YЩ[ќљY]КXЭЬ‹\™Щ]
+HИЫЫњЭ›ЭИH™\Ьќ›ЭЬС›ЬЉXЭЬЉK™љ[™
+][HO€][KљYOOH\™Щ]љY
+HЯNИ™]\›€И‹‹њX›XХ\Щ\Љ\™Щ]
+K‹‹њ›ЭИNИB‚ЫЫњЭ‘TФ•ХSQV“У‘HH	Р\ЪXKТШ\XЪIОВЫЫњЭ‘TФ•УPQФХUTСTИHЭ]\ХYЬЛќ[Y\ОВЫЫњЭ‘TФ•РХTХУQT—ФХUTСTИHЭ]\ХYЬЛќ[Y\ОВЫЫњЭ‘TФ•С“УХХTФХUTСTИHЙФ[™[™ЙЛ	РЫЫќXЭY	Л	РЫЫ\]Y	Л	УЭ™\™YIЛ	УZ\ЬЩY	Л	Ф™\ШЪY[Y	Л	РШ[Щ[Y	ЧNВЫЫњЭ‘TФ•РУУ•PХQФХUTСTИHЭ]\ХYЬЛќ[Y\Л™љ[\ЉЭ]\ИO€VЙУ™]ЙЛ	У›И™\ЬЫњЩIЛ	Т[ќ[Y	ЧKљ[ЫY\КЭ]\КJNВЫЫњЭ‘TФ•РPХU‘WРХTХУQT—ФХUTСTИHИ“™]И‹ђЫЫќXЭY‹’Э‹ђЫЫ‹‘›ЫЭЛ]\‹•љ\Ъ]ШЪY[Y‹•љ\Ъ]ЫЫ\]Y‹“™YЫЭX][Ы€‹“›И™\ЬЫњЩH—NВЫЫњЭ‘TФ•РУУ•‘T”ТSУ—ФХQСTИHИ“™]И‹ђЫЫќXЭY‹‘›ЫЭЛ]\‹•љ\Ъ]ШЪY[Y‹•љ\Ъ]ЫЫ\]Y‹“™YЫЭX][Ы€‹ђЫЬЩYЫЫ€—NВ™ќ[Э[Ы€™\Ьќ›Э[™
+[YJHИ™]\›€ќ[X™\Љќ[X™\Љ[YH
+KќСљ^Y
+JJNИB™ќ[Э[Ы€™\Ьќ]T\ќК[YHH™]И]J
+JHИЫЫњЭ\ќИH™]И[ќ‘]U[YQ›Ь›X]
+	Щ[‹UTЙЛИ[YV›Ы™N€‘TФ•ХSQV“У‘KYX\Ћ€	Ыќ[Y\љXЙЛ[Ыќ€	М‹YYЪ]	Л^N€	М‹YYЪ]	ИJK™›Ь›X]Ф\ќК[YJNИ™]\›€Шљ™XЭ™њ›ЫQ[ќљY\К\ќЛ™љ[\Љ][HO€][Kќ\HOOH	Ы]\[	КK›X\
+][HO€Ъ][Kќ\K][Kќ[YWJJNИB™ќ[Э[Ы€™\ЬќШ[[™\‘]J[YJHИЫЫњЭ\Э]HH›ШЩ\ЬЛ™[ќ‹““СWСS•€OOH	Э\Э	И	‰€Ч—НKWМџKWМџIЛќ\Э
+Эљ[™К›ШЩ\ЬЛ™[ќ‹ђUT‘USWХTХФ‘TФ•СUH	ЙКJHИ™]И]J	Ь›ШЩ\ЬЛ™[ќ‹ђUT‘USWХTХФ‘TФ•СU_ULЋЊЊ
+МNЊ
+H€™]И]J
+NИЫЫњЭ\ќИH™\Ьќ]T\ќК[YH\Э]JNИ™]\›€	Ь\ќЛћYX\џKIЬ\ќЛ›[ЫќKIЬ\ќЛ™^_XИB™ќ[Э[Ы€™\ЬќШШ[]U[YJ]K[™Щ‘^HH[ЩJHИ™]\›€™]И]J	Щ]_U	Щ[™Щ‘^HИ	МЊОЌNNЌNKЋNNIИ€	МЊЊЊ	ЯJМNЊ
+NИB™ќ[Э[Ы€™\Ьќ]P›Э[™К\[\ИHЯJHИЫЫњЭ[™ЩHH\[\Л™]T[™ЩH	Э\ЧЫ[Ыќ	ОИЫЫњЭЩ^HH™\ЬќШ[[™\‘]J
+NИЫЫњЭЩ^Q]HH™]И]J	ЭЩ^_UЊЊ
+NИ]Э\ќHЩ^NИ][™HЩ^NИY€
+[™ЩHOOH	ЮY\Э\™^IКHИЫЫњЭ™]љ[Э\ИH™]И]JЩ^Q]JNИ™]љ[Э\ЛњЩ]UС]J™]љ[Э\Л™Щ]UС]J
+HHJNИЭ\ќH[™H™]љ[Э\ЛќТTУФЭљ[™К
+KњЫXЩJL
+NИH[ЩHY€
+[™ЩHOOH	Э\ЧЭЩYZЙКHИЫЫњЭ[Ы™^SЩ™њЩ]H
+Щ^Q]K™Щ]UС^J
+H
+ИЉH	HОИЫЫњЭ[Ы™^HH™]И]JЩ^Q]JNИ[Ы™^KњЩ]UС]J[Ы™^K™Щ]UС]J
+HH[Ы™^SЩ™њЩ]
+NИЫЫњЭЭ[™^HH™]И]J[Ы™^JNИЭ[™^KњЩ]UС]JЭ[™^K™Щ]UС]J
+H
+ИЉNИЭ\ќH[Ы™^KќТTУФЭљ[™К
+KњЫXЩJL
+NИ[™HЭ[™^KќТTУФЭљ[™К
+KњЫXЩJL
+NИH[ЩHY€
+[™ЩHOOH	Ш[	КHИЭ\ќH	МNMМLKLIОИ[™H	МЋNNKLL‹LМIОИH[ЩHY€
+[™ЩHOOH	Э\ЧЫ[Ыќ	ИVЙЭЩ^IЛ	Ы\ЭЫ[Ыќ	Л	ШЭ\ЭЫIЧKљ[ЫY\К[™ЩJJHИЭ\ќH	ЭЩ^KњЫXЩJК_KLXИЫЫњЭ™^H™]И]J	ЬЭ\ќUЊЊ
+NИ™^њЩ]UУ[Ыќ
+™^™Щ]UУ[Ыќ
+
+H
+ИJNИ™^њЩ]UС]J
+NИ[™H™^ќТTУФЭљ[™К
+KњЫXЩJL
+NИH[ЩHY€
+[™ЩHOOH	Ы\ЭЫ[Ыќ	КHИЫЫњЭљ\њЭH™]И]J	ЭЩ^KњЫXЩJК_KLUЊЊ
+NИљ\њЭњЩ]UУ[Ыќ
+љ\њЭ™Щ]UУ[Ыќ
+
+HHJNИЫЫњЭ\ЭH™]И]J	ЭЩ^KњЫXЩJК_KLUЊЊ
+NИ\ЭњЩ]UС]J
+NИЭ\ќHљ\њЭќТTУФЭљ[™К
+KњЫXЩJL
+NИ[™H\ЭќТTУФЭљ[™К
+KњЫXЩJL
+NИH[ЩHY€
+[™ЩHOOH	ШЭ\ЭЫIКHИЭ\ќHЧ—НKWМџKWМџIЛќ\Э
+\[\ЛњЭ\ќ]H	ЙКHИ\[\ЛњЭ\ќ]H€Щ^NИ[™HЧ—НKWМџKWМџIЛќ\Э
+\[\Л™[™]H	ЙКHИ\[\Л™[™]H€Э\ќИY€
+[™Э\ќ
+HЬЭ\ќ[™HHЩ[™Э\ќNИH™]\›€ИЭ\ќ]U[YN€™\ЬќШШ[]U[YJЭ\ќ
+K[™]U[YN€™\ЬќШШ[]U[YJ[™ќYJKЭ\ќ]N€Э\ќ[™]N€[™[Y^›Ы™N€‘TФ•ХSQV“У‘K]T[™ЩN€[™ЩHNИB™ќ[Э[Ы€™\Ьќ[YQ]J[YK[XЪХ[YHH	МЊ	КHИY€
+][YJH™]\›€ќ[ИЫЫњЭ]ИHЭљ[™К[YJNИY€
+Ч—НKWМџKWМџIЛќ\Э
+]КJH™]\›€™\ЬќШШ[]U[YJ]КNИY€
+Ч—НKWМџKWМџH0­ИМџN—МџIЛќ\Э
+]КJH™]\›€™\ЬќШШ[]U[YJ]ЛњЫXЩJL
+K[ЩJNИY€
+Ч—НKWМџKWМџUЛќ\Э
+]КJH™]\›€™]И]J]КNИЫЫњЭ\ЫИH™]И]J]КNИ™]\›€ќ[X™\‹љ\УSЉ\ЫЛ™Щ][YJ
+JHИќ[€\ЫОИB™ќ[Э[Ы€™\Ьќ[”[™ЩJ[YK›Э[™КHИЫЫњЭ]HH™\Ьќ[YQ]J[YJNИ™]\›€›ЫЫX[Љ]H	‰€]HЏH›Э[™ЛњЭ\ќ]U[YH	‰€]HH›Э[™Л™[™]U[YJNИB™ќ[Э[Ы€љ[\”™XЫЬ™]J[YJHИЫЫњЭ]ИHЭљ[™К[YH	ЙКNИY€
+Ч—НKWМџKWМџKЛќ\Э
+]КJH™]\›€]ЛњЫXЩJL
+NИЫЫњЭ]HH™]И]J]КNИ™]\›€ќ[X™\‹љ\УSЉ]K™Щ][YJ
+JHИ	ЙИ€™\ЬќШ[[™\‘]J]JNИB™ќ[Э[Ы€љ[\‘]R[”[™ЩJ[YK]Qњ›ЫK]UКHИЫЫњЭ]HHљ[\”™XЫЬ™]J[YJNИЫЫњЭ[YH][HO€Ч—НKWМџKWМџIЛќ\Э
+Эљ[™К][H	ЙКJNИЫЫњЭ\ФЭ\ќH[Y
+]Qњ›ЫJNИЫЫњЭ\С[™H[Y
+]UКNИY€
+Z\ФЭ\ќ	‰€Z\С[™
+H™]\›€ќYNИY€
+Y]H
+\ФЭ\ќ	‰€]H]Qњ›ЫJH
+\С[™	‰€]H€]UКJH™]\›€[ЩNИ™]\›€ќYNИB™ќ[Э[Ы€\РЫЫ\[ћT™\ЬќШЫЬJ\Щ\ЉHИ™]\›€ЙЬЭ\\—ШYZ[‰Л	Ъ‰ЧKљ[ЫY\К\Щ\ЏЛњ›ЫJNИB™ќ[Э[Ы€™\ЬќYЩЬ™YШ]TШЫЬU\Щ\Љ\Щ\ЉHИ™]\›€\Щ\ЏЛњ›ЫHOOH	Ъ‰ИИИ‹‹ќ\Щ\‹›ЫN€	ЬЭ\\—ШYZ[‰ИH€\Щ\ЋИB™ќ[Э[Ы€™\ЬќШЫЬYYЩ[ќК\Щ\‹\[\КHИЫЫњЭX[RYHЙЬШ[\ЧЫX[YЩ\‰Л	Ь›Ъ™XЭЫX[YЩ\‰ЧKљ[ЫY\К\Щ\‹њ›ЫJHИ\Щ\‹ќX[WЪY€
+\[\ЛќX[RY	‰€\[\ЛќX[RYOOH	Ш[	ИИ\[\ЛќX[RY€	ЙКNИЫЫњЭ™\]Y\ЭYYЩ[ќH\[\ЛYЩ[ќY	‰€\[\ЛYЩ[ќYOOH	Ш[	ИИ\[\ЛYЩ[ќY€	ЙОИ™]\›€™\Ьќ\Щ\њС›ЬЉ\Щ\ЉK™љ[\ЉYЩ[ќO€
+]X[RYYЩ[ќќX[WЪYOOHX[RY
+H	‰€
+\™\]Y\ЭYYЩ[ќYЩ[ќљYOOH™\]Y\ЭYYЩ[ќ
+JNИB™ќ[Э[Ы€™\ЬќYЩ[ќ›ЭК\Щ\‹YЩ[ќ›Э[™Л\[\ИHЯJHВ€ЫЫњЭXYЭ]\ИH\[\Л›XYЭ]\И	‰€\[\Л›XYЭ]\ИOOH	Ш[	ИИ\[\Л›XYЭ]\И€	ЙОВ€ЫЫњЭXYЫЭ\ЩHH\[\Л›XYЫЭ\ЩH	‰€\[\Л›XYЫЭ\ЩHOOH	Ш[	ИИ\[\Л›XYЫЭ\ЩH€	ЙОВ€ЫЫњЭ›ЫЭХ\Э]\ИH\[\Л™›ЫЭХ\Э]\И	‰€\[\Л™›ЫЭХ\Э]\ИOOH	Ш[	ИИ\[\Л™›ЫЭХ\Э]\И€	ЙОВ€ЫЫњЭYЩ[ќXYИHXYЛ™љ[\Љ][HO€][K\ЬЪYЫ™YШYЩ[ќЪYOOHYЩ[ќљY	‰€™\Ьќ[”[™ЩJ][KЬ™X]YШ]][Kќ\]YШ]›Э[™КH	‰€
+[XYЭ]\И][KњЭ]\ИOOHXYЭ]\КH	‰€
+[XYЫЭ\ЩH][K›XYЬЫЭ\ЩHOOHXYЫЭ\ЩJJNИЫЫњЭYЩ[ќЭ\ЭЫY\њИHЭ\ЭЫY\њЛ™љ[\Љ][HO€][K\ЬЪYЫ™YШYЩ[ќЪYOOHYЩ[ќљY	‰€™\Ьќ[”[™ЩJ][KЬ™X]YШ]][Kќ\]YШ]›Э[™КJNИЫЫњЭYЩ[ќ›ЫЭХ\ИH[љ\]YQ›ЫЭХ\К›ЫЭХ\Л›X\
+›ЫЭХ\љY]КJK™љ[\Љ][HO€][K\ЬЪYЫ™YШYЩ[ќЪYOOHYЩ[ќљY	‰€™\Ьќ[”[™ЩJ	Ъ][K™YWЩ]_U	Ъ][K™YWЭ[YH	МЊ	ЯNЊ
+МNЊ›Э[™КH	‰€
+Y›ЫЭХ\Э]\И][KњЭ]\ИOOH›ЫЭХ\Э]\КJNИЫЫњЭЫЬЩYHYЩ[ќXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	РЫЬЩYЫЫ‰КK›[™ЭИЫЫњЭЫЫќXЭYHYЩ[ќXYЛ™љ[\Љ][HO€›ЫЫX[Љ][K›\ЭШЫЫќXЭYШ]	‰€][K›\ЭШЫЫќXЭYШ]OOH	У›ЭЫЫќXЭY	КH‘TФ•РУУ•PХQФХUTСTЛљ[ЫY\К][KњЭ]\КJK›[™ЭИ™]\›€ИYЩ[ќY€YЩ[ќљYYЩ[ќ[YN€YЩ[ќ™ќ[Ы[YKYЩ[ќ›ЫN€YЩ[ќњ›ЫHOOH	ЬШ[\ЧЫX[YЩ\‰ИИ	ФШ[\ИX[YЩ\‰И€	ФШ[\И^XЭ]]™IЛX[RY€YЩ[ќќX[WЪY[™Yљ[™YX[S[YN€YЩ[ќќX[WЪYOOH	ЭX[WШIИYЩ[ќќX[WЪYOOH	ЭX[WШ‰ИИ	ФШ[\ИX[HIИ€	УXY\њЪ\	ЛЭ]\О€YЩ[ќњЭ]\ИOOH	ШXЭ]™IИИ	РXЭ]™IИ€	Т[XЭ]™IЛ\ЬЪYЫ™YXYО€YЩ[ќXYЛ›[™ЭЫЫќXЭYXYО€ЫЫќXЭYЭXYО€YЩ[ќXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	ТЭ	КK›[™ЭШ\›SXYО€YЩ[ќXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	РЫЫќXЭY	КK›[™ЭЫЫXYО€YЩ[ќXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	РЫЫ	КK›[™Э›ЫЭХ\Р\ЬЪYЫ™Y€YЩ[ќ›ЫЭХ\Л›[™Э›ЫЭХ\РЫЫ\]Y€YЩ[ќ›ЫЭХ\Л™љ[\Љ][HO€\РЫЫ\]Y›ЫЭХ\
+][JJK›[™ЭЭ™\™YQ›ЫЭХ\О€YЩ[ќ›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	УЭ™\™YIКK›[™ЭZ\ЬЩY›ЫЭХ\О€YЩ[ќ›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	УZ\ЬЩY	КK›[™ЭЭ[Э\ЭЫY\њО€YЩ[ќЭ\ЭЫY\њЛ›[™ЭXЭ]™PЭ\ЭЫY\њО€YЩ[ќЭ\ЭЫY\њЛ™љ[\Љ][HO€‘TФ•РPХU‘WРХTХУQT—ФХUTСTЛљ[ЫY\К][KЭ\ЭЫY\—ЬЭ]\КJK›[™Э›ЫЪЪ[™Т[ќ\™\ЭYЭ\ЭЫY\њО€YЩ[ќЭ\ЭЫY\њЛ™љ[\Љ][HO€][KЭ\ЭЫY\—ЬЭ]\ИOOH	ТЭ	КK›[™ЭЫЬЩYX[О€ЫЬЩYЬЭXYО€YЩ[ќXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	У›Э[ќ\™\ЭY	КK›[™ЭЫЫќ™\њЪ[Ы”]N€YЩ[ќXYЛ›[™ЭИ™\Ьќ›Э[™
+
+ЫЬЩYИYЩ[ќXYЛ›[™Э
+H
+€L
+H€\ЭXЭ]љ]P]€YЩ[ќќ\]YШ]YЩ[ќЬ™X]YШ]™]И]J
+KќТTУФЭљ[™К
+HNВџB™ќ[Э[Ы€™\ЬќЭ\›PXЭ]љ]Q›ЬЉШЫЬYYЩ[ќЛ›Э[™КHВ€ЫЫњЭYЩ[ќYИH™]ИЩ]
+ШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€YЩ[ќљY
+JNВ€ЫЫњЭЫЭ[ќИH™]ИX\
+ШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€ШYЩ[ќљY\њ^JЌ
+K™љ[
+
+WJJNВ€ЫЫњЭЭ\‘›Ь›X]\€H™]И[ќ‘]U[YQ›Ь›X]
+	Щ[‹UTЙЛИ[YV›Ы™N€‘TФ•ХSQV“У‘KЭ\Ћ€	М‹YYЪ]	ЛЭ\ђЮXЫN€	ЪЊЙИJNВ€›Ь€
+ЫЫњЭ[ќљY\ИЩ€XYXЭ]љ]Y\Лќ[Y\К
+JHВ€›Ь€
+ЫЫњЭXЭ]љ]HЩ€[ќљY\ИЧJHВ€ЫЫњЭYЩ[ќYHXЭ]љ]Kќ\Щ\—ЪYXЭ]љ]KXЭЬ—Э\Щ\—ЪYВ€Y€
+XYЩ[ќYЛљ\КYЩ[ќY
+H\™\Ьќ[”[™ЩJXЭ]љ]KЬ™X]YШ]›Э[™КJHЫЫќ[ќYNВ€ЫЫњЭЭ\€Hќ[X™\ЉЭ\‘›Ь›X]\‹™›Ь›X]Ф\ќК™]И]JXЭ]љ]KЬ™X]YШ]
+JK™љ[™
+\ќO€\ќќ\HOOH	ЪЭ\‰КOЛќ[YJNВ€Y€
+ќ[X™\‹љ\Т[ќYЩ\ЉЭ\ЉH	‰€Э\€ЏH	‰€Э\€Ќ
+HЫЭ[ќЛ™Щ]
+YЩ[ќY
+VЪЭ\—H
+ПHNВ€B€B€™]\›€В€Э\ќ]N€›Э[™ЛњЭ\ќ]K€[™]N€›Э[™Л™[™]K€[Y^›Ы™N€‘TФ•ХSQV“У‘K€YЩ[ќО€ШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€
+ИYЩ[ќY€YЩ[ќљYYЩ[ќ[YN€YЩ[ќ™ќ[Ы[YKXЭ]љ]PћRЭ\Ћ€ЫЭ[ќЛ™Щ]
+YЩ[ќљY
+KЭ[XЭ]љ]Y\О€ЫЭ[ќЛ™Щ]
+YЩ[ќљY
+Kњ™YXЩJ
+Э[ЫЭ[ќ
+HO€Э[
+ИЫЭ[ќ
+HJJB€NВџB™ќ[Э[Ы€™\Ьќ™\ЬЫњЩQ›ЬЉ\Щ\‹ЩX\Ъ\[\ИH™]ИT“ЩX\Ъ\[\К
+JHВ€™Yњ™\Ъ›ЫЭХ\Э]\Щ\К
+NИЫЫњЭ\[\ИHШљ™XЭ™њ›ЫQ[ќљY\КЩX\Ъ\[\Л™[ќљY\К
+JNИЫЫњЭ›Э[™ИH™\Ьќ]P›Э[™К\[\КNИЫЫњЭ™\Ьќ\Щ\€H™\ЬќYЩЬ™YШ]TШЫЬU\Щ\Љ\Щ\ЉNИЫЫњЭШЫЬYYЩ[ќИH™\ЬќШЫЬYYЩ[ќК\Щ\‹\[\КNИЫЫњЭYЩ[ќYИH™]ИЩ]
+ШЫЬYYЩ[ќЛ›X\
+][HO€][KљY
+JNИЫЫњЭљ\ЪX›SXYИHXYЛ™љ[\Љ][HO€Ш[•љY]УXY
+™\Ьќ\Щ\‹][JH	‰€YЩ[ќYЛљ\К][K\ЬЪYЫ™YШYЩ[ќЪY
+H	‰€™\Ьќ[”[™ЩJ][KЬ™X]YШ]][Kќ\]YШ]›Э[™КJNИЫЫњЭљ\ЪX›PЭ\ЭЫY\њИHЭ\ЭЫY\њЛ™љ[\Љ][HO€Ш[•љY]РЭ\ЭЫY\Љ™\Ьќ\Щ\‹][JH	‰€YЩ[ќYЛљ\К][K\ЬЪYЫ™YШYЩ[ќЪY
+H	‰€™\Ьќ[”[™ЩJ][KЬ™X]YШ]][Kќ\]YШ]›Э[™КJNИЫЫњЭљ\ЪX›Q›ЫЭХ\ИH[љ\]YQ›ЫЭХ\К›ЫЭХ\Л›X\
+›ЫЭХ\љY]КJK™љ[\Љ][HO€Ш[•љY]С›ЫЭХ\
+™\Ьќ\Щ\‹][JH	‰€YЩ[ќYЛљ\К][K\ЬЪYЫ™YШYЩ[ќЪY
+H	‰€™\Ьќ[”[™ЩJ	Ъ][K™YWЩ]_U	Ъ][K™YWЭ[YH	МЊ	ЯNЊ
+МNЊ›Э[™КJNИЫЫњЭ›ЭЬИHШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€™\ЬќYЩ[ќ›ЭК\Щ\‹YЩ[ќ›Э[™КJNИЫЫњЭЭ[HЩ^HO€›ЭЬЛњ™YXЩJ
+Э[K›ЭКHO€Э[H
+И
+ќ[X™\Љ›ЭЦЪЩ^WJH
+K
+NИЫЫњЭЫЬЩYЫЫ€Hљ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	РЫЬЩYЫЫ‰КK›[™ЭИЫЫњЭXYЭ[[X\ћHHИЭ[XYО€љ\ЪX›SXYЛ›[™Э™]УXYО€љ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	У™]ЙКK›[™ЭЫЫќXЭYXYО€љ\ЪX›SXYЛ™љ[\Љ][HO€›ЫЫX[Љ][K›\ЭШЫЫќXЭYШ]	‰€][K›\ЭШЫЫќXЭYШ]OOH	У›ЭЫЫќXЭY	КH‘TФ•РУУ•PХQФХUTСTЛљ[ЫY\К][KњЭ]\КJK›[™ЭЭXYО€љ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	ТЭ	КK›[™ЭШ\›SXYО€љ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	РЫЫќXЭY	КK›[™ЭЫЫXYО€љ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	РЫЫ	КK›[™ЭЫЬЩYЫЫ‹›Э[ќ\™\ЭY€љ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOH	У›Э[ќ\™\ЭY	КK›[™ЭЫЫќ™\њЪ[Ы”]N€љ\ЪX›SXYЛ›[™ЭИ™\Ьќ›Э[™
+
+ЫЬЩYЫЫ€Иљ\ЪX›SXYЛ›[™Э
+H
+€L
+H€NИЫЫњЭЭ\ЭЫY\”Э[[X\ћHHИЭ[Э\ЭЫY\њО€љ\ЪX›PЭ\ЭЫY\њЛ›[™ЭXЭ]™PЭ\ЭЫY\њО€љ\ЪX›PЭ\ЭЫY\њЛ™љ[\Љ][HO€‘TФ•РPХU‘WРХTХУQT—ФХUTСTЛљ[ЫY\К][KЭ\ЭЫY\—ЬЭ]\КJK›[™ЭЭЭ\ЭЫY\њО€љ\ЪX›PЭ\ЭЫY\њЛ™љ[\Љ][HO€][KЭ\ЭЫY\—ЬЭ]\ИOOH	ТЭ	КK›[™Э›ЫЪЪ[™Т[ќ\™\ЭYЭ\ЭЫY\њО€љ\ЪX›PЭ\ЭЫY\њЛ™љ[\Љ][HO€][KЭ\ЭЫY\—ЬЭ]\ИOOH	ТЭ	КK›[™ЭЫЬЩYЭ\ЭЫY\њО€љ\ЪX›PЭ\ЭЫY\њЛ™љ[\Љ][HO€][KЭ\ЭЫY\—ЬЭ]\ИOOH	РЫЬЩYЫЫ‰КK›[™Э›Э[ќ\™\ЭYЭ\ЭЫY\њО€љ\ЪX›PЭ\ЭЫY\њЛ™љ[\Љ][HO€][KЭ\ЭЫY\—ЬЭ]\ИOOH	У›Э[ќ\™\ЭY	КK›[™ЭNИЫЫњЭ›ЫЭХ\Э[[X\ћHHИЭ[›ЫЭХ\О€љ\ЪX›Q›ЫЭХ\Л›[™ЭЩ^\С›ЫЭХ\О€љ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€][K™YWЩ]HOOH™\ЬќШ[[™\‘]J
+JK›[™ЭЫЫ\]Y›ЫЭХ\О€љ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€\РЫЫ\]Y›ЫЭХ\
+][JJK›[™ЭЭ™\™YQ›ЫЭХ\О€љ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	УЭ™\™YIКK›[™ЭZ\ЬЩY›ЫЭХ\О€љ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	УZ\ЬЩY	КK›[™Э™\ШЪY[Y›ЫЭХ\О€љ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	Ф™\ШЪY[Y	КK›[™ЭЫЫ\][Ы”]N€љ\ЪX›Q›ЫЭХ\Л›[™ЭИ™\Ьќ›Э[™
+
+љ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€\РЫЫ\]Y›ЫЭХ\
+][JJK›[™ЭИљ\ЪX›Q›ЫЭХ\Л›[™Э
+H
+€L
+H€NИЫЫњЭЭ[[X\ћHHИЭ[YЩ[ќО€›ЭЬЛ›[™Э\ЬЪYЫ™YXYО€Э[
+	Ш\ЬЪYЫ™YXYЙКKЫЫќXЭYXYО€Э[
+	ШЫЫќXЭYXYЙКKЭXYО€Э[
+	ЪЭXYЙКK›ЫЭХ\РЫЫ\]Y€Э[
+	Щ›ЫЭХ\РЫЫ\]Y	КKЭ™\™YQ›ЫЭХ\О€Э[
+	ЫЭ™\™YQ›ЫЭХ\ЙКKЫЬЩYX[О€Э[
+	ШЫЬЩYX[ЙКKЬЭXYО€Э[
+	ЫЬЭXYЙКKЫЫќ™\њЪ[Ы”]N€Э[
+	Ш\ЬЪYЫ™YXYЙКHИ™\Ьќ›Э[™
+
+Э[
+	ШЫЬЩYX[ЙКHИЭ[
+	Ш\ЬЪYЫ™YXYЙКJH
+€L
+H€NИЫЫњЭЪ\ќH
+][\Л[YJHO€][\Л›X\
+][HO€
+ИX™[€][K[YN€љ\ЪX›SXYЛ™љ[\ЉXYO€[YJXY
+HOOH][JK›[™ЭJJNИЫЫњЭЫЫќ™\њЪ[Ы“Э™\ќљY]ИH‘TФ•РУУ•‘T”ТSУ—ФХQСTЛ›X\
+ЭYЩHO€
+ИЭYЩKЫЭ[ќ€љ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOHЭYЩJK›[™Э\Щ[ќYЩN€љ\ЪX›SXYЛ›[™ЭИ™\Ьќ›Э[™
+
+љ\ЪX›SXYЛ™љ[\Љ][HO€][KњЭ]\ИOOHЭYЩJK›[™ЭИљ\ЪX›SXYЛ›[™Э
+H
+€L
+H€JJNИ™]\›€И›ЫN€\Щ\‹њ›ЫKШЫЬN€\РЫЫ\[ћT™\ЬќШЫЬJ\Щ\ЉHИ	ШЫЫ\[ћIИ€	ЭX[IЛ]T[™ЩN€›Э[™Л™]T[™ЩKЭ[[X\ћKYЩ[ќ™\ЬќО€›ЭЬЛЭ\›PXЭ]љ]N€™\ЬќЭ\›PXЭ]љ]Q›ЬЉШЫЬYYЩ[ќЛ›Э[™КKXY™\Ьќ€XYЭ[[X\ћKЭ\ЭЫY\”™\Ьќ€Э\ЭЫY\”Э[[X\ћK›ЫЭХ\™\Ьќ€›ЫЭХ\Э[[X\ћKЪ\ќО€ИЫЫќ™\њЪ[Ы“Э™\ќљY]ЛXYЫЭ\ЩT\™›Ь›X[ЩN€Ъ\ќ
+Л‹‹›™]ИЩ]
+љ\ЪX›SXYЛ›X\
+][HO€][K›XYЬЫЭ\ЩJJWK][HO€][K›XYЬЫЭ\ЩJK›ЫЭХ\Э]\Ф\™›Ь›X[ЩN€‘TФ•С“УХХTФХUTСTЛ›X\
+Э]\ИO€
+ИX™[€Э]\Л[YN€љ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOHЭ]\КK›[™ЭJJKYЩ[ќЫЫќ™\њЪ[Ы”\™›Ь›X[ЩN€›ЭЬЛ›X\
+›ЭИO€
+ИX™[€›ЭЛYЩ[ќ[YK[YN€›ЭЛЫЫќ™\њЪ[Ы”]HJJHKY]N€ИЩ[™\]Y]€™]И]J
+KќТTУФЭљ[™К
+K[Y^›Ы™N€‘TФ•ХSQV“У‘KЭ\њ™[ЮN€	ФФ‰ИKљ[\њО€ИX[\О€Л‹‹›™]ИЩ]
+ШЫЬYYЩ[ќЛ›X\
+][HO€][KќX[RY
+K™љ[\Љ›ЫЫX[ЉJWKYЩ[ќО€ШЫЬYYЩ[ќЛ›X\
+][HO€
+ИY€][KљY[YN€][K™ќ[Ы[YKX[RY€][KќX[WЪYJJHHNВџB‚™ќ[Э[Ы€Ш[\РXЭ]љ]T™\ЬЫњЩQ›ЬЉ\Щ\‹ЩX\Ъ\[\ИH™]ИT“ЩX\Ъ\[\К
+JHВ€™Yњ™\Ъ›ЫЭХ\Э]\Щ\К
+NВ€ЫЫњЭљ[\њИH[Y]T™\Ьќљ[\њКШљ™XЭ™њ›ЫQ[ќљY\КЩX\Ъ\[\Л™[ќљY\К
+JKИXYЭ]\Щ\О€Э]\ХYЬЛќ[Y\ИJNВ€ЫЫњЭ›Э[™ИHШ[\Ф™\Ьќ]P›Э[™Кљ[\њКNВ€ЫЫњЭ[њЪYT[™ЩHH[YHO€В€ЫЫњЭ[Y\Э[\H]Kњ\њЩJ[YJNВ€™]\›€ќ[X™\‹љ\Сљ[љ]J[Y\Э[\
+H	‰€[Y\Э[\ЏH]Kњ\њЩJ›Э[™ЛњЭ\ќ]КH	‰€[Y\Э[\]Kњ\њЩJ›Э[™Л™[™]С^Ы\Ъ]™JNВ€NВ€ЫЫњЭ™\Ьќ\Щ\€H™\ЬќYЩЬ™YШ]TШЫЬU\Щ\Љ\Щ\ЉNВ€ЫЫњЭШЫЬYYЩ[ќИH™\ЬќШЫЬYYЩ[ќК\Щ\‹љ[\њКNВ€ЫЫњЭYЩ[ќYИH™]ИЩ]
+ШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€Эљ[™КYЩ[ќљY
+JJNВ€ЫЫњЭ[YЪX›SXYИHXYЛ™љ[\ЉXYO€Ш[•љY]УXY
+™\Ьќ\Щ\‹XY
+B€	‰€YЩ[ќYЛљ\КЭљ[™КXY\ЬЪYЫ™YШYЩ[ќЪY
+JB€	‰€
+љ[\њЛ›XYЭ]\ИOOH	Ш[	ИXYњЭ]\ИOOHљ[\њЛ›XYЭ]\КB€	‰€
+љ[\њЛ›XYЫЭ\ЩHOOH	Ш[	ИXY›XYЬЫЭ\ЩHOOHљ[\њЛ›XYЫЭ\ЩJB€	‰€
+љ[\њЛЫY[ќ\HOOH	Ш[	ИЫY[ќ\Q›Ь”Ы™JXYњЫ™HXYќЪ]Ш\Ыќ[X™\ЉHOOHљ[\њЛЫY[ќ\JB€	‰€
+љ[\њЛЪ]HOOH	Ш[	ИЭљ[™КXYЪ]H	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+HOOHљ[\њЛЪ]Kќљ[J
+KќУЭЩ\ђШ\ЩJ
+JJNВ€ЫЫњЭљ\ЪX›SXYИH[YЪX›SXYЛ™љ[\ЉXYO€[њЪYT[™ЩJXYњ™XЩZ]™YШ]XYЬ™X]YШ]XYќ\]YШ]
+JNВ€ЫЫњЭXYYИH™]ИЩ]
+љ\ЪX›SXYЛ›X\
+XYO€Эљ[™КXYљY
+JJNВ€ЫЫњЭXЭ]љ]SXYYИH™]ИЩ]
+[YЪX›SXYЛ›X\
+XYO€Эљ[™КXYљY
+JJNВ€ЫЫњЭљ\ЪX›Q›ЫЭХ\ИH[љ\]YQ›ЫЭХ\К›ЫЭХ\Л›X\
+›ЫЭХ\љY]КJK™љ[\Љ][HO€Ш[•љY]С›ЫЭХ\
+™\Ьќ\Щ\‹][JB€	‰€YЩ[ќYЛљ\КЭљ[™К][K\ЬЪYЫ™YШYЩ[ќЪY
+JB€	‰€
+Z][K›XYЪYXYYЛљ\КЭљ[™К][K›XYЪY
+JJB€	‰€[њЪYT[™ЩJ	Ъ][K™YWЩ]_U	Ъ][K™YWЭ[YH	МЊ	ЯNЊ
+МNЊ
+B€	‰€
+љ[\њЛ™›ЫЭХ\Э]\ИOOH	Ш[	И][KњЭ]\ИOOHљ[\њЛ™›ЫЭХ\Э]\КJNВ€ЫЫњЭXЭ]љ]Y\ИHЧNВ€›Ь€
+ЫЫњЭЫXYY[ќљY\ЧHЩ€XYXЭ]љ]Y\Л™[ќљY\К
+JHВ€Y€
+XXЭ]љ]SXYYЛљ\КЭљ[™КXYY
+JJHЫЫќ[ќYNВ€›Ь€
+ЫЫњЭXЭ]љ]HЩ€[ќљY\ИЧJHВ€ЫЫњЭYЩ[ќYHЭљ[™КXЭ]љ]Kќ\Щ\—ЪYXЭ]љ]KXЭЬ—Э\Щ\—ЪY	ЙКNВ€Y€
+XYЩ[ќYЛљ\КYЩ[ќY
+HZ[њЪYT[™ЩJXЭ]љ]KЬ™X]YШ]
+JHЫЫќ[ќYNВ€XЭ]љ]Y\Лњ\Ъ
+И‹‹XЭ]љ]KXYЪY€XYYYЩ[ќЪY€YЩ[ќYJNВ€B€B€ЫЫњЭЫЪЬќXЭ]љ]Y\ИHXЭ]љ]Y\Л™љ[\ЉXЭ]љ]HO€XYYЛљ\КЭљ[™КXЭ]љ]K›XYЪY
+JJNВ€ЫЫњЭЫЪЬќY]љXЬИHXЭ]љ]SY]љXЬКЫЪЬќXЭ]љ]Y\Лљ\ЪX›SXYКNВ€ЫЫњЭ\љ[ЩY]љXЬИHXЭ]љ]SY]љXЬКXЭ]љ]Y\Л[YЪX›SXYКNВ€ЫЫњЭЭ]\Щ\ИHЙФ[™[™ЙЛ	РЫЫќXЭY	Л	РЫЫ\]Y	Л	УЭ™\™YIЛ	УZ\ЬЩY	Л	Ф™\ШЪY[Y	Л	РШ[Щ[Y	ЧNВ€ЫЫњЭ›ЫЭХ\X[HШљ™XЭ™њ›ЫQ[ќљY\КЭ]\Щ\Л›X\
+Э]\ИO€ЬЭ]\Лљ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOHЭ]\КK›[™ЭJJNВ€ЫЫњЭXYЭ™\ќљY]ИHВ€Э[€љ\ЪX›SXYЛ›[™Э€™]О€љ\ЪX›SXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	У™]ЙКK›[™Э€ЫЫќXЭY€љ\ЪX›SXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	РЫЫќXЭY	КK›[™Э€Э€љ\ЪX›SXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	ТЭ	КK›[™Э€	С›ЫЭЛ]\	О€љ\ЪX›SXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	С›ЫЭЛ]\	КK›[™Э€	РЫЬЩYЫЫ‰О€љ\ЪX›SXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	РЫЬЩYЫЫ‰КK›[™Э€	У›Э[ќ\™\ЭY	О€љ\ЪX›SXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	У›Э[ќ\™\ЭY	КK›[™Э€NВ€ЫЫњЭ™^ЫЫќXЭ\™›Ь›X[ЩHHВ€Э[€љ\ЪX›Q›ЫЭХ\Л›[™Э€YN€›ЫЭХ\X[”[™[™И
+И›ЫЭХ\X[ђЫЫќXЭY€ЫЫ\]Y€›ЫЭХ\X[ђЫЫ\]Y€Э™\™YN€›ЫЭХ\X[“Э™\™YK€Z\ЬЩY€›ЫЭХ\X[“Z\ЬЩY€™\ШЪY[Y€›ЫЭХ\X[”™\ШЪY[Y€Ш[Щ[Y€›ЫЭХ\X[ђШ[Щ[Y€ЫЫ\][Ы”]N€љ\ЪX›Q›ЫЭХ\Л›[™ЭИќ[X™\Љ
+
+›ЫЭХ\X[ђЫЫ\]YИљ\ЪX›Q›ЫЭХ\Л›[™Э
+H
+€L
+KќСљ^Y
+JJH€€NВ€ЫЫњЭЫЫќ™\њЪ[Ы”Ы\ЪЭHВ€\ЬЪYЫ™Y€љ\ЪX›SXYЛ›[™Э€ЫЫќXЭY€ЫЪЬќY]љXЬЛЫЫќXЭYXYЛ€ЫЬЩYЫЫЋ€XYЭ™\ќљY]ЦЙРЫЬЩYЫЫ‰ЧK€›Э[ќ\™\ЭY€XYЭ™\ќљY]ЦЙУ›Э[ќ\™\ЭY	ЧK€ЫЫќXЭ]N€ЫЪЬќY]љXЬЛЫЫќXЭЫЭ™\YЩT\Щ[ќ€Ъ[”]N€љ\ЪX›SXYЛ›[™ЭИќ[X™\Љ
+
+XYЭ™\ќљY]ЦЙРЫЬЩYЫЫ‰ЧHИљ\ЪX›SXYЛ›[™Э
+H
+€L
+KќСљ^Y
+JJH€€NВ€ЫЫњЭ›ЭЬИHШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€В€ЫЫњЭYЩ[ќXYИHљ\ЪX›SXYЛ™љ[\ЉXYO€Эљ[™КXY\ЬЪYЫ™YШYЩ[ќЪY
+HOOHЭљ[™КYЩ[ќљY
+JNВ€ЫЫњЭYЩ[ќ[YЪX›SXYИH[YЪX›SXYЛ™љ[\ЉXYO€Эљ[™КXY\ЬЪYЫ™YШYЩ[ќЪY
+HOOHЭљ[™КYЩ[ќљY
+JNВ€ЫЫњЭYЩ[ќ›ЫЭХ\ИHљ\ЪX›Q›ЫЭХ\Л™љ[\Љ][HO€Эљ[™К][K\ЬЪYЫ™YШYЩ[ќЪY
+HOOHЭљ[™КYЩ[ќљY
+JNВ€ЫЫњЭYЩ[ќXЭ]љ]Y\ИHXЭ]љ]Y\Л™љ[\ЉXЭ]љ]HO€Эљ[™КXЭ]љ]KYЩ[ќЪY
+HOOHЭљ[™КYЩ[ќљY
+JNВ€ЫЫњЭYЩ[ќЫЪЬќXЭ]љ]Y\ИHYЩ[ќXЭ]љ]Y\Л™љ[\ЉXЭ]љ]HO€XYYЛљ\КЭљ[™КXЭ]љ]K›XYЪY
+JJNВ€ЫЫњЭYЩ[ќЫЪЬќY]љXЬИHXЭ]љ]SY]љXЬКYЩ[ќЫЪЬќXЭ]љ]Y\ЛYЩ[ќXYКNВ€ЫЫњЭYЩ[ќ\љ[ЩY]љXЬИHXЭ]љ]SY]љXЬКYЩ[ќXЭ]љ]Y\ЛYЩ[ќ[YЪX›SXYКNВ€™]\›€В€YЩ[ќY€YЩ[ќљY€YЩ[ќ[YN€YЩ[ќ™ќ[Ы[YK€YЩ[ќ›ЫN€YЩ[ќњ›ЫHOOH	ЬШ[\ЧЫX[YЩ\‰ИИ	ФШ[\ИX[YЩ\‰И€	ФШ[\ИYЩ[ќ	Л€X[RY€YЩ[ќќX[WЪYќ[€X[S[YN€YЩ[ќќX[WЪYOOH	ЭX[WШIИYЩ[ќќX[WЪYOOH	ЭX[WШ‰ИИ	ФШ[\ИX[HIИ€YЩ[ќќX[WЪY	Х[\ЬЪYЫ™Y	Л€Э]\О€YЩ[ќњЭ]\ИOOH	ШXЭ]™IИИ	РXЭ]™IИ€	Т[XЭ]™IЛ€\ЬЪYЫ™YXYО€YЩ[ќXYЛ›[™Э€ЫЫќXЭYXYО€YЩ[ќЫЪЬќY]љXЬЛЫЫќXЭYXYЛ€ЫЫќXЭЫЭ™\YЩT\Щ[ќ€YЩ[ќЫЪЬќY]љXЬЛЫЫќXЭЫЭ™\YЩT\Щ[ќ€™\ЬЫњЩTЫT]T\Щ[ќ€YЩ[ќЫЪЬќY]љXЬЛњ™\ЬЫњЩTЫT]T\Щ[ќ€]™\YЩT™\ЬЫњЩTЩXЫЫ™О€YЩ[ќЫЪЬќY]љXЬЛ]™\YЩT™\ЬЫњЩTЩXЫЫ™Л€™\ЬЫњЩTЫTЩXЫЫ™О€YЩ[ќЫЪЬќY]љXЬЛњ™\ЬЫњЩTЫTЩXЫЫ™Л€Э™\™YQ›ЫЭХ\О€YЩ[ќ›ЫЭХ\Л™љ[\Љ][HO€][KњЭ]\ИOOH	УЭ™\™YIКK›[™Э€ЫЬЩYЫЫђЫЭ[ќ€YЩ[ќXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	РЫЬЩYЫЫ‰КK›[™Э€›Э[ќ\™\ЭYЫЭ[ќ€YЩ[ќXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	У›Э[ќ\™\ЭY	КK›[™Э€Э[XЭ]љ]Y\О€YЩ[ќ\љ[ЩY]љXЬЛќЭ[€\ЭXЭ]љ]P]€YЩ[ќ\љ[ЩY]љXЬЛ›\ЭXЭ]љ]P]€NВ€JNВ€ЫЫњЭYЩ[ќИHЫЬќYЩ[ќ›ЭЬК›ЭЬЛљ[\њЛњЫЬќћKљ[\њЛњЫЬќ\™XЭ[ЫЉNВ€ЫЫњЭX[RYИHЛ‹‹›™]ИЩ]
+ШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€YЩ[ќќX[WЪY
+K™љ[\Љ›ЫЫX[ЉJWNВ€ЫЫњЭЩ[™\]Y]H™]И]J
+KќТTУФЭљ[™К
+NВ€™]\›€В€™\Ьќ\N€	ЬШ[\ЧШXЭ]љ]IЛ€Ы\ЪЭY€Ы\ЪЭY[ќ]J
+K€Щ\]Y[ЩN€]K››ЭК
+K€Щ[™\]Y]€][X]Y]€Щ[™\]Y]€[Y^›Ы™N€‘TФ•ХSQV“У‘K€љ[\њО€И‹‹™љ[\њЛЭ\ќ]N€›Э[™ЛњЭ\ќ]K[™]N€›Э[™Л™[™]KX[\О€X[RYЛX[SX™[О€Шљ™XЭ™њ›ЫQ[ќљY\КX[RYЛ›X\
+X[RYO€ЭX[RYX[RYOOH	ЭX[WШIИX[RYOOH	ЭX[WШ‰ИИ	ФШ[\ИX[HIИ€X[RYJJKYЩ[ќО€ШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€
+ИY€YЩ[ќљY[YN€YЩ[ќ™ќ[Ы[YKX[RY€YЩ[ќќX[WЪYJJKЪ]Y\О€Л‹‹›™]ИЩ]
+љ\ЪX›SXYЛ›X\
+XYO€XYЪ]JK™љ[\Љ›ЫЫX[ЉJWKњЫЬќ
+
+HK€›Ь›X[^™Y›Э[™О€ИЭ\ќ]О€›Э[™ЛњЭ\ќ]Л[™]С^Ы\Ъ]™N€›Э[™Л™[™]С^Ы\Ъ]™HK€ШЫЬN€И›ЫN€\Щ\‹њ›ЫKШЫЬU\N€\РЫЫ\[ћT™\ЬќШЫЬJ\Щ\ЉHИ	ШЫЫ\[ћIИ€	ЭX[IЛX[RYЛYЩ[ќYО€ШЫЬYYЩ[ќЛ›X\
+YЩ[ќO€YЩ[ќљY
+KX™[€\РЫЫ\[ћT™\ЬќШЫЬJ\Щ\ЉHИ	РЫЫ\[ћH™\Ьќ	И€	ФШ[\ИX[H™\Ьќ	ИK€Э[[X\ћN€И\ЬЪYЫ™YXYО€љ\ЪX›SXYЛ›[™ЭЫЫќXЭYXYО€ЫЪЬќY]љXЬЛЫЫќXЭYXYЛЫЫќXЭЫЭ™\YЩT\Щ[ќ€ЫЪЬќY]љXЬЛЫЫќXЭЫЭ™\YЩT\Щ[ќ™\ЬЫњЩTЫT]T\Щ[ќ€ЫЪЬќY]љXЬЛњ™\ЬЫњЩTЫT]T\Щ[ќ]™\YЩT™\ЬЫњЩTЩXЫЫ™О€ЫЪЬќY]љXЬЛ]™\YЩT™\ЬЫњЩTЩXЫЫ™Л™\ЬЫњЩTЫTЩXЫЫ™О€ЫЪЬќY]љXЬЛњ™\ЬЫњЩTЫTЩXЫЫ™ЛЭ™\™YQ›ЫЭХ\О€›ЫЭХ\X[“Э™\™YKЫЬЩYЫЫђЫЭ[ќ€љ\ЪX›SXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	РЫЬЩYЫЫ‰КK›[™Э›Э[ќ\™\ЭYЫЭ[ќ€љ\ЪX›SXYЛ™љ[\ЉXYO€XYњЭ]\ИOOH	У›Э[ќ\™\ЭY	КK›[™ЭЭ[XЭ]љ]Y\О€\љ[ЩY]љXЬЛќЭ[ЫЫ\]Y›ЫЭХ\О€›ЫЭХ\X[ђЫЫ\]YZ\ЬЩY›ЫЭХ\О€›ЫЭХ\X[“Z\ЬЩY™\ШЪY[Y›ЫЭХ\О€›ЫЭХ\X[”™\ШЪY[YK€YЩ[ќЛ€XЭ]љ]N€ИЭ[€\љ[ЩY]љXЬЛќЭ[ћU\N€\љ[ЩY]љXЬЛћU\KћRЭ\Ћ€Э\›PXЭ]љ]JXЭ]љ]Y\КHK€›ЫЭХ\X[€XYЭ™\ќљY]Л€™^ЫЫќXЭ\™›Ь›X[ЩK€ЫЫќ™\њЪ[Ы”Ы\ЪЭ€ЬYЩ[ќО€Л‹‹YЩ[ќЧKњЫЬќ
+
+YќљYЪ
+HO€љYЪќЭ[XЭ]љ]Y\ИHYќќЭ[XЭ]љ]Y\ИYќYЩ[ќ[YK›ШШ[PЫЫ\\™JљYЪYЩ[ќ[YJJKњЫXЩJJK€X[YЩ\”™[X\љЬО€ЧK€ЫЭ\ЩN€И\N€	ЬЫЭ\ЩWЬ]Y\ћIЛY]љXХ™\њЪ[ЫЋ€	ЬШ[\ЛXXЭ]љ]K]ЊIЛЩ[™\]Yњ›ЫN€ЙЫXYЙЛ	Щ›ЫЭХ\ЙЛ	ЫXYXЭ]љ]Y\ЙЧHB€NВџB™ќ[Э[Ы€™\ЬќYЩ[ќ]Z[›ЬЉ\Щ\‹YЩ[ќYЩX\Ъ\[\КHВ€ЫЫњЭШЫЬY\[\ИH™]ИT“ЩX\Ъ\[\КЩX\Ъ\[\КNВ€ШЫЬY\[\ЛњЩ]
+	ШYЩ[ќY	ЛYЩ[ќY
+NВ€ЫЫњЭ™\ЬќHШ[\РXЭ]љ]T™\ЬЫњЩQ›ЬЉ\Щ\‹ШЫЬY\[\КNВ€ЫЫњЭYЩ[ќH™\ЬќYЩ[ќЛ™љ[™
+][HO€Эљ[™К][KYЩ[ќY
+HOOHЭљ[™КYЩ[ќY
+JNВ€Y€
+XYЩ[ќ
+H™]\›€ќ[В€ЫЫњЭ›Э[™ИHШ[\Ф™\Ьќ]P›Э[™К™\Ьќ™љ[\њКNВ€ЫЫњЭ[њЪYT[™ЩHH[YHO€В€ЫЫњЭ[Y\Э[\H]Kњ\њЩJ[YJNВ€™]\›€ќ[X™\‹љ\Сљ[љ]J[Y\Э[\
+H	‰€[Y\Э[\ЏH]Kњ\њЩJ›Э[™ЛњЭ\ќ]КH	‰€[Y\Э[\]Kњ\њЩJ›Э[™Л™[™]С^Ы\Ъ]™JNВ€NВ€ЫЫњЭ[YЪX›SXY›ЭЬИHXYЛ™љ[\Љ][HO€Ш[•љY]УXY
+\Щ\‹][JB€	‰€Эљ[™К][K\ЬЪYЫ™YШYЩ[ќЪY
+HOOHЭљ[™КYЩ[ќY
+B€	‰€
+™\Ьќ™љ[\њЛ›XYЭ]\ИOOH	Ш[	И][KњЭ]\ИOOH™\Ьќ™љ[\њЛ›XYЭ]\КB€	‰€
+™\Ьќ™љ[\њЛ›XYЫЭ\ЩHOOH	Ш[	И][K›XYЬЫЭ\ЩHOOH™\Ьќ™љ[\њЛ›XYЫЭ\ЩJB€	‰€
+™\Ьќ™љ[\њЛЫY[ќ\HOOH	Ш[	ИЫY[ќ\Q›Ь”Ы™J][KњЫ™H][KќЪ]Ш\Ыќ[X™\ЉHOOH™\Ьќ™љ[\њЛЫY[ќ\JB€	‰€
+™\Ьќ™љ[\њЛЪ]HOOH	Ш[	ИЭљ[™К][KЪ]H	ЙКKќљ[J
+KќУЭЩ\ђШ\ЩJ
+HOOH™\Ьќ™љ[\њЛЪ]Kќљ[J
+KќУЭЩ\ђШ\ЩJ
+JJNВ€ЫЫњЭXY›ЭЬИH[YЪX›SXY›ЭЬЛ™љ[\Љ][HO€[њЪYT[™ЩJ][Kњ™XЩZ]™YШ]][KЬ™X]YШ]][Kќ\]YШ]
+JNВ€ЫЫњЭXYYИH™]ИЩ]
+XY›ЭЬЛ›X\
+][HO€Эљ[™К][KљY
+JJNВ€ЫЫњЭXЭ]љ]SXYYИH™]ИЩ]
+[YЪX›SXY›ЭЬЛ›X\
+][HO€Эљ[™К][KљY
+JJNВ€ЫЫњЭЭ\ЭЫY\”›ЭЬИHЭ\ЭЫY\њЛ™љ[\Љ][HO€Эљ[™К][K\ЬЪYЫ™YШYЩ[ќЪY
+HOOHЭљ[™КYЩ[ќY
+H	‰€
+Z][K›XYЪYXYYЛљ\КЭљ[™К][K›XYЪY
+JJJNВ€ЫЫњЭ›ЫЭХ\›ЭЬИH[љ\]YQ›ЫЭХ\К›ЫЭХ\Л›X\
+›ЫЭХ\љY]КJK™љ[\Љ][HO€Эљ[™К][K\ЬЪYЫ™YШYЩ[ќЪY
+HOOHЭљ[™КYЩ[ќY
+B€	‰€
+Z][K›XYЪYXYYЛљ\КЭљ[™К][K›XYЪY
+JJB€	‰€[њЪYT[™ЩJ	Ъ][K™YWЩ]_U	Ъ][K™YWЭ[YH	МЊ	ЯNЊ
+МNЊ
+B€	‰€
+™\Ьќ™љ[\њЛ™›ЫЭХ\Э]\ИOOH	Ш[	И][KњЭ]\ИOOH™\Ьќ™љ[\њЛ™›ЫЭХ\Э]\КJNВ€ЫЫњЭXЭ]љ]HHЧNВ€›Ь€
+ЫЫњЭЫXYY[ќљY\ЧHЩ€XYXЭ]љ]Y\Л™[ќљY\К
+JHВ€Y€
+XXЭ]љ]SXYYЛљ\КЭљ[™КXYY
+JJHЫЫќ[ќYNВ€›Ь€
+ЫЫњЭ][HЩ€[ќљY\ИЧJHВ€Y€
+Эљ[™К][Kќ\Щ\—ЪY][KXЭЬ—Э\Щ\—ЪY	ЙКHOOHЭљ[™КYЩ[ќY
+HZ[њЪYT[™ЩJ][KЬ™X]YШ]
+JHЫЫќ[ќYNВ€XЭ]љ]Kњ\Ъ
+ИY€][KљYYЩ[ќYXYYXЭ]љ]U\N€][KXЭ]љ]WЭ\H][KXЭ[Ы€	РXЭ]љ]IЛ\ШЬљ\[ЫЋ€][K™\ШЬљ\[Ы€][K››Э\И	Ф™XЫЬ™YФ“HXЭ]љ]IЛЬ™X]Y]€][KЬ™X]YШ]JNВ€B€B€™]\›€В€YЩ[ќ€Э™\ќљY]О€В€\ЬЪYЫ™YXYО€YЩ[ќ\ЬЪYЫ™YXYЛ€ЫЫќXЭYXYО€YЩ[ќЫЫќXЭYXYЛ€ЭXYО€XY›ЭЬЛ™љ[\Љ][HO€][KњЭ]\ИOOH	ТЭ	КK›[™Э€›ЫЭХ\РЫЫ\]Y€™\Ьќ›™^ЫЫќXЭ\™›Ь›X[ЩKЫЫ\]Y€Э™\™YQ›ЫЭХ\О€YЩ[ќ›Э™\™YQ›ЫЭХ\Л€Э\ЭЫY\њТ[™Y€Э\ЭЫY\”›ЭЬЛ›[™Э€ЫЬЩYX[О€YЩ[ќЫЬЩYЫЫђЫЭ[ќ€ЬЭXYО€YЩ[ќ››Э[ќ\™\ЭYЫЭ[ќ€ЫЫќ™\њЪ[Ы”]N€™\ЬќЫЫќ™\њЪ[Ы”Ы\ЪЭќЪ[”]B€K€XYО€XY›ЭЬЛ›X\
+][HO€
+ИXYY€][KљYXY[YN€][K™ќ[Ы[YKЫ™N€][KњЫ™K[ќ\™\ЭY[Ћ€][Kљ[ќ\™\ЭYЪ[‹XYЫЭ\ЩN€][K›XYЬЫЭ\ЩKЭ]\О€][KњЭ]\ЛЬ™X]Y]€][KЬ™X]YШ]\ЭЫЫќXЭY]€][K›\ЭШЫЫќXЭYШ]™^›ЫЭХ\]€][K›™^Щ›ЫЭЧЭ\Ш]JJK€Э\ЭЫY\њО€Э\ЭЫY\”›ЭЬЛ›X\
+][HO€
+ИЭ\ЭЫY\’Y€][KљYЭ\ЭЫY\“[YN€][K™ќ[Ы[YKЫ™N€][KњЫ™K[ќ\™\ЭY[Ћ€][Kљ[ќ\™\ЭYЪ[‹Э\ЭЫY\”Э]\О€][KЭ\ЭЫY\—ЬЭ]\ЛќYЩ]€][KќYЩ]\ЭXЭ]љ]P]€][Kќ\]YШ]™^›ЫЭХ\]€][K›™^Щ›ЫЭЧЭ\Ш]JJK€›ЫЭХ\О€›ЫЭХ\›ЭЬЛ›X\
+][HO€
+И›ЫЭХ\Y€][KљYЭ\ЭЫY\“[YN€][KЭ\ЭЫY\—Ы[YK›ЫЭХ\\N€][K™›ЫЭЧЭ\Э\KYQ]N€][K™YWЩ]KYU[YN€][K™YWЭ[YKљ[Ьљ]N€][Kњљ[Ьљ]KЭ]\О€][KњЭ]\ЛЫЫ\]Y]€][KЫЫ\]YШ]JJK€XЭ]љ]K€Ы\ЪЭ€ИЩ[™\]Y]€™\Ьќ™Щ[™\]Y]љ[\њО€™\Ьќ™љ[\њЛXЭ]љ]N€™\ЬќXЭ]љ]KXYЭ™\ќљY]О€™\Ьќ›XYЭ™\ќљY]Л™^ЫЫќXЭ\™›Ь›X[ЩN€™\Ьќ›™^ЫЫќXЭ\™›Ь›X[ЩKЫЫќ™\њЪ[Ы”Ы\ЪЭ€™\ЬќЫЫќ™\њЪ[Ы”Ы\ЪЭB€NВџB‚™ќ[Э[Ы€њЫЫЉ™\ЛЭ]\Л^[ШYXY\њИHЯJHВ€Y€
+™\ЛќЬљ]X›Q[™Y
+H™]\›ЋВ€™\ЛќЬљ]RXY
+Э]\ЛИ	РЫЫќ[ќU\IО€	Ш\XШ][Ы‹ЪњЫЫЋИЪ\њЩ]]]‹N	Л	РШXЪKPЫЫќ›Ы	О€	Ы›Л\ЭЬ™IЛ	ЦPЫЫќ[ќU\KSЬ[ЫњЙО€	Ы›ЬЫљY™‰Л	ЦQњ[YKSЬ[ЫњЙО€	СS–IЛ	Ф™Y™\њ™\‹TЫXЮIО€	ЬШ[YK[ЬљYЪ[‰Л	Ф\›Z\ЬЪ[ЫњЛTЫXЮIО€	ШШ[Y\OJ
+KZXЬ›ЬЫ™OJ
+KЩ[ЫШШ][ЫЏJ
+IЛ	РЫЫќ[ќTЩXЭ\љ]KTЫXЮIО€™Y][\ЬИ	ЬЩ[‰ОИШЬљ\\ЬИ	ЬЩ[‰ОИњ[YKX[Щ\ЭЬњИ	Ы›Ы™IОИ\ЩK]\љH	ЬЩ[‰ОИ›Ь›KXXЭ[Ы€	ЬЩ[‰И‹‹‹ЫЬњТXY\њК™\Л—ЧШ]\™][T™\]Y\Э
+K‹‹љXY\њИJNВ€™\Л™[™
+”УУ‹њЭљ[™ЪYћJ^[ШY
+JNВџB‚™ќ[Э[Ы€ЬЭђЩ[
+[YJHВ€ЫЫњЭ^HЭљ[™К[YHПИ	ЙКNВ€™]\›€ЦИ‹—KЛќ\Э
+^
+HИ‰Э^њ™\XЩJИ‹ЩЛ	И€‰К_H€^ВџB‚™ќ[Э[Ы€™\ЬќЬЭ‘›ЬЉ\Щ\‹ЩX\Ъ\[\ИH™]ИT“ЩX\Ъ\[\К
+K™\Ьќ\HH	ШYЩ[ќЬ™\Ьќ	КHВ€ЫЫњЭ™\ЬќH™\Ьќ™\ЬЫњЩQ›ЬЉ\Щ\‹ЩX\Ъ\[\КNВ€]XY\њИHЙРYЩ[ќ	Л	Ф›ЫIЛ	Р\ЬЪYЫ™YXYЙЛ	РЫЫќXЭYXYЙЛ	С›ЫЭЛ]\И\ЬЪYЫ™Y	Л	С›ЫЭЛ]\ИЫЫ\]Y	Л	УЭ™\™YH›ЫЭЛ]\ЙЛ	РЫЬЩYX[ЙЛ	РЫЫќ™\њЪ[Ы€]IЧNВ€]›ЭЬИH™\ЬќYЩ[ќ™\ЬќЛ›X\
+›ЭИO€Ь›ЭЛYЩ[ќ[YK›ЭЛYЩ[ќ›ЫK›ЭЛ\ЬЪYЫ™YXYЛ›ЭЛЫЫќXЭYXYЛ›ЭЛ™›ЫЭХ\Р\ЬЪYЫ™Y›ЭЛ™›ЫЭХ\РЫЫ\]Y›ЭЛ›Э™\™YQ›ЫЭХ\Л›ЭЛЫЬЩYX[Л	Ь›ЭЛЫЫќ™\њЪ[Ы”]_IXJNВ€Y€
+™\Ьќ\HOOH	ЫXYЬ™\Ьќ	КHИXY\њИHШљ™XЭљЩ^\К™\Ьќ›XY™\Ьќ
+NИ›ЭЬИHУШљ™XЭќ[Y\К™\Ьќ›XY™\Ьќ
+WNИB€Y€
+™\Ьќ\HOOH	ШЭ\ЭЫY\—Ь™\Ьќ	КHИXY\њИHШљ™XЭљЩ^\К™\ЬќЭ\ЭЫY\”™\Ьќ
+NИ›ЭЬИHУШљ™XЭќ[Y\К™\ЬќЭ\ЭЫY\”™\Ьќ
+WNИB€Y€
+™\Ьќ\HOOH	Щ›ЫЭЭ\Ь™\Ьќ	КHИXY\њИHШљ™XЭљЩ^\К™\Ьќ™›ЫЭХ\™\Ьќ
+NИ›ЭЬИHУШљ™XЭќ[Y\К™\Ьќ™›ЫЭХ\™\Ьќ
+WNИB€Y€
+™\Ьќ\HOOH	ШЫЫќ™\њЪ[Ы—Ь™\Ьќ	КHИXY\њИHЙФЭYЩIЛ	РЫЭ[ќ	Л	Ф\Щ[ќYЩIЧNИ›ЭЬИH
+™\ЬќЪ\ќЛЫЫќ™\њЪ[Ы“Э™\ќљY]ИЧJK›X\
+][HO€Ъ][KњЭYЩK][KЫЭ[ќ	Ъ][Kњ\Щ[ќYЩ_IXJNИB€™]\›€ЪXY\њЛ›X\
+ЬЭђЩ[
+Kљ›Ъ[Љ	Л	КK‹‹њ›ЭЬЛ›X\
+›ЭИO€›ЭЛ›X\
+ЬЭђЩ[
+Kљ›Ъ[Љ	Л	КJWKљ›Ъ[Љ	Ч‰КNВџB‚™ќ[Э[Ы€\њЩPЫЫЪЪY\К™\JHВ€™]\›€Шљ™XЭ™њ›ЫQ[ќљY\К
+™\KљXY\њЛЫЫЪЪYH	ЙКKњЬ]
+	ОЙКK™љ[\Љ›ЫЫX[ЉK›X\
+Z\€O€В€ЫЫњЭ[™^HZ\‹љ[™^ЩЉ	ПIКNВ€™]\›€ЬZ\‹њЫXЩJ[™^
+Kќљ[J
+KXЫЩUT’PЫЫ\Ы™[ќ
+Z\‹њЫXЩJ[™^
+ИJKќљ[J
+JWNВ€JJNВџB‚™ќ[Э[Ы€]]Ьљ^][Ы•ЪЩ[Љ™\JHВ€ЫЫњЭXY\€HЭљ[™К™\KљXY\њЛ]]Ьљ^][Ы€	ЙКNВ€™]\›€Чђ™X\™\—КЛЪKќ\Э
+XY\ЉHИXY\‹њ™\XЩJЧђ™X\™\—КЛЪK	ЙКKќљ[J
+H€	ЙОВџB‚™ќ[Э[Ы€Щ\ЬЪ[ЫђЫЫЪЪYJ™\KЪЩ[‹X^YЩJHВ€ЫЫњЭ›ЬќШ\™Y›ЭИHЭљ[™К™\KљXY\њЦЙЮY›ЬќШ\™Y\›ЭЙЧH	ЙКKњЬ]
+	Л	КVМKќљ[J
+NВ€ЫЫњЭЩXЭ\™HH™\KњЫШЪЩ]™[Ьћ\Y›ЬќШ\™Y›ЭИOOH	ЪЙОВ€ЫЫњЭ™\]Y\ЭЬљYЪ[€HЭљ[™К™\KљXY\њЛ›ЬљYЪ[€	ЙКNВ€ЫЫњЭ™\]Y\Э›ЭШЫЫH›ЬќШ\™Y›ЭИ
+™\KњЫШЪЩ]™[Ьћ\YИ	ЪЙИ€	Ъ	КNВ€ЫЫњЭ™\]Y\ЭЬЭЬљYЪ[€H	Ь™\]Y\Э›ЭШЫЫN‹ЛЙЬ™\KљXY\њЛљЬЭ	ЫШШ[ЬЭ	ЯXВ€ЫЫњЭЬ›ЬЬУЬљYЪ[€H›ЫЫX[Љ™\]Y\ЭЬљYЪ[€	‰€™\]Y\ЭЬљYЪ[€OOH™\]Y\ЭЬЭЬљYЪ[ЉNВ€ЫЫњЭШ[YTЪ]HHЬ›ЬЬУЬљYЪ[€И	У›Ы™IИ€	У^	ОВ€™]\›€]\™][WЬЩ\ЬЪ[ЫЏIЩ[ЫЩUT’PЫЫ\Ы™[ќ
+ЪЩ[Љ_NИЫ›NИШ[YTЪ]OIЬШ[YTЪ]_NИ]KОИX^PYЩOIЫX^YЩ_IЬЩXЭ\™HЬ›ЬЬУЬљYЪ[€И	ОИЩXЭ\™IИ€	ЙЯXВџB‚™ќ[Э[Ы€Ь™X]TЩ\ЬЪ[Ы•ЪЩ[Љ\Щ\’Y
+HВ€ЫЫњЭ^\™\Р]H]K››ЭК
+H
+ИСTФТSУ—ХВ€ЫЫњЭ^[ШYH	Э\Щ\’YK‰Щ^\™\Р]K‰ШЬћ\Лњ[™ЫPћ]\КMЉKќФЭљ[™К	Ъ^	К_XВ€ЫЫњЭЪYЫ]\™HHЬћ\ЛЬ™X]RXXК	ЬЪLЌM‰ЛСTФТSУ—ФСPФ‘U
+Kќ\]J^[ШY
+K™YЩ\Э
+	Ъ^	КNВ€™]\›€	Ь^[ШYK‰ЬЪYЫ]\™_XВџB‚™ќ[Э[Ы€Щ\ЬЪ[Ы‘њ›ЫUЪЩ[ЉЪЩ[ЉHВ€ЫЫњЭ\ќИHЭљ[™КЪЩ[€	ЙКKњЬ]
+	Л‰КNВ€Y€
+\ќЛ›[™ЭOOH
+H™]\›€ќ[В€ЫЫњЭЭ\Щ\’Y^\™\Р]^›ЫЩKЪYЫ]\™WHH\ќОВ€ЫЫњЭ^[ШYH	Э\Щ\’YK‰Щ^\™\Р]^K‰Ы›ЫЩ_XВ€ЫЫњЭ^XЭYHЬћ\ЛЬ™X]RXXК	ЬЪLЌM‰ЛСTФТSУ—ФСPФ‘U
+Kќ\]J^[ШY
+K™YЩ\Э
+	Ъ^	КNВ€ЫЫњЭЭ\YYќY™™\€HќY™™\‹™њ›ЫJЪYЫ]\™K	Ъ^	КNВ€ЫЫњЭ^XЭYќY™™\€HќY™™\‹™њ›ЫJ^XЭY	Ъ^	КNВ€Y€
+Э\YYќY™™\‹›[™ЭOOH^XЭYќY™™\‹›[™ЭXЬћ\Лќ[Z[™ФШY™Q\]X[
+Э\YYќY™™\‹^XЭYќY™™\ЉJH™]\›€ќ[В€ЫЫњЭ^\™\Р]Hќ[X™\Љ^\™\Р]^
+NВ€Y€
+Sќ[X™\‹љ\Сљ[љ]J^\™\Р]
+H^\™\Р]]K››ЭК
+JH™]\›€ќ[В€Y€
+™]›ЪЩYЩ\ЬЪ[ЫњЛљ\КЬћ\ЛЬ™X]R\Ъ
+	ЬЪLЌM‰КKќ\]JЪЩ[ЉK™YЩ\Э
+	Ъ^	КJJH™]\›€ќ[В€™]\›€И\Щ\’Y^\™\Р]NВџB‚™ќ[Э[Ы€Э\њ™[ќ\Щ\Љ™\JHВ€Y€
+‘SУ—Ф‘TФТUФ–JH™]\›€™\K—ЧШ]\™][U\Щ\€ќ[В€ЫЫњЭЪЩ[€H™\K—ЧШ]\™][UЪЩ[€\њЩPЫЫЪЪY\К™\JK]\™][WЬЩ\ЬЪ[ЫЋВ€ЫЫњЭЩ\ЬЪ[Ы€HЪЩ[€ИЩ\ЬЪ[Ы‘њ›ЫUЪЩ[ЉЪЩ[ЉH€ќ[В€Y€
+\Щ\ЬЪ[ЫЉH™]\›€ќ[В€™]\›€\Щ\њЛ™љ[™
+\Щ\€O€\Щ\‹љYOOHЩ\ЬЪ[Ы‹ќ\Щ\’Y	‰€
+]\Щ\‹њ\ЬЭЫЬ™Ь™\Щ]Ш]Щ\ЬЪ[Ы‹™^\™\Р]HСTФТSУ—ХЏH\Щ\‹њ\ЬЭЫЬ™Ь™\Щ]Ш]
+JHќ[ВџB‚™ќ[Э[Ы€\Р[ЭЩYњ›Ыќ[™ЬљYЪ[ЉЬљYЪ[‹™\JHВ€Y€
+[ЬљYЪ[ЉH™]\›€ќYNВ€ЫЫњЭ[YHHЭљ[™КЬљYЪ[ЉNВ€Y€
+SХСQС”“У•S‘УФ’QТS”Лљ\К[YJJH™]\›€ќYNВ€ЛИXXЪ™\Щ[™]љY]ИЩ]И]ИЭЫ€ЬЭ[YK€Ш[YK[ЬљYЪ[€™\]Y\ЭИњ›ЫHB€ЛИЭ\њ™[ќ\Ю[Y[ќ\™HШY™H]™[€Ъ[€]ЬЭ[YH\И›ЭЫ›ЭЫ€ZXYЩ€[YK‚€ћHВ€ЫЫњЭ›ЬќШ\™Y›ЭИHЭљ[™К™\OЛљXY\њПЛ–ЙЮY›ЬќШ\™Y\›ЭЙЧH	ЙКKњЬ]
+	Л	КVМKќљ[J
+NВ€ЫЫњЭ›ЭШЫЫH›ЬќШ\™Y›ЭИ
+™\OЛњЫШЪЩ]Л™[Ьћ\YИ	ЪЙИ€	Ъ	КNВ€™]\›€™]ИT“
+[YJK›ЬљYЪ[€OOH	Ь›ЭШЫЫN‹ЛЙЬ™\OЛљXY\њПЛљЬЭ	ЙЯXВ€HШ]ЪВ€™]\›€[ЩNВ€BџB‚™ќ[Э[Ы€ЫЬњТXY\њК™\JHВ€ЫЫњЭЬљYЪ[€HЭљ[™К™\OЛљXY\њПЛ›ЬљYЪ[€	ЙКNВ€Y€
+[ЬљYЪ[€Z\Р[ЭЩYњ›Ыќ[™ЬљYЪ[ЉЬљYЪ[‹™\JJH™]\›€ЯNВ€™]\›€И	РXШЩ\ЬЛPЫЫќ›ЫP[ЭЛSЬљYЪ[‰О€ЬљYЪ[‹	РXШЩ\ЬЛPЫЫќ›ЫP[ЭЛPЬ™Y[ќX[ЙО€	ЭќYIЛ	РXШЩ\ЬЛPЫЫќ›ЫQ^ЬЩKRXY\њЙО€	Ф™]ћKPYќ\‹T™\]Y\ЭRY	Л\ћN€	УЬљYЪ[‰ИNВџB‚™ќ[Э[Ы€™\]Z\™P]]
+™\K™\КHВ€ЫЫњЭ\Щ\€HЭ\њ™[ќ\Щ\Љ™\JNВ€Y€
+]\Щ\ЉHИњЫЫЉ™\ЛKИ\њ›ЬЋ€	Р]][ќXШ][Ы€™\]Z\™Y	ИJNИ™]\›€ќ[ИB€ЫЫњЭ\ЬЭЫЬ™Ъ[™ЩQ^[\H™\Kќ\›њЭ\ќХЪ]
+	ЛШ\KШ]]ЙКH™\Kќ\›њЭ\ќХЪ]
+	ЛШ\KШXШЫЭ[ќЙКNВ€Y€
+\Щ\‹›]\ЭШЪ[™ЩWЬ\ЬЭЫЬ™	‰€\\ЬЭЫЬ™Ъ[™ЩQ^[\
+HИYXЭ]љ]SЩК\Щ\‹љY	ЬЩXЭ\љ]IЛ™\Kќ\›њЬ]
+	ПЙКVМK	Ь\ЬЭЫЬ™ШЪ[™ЩWЬ™\]Z\™Y	Л	ХЫЬљЬЬXЩHXШЩ\ЬИШ\И›ШЪЩY[ќ[HXШЫЭ[ќ\ЬЭЫЬ™\ИЪ[™ЩY‰КNИњЫЫЉ™\ЛЛИ\њ›ЬЋ€	Ф\ЬЭЫЬ™Ъ[™ЩH™\]Z\™Y™Y›Ь™HXШЩ\ЬЪ[™ИHЫЬљЬЬXЩK‰ЛЫЩN€	ФTФХУФ‘РТS‘СWФ‘TURT‘Q	ИJNИ™]\›€ќ[ИB€ЛИЬ\][Ы[›Э]\И\ЩHHШ[\ИX[YЩ\€ЫXЮH›Ь€›Ъ™XЭX[YЩ\њЛ‚€ЛИЩY\H]][ќXШ]YЩ\ЬЪ[Ы‹Э\Щ\€^[ШY[Ъ[™ЩYИЫ›H\ИШШ[€ЛИЫXЮHљY]И\И›Ь›X[^™Y›Ь€YШXЮH[‹[Y[[ЬћH[™\њЛ‚€™]\›€\Щ\‹њ›ЫHOOH	Ь›Ъ™XЭЫX[YЩ\‰ИИИ‹‹ќ\Щ\‹›ЫN€	ЬШ[\ЧЫX[YЩ\‰ИH€\Щ\ЋВџB‚™ќ[Э[Ы€™\]Z\™T›ЫJ™\K™\Л[ЭЩY›Ы\КHВ€ЫЫњЭ\Щ\€H™\]Z\™P]]
+™\K™\КNВ€Y€
+]\Щ\ЉH™]\›€ќ[В€Y€
+X[ЭЩY›Ы\Лљ[ЫY\К\Щ\‹њ›ЫJJHИYXЭ]љ]SЩК\Щ\‹љY	ЬЩXЭ\љ]IЛ™\Kќ\›њЬ]
+	ПЙКVМK	ШXШЩ\ЬЧЩ[љYY	Л	РH›ЫK\™\ЭљXЭYTH™\]Y\ЭШ\И[љYY‰КNИњЫЫЉ™\ЛЛИ\њ›ЬЋ€	РXШЩ\ЬИ[љYY8 %[њЭY™љXЪY[ќ\›Z\ЬЪ[Ы‰ИJNИ™]\›€ќ[ИB€™]\›€\Щ\ЋВџB‚™ќ[Э[Ы€™XY›ЩJ™\JHВ€™]\›€™XY›ЩS[Z]Y
+™\JNВџB™ќ[Э[Ы€™XY›ЩS[Z]Y
+™\K[Z]HLМ
+HВ€™]\›€™]И›ЫZ\ЩJ
+™\ЫЫ™K™Z™XЭ
+HO€В€]Ъ[љЬИHЧNИ]Ъ^™HHИ]Щ]YH[ЩNВ€ЫЫњЭЪYЫ[H]X\ЩPЫЫќ^™Щ]ЭЬ™J
+OЛњЪYЫ[В€ЫЫњЭX›ЬќH
+
+HO€ИЫЫњЭ\њ›Ь€H™]И\њ›ЬЉ	Ф™\]Y\Э›ЩH[YYЭ]	КNИ\њ›Ь‹ЫЩHH	Ф‘TUQTХР“СWХSQSХU	ОИљ[љ\Ъ
+\њ›ЬЉNИNВ€ЫЫњЭљ[љ\ЪH
+\њ›Ь‹[YJHO€ИY€
+Щ]Y
+H™]\›ЋИЩ]YHќYNИЫX\•[Y[Э]
+[Y\ЉNИЪYЫ[Лњ™[[Э™Q]™[ќ\Э[™\Љ	ШX›Ьќ	ЛX›Ьќ
+NИЪ[љЬИHЧNИ\њ›Ь€И™Z™XЭ
+\њ›ЬЉH€™\ЫЫ™J[YJNИNВ€ЫЫњЭ[Y\€HЩ][Y[Э]
+
+
+HO€ИЫЫњЭ\њ›Ь€H™]И\њ›ЬЉ	Ф™\]Y\Э›ЩH[YYЭ]	КNИ\њ›Ь‹ЫЩHH	Ф‘TUQTХР“СWХSQSХU	ОИљ[љ\Ъ
+\њ›ЬЉNИKTWСPQS‘WУTКNВ€Y€
+ЪYЫ[ЛX›ЬќY
+HИX›Ьќ
+
+NИ™]\›ЋИB€ЪYЫ[ЛY]™[ќ\Э[™\Љ	ШX›Ьќ	ЛX›ЬќИЫЩN€ќYHJNВ€™\K›ЫЉ	Щ]IЛЪ[љИO€В€Y€
+Щ]Y
+H™]\›ЋВ€ЫЫњЭќY™™\€HќY™™\‹љ\РќY™™\ЉЪ[љКHИЪ[љИ€ќY™™\‹™њ›ЫJЪ[љКNВ€Ъ^™H
+ПHќY™™\‹›[™ЭВ€Y€
+Ъ^™H€[Z]
+HИЫЫњЭ\њ›Ь€H™]И\њ›ЬЉ	Ф^[ШYЫИ\™ЩIКNИ\њ›Ь‹ЫЩHH	ФVSРQХУЧУT‘СIОИљ[љ\Ъ
+\њ›ЬЉNИ™]\›ЋИB€Ъ[љЬЛњ\Ъ
+ќY™™\ЉNВ€JNВ€™\K›ЫЉ	Щ[™	Л
+
+HO€ИY€
+Щ]Y
+H™]\›ЋИћHИЫЫњЭ]ИHќY™™\‹ЫЫШ]
+Ъ[љЬКKќФЭљ[™К	Э]Ћ	КNИљ[љ\Ъ
+ќ[]ИИ”УУ‹њ\њЩJ]КH€ЯJNИHШ]ЪИЫЫњЭ\њ›Ь€H™]И\њ›ЬЉ	Т[ќ[Y”УУ‰КNИ\њ›Ь‹ЫЩHH	ТS•ђSQТ”УУ‰ОИљ[љ\Ъ
+\њ›ЬЉNИHJNВ€™\K›ЫЉ	Щ\њ›Ь‰Лљ[љ\Ъ
+NВ€™\K›ЫЉ	ШX›ЬќY	Л
+
+HO€ИЫЫњЭ\њ›Ь€H™]И\њ›ЬЉ	Ф™\]Y\Э›ЩH[ќ\њќ\Y	КNИ\њ›Ь‹ЫЩHH	ТS•ђSQТ”УУ‰ОИљ[љ\Ъ
+\њ›ЬЉNИJNВ€JNВџB‚\Ю[Иќ[Э[Ы€[™›ЬЩT™\]Y\ЭќYЩ]
+™\K™\Л\›\Щ\ЉHВ€ЫЫњЭЫXЮHH]TЫXЮJ™\K\›њ][YK\Щ\‹ђUWУSRUКNВ€ЫЫњЭY[ќ]HHЫXЮKљY[ќ]HOOH	Э\Щ\‰ИИ\Щ\‹љY€ЫY[ќY™\ЬК™\K›ШЩ\ЬЛ™[ќ‹•‘TђСSOOH	МIКNВ€]ќYЩ]В€ћHВ€ќYЩ]H]ШZ]‘TUQTХР•QСUЛЫЫњЭ[YJ\ЪЩ^JУ‘SУ—ХУФ’ФФPСWУQРPЦWТQЫXЮK›[YKY[ќ]WJKЫXЮK›[Z]
+NВ€HШ]Ъ
+\њ›ЬЉHВ€ЫЫњЫЫK™\њ›ЬЉ	РФ“HЪ\™Y™\]Y\ЭќYЩ]Z[Y‰ЛИЫЩN€\њ›Ь‹ЫЩH\њ›Ь‹›[YK™\]Y\ЭY€™\K—ЧШ]\™][T™\]Y\ЭYJNВ€њЫЫЉ™\ЛLЛИ\њ›ЬЋ€	ХHЩ\ќљXЩH\И[\Ь\љ[H[]Z[X›K€X\ЩHћHYШZ[€ЪЬќK‰ЛЫЩN€	Ф‘TUQTХФ“ХPХSУ—ХSђUђRSP“IИKИ	Ф™]ћKPYќ\‰О€	НIИJNВ€™]\›€[ЩNВ€B€Y€
+ќYЩ][ЭЩY
+H™]\›€ќYNВ€њЫЫЉ™\ЛЋKИ\њ›ЬЋ€	ХЫИX[ћH™\]Y\ЭЛ€X\ЩHШZ]™Y›Ь™HћZ[™ИYШZ[‹‰ЛЫЩN€	ФђUWУSRUQ	Л™]ћPYќ\Ћ€ќYЩ]њ™]ћPYќ\€KИ	Ф™]ћKPYќ\‰О€Эљ[™КќYЩ]њ™]ћPYќ\ЉHJNВ€™]\›€[ЩNВџB‚™ќ[Э[Ы€Э]XСљ[J™\Л][YJHВ€ЫЫњЭ™\]Y\ЭY]H][YKњ™\XЩJЧ—КЛЛ	ЙКNВ€ЫЫњЭ›Ь›X[^™Y™\]Y\Э]H™\]Y\ЭY]њ™\XЩJЦЧЧJЛЩЛ]њЩ\
+NВ€ЫЫњЭ™[]]™HH][YHOOH	ЛЙИИ]љ›Ъ[Љ	Щњ›Ыќ[™	Л	Ъ[™^љ[	КH€
+›Ь›X[^™Y™\]Y\Э]њЭ\ќХЪ]
+њ›Ыќ[™	Ь]њЩ\X
+HИ›Ь›X[^™Y™\]Y\Э]€]љ›Ъ[Љ	Щњ›Ыќ[™	Л›Ь›X[^™Y™\]Y\Э]
+JNВ€ЫЫњЭ›Ь›X[^™Y™[]]™HH™[]]™Kњ™\XЩJЦЧЧJЛЩЛ]њЩ\
+NВ€ЫЫњЭљ[T]H]њ™\ЫЫ™J“УХ›Ь›X[^™Y™[]]™JNВ€ЫЫњЭ™[]]™UФ›ЫЭH]њ™[]]™J“УХљ[T]
+NВ€Y€
+™[]]™UФ›ЫЭњЭ\ќХЪ]
+	Л‹‰КH]љ\РXњЫЫ]J™[]]™UФ›ЫЭ
+JHИ™\ЛќЬљ]RXY
+КNИ™\Л™[™
+	С›ЬљY[‰КNИ™]\›ЋИB€Y€
+YњЛ™^\ЭФЮ[Кљ[T]
+HњЛњЭ]Ю[Кљ[T]
+Kљ\С\™XЭЬћJ
+JHВ€Y€
+\]™^[YJљ[T]
+JHВ€ЫЫњЭЪ[H]љ›Ъ[Љ“УХ	Щњ›Ыќ[™	Л	Ъ[™^љ[	КNВ€™\ЛќЬљ]RXY
+ЊИ	РЫЫќ[ќU\IО€	Э^Ъ[ИЪ\њЩ]]]‹N	Л	РШXЪKPЫЫќ›Ы	О€	Ы›Л\ЭЬ™IЛ	ЦPЫЫќ[ќU\KSЬ[ЫњЙО€	Ы›ЬЫљY™‰Л	ЦQњ[YKSЬ[ЫњЙО€	СS–IЛ	Ф™Y™\њ™\‹TЫXЮIО€	ЬШ[YK[ЬљYЪ[‰Л	Ф\›Z\ЬЪ[ЫњЛTЫXЮIО€	ШШ[Y\OJ
+KZXЬ›ЬЫ™OJ
+KЩ[ЫШШ][ЫЏJ
+IЛ	РЫЫќ[ќTЩXЭ\љ]KTЫXЮIО€™Y][\ЬИ	ЬЩ[‰ОИШЬљ\\ЬИ	ЬЩ[‰ОИЭ[K\ЬИ	ЬЩ[‰И	Э[њШY™KZ[›[™IИО‹ЛЩ›ЫќЛ™ЫЫЩЫX\\ЛЫЫNИ›Ыќ\ЬИ	ЬЩ[‰ИО‹ЛЩ›ЫќЛ™ЬЭ]XЛЫЫNИЫЫ›™XЭ\ЬИ	ЬЩ[‰ОИ[YЛ\ЬИ	ЬЩ[‰И]N€ОЋИњ[YKX[Щ\ЭЬњИ	Ы›Ы™IОИ\ЩK]\љH	ЬЩ[‰ОИ›Ь›KXXЭ[Ы€	ЬЩ[‰И€JNВ€њЛЬ™X]T™XYЭ™X[JЪ[
+Kњ\J™\КNВ€™]\›ЋВ€B€™\ЛќЬљ]RXY
+
+NИ™\Л™[™
+	У›Э›Э[™	КNИ™]\›ЋВ€B€ЫЫњЭ\\ИHИ	Лљ[	О€	Э^Ъ[ИЪ\њЩ]]]‹N	Л	ЛљњЙО€	Э^Ъ]\ШЬљ\ИЪ\њЩ]]]‹N	Л	ЛЬЬЙО€	Э^ШЬЬОИЪ\њЩ]]]‹N	Л	Л›Y	О€	Э^ЫX\љЩЭЫЋИЪ\њЩ]]]‹N	Л	Лњ™ЙО€	Ъ[XYЩKЬ™ЙЛ	ЛљњЙО€	Ъ[XYЩKЪњYЙЛ	ЛљњYЙО€	Ъ[XYЩKЪњYЙЛ	ЛќЩXњ	О€	Ъ[XYЩKЭЩXњ	ИNВ€ЫЫњЭШXЪPЫЫќ›ЫH]™^[YJљ[T]
+HOOH	Лљ[	ИИ	Ы›Л\ЭЬ™IИ€	ЬX›XЛX^XYЩOLНЊЭ[K]Ъ[K\™][Y]ONЌ	ОВ€™\ЛќЬљ]RXY
+ЊИ	РЫЫќ[ќU\IО€\\ЦЬ]™^[YJљ[T]
+WH	Ш\XШ][Ы‹ЫШЭ]\Э™X[IЛ	РШXЪKPЫЫќ›Ы	О€ШXЪPЫЫќ›Ы	ЦPЫЫќ[ќU\KSЬ[ЫњЙО€	Ы›ЬЫљY™‰Л	ЦQњ[YKSЬ[ЫњЙО€	СS–IЛ	Ф™Y™\њ™\‹TЫXЮIО€	ЬШ[YK[ЬљYЪ[‰Л	Ф\›Z\ЬЪ[ЫњЛTЫXЮIО€	ШШ[Y\OJ
+KZXЬ›ЬЫ™OJ
+KЩ[ЫШШ][ЫЏJ
+IЛ	РЫЫќ[ќTЩXЭ\љ]KTЫXЮIО€™Y][\ЬИ	ЬЩ[‰ОИШЬљ\\ЬИ	ЬЩ[‰ОИЭ[K\ЬИ	ЬЩ[‰И	Э[њШY™KZ[›[™IИО‹ЛЩ›ЫќЛ™ЫЫЩЫX\\ЛЫЫNИ›Ыќ\ЬИ	ЬЩ[‰ИО‹ЛЩ›ЫќЛ™ЬЭ]XЛЫЫNИЫЫ›™XЭ\ЬИ	ЬЩ[‰ОИ[YЛ\ЬИ	ЬЩ[‰И]N€ОЋИњ[YKX[Щ\ЭЬњИ	Ы›Ы™IОИ\ЩK]\љH	ЬЩ[‰ОИ›Ь›KXXЭ[Ы€	ЬЩ[‰И€JNВ€њЛЬ™X]T™XYЭ™X[Jљ[T]
+Kњ\J™\КNВџB‚\Ю[Иќ[Э[Ы€[™J™\K™\КHВ€ЫЫњЭ\›H™]ИT“
+™\Kќ\›‹ЛЙЬ™\KљXY\њЛљЬЭ	ЫШШ[ЬЭ	ЯX
+NВ€™\Л—ЧШ]\™][T™\]Y\ЭH™\NВ€Y€
+™\K›Y]ЩOOH	УФSУ”ЙИ	‰€\›њ][YKњЭ\ќХЪ]
+	ЛШ\KЙКJHВ€Y€
+Z\Р[ЭЩYњ›Ыќ[™ЬљYЪ[Љ™\KљXY\њЛ›ЬљYЪ[‹™\JJHИњЫЫЉ™\ЛЛИ\њ›ЬЋ€	Ф™\]Y\ЭЬљYЪ[€\И›Э[ЭЩY‰ИJNИ™]\›ЋИB€™\ЛќЬљ]RXY
+ЊИ‹‹ЫЬњТXY\њК™\JK	РXШЩ\ЬЛPЫЫќ›ЫP[ЭЛSY]ЩЙО€	ССUФХUТUSUKФSУ”ЙЛ	РXШЩ\ЬЛPЫЫќ›ЫP[ЭЛRXY\њЙО€	РЫЫќ[ќU\KP]\™][KUЩXљЫЪЛTЩXЬ™]P]\™][KTЬќ[TШЫЬIЛ	РXШЩ\ЬЛPЫЫќ›ЫSX^PYЩIО€	НЊ	ИJNВ€™\Л™[™
+
+NВ€™]\›ЋВ€B€Y€
+]\›њ][YKњЭ\ќХЪ]
+	ЛШ\KЙКJHИЭ]XСљ[J™\Л\›њ][YJNИ™]\›ЋИB€Y€
+\›њ][YHOOH	ЛШ\KЪX[Ы]™IИ	‰€™\K›Y]ЩOOH	ССU	КHИњЫЫЉ™\ЛЊИЭ]\О€	ЫЪЙИJNИ™]\›ЋИB€ЫЫњЭШШ[ќYЩ]H]ШZ]РРSФ‘TUQTХР•QСUЛЫЫњЭ[YJ\ЪЩ^JЙЪ[™Ь™\ЬЙЛЫY[ќY™\ЬК™\K›ШЩ\ЬЛ™[ќ‹•‘TђСSOOH	МIКWJKМ
+NВ€Y€
+[ШШ[ќYЩ][ЭЩY
+HИњЫЫЉ™\ЛЋKИ\њ›ЬЋ€	ХЫИX[ћH™\]Y\ЭЛ€X\ЩHШZ]™Y›Ь™HћZ[™ИYШZ[‹‰ЛЫЩN€	ФђUWУSRUQ	ИKИ	Ф™]ћKPYќ\‰О€Эљ[™КШШ[ќYЩ]њ™]ћPYќ\ЉHJNИ™]\›ЋИB€ЛИYЩ\И[™\ЬЩ]И]\ЭЭ^H]Z[X›HЪ[HH]X\ЩH\И[]Z[X›K€Ы›HTB€ЛИ™\]Y\ЭИ\[™Ы€]X\ЩH[љ]X[^][Ы‹[ЫY[™ИЩ\ЬЪ[Ы€[Y][Ы‹‚€ћHВ€]ШZ][њЭ\™Q]X\ЩT™XYJ
+NВ€HШ]ЪВ€ЫЫњЭ™]ћPYќ\€HX]›X^
+KX]ЩZ[
+
+]X\ЩT™]ћP]H]K››ЭК
+JHИL
+JNВ€њЫЫЉ™\ЛLЛИ\њ›ЬЋ€	ХH]X\ЩH\И[\Ь\љ[H[]Z[X›K€X\ЩHћHYШZ[€ЪЬќK‰ЛЫЩN€	СUPђTСWХSђUђRSP“IИKИ	Ф™]ћKPYќ\‰О€Эљ[™К™]ћPYќ\ЉHJNВ€™]\›ЋВ€B€ЫЫњЭ\ФX›XХЩXљЫЪИH™\K›Y]ЩOOH	ФФХ	И	‰€Ч—Ш\WЭЩXљЫЪЬЧЫXYЧЦЧ‹ЧJЙЛќ\Э
+\›њ][YJNВ€ЫЫњЭ\ФX›XХЩXљЫЪХ™\љYљXШ][Ы€H™\K›Y]ЩOOH	ССU	И	‰€Ч—Ш\WЭЩXљЫЪЬЧЫXYЧЦЧ‹ЧJЧЭ™\љYћIЛќ\Э
+\›њ][YJNВ€Y€
+Z\ФX›XХЩXљЫЪИ	‰€ЙФФХ	Л	ФUТ	Л	ФU	Л	СSUIЧKљ[ЫY\К™\K›Y]Щ
+H	‰€™\KљXY\њЛ›ЬљYЪ[ЉHВ€Y€
+Z\Р[ЭЩYњ›Ыќ[™ЬљYЪ[Љ™\KљXY\њЛ›ЬљYЪ[‹™\JJHИњЫЫЉ™\ЛЛИ\њ›ЬЋ€	Ф™\]Y\ЭЬљYЪ[€\И›Э[ЭЩY‰ИJNИ™]\›ЋИB€B‚€Y€
+\ФX›XХЩXљЫЪКHВ€Y€
+X]ШZ][™›ЬЩT™\]Y\ЭќYЩ]
+™\K™\Л\›ќ[
+JH™]\›ЋВ€ЫЫњЭЫЫ›™XЭ[Ы’YH\›њ][YKњЬ]
+	ЛЙКKњЬ
+
+NВ€Y€
+‘SУ—Ф‘TФТUФ–H	‰€‘SУ—ХУФ’ФФPСWТQ
+HВ€ћHИЫЫњЭ^[ШYH]ШZ]™XY›ЩS[Z]Y
+™\KLМ
+NИЫЫњЭ™\Э[H]ШZ]‘SУ—Ф‘TФТUФ–Kљ[™Щ\ЭЩXљЫЪУXY
+‘SУ—ХУФ’ФФPСWТQЫЫ›™XЭ[Ы’YЭљ[™К™\KљXY\њЦЙЮX]\™][K]ЩXљЫЪЛ\ЩXЬ™]	ЧH	ЙКK^[ШY
+NИY€
+™\Э[›ЪКHИњЫЫЉ™\ЛЊИЪО€ќYK\XШ]N€›ЫЫX[Љ™\Э[™\XШ]JKXYY€™\Э[›XYЛљYќ[Y\ЬШYЩN€™\Э[™\XШ]HИ	С^\Э[™ИXYX]ЪYИ›И\XШ]HЬ™X]Y‰И€	УXYXШЩ\Y‰ИJNИH[ЩHњЫЫЉ™\Л™\Э[њЭ]\ИИ\њ›ЬЋ€™\Э[™\њ›Ь€JNИHШ]Ъ
+\њ›ЬЉHИЫЫњЫЫK™\њ›ЬЉ	ФX›XИЩXљЫЪИZ[Y‰ЛИ™\]Y\ЭY€™\KљYЫЫ›™XЭ[Ы’YЫЩN€\њ›ЬЏЛЫЩH\њ›ЬЏЛ›[YKY\ЬШYЩN€\њ›ЬЏЛ›Y\ЬШYЩKЭXЪО€\њ›ЬЏЛњЭXЪИJNИY€
+VЙФVSРQХУЧУT‘СIЛ	ТS•ђSQТ”УУ‰ЧKљ[ЫY\К\њ›Ь‹ЫЩJJH›ЭИ\њ›ЬЋИњЫЫЉ™\Л\њ›Ь‹ЫЩHOOH	ФVSРQХУЧУT‘СIИИLИ€И\њ›ЬЋ€\њ›Ь‹ЫЩHOOH	ФVSРQХУЧУT‘СIИИ	ХЩXљЫЪИ^[ШY\ИЫИ\™ЩK‰И€	ХЩXљЫЪИ^[ШY\И[ќ[Y‰ИJNИB€™\K—ЧШ]\™][T™[][Ы[[™YHќYNВ€™]\›ЋВ€B€ЫЫњЭЫЫ›™XЭ[Ы€HЩXљЫЪРЫЫ›™XЭ[ЫђћRY
+ЫЫ›™XЭ[Ы’Y
+NВ€Y€
+XЫЫ›™XЭ[ЫЉHИњЫЫЉ™\ЛИ\њ›ЬЋ€	ХЩXљЫЪИЫЫ›™XЭ[Ы€›Э›Э[™‰ИJNИ™]\›ЋИB€ЫЫњЭЭ\YYЩXЬ™]HЭљ[™К™\KљXY\њЦЙЮX]\™][K]ЩXљЫЪЛ\ЩXЬ™]	ЧH	ЙКNВ€Y€
+ЫЫ›™XЭ[Ы‹њЭ]\ИOOH	РXЭ]™IКHИЬ™X]UЩXљЫЪУЩКЫЫ›™XЭ[Ы‹	Ф™Z™XЭY	Л	Т[XЭ]™HЫЫ›™XЭ[Ы€™Z™XЭY™\]Y\Э	Лќ[	РЫЫ›™XЭ[Ы€[XЭ]™IКNИњЫЫЉ™\ЛЛИ\њ›ЬЋ€	ХЩXљЫЪИЫЫ›™XЭ[Ы€\И[XЭ]™K‰ИJNИ™]\›ЋИB€Y€
+]ЩXљЫЪХЪЩ[“X]Ъ\КЫЫ›™XЭ[Ы‹Э\YYЩXЬ™]
+JHИЬ™X]UЩXљЫЪУЩКЫЫ›™XЭ[Ы‹	Х[]]Ьљ^™Y	Л	ХЩXљЫЪИ]][ќXШ][Ы€Z[Y	Лќ[	Т[ќ[YЩXљЫЪИЩXЬ™]	КNИњЫЫЉ™\ЛKИ\њ›ЬЋ€	ХЩXљЫЪИ]][ќXШ][Ы€Z[Y‰ИJNИ™]\›ЋИB€ћHИЫЫњЭ^[ШYH]ШZ]™XY›ЩS[Z]Y
+™\KLМ
+NИЫЫњЭ™\Э[H[™Щ\ЭЩXљЫЪУXY
+ЫЫ›™XЭ[Ы‹^[ШYИXЭЬ’Y€	ЬЮ\Э[IИJNИY€
+\™\Э[›ЪКHИњЫЫЉ™\Л™\Э[њЭ]\РЫЩHИ\њ›ЬЋ€™\Э[™\њ›Ь‹Z[YXYY€™\Э[™Z[YЛљYJNИ™]\›ЋИHњЫЫЉ™\ЛЊИЪО€ќYK\XШ]N€›ЫЫX[Љ™\Э[™\XШ]JKXYY€™\Э[›XYљYY\ЬШYЩN€™\Э[™\XШ]HИ	С^\Э[™ИXYX]ЪYИ›И\XШ]HЬ™X]Y‰И€	УXYXШЩ\Y‰ИJNИHШ]Ъ
+\њ›ЬЉHИЫЫњЭљY[ИHЯNИЬ™X]UЩXљЫЪУЩКЫЫ›™XЭ[Ы‹\њ›Ь‹ЫЩHOOH	ФVSРQХУЧУT‘СIИИ	Ф™Z™XЭY	И€	СZ[Y	Л	ХЩXљЫЪИ^[ШYЫЭ[›Э™H›ШЩ\ЬЩY	ЛљY[Л\њ›Ь‹ЫЩHOOH	ФVSРQХУЧУT‘СIИИ	Ф^[ШYЫИ\™ЩIИ€	УX[›Ь›YY”УУ‰КNИY€
+\њ›Ь‹ЫЩHOOH	ФVSРQХУЧУT‘СIКHИњЫЫЉ™\ЛLЛИ\њ›ЬЋ€	ХЩXљЫЪИ^[ШY\ИЫИ\™ЩK‰ИJNИ™]\›ЋИHњЫЫЉ™\ЛИ\њ›ЬЋ€	ХЩXљЫЪИ^[ШY\И[ќ[Y‰ИJNИB€™]\›ЋВ€B‚€Y€
+\ФX›XХЩXљЫЪХ™\љYљXШ][ЫЉHВ€Y€
+X]ШZ][™›ЬЩT™\]Y\ЭќYЩ]
+™\K™\Л\›ќ[
+JH™]\›ЋВ€ЫЫњЭЫЫ›™XЭ[Ы’YH\›њ][YKњЬ]
+	ЛЙКVНNВ€ЫЫњЭЭ\YYЩXЬ™]HЭљ[™К™\KљXY\њЦЙЮX]\™][K]ЩXљЫЪЛ\ЩXЬ™]	ЧH	ЙКNВ€Y€
+‘SУ—Ф‘TФТUФ–H	‰€‘SУ—ХУФ’ФФPСWТQ
+HВ€ЫЫњЭ™\Э[H]ШZ]‘SУ—Ф‘TФТUФ–Kќ™\љYћUЩXљЫЪУXY
+‘SУ—ХУФ’ФФPСWТQЫЫ›™XЭ[Ы’YЭ\YYЩXЬ™]Шљ™XЭ™њ›ЫQ[ќљY\К\›њЩX\Ъ\[\Л™[ќљY\К
+JJNВ€Y€
+™\Э[›ЪКHњЫЫЉ™\ЛЊИЪО€ќYKЫЫ™љ\›YY€ќYKXYY€™\Э[›XYљY^\›[XYY€™\Э[›XY™^\›[ЫXYЪYќ[JNВ€[ЩHњЫЫЉ™\Л™\Э[њЭ]\ИИЪО€[ЩKЫЫ™љ\›YY€[ЩK\њ›ЬЋ€™\Э[™\њ›Ь€JNВ€™]\›ЋВ€B€ЫЫњЭЫЫ›™XЭ[Ы€HЩXљЫЪРЫЫ›™XЭ[ЫђћRY
+ЫЫ›™XЭ[Ы’Y
+NВ€Y€
+XЫЫ›™XЭ[ЫЉHИњЫЫЉ™\ЛИЪО€[ЩKЫЫ™љ\›YY€[ЩK\њ›ЬЋ€	ХЩXљЫЪИЫЫ›™XЭ[Ы€›Э›Э[™‰ИJNИ™]\›ЋИB€Y€
+ЫЫ›™XЭ[Ы‹њЭ]\ИOOH	РXЭ]™IКHИњЫЫЉ™\ЛЛИЪО€[ЩKЫЫ™љ\›YY€[ЩK\њ›ЬЋ€	ХЩXљЫЪИЫЫ›™XЭ[Ы€\И[XЭ]™K‰ИJNИ™]\›ЋИB€Y€
+]ЩXљЫЪХЪЩ[“X]Ъ\КЫЫ›™XЭ[Ы‹Э\YYЩXЬ™]
+JHИњЫЫЉ™\ЛKИЪО€[ЩKЫЫ™љ\›YY€[ЩK\њ›ЬЋ€	ХЩXљЫЪИ]][ќXШ][Ы€Z[Y‰ИJNИ™]\›ЋИB€ЫЫњЭ^\›[YHЭљ[™К\›њЩX\Ъ\[\Л™Щ]
+	Щ^\›[ЫXYЪY	КH\›њЩX\Ъ\[\Л™Щ]
+	ЫY]WЫXYЪY	КH	ЙКKќљ[J
+NВ€ЫЫњЭY[\Э[ЮHHЭљ[™К\›њЩX\Ъ\[\Л™Щ]
+	ЪY[\Э[ЮWЪЩ^IКH	ЙКKќљ[J
+NВ€ЫЫњЭXYHЛ‹‹›XYЛќ[Y\К
+WK™љ[™
+][HO€
+^\›[Y	‰€][K™^\›[ЫXYЪYOOH^\›[Y
+H
+Y[\Э[ЮH	‰€][KљY[\Э[ЮWЪЩ^HOOHY[\Э[ЮJJNВ€Y€
+[XY
+HИњЫЫЉ™\ЛИЪО€[ЩKЫЫ™љ\›YY€[ЩK\њ›ЬЋ€	УXY\И›Э™Y[€\њЪ\ЭY[€HФ“HY]‰ИJNИ™]\›ЋИB€њЫЫЉ™\ЛЊИЪО€ќYKЫЫ™љ\›YY€ќYKXYY€XYљY^\›[XYY€XY™^\›[ЫXYЪYќ[JNВ€™]\›ЋВ€B‚€Y€
+‘SУ—Ф‘TФТUФ–H	‰€‘SУ—ХУФ’ФФPСWТQ
+HВ€ЫЫњЭЪЩ[€H]]Ьљ^][Ы•ЪЩ[Љ™\JH\њЩPЫЫЪЪY\К™\JK]\™][WЬЩ\ЬЪ[ЫЋВ€™\K—ЧШ]\™][UЪЩ[€HЪЩ[€ќ[В€™\K—ЧШ]\™][U\Щ\€HЪЩ[€И]ШZ]‘SУ—Ф‘TФТUФ–K™љ[™Щ\ЬЪ[ЫЉЪЩ[‹‘SУ—ХУФ’ФФPСWТQ
+H€ќ[В€H[ЩHВ€™\K—ЧШ]\™][UЪЩ[€H]]Ьљ^][Ы•ЪЩ[Љ™\JH\њЩPЫЫЪЪY\К™\JK]\™][WЬЩ\ЬЪ[Ы€ќ[В€B‚€Y€
+X]ШZ][™›ЬЩT™\]Y\ЭќYЩ]
+™\K™\Л\›Э\њ™[ќ\Щ\Љ™\JJJH™]\›ЋВ€Y€
+\›њ][YHOOH	ЛШ\KЪX[Ь™XYIИ	‰€™\K›Y]ЩOOH	ССU	КHВ€Y€
+‘SУ—ФФS
+H]ШZ]‘SУ—ФФSњ]Y\ћJ	ФСSPХHTИ™XYIКNВ€њЫЫЉ™\ЛЊИЭ]\О€	Ь™XYIЛ]X\ЩN€‘SУ—ФФSИ	ШЫЫ›™XЭY	И€	ЫШШ[	ИJNВ€™]\›ЋВ€B‚€ЛИЫЫЪЪY\И\™HЪ\™Y™]ЩY[€XњЛ€™Z™XЭHX€ЪЬЩH\Ь^YYXШЫЭ[ќ›В€ЛИЫ™Щ\€X]Ъ\ИH]][ќXШ]YЩ\ЬЪ[Ы€™Y›Ь™HЩ\ќљ[™И]HЬ€[ћHЬљ]\Л‚€ЫЫњЭ^XЭYШЫЬHH™\KљXY\њЦЙЮX]\™][K\Ьќ[\ШЫЬIЧNВ€Y€
+^XЭYШЫЬH	‰€\›њ][YKњЭ\ќХЪ]
+	ЛШ\KЙКH	‰€\›њ][YHOOH	ЛШ\KШ]]ЫЩЪ[‰КHВ€ЫЫњЭШЫЬY\Щ\€HЭ\њ™[ќ\Щ\Љ™\JNВ€Y€
+ШЫЬY\Щ\ЉHВ€ЫЫњЭXЭX[ШЫЬHH”УУ‹њЭљ[™ЪYћJЬШЫЬY\Щ\‹ќЫЬљЬЬXЩWЪY	ЙЛШЫЬY\Щ\‹љYШЫЬY\Щ\‹њ›ЫKШЫЬY\Щ\‹ќX[WЪY	ЙЧJNВ€Y€
+^XЭYШЫЬHOOHXЭX[ШЫЬJHВ€њЫЫЉ™\ЛKИ\њ›ЬЋ€	ХHXШЫЭ[ќ›Ь€\ИX€Ъ[™ЩY€X\ЩHЪYЫ€[€YШZ[‹‰ЛЫЩN€	ФФ•SФСTФТSУ—РТS‘СQ	ИJNВ€™]\›ЋВ€B€B€B‚€Y€
+™\K›Y]ЩOOH	ФФХ	И	‰€ЙЛШ\KШ]]ЫЩЪ[‰Л	ЛШ\KШ]]Ы[Шљ[KЫЩЪ[‰ЧKљ[ЫY\К\›њ][YJJHВ€6ЯЮнўG§ІЪоќЖ­yРconst previousSession = sessionFromToken(previousToken);
       if (previousSession) revokedSessions.set(crypto.createHash('sha256').update(previousToken).digest('hex'), previousSession.expiresAt);
     }
     json(res, 200, { accessToken: token, tokenType: 'Bearer', expiresIn: Math.floor(SESSION_TTL / 1000), user: publicUser(user), permissions: effectiveScreenAccess(user) });
@@ -2771,8 +2933,20 @@ async function handle(req, res) {
     if (!item) { json(res, 404, { error: 'Follow-up not found' }); return; }
     if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied вЂ” follow-up is outside your ownership scope' }); return; }
     if(item.cancelled_by_closure) {json(res,409,{error:'Cancelled follow-up cannot be restored; create a new follow-up'});return;}
-    const body = await readBody(req); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) { json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return; } if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) { json(res, 422, { error: 'Due time must use HH:MM.' }); return; } ['follow_up_type', 'due_date', 'due_time', 'priority', 'notes'].forEach(field => { if (body[field] !== undefined) item[field] = typeof body[field] === 'string' ? safeText(body[field], field === 'notes' ? 2000 : 120) : body[field]; });
-    item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up updated', 'Follow-up details updated'); json(res, 200, { data: followUpView(item) }); return;
+    const body = await readBody(req); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) { json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return; } if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) { json(res, 422, { error: 'Due time must use HH:MM.' }); return; }
+    let task;
+    try { task = taskContext(body, { inferNextTaskType: false }); assertManagerRemarksAccess(task, user); }
+    catch (error) { json(res, 422, { error: error.message }); return; }
+    ['due_date', 'due_time', 'priority', 'notes'].forEach(field => { if (body[field] !== undefined) item[field] = typeof body[field] === 'string' ? safeText(body[field], field === 'notes' ? 2000 : 120) : body[field]; });
+    const taskMetadata = metadataForTask(task);
+    if (task.task_type && task.task_type !== 'Message') {
+      delete item.task_channel;
+      if (item.metadata) delete item.metadata.task_channel;
+    }
+    Object.assign(item, taskMetadata);
+    if (task.next_task_type) item.follow_up_type = task.next_task_type;
+    item.metadata = { ...(item.metadata || {}), ...taskMetadata };
+    item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up updated', body.notes || 'Follow-up details updated', taskMetadata); persistState(); json(res, 200, { data: followUpView(item) }); return;
   }
   if (followUpActionMatch) {
     const user = requireAuth(req, res); const item = findFollowUp(followUpActionMatch[1]); const action = followUpActionMatch[2];

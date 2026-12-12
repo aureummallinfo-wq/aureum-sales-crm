@@ -18,8 +18,10 @@ test('lead, customer, report and follow-up forms expose exactly the approved sta
   for (const values of [policy.values, window.AureumLeadConstants.statuses, window.AureumCustomerConstants.statuses, window.AureumReportEnums.leadStatuses, window.AureumReportEnums.customerStatuses]) assert.deepEqual(Array.from(values), expected);
   for (const values of [policy.tagValues, window.AureumLeadConstants.tags, window.AureumCustomerConstants.tags]) assert.deepEqual(Array.from(values), expectedTags);
   const form = window.AureumFollowUpNoteUI.scheduleFields({ tag: 'VIP' });
-  assert.match(form, /Status tags<select[^>]*multiple/);
-  const statusOptions = form.match(/Status tags<select[^>]*>([\s\S]*?)<\/select>/)?.[1] || '';
+  assert.match(form, /followup-status-tag-label">Status tags/);
+  assert.match(form, /<select name="followup_tag"[^>]*multiple[^>]*hidden/);
+  assert.match(form, /data-followup-status-tag=/, 'status tags use visible plug-and-play chips');
+  const statusOptions = form.match(/<select name="followup_tag"[^>]*>([\s\S]*?)<\/select>/)?.[1] || '';
   assert.deepEqual([...statusOptions.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]), expectedTags);
   assert.match(form, /value="Follow-up" selected/);
   const multiple = window.AureumFollowUpNoteUI.scheduleFields({ selectedTags: ['Qualified', 'Follow-up', 'Visit Scheduled'] });
