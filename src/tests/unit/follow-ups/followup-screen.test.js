@@ -267,7 +267,7 @@ test('date and overdue filters use the final labels and canonical task taxonomy'
   assert.deepEqual(Array.from(app.window.AureumFollowUpConstants.taskTypes.find(type => type.label === 'Call').outcomes), ['Connected', 'Interested', 'Needs more details', 'Requested site visit', 'Asked to call later', 'Payment-plan discussion', 'Not Interested', 'Not Answered', 'No answer', 'Busy', 'Wrong Number', 'Phone switched off', 'Call rejected']);
   assert.deepEqual(Array.from(app.window.AureumFollowUpConstants.taskTypes.find(type => type.label === 'Meet client').outcomes), ['Customer unavailable', 'Visit completed', 'Customer no-show', 'Not Interested']);
   assert.deepEqual(Object.keys(app.window.AureumFollowUpConstants.noteTemplates), ['WhatsApp', 'SMS', 'Email', 'Catalogue']);
-  assert.ok(Object.values(app.window.AureumFollowUpConstants.noteTemplates).every(template => template.includes('Sale Remarks:')));
+  assert.ok(Object.values(app.window.AureumFollowUpConstants.noteTemplates).every(template => template.includes('Sales Remarks:')));
 
   app.state.followupModule.date = 'overdue';
   const html = app.render();
@@ -305,17 +305,18 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.doesNotMatch(html, /Completion rate/);
 });
 
-test('a predefined message template atomically aligns canonical and legacy channel fields', () => {
+test('a predefined message note uses the approved channel wording', () => {
   const app = screen();
-  for (const channel of ['WhatsApp', 'SMS', 'Email', 'Catalogue']) {
+  const expected = {
+    WhatsApp: 'WhatsApp message was sent to the customer via WhatsApp.\nSales Remarks:',
+    SMS: 'SMS was sent to the customer via SMS.\nSales Remarks:',
+    Email: 'Email was sent to the customer.\nSales Remarks:',
+    Catalogue: 'Catalogue was shared with the customer.\nSales Remarks:'
+  };
+  for (const channel of Object.keys(expected)) {
     const fields = app.clickTemplate(channel);
-    assert.equal(fields.typeSelect.value, 'Message', channel);
-    assert.equal(fields.subtypeSelect.value, channel, channel);
-    assert.equal(fields.channelSelect.value, channel, channel);
-    assert.equal(fields.messageTemplates.hidden, false, channel);
-    assert.equal(fields.legacyTypeInput.value, channel === 'Catalogue' ? 'Catalogue sent' : channel, channel);
-    assert.equal(fields.legacyFollowUpTypeInput.value, channel === 'Catalogue' ? 'Catalogue sent' : channel, channel);
-    assert.equal(fields.textarea.value, app.window.AureumFollowUpConstants.noteTemplates[channel], channel);
+    assert.equal(app.window.AureumFollowUpConstants.noteTemplates[channel], expected[channel], channel);
+    assert.equal(fields.textarea.value, expected[channel], channel);
     assert.equal(fields.textarea.focused, true, channel);
   }
 });
@@ -381,7 +382,7 @@ test('follow-up drawer keeps Recent Task above Next Pending Task in one continuo
   for (const label of ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups']) assert.match(html, new RegExp(`>${label}<`));
   assert.match(html, /name="follow_up_type" value="General Follow-up" data-followup-legacy-follow-up-type/);
   for (const channel of ['WhatsApp', 'SMS', 'Email', 'Catalogue']) assert.match(html, new RegExp(channel));
-  assert.match(html, /Sale Remarks:/);
+  assert.match(html, /Sales Remarks:/);
   assert.match(html, /Manager priority note/);
   assert.doesNotMatch(html, /Follow-up activity/);
   assert.doesNotMatch(html, /name="manager_remarks"/, 'sales agents must not edit manager remarks');
@@ -451,6 +452,8 @@ test('Recent and Next task forms use plug-and-play sections instead of task drop
     assert.match(form, /data-followup-choice-field=/, `${label} needs section/card choice hooks`);
     assert.match(form, /data-followup-choice-value=/, `${label} needs explicit choice values`);
     assert.match(form, /aria-checked="(?:true|false)"/, `${label} must expose selected choice state`);
+    assert.doesNotMatch(form, /data-followup-message-templates/, `${label} must not repeat message channels in a second template row`);
+    assert.doesNotMatch(form, /data-followup-note-template=/, `${label} message cards must be the only channel controls`);
   }
 
   // These labels capture the guided flow shown in the approved drawer: a
@@ -462,6 +465,12 @@ test('Recent and Next task forms use plug-and-play sections instead of task drop
   for (const label of ['Arrange meeting', 'Meet client', 'Follow-ups', 'WhatsApp', 'SMS', 'Email']) {
     assert.match(workflowText(nextForm), new RegExp(`\\b${label}\\b`, 'i'));
   }
+  const meetingPanel = nextForm.match(/<section class="followup-workflow-panel" data-followup-workflow-panel="Meeting"[\s\S]*?<\/section>/)?.[0] || '';
+  assert.ok(meetingPanel, 'Meeting needs its own plug-and-play panel');
+  for (const [id, label] of [['arrange-meeting', 'Arrange meeting'], ['meet-client', 'Meet client']]) {
+    assert.equal((meetingPanel.match(new RegExp(`data-followup-choice-id="${id}"`, 'g')) || []).length, 1, `${label} must appear once`);
+    assert.match(meetingPanel, new RegExp(`data-followup-choice-id="${id}"[^>]*data-task-type="${label}"`));
+  }
   for (const value of ['Arrange meeting', 'Meet client', 'Follow-ups']) {
     assert.match(nextForm, new RegExp(`data-followup-choice-value="${value}"`), `${value} must be a one-click next action`);
   }
@@ -469,6 +478,72 @@ test('Recent and Next task forms use plug-and-play sections instead of task drop
   assert.match(nextForm, /data-followup-quick="60"/);
   assert.match(nextForm, /data-followup-quick="today"/);
   assert.match(nextForm, /data-followup-quick="tomorrow"/);
+});
+
+test('Message is a one-click plug-and-play section with the uploaded HTML wording', () => {
+  const app = screen();
+  const item = {
+    ...reminder('message-workflow', '2026-10-20'),
+    customer_id: 'customer',
+    task_type: 'Call',
+    task_subtype: 'Answered',
+    task_outcome: 'Interested',
+    next_task_type: 'Message',
+    follow_up_type: 'WhatsApp'
+  };
+  app.state.followupDetail = { data: item, notes: [], activity: [], followUps: [] };
+  app.state.drawer = 'followup';
+
+  const html = app.drawer();
+  const nextForm = html.match(/<form\b[^>]*id="followup-module-reschedule-form"[^>]*>[\s\S]*?<\/form>/)?.[0] || '';
+  const messagePanel = nextForm.match(/<section class="followup-workflow-panel" data-followup-workflow-panel="Message"[\s\S]*?<\/section>/)?.[0] || '';
+  assert.ok(messagePanel, 'Message needs its own visible plug-and-play panel');
+  for (const [id, label, channel] of [
+    ['whatsapp', 'WhatsApp', 'WhatsApp'],
+    ['sms', 'SMS', 'SMS'],
+    ['email', 'Email', 'Email'],
+    ['catalogue', 'Catalogue sent', 'Catalogue']
+  ]) {
+    assert.equal((messagePanel.match(new RegExp(`data-followup-choice-id="${id}"`, 'g')) || []).length, 1, `${label} must appear once`);
+    assert.match(messagePanel, new RegExp(`data-followup-choice-id="${id}"[^>]*data-task-type="Message"[^>]*data-task-channel="${channel}"`));
+    assert.match(messagePanel, new RegExp(`>${label}<`));
+  }
+  assert.doesNotMatch(nextForm, /data-followup-message-templates|data-followup-note-template=/);
+  assert.match(nextForm, /WhatsApp message was sent to the customer via WhatsApp\.\nSales Remarks:/);
+  assert.match(nextForm, /data-followup-auto-remark="WhatsApp message was sent to the customer via WhatsApp\.\nSales Remarks:"/);
+  assert.doesNotMatch(nextForm, /WhatsApp message sent\.\nSale Remarks:/);
+});
+
+test('History records WhatsApp, SMS, Email and Catalogue messages from task activity', () => {
+  const app = screen();
+  const item = { ...reminder('message-history', '2026-10-20'), customer_id: 'customer' };
+  app.state.followupDetail = {
+    data: item,
+    notes: [],
+    followUps: [],
+    activity: [
+      { activity_type: 'Message', description: 'WhatsApp message was sent to the customer via WhatsApp.\nSales Remarks: Payment plan shared.', user_name: 'Agent One', created_at: '2026-10-19T10:00:00Z', metadata: { task_type: 'Message', task_channel: 'WhatsApp', task_outcome: 'Sent' } },
+      { activity_type: 'Message', description: 'SMS was sent to the customer via SMS.\nSales Remarks: Reminder shared.', actor_name: 'Agent Two', created_at: '2026-10-19T09:00:00Z', metadata: { task_type: 'Message', task_channel: 'SMS', task_outcome: 'Delivered' } },
+      { activity_type: 'Message', description: 'Email was sent to the customer.\nSales Remarks: Brochure shared.', user_id: 'agent-3', created_at: '2026-10-19T08:00:00Z', metadata: { task_type: 'Message', task_channel: 'Email', task_outcome: 'Opened' } },
+      { activity_type: 'Message', description: 'Catalogue was shared with the customer.\nSales Remarks: Customer requested details.', created_at: '2026-10-19T07:00:00Z', metadata: { task_type: 'Message', task_channel: 'Catalogue', task_outcome: 'Sent/shared' } },
+      { activity_type: 'Meeting', description: 'The customer meeting was completed successfully.\nSales Remarks: Budget confirmed.', user_name: 'Agent One', created_at: '2026-10-19T06:00:00Z', metadata: { task_type: 'Arrange meeting', task_subtype: 'Arrange meeting', task_outcome: 'Done' } }
+    ]
+  };
+  app.state.drawer = 'followup';
+  app.clickDrawerView('history');
+  const html = app.drawer();
+  const section = html.slice(html.indexOf('Message history'), html.indexOf('Notes &amp; remarks') > -1 ? html.indexOf('Notes &amp; remarks') : html.indexOf('Notes & remarks'));
+  assert.match(section, /Message history/);
+  for (const [channel, outcome] of [['WhatsApp', 'Sent'], ['SMS', 'Delivered'], ['Email', 'Opened'], ['Catalogue', 'Sent\/shared']]) {
+    assert.match(section, new RegExp(`${channel} message[^<]*`));
+    assert.match(section, new RegExp(outcome));
+  }
+  assert.match(section, /Payment plan shared\./);
+  assert.match(section, /Brochure shared\./);
+  assert.doesNotMatch(section, /No message history has been recorded yet/);
+  assert.doesNotMatch(section, /Budget confirmed/, 'Meeting activity belongs to complete task history, not Message history');
+  assert.match(html.slice(html.indexOf('Complete customer history'), html.indexOf('Message history')), /Arrange meeting · Done/);
+  assert.match(html.slice(html.indexOf('Complete customer history'), html.indexOf('Message history')), /Budget confirmed/);
 });
 
 test('table and drawer read Recent Task and Next Pending Task from independent task sources', () => {
@@ -581,7 +656,7 @@ test('next task submission preserves legacy type fields and sends canonical task
   app.state.followupDetail = { data: { ...reminder('followup', '2026-10-18'), customer_id: 'customer' } };
   app.state.drawer = 'followup';
   const task = {
-    note: 'WhatsApp message sent.\nSale Remarks: Customer requested the catalogue.',
+    note: 'WhatsApp message was sent to the customer via WhatsApp.\nSales Remarks: Customer requested the catalogue.',
     customer_contacted: 'true',
     next_followup_days: 'custom',
     next_due_date: '2026-10-20',

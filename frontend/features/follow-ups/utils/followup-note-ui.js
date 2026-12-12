@@ -42,7 +42,7 @@
         { id: 'whatsapp', icon: '&#128172;', label: 'WhatsApp', description: 'Send or record a WhatsApp message', taskType: 'Message', subtype: 'WhatsApp', channel: 'WhatsApp', outcomes: ['Sent', 'Delivered', 'Read', 'Customer replied', 'No reply', 'Failed'] },
         { id: 'sms', icon: '&#128172;', label: 'SMS', description: 'Send or record an SMS', taskType: 'Message', subtype: 'SMS', channel: 'SMS', outcomes: ['Sent', 'Delivered', 'Customer replied', 'No reply', 'Delivery failed'] },
         { id: 'email', icon: '&#9993;', label: 'Email', description: 'Send or record an email', taskType: 'Message', subtype: 'Email', channel: 'Email', outcomes: ['Sent', 'Opened', 'Customer replied', 'No reply', 'Bounced'] },
-        { id: 'catalogue', icon: '&#128196;', label: 'Catalogue', description: 'Share project or unit details', taskType: 'Message', subtype: 'Catalogue', channel: 'Catalogue', outcomes: ['Sent/shared', 'Customer requested details', 'Customer replied', 'Not delivered'] }
+        { id: 'catalogue', icon: '&#128196;', label: 'Catalogue sent', description: 'Share project or unit details', taskType: 'Message', subtype: 'Catalogue', channel: 'Catalogue', outcomes: ['Sent/shared', 'Customer requested details', 'Customer replied', 'Not delivered'] }
       ]
     },
     {
@@ -170,6 +170,7 @@
     const outcome = exactChoice(choice.outcomes, taskOutcome || taskSubtype) || choice.outcomes[0] || '';
     return { group, choice, outcome };
   }
+  const selectionRemark = selection => workflowRemarks[selection.choice?.id]?.[selection.outcome] || autoRemarks[selection.outcome] || '';
   const hiddenTaskInputs = selection => {
     const apiType = legacyType(selection.choice.taskType, selection.choice.channel || '');
     return `<input type="hidden" name="task_type" value="${escape(selection.choice.taskType)}" data-followup-task-type />
@@ -189,11 +190,9 @@
   function taskFields({ taskType = 'Follow-ups', taskSubtype = '', taskChannel = '', taskOutcome = '', managerRemarks = '', canEditManagerRemarks = false } = {}) {
     const selection = workflowSelection(taskType, taskSubtype, taskChannel, taskOutcome);
     const groups = workflowGroups();
-    const templates = followUpConstants().noteTemplates || {};
     return `<div class="followup-task-fields followup-workflow-fields" data-followup-task-fields>${hiddenTaskInputs(selection)}
       <div class="followup-workflow-tabs is-four-column" role="radiogroup" aria-label="Activity type">${groups.map(group => { const selected = group.key === selection.group.key; return `<button type="button" class="followup-workflow-tab ${selected ? 'is-selected' : ''}" role="radio" aria-checked="${selected}" aria-pressed="${selected}" data-followup-workflow-type="${escape(group.key)}"><span aria-hidden="true">${group.icon}</span><strong>${escape(group.label)}</strong></button>`; }).join('')}</div>
       ${groups.map(group => workflowPanel(group, selection)).join('')}
-      <div class="followup-note-templates" data-followup-message-templates aria-label="Message templates" ${selection.group.key === 'Message' ? '' : 'hidden'}>${Object.entries(templates).map(([channelName, template]) => `<button type="button" class="table-action" data-followup-note-template="${escape(channelName)}" data-template="${escape(template)}">${escape(channelName)}</button>`).join('')}</div>
       ${canEditManagerRemarks ? `<div class="form-field"><label>Manager remarks <span class="form-hint">Optional</span><textarea name="manager_remarks" rows="2" maxlength="2000" placeholder="Add manager context for this next task.">${escape(managerRemarks)}</textarea></label></div>` : managerRemarks ? `<div class="followup-manager-remarks" aria-label="Manager remarks"><strong>Manager remarks</strong><p>${escape(managerRemarks)}</p></div>` : ''}
     </div>`;
   }
@@ -226,7 +225,10 @@
     const tags = window.AureumCRMStatusTags?.tagValues || window.AureumCustomerConstants?.tags || window.AureumLeadConstants?.tags || ["New","Contacted","Qualified","Cold","Follow-up","Visit Scheduled","Negotiation","Closed Won","No Response","Not Interested","Invalid"];
     const selected = (Array.isArray(selectedTags) ? selectedTags : [tag]).filter(value => tags.includes(value));
     if (!selected.length) selected.push('Follow-up');
-    return `${taskFields({ taskType, taskSubtype, taskChannel, taskOutcome, managerRemarks, canEditManagerRemarks })}<div class="form-field"><label>Sale remarks / customer response<textarea name="note" rows="4" maxlength="2000" required placeholder="What did the customer say? What happens next?"></textarea></label></div>
+    const selection = workflowSelection(taskType, taskSubtype, taskChannel, taskOutcome);
+    const baseRemark = selectionRemark(selection);
+    const initialNote = baseRemark ? `${baseRemark}\nSales Remarks:` : 'Sales Remarks:';
+    return `${taskFields({ taskType, taskSubtype, taskChannel, taskOutcome, managerRemarks, canEditManagerRemarks })}<div class="form-field"><label>Notes / Remarks<textarea name="note" rows="4" maxlength="2000" required placeholder="Add details about this task..." data-followup-auto-remark="${escape(initialNote)}">${escape(initialNote)}</textarea></label></div>
       <input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="custom" />
       <div class="followup-quick-schedule" aria-label="Quick follow-up time"><button type="button" class="table-action" data-followup-quick="30">In 30 minutes</button><button type="button" class="table-action" data-followup-quick="60">In 1 hour</button><button type="button" class="table-action" data-followup-quick="today">Later today</button><button type="button" class="table-action" data-followup-quick="tomorrow">Tomorrow</button></div>
       <div class="form-grid"><div class="form-field"><label>Next contact date<input name="next_due_date" type="date" value="${escape(dueDate)}" min="${escape(minDate)}" required /></label></div>
@@ -265,7 +267,7 @@
   }
   function applyBaseRemark(form, choice, outcome) {
     const textarea = form?.querySelector('textarea[name="note"]');
-    const baseText = workflowRemarks[choice?.id]?.[outcome] || autoRemarks[outcome] || '';
+    const baseText = selectionRemark({ choice, outcome });
     if (!textarea || !baseText) return;
     const automatic = `${baseText}\nSales Remarks:`;
     const previous = textarea.dataset.followupAutoRemark || '';

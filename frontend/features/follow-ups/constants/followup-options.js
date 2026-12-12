@@ -14,10 +14,10 @@
     ],
     overdueTaskTypes: ['Arrange meeting', 'Meet client', 'Follow-ups'],
     noteTemplates: {
-      WhatsApp: 'WhatsApp message sent.\nSale Remarks: ',
-      SMS: 'SMS sent.\nSale Remarks: ',
-      Email: 'Email sent.\nSale Remarks: ',
-      Catalogue: 'Catalogue shared.\nSale Remarks: '
+      WhatsApp: 'WhatsApp message was sent to the customer via WhatsApp.\nSales Remarks:',
+      SMS: 'SMS was sent to the customer via SMS.\nSales Remarks:',
+      Email: 'Email was sent to the customer.\nSales Remarks:',
+      Catalogue: 'Catalogue was shared with the customer.\nSales Remarks:'
     },
     priorities: ['High', 'Medium', 'Low'],
     statuses: ['Pending', 'Contacted', 'Completed', 'Overdue', 'Missed', 'Rescheduled', 'Cancelled'],

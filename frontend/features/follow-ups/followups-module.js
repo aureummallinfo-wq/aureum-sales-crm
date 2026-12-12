@@ -233,9 +233,10 @@
     const notes = Array.isArray(detail.notes) ? detail.notes : [];
     const noteEntries = notes.length ? notes : item.notes ? [{ note: item.notes, user_name: item.last_activity_by, created_at: item.last_activity_at }] : [];
     const followUps = Array.isArray(detail.followUps) ? detail.followUps : [];
+    const taskActivity = (Array.isArray(detail.activity) ? detail.activity : []).filter(entry => entry?.metadata?.task_type || ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups', 'Meeting'].includes(String(entry?.activity_type || '')));
     const activityTime = value => { const date = value ? new Date(value) : null; return date && Number.isFinite(date.getTime()) ? (window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(date) : date.toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true })) : String(value || ''); };
     const noteMarkup = noteEntries.length ? noteEntries.map(entry => `<article class="customer-note"><div class="customer-note-head"><strong>Remark</strong><span>${esc(entry.user_name || entry.user_id || 'Aureum teammate')}</span></div><p>${esc(entry.note || entry.description || '')}</p><time>${esc(activityTime(entry.created_at))}</time></article>`).join('') : '<div class="empty-state">No notes or remarks have been added yet.</div>';
-    const customerHistory = [...followUps.map(entry => ({ kind: 'Follow-up', title: `${value(entry, 'follow_up_type', 'type')} | ${value(entry, 'status', 'lifecycle_status')}`, text: entry.notes || entry.last_activity_description || 'No remark recorded.', actor: value(entry, 'assigned_agent', 'agent'), at: entry.updated_at || entry.created_at, due: entry.due_date ? `${entry.due_date} at ${entry.due_time || ''}` : '' })), ...noteEntries.map(entry => ({ kind: 'Remark', title: 'Customer note', text: entry.note || entry.description || '', actor: entry.user_name || entry.user_id || 'Aureum teammate', at: entry.created_at, due: '' }))].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+    const customerHistory = [...followUps.map(entry => ({ kind: 'Follow-up', title: `${value(entry, 'follow_up_type', 'type')} | ${value(entry, 'status', 'lifecycle_status')}`, text: entry.notes || entry.last_activity_description || 'No remark recorded.', actor: value(entry, 'assigned_agent', 'agent'), at: entry.updated_at || entry.created_at, due: entry.due_date ? `${entry.due_date} at ${entry.due_time || ''}` : '' })), ...taskActivity.map(entry => { const metadata = entry.metadata || {}; const task = metadata.task_type || entry.activity_type || 'Task'; const outcome = metadata.task_outcome || ''; return { kind: 'Task', title: `${task}${outcome ? ` · ${outcome}` : ''}`, text: entry.description || entry.notes || 'Task recorded.', actor: entry.user_name || entry.actor_name || entry.user_id || 'Aureum teammate', at: entry.created_at || entry.occurred_at || entry.updated_at, due: '' }; }), ...noteEntries.map(entry => ({ kind: 'Remark', title: 'Customer note', text: entry.note || entry.description || '', actor: entry.user_name || entry.user_id || 'Aureum teammate', at: entry.created_at, due: '' }))].filter((entry, index, all) => index === all.findIndex(candidate => [candidate.kind, candidate.title, candidate.text, candidate.at].join('|') === [entry.kind, entry.title, entry.text, entry.at].join('|'))).sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
     const customerHistoryMarkup = customerHistory.length ? customerHistory.map(entry => `<article class="followup-history-row customer-history-row"><div class="customer-note-head"><strong>${esc(entry.kind)}: ${esc(entry.title)}</strong><span>${esc(entry.actor)}</span></div><p>${esc(entry.text)}</p><small>${esc(entry.due ? `${entry.due} | ` : '')}${esc(activityTime(entry.at))}</small></article>`).join('') : '<div class="empty-state">No follow-up or remarks have been recorded yet.</div>';
     const historySections = `<div class="drawer-section"><div class="drawer-section-label">Complete customer history</div><div class="followup-history-list">${customerHistoryMarkup}</div></div><div class="drawer-section"><div class="drawer-section-label">Notes & remarks</div><div class="customer-note-list">${noteMarkup}</div></div>`;
     const recentDescription = item.last_activity_description || item.last_activity || customerListNote(item) || 'No customer activity has been recorded yet.';
@@ -244,7 +245,7 @@
     const recentTaskFields = window.AureumFollowUpNoteUI.taskFields({ taskType: recentTaskType, taskSubtype: taskSubtype(item), taskChannel: taskChannel(item), taskOutcome: item.task_outcome || '', managerRemarks: item.manager_remarks || '', canEditManagerRemarks: ['SUPER_ADMIN', 'SALES_MANAGER'].includes(role()) });
     const recentNote = customerListNote(item) || (recentDescription === 'No customer activity has been recorded yet.' ? '' : recentDescription);
     const taskView = `<div class="followup-task-stack" data-followup-drawer-screen="task"><section class="drawer-section followup-task-panel is-recent"><div class="followup-task-heading"><div><span class="eyebrow">Recent Task</span><h3>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'No activity date available')}</div><form id="followup-module-recent-form" class="followup-recent-save-form">${recentTaskFields}<div class="form-field"><label>Notes / Remarks<textarea name="note" rows="4" maxlength="2000" required placeholder="Add or edit the recent task remarks...">${esc(recentNote)}</textarea></label></div><input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="none" /><div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save changes</button></div><p class="form-hint">Update the selected recent task details and remarks. The original task date is not editable here.</p></form></section>
-      <section class="drawer-section followup-task-panel is-next"><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3>${esc(nextPendingTaskType(item))}</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><p class="form-hint">Choose the next task, record the outcome and Sale Remarks, then set the required next date and time.</p><form id="followup-module-reschedule-form">${scheduleFields(item)}<div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save Next Task</button></div>${closed ? '<p class="form-hint">This reminder is closed. Saving opens the next permitted contact for this customer.</p>' : ''}</form></section></div>`;
+      <section class="drawer-section followup-task-panel is-next"><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3>${esc(nextPendingTaskType(item))}</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><p class="form-hint">Choose the next task, record the outcome and Sales Remarks, then set the required next date and time.</p><form id="followup-module-reschedule-form">${scheduleFields(item)}<div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save Next Task</button></div>${closed ? '<p class="form-hint">This reminder is closed. Saving opens the next permitted contact for this customer.</p>' : ''}</form></section></div>`;
     const historyView = `<div data-followup-drawer-screen="history">${historySections}<div class="drawer-section followup-history-note"><div class="drawer-section-label">Add note</div><form id="followup-module-note-form">${window.AureumFollowUpNoteUI.noteFields()}<div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save note</button></div></form></div></div>`;
     return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer"><div class="drawer-header"><div><div class="eyebrow">Follow-up schedule</div><h2>${esc(value(item, 'customer', 'customer_name'))}</h2><p class="page-subtitle">${statusBadge(item)} | ${esc(value(item, 'phone', 'customer_phone'))}</p></div><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div>
       <div class="followup-primary-tabs" role="tablist" aria-label="Task and history views"><button type="button" class="${drawerView === 'task' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'task'}" data-followup-module-drawer-view="task">Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'history'}" data-followup-module-drawer-view="history">History</button></div>${drawerView === 'task' ? taskView : historyView}</aside>`;
@@ -257,23 +258,46 @@
   function renderMessageHistorySection(detail) {
     const followUps = Array.isArray(detail?.followUps) ? detail.followUps : [];
     const notes = Array.isArray(detail?.notes) ? detail.notes : [];
+    const activity = Array.isArray(detail?.activity) ? detail.activity : [];
+    const historyTime = value => { const date = value ? new Date(value) : null; return date && Number.isFinite(date.getTime()) ? (window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(date) : date.toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true })) : String(value || ''); };
+    const metadata = item => item?.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+    const messageChannel = item => {
+      const meta = metadata(item);
+      const raw = meta.task_channel || meta.task_subtype || meta.channel || meta.message_channel || item?.task_channel || item?.task_subtype || item?.channel || item?.message_channel || '';
+      const normalized = String(raw).trim().toLowerCase();
+      return ({ whatsapp: 'WhatsApp', sms: 'SMS', email: 'Email', catalogue: 'Catalogue', 'catalogue sent': 'Catalogue' })[normalized] || '';
+    };
+    const isMessageActivity = item => {
+      const meta = metadata(item);
+      return messageChannel(item) || String(meta.task_type || item?.task_type || item?.activity_type || '').trim().toLowerCase() === 'message';
+    };
     const entries = [
       ...followUps.filter(item => canonicalTaskType(item) === 'Message').map(item => ({
         channel: taskChannel(item) || taskSubtype(item) || 'Message',
+        outcome: item.task_outcome || metadata(item).task_outcome || '',
         text: item.notes || item.last_activity_description || 'Message recorded.',
         actor: value(item, 'assigned_agent', 'agent'),
         at: item.updated_at || item.created_at,
         due: item.due_date ? `${item.due_date} at ${item.due_time || ''}` : ''
       })),
-      ...notes.filter(item => item.channel || item.message_channel || item.metadata?.channel).map(item => ({
-        channel: item.channel || item.message_channel || item.metadata.channel,
+      ...activity.filter(isMessageActivity).map(item => ({
+        channel: messageChannel(item) || 'Message',
+        outcome: metadata(item).task_outcome || item.task_outcome || '',
+        text: item.description || item.notes || 'Message recorded.',
+        actor: item.user_name || item.actor_name || item.last_activity_by || item.user_id || 'Aureum teammate',
+        at: item.created_at || item.occurred_at || item.updated_at,
+        due: ''
+      })),
+      ...notes.filter(isMessageActivity).map(item => ({
+        channel: messageChannel(item) || 'Message',
+        outcome: metadata(item).task_outcome || item.task_outcome || '',
         text: item.note || item.description || 'Message note recorded.',
         actor: item.user_name || item.user_id || 'Aureum teammate',
         at: item.created_at,
         due: ''
       }))
-    ].sort((left, right) => String(right.at || '').localeCompare(String(left.at || '')));
-    const content = entries.length ? entries.map(entry => `<article class="followup-history-row followup-message-history-row"><div class="customer-note-head"><strong>${esc(entry.channel)} message</strong><span>${esc(entry.actor)}</span></div><p>${esc(entry.text)}</p><small>${esc(entry.due ? `${entry.due} | ` : '')}${esc(entry.at || '')}</small></article>`).join('') : '<div class="empty-state">No message history has been recorded yet.</div>';
+    ].filter(entry => entry.text).filter((entry, index, all) => index === all.findIndex(candidate => [candidate.channel, candidate.outcome, candidate.text, candidate.at].join('|') === [entry.channel, entry.outcome, entry.text, entry.at].join('|'))).sort((left, right) => String(right.at || '').localeCompare(String(left.at || '')));
+    const content = entries.length ? entries.map(entry => `<article class="followup-history-row followup-message-history-row"><div class="customer-note-head"><strong>${esc(entry.channel)} message${entry.outcome ? ` · ${esc(entry.outcome)}` : ''}</strong><span>${esc(entry.actor)}</span></div><p>${esc(entry.text)}</p><small>${esc(entry.due ? `${entry.due} | ` : '')}${esc(historyTime(entry.at))}</small></article>`).join('') : '<div class="empty-state">No message history has been recorded yet.</div>';
     return `<div class="drawer-section followup-history-section"><div class="drawer-section-label">Message history</div><div class="followup-history-list">${content}</div></div>`;
   }
   renderFollowupDrawerModule = function renderSectionedFollowupDrawer() {
