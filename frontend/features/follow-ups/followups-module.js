@@ -44,7 +44,6 @@
   const canonicalTaskType = item => taskDefinition(item?.task_type || item?.type || item?.follow_up_type).label;
   const taskSubtype = item => item?.task_subtype || (canonicalTaskType(item) === 'Message' && ['WhatsApp', 'SMS', 'Email', 'Catalogue', 'Catalogue sent'].includes(String(item?.type || item?.follow_up_type || '')) ? String(item.type || item.follow_up_type).replace(' sent', '') : canonicalTaskType(item));
   const taskChannel = item => item?.task_channel || (canonicalTaskType(item) === 'Message' ? taskSubtype(item) : '');
-  const nextPendingTaskType = item => taskDefinition(item?.next_task_type || item?.follow_up_type || item?.type).label;
   const stateForModule = () => {
     state.followupModule = state.followupModule || {};
     const defaults = { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', overdueType: '', leadStatus: '', priority: '', clientType: '', city: '', sortKey: 'dueDate', sortDirection: 'asc', drawerView: 'task', calendarMonth: currentDate().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } };
@@ -152,11 +151,11 @@
 
   function table(itemsToRender) {
     if (!itemsToRender.length) return emptyState();
-    return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table"><thead><tr><th>Name</th><th>Number</th><th>Recent Task</th><th>Next Pending Task</th><th>Last Activity Date</th><th>Status</th><th>Last Activity</th><th>Assigned Agent</th><th>Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const note = customerListNote(item); const recentTask = canonicalTaskType(item); const pendingTask = nextPendingTaskType(item); const activity = item.last_activity_description || item.last_activity || note || 'No activity recorded'; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
+    return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table"><thead><tr><th>Name</th><th>Number</th><th>Recent Task</th><th>Next Pending Task</th><th>Last Activity Date</th><th>Status</th><th>Last Activity</th><th>Assigned Agent</th><th>Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const note = customerListNote(item); const task = canonicalTaskType(item); const activity = item.last_activity_description || item.last_activity || note || 'No activity recorded'; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
       <td><button class="followup-customer-button" data-followup-module-open="${esc(item.id)}"><b>${esc(item.customer)}</b></button>${customerTagChips(item)}</td>
       <td data-followup-phone><div class="followup-phone-cell"><span data-followup-phone-mask>${esc(maskPhone(item.phone))}</span><button type="button" class="followup-phone-info" title="${esc(item.phone)}" aria-label="Full number ${esc(item.phone)}">i</button><button type="button" class="followup-phone-copy" data-followup-module-copy-phone data-phone="${esc(item.phone)}" aria-label="Copy number for ${esc(item.customer)}">Copy</button></div></td>
-      <td><div class="followup-task-cell"><strong>${esc(recentTask)}</strong><span>${esc(taskSubtype(item))}</span></div></td>
-      <td><div class="followup-task-cell is-next"><strong>${esc(pendingTask)}</strong><span>${esc(item.due_date)} at ${esc(item.due_time)}</span></div></td>
+      <td><div class="followup-task-cell"><strong>${esc(task)}</strong><span>${esc(taskSubtype(item))}</span></div></td>
+      <td><div class="followup-task-cell is-next"><strong>${esc(task)}</strong><span>${esc(item.due_date)} at ${esc(item.due_time)}</span></div></td>
       <td>${window.AureumFollowUpNoteUI.activity(item, { dateTimeOnly: true })}</td><td>${statusBadge(item)}</td><td><span class="followup-last-activity" title="${esc(activity)}">${esc(activity)}</span></td><td>${esc(item.agent)}</td>
       <td><button type="button" class="btn btn-secondary btn-sm followup-add-task" data-followup-module-add-task="${esc(item.id)}" data-followup-id="${esc(item.id)}">+ Add New Task</button></td></tr>`; }).join('')}</tbody></table></div>`;
   }
@@ -211,12 +210,11 @@
   function scheduleFields(item = {}) {
     const future = dateUtils.toInstant(item.due_date, item.due_time) > Date.now();
     const next = nextAvailableSchedule();
-    const taskType = nextPendingTaskType(item);
-    const recentMatchesPending = canonicalTaskType(item) === taskType;
+    const taskType = canonicalTaskType(item);
     return window.AureumFollowUpNoteUI.scheduleFields({
       dueDate: future ? item.due_date : next.date,
       dueTime: future ? item.due_time : next.time, minDate: currentDate(), tag: item.followup_tag || item.lead_status, selectedTags: item.followup_tags,
-      taskType, taskSubtype: recentMatchesPending ? taskSubtype(item) : '', taskChannel: recentMatchesPending ? taskChannel(item) : '', taskOutcome: recentMatchesPending ? (item.task_outcome || '') : '', managerRemarks: item.manager_remarks || '',
+      taskType, taskSubtype: item.task_subtype || (taskType === 'Message' ? taskSubtype(item) : ''), taskChannel: taskChannel(item), taskOutcome: item.task_outcome || '', managerRemarks: item.manager_remarks || '',
       canEditManagerRemarks: ['SUPER_ADMIN', 'SALES_MANAGER'].includes(role())
     });
   }
@@ -240,11 +238,8 @@
     const historySections = `<div class="drawer-section"><div class="drawer-section-label">Complete customer history</div><div class="followup-history-list">${customerHistoryMarkup}</div></div><div class="drawer-section"><div class="drawer-section-label">Notes & remarks</div><div class="customer-note-list">${noteMarkup}</div></div>`;
     const recentDescription = item.last_activity_description || item.last_activity || customerListNote(item) || 'No customer activity has been recorded yet.';
     const recentMeta = item.last_activity_by ? `Recorded by ${item.last_activity_by}` : 'Recorded CRM activity';
-    const recentTaskType = canonicalTaskType(item);
-    const recentTaskFields = window.AureumFollowUpNoteUI.taskFields({ taskType: recentTaskType, taskSubtype: taskSubtype(item), taskChannel: taskChannel(item), taskOutcome: item.task_outcome || '', managerRemarks: item.manager_remarks || '', canEditManagerRemarks: ['SUPER_ADMIN', 'SALES_MANAGER'].includes(role()) });
-    const recentNote = customerListNote(item) || (recentDescription === 'No customer activity has been recorded yet.' ? '' : recentDescription);
-    const taskView = `<div class="followup-task-stack" data-followup-drawer-screen="task"><section class="drawer-section followup-task-panel is-recent"><div class="followup-task-heading"><div><span class="eyebrow">Recent Task</span><h3>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'No activity date available')}</div><form id="followup-module-recent-form" class="followup-recent-save-form">${recentTaskFields}<div class="form-field"><label>Notes / Remarks<textarea name="note" rows="4" maxlength="2000" required placeholder="Add or edit the recent task remarks...">${esc(recentNote)}</textarea></label></div><input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="none" /><div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save changes</button></div><p class="form-hint">Update the selected recent task details and remarks. The original task date is not editable here.</p></form></section>
-      <section class="drawer-section followup-task-panel is-next"><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3>${esc(nextPendingTaskType(item))}</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><p class="form-hint">Choose the next task, record the outcome and Sale Remarks, then set the required next date and time.</p><form id="followup-module-reschedule-form">${scheduleFields(item)}<div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save Next Task</button></div>${closed ? '<p class="form-hint">This reminder is closed. Saving opens the next permitted contact for this customer.</p>' : ''}</form></section></div>`;
+    const taskView = `<div class="followup-task-stack" data-followup-drawer-screen="task"><section class="drawer-section followup-task-panel is-recent"><div class="followup-task-heading"><div><span class="eyebrow">Recent Task</span><h3>${esc(canonicalTaskType(item))}</h3></div>${statusBadge(item)}</div><p>${esc(recentDescription)}</p><div class="person-meta">${esc(recentMeta || 'No activity date available')}</div><form id="followup-module-recent-form" class="followup-recent-save-form"><div class="form-field"><label>Recent task message<textarea name="note" rows="3" maxlength="2000" required placeholder="Record the latest customer response or task outcome."></textarea></label></div><input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="none" /><div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save Recent Task</button></div></form></section>
+      <section class="drawer-section followup-task-panel is-next"><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3>${esc(canonicalTaskType(item))}</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><p class="form-hint">Choose the next task, record the outcome and Sale Remarks, then set the required next date and time.</p><form id="followup-module-reschedule-form">${scheduleFields(item)}<div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save Next Task</button></div>${closed ? '<p class="form-hint">This reminder is closed. Saving opens the next permitted contact for this customer.</p>' : ''}</form></section></div>`;
     const historyView = `<div data-followup-drawer-screen="history">${historySections}<div class="drawer-section followup-history-note"><div class="drawer-section-label">Add note</div><form id="followup-module-note-form">${window.AureumFollowUpNoteUI.noteFields()}<div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="submit">Save note</button></div></form></div></div>`;
     return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer"><div class="drawer-header"><div><div class="eyebrow">Follow-up schedule</div><h2>${esc(value(item, 'customer', 'customer_name'))}</h2><p class="page-subtitle">${statusBadge(item)} | ${esc(value(item, 'phone', 'customer_phone'))}</p></div><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div>
       <div class="followup-primary-tabs" role="tablist" aria-label="Task and history views"><button type="button" class="${drawerView === 'task' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'task'}" data-followup-module-drawer-view="task">Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'history'}" data-followup-module-drawer-view="history">History</button></div>${drawerView === 'task' ? taskView : historyView}</aside>`;
@@ -349,7 +344,7 @@
     openFollowup(id);
   }
 
-  async function saveWorkflow(form, endpoint, success, { method = 'POST', closeDrawer = true } = {}) {
+  async function saveWorkflow(form, endpoint, success) {
     if (form.dataset.saving) return;
     form.dataset.saving = 'true';
     window.__aureumFollowupSaveInProgress = true;
@@ -373,24 +368,10 @@
         data.follow_up_type = data.follow_up_type || data.type || 'General Follow-up';
         data.type = data.type || data.follow_up_type;
       }
-      if (method === 'PATCH') {
-        data.notes = data.note || data.notes || '';
-        delete data.note;
-        delete data.type;
-        delete data.follow_up_type;
-        delete data.next_followup_days;
-        delete data.next_due_date;
-        delete data.next_due_time;
-        delete data.customer_contacted;
-      }
-      const response = await apiFetch(endpoint, { method, body: JSON.stringify(data) });
-      if (closeDrawer) {
-        state.drawer = null;
-        state.followupPrefill = null;
-        stateForModule().form = '';
-      } else if (response?.data && state.followupDetail?.data) {
-        state.followupDetail.data = { ...state.followupDetail.data, ...response.data };
-      }
+      await apiFetch(endpoint, { method: 'POST', body: JSON.stringify(data) });
+      state.drawer = null;
+      state.followupPrefill = null;
+      stateForModule().form = '';
       if (state.customers) state.customers.loaded = false;
       if (state.leads) state.leads.loaded = false;
       showToast(success);
@@ -398,7 +379,6 @@
       // for a second full registry request before confirming the save.
       void refreshList().catch(() => {});
       if (state.screen === 'customers' && typeof loadCustomers === 'function') void loadCustomers(true).catch(() => {});
-      if (!closeDrawer && state.drawer) render();
     } catch (error) {
       showToast(error.message);
     } finally {
@@ -527,13 +507,7 @@
     const closed = ['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at);
     const endpoint = !note && closed ? (item.customer_id ? `/api/customers/${item.customer_id}/notes` : `/api/leads/${item.lead_id}/notes`) : `/api/follow-ups/${item.id}/notes`;
     const noteEndpoint = closed ? (item.customer_id ? `/api/customers/${item.customer_id}/notes` : `/api/leads/${item.lead_id}/notes`) : `/api/follow-ups/${item.id}/notes`;
-    if (recent) {
-      const outcome = new FormData(form).get('task_outcome');
-      const terminal = outcome === 'Not Interested';
-      await saveWorkflow(form, terminal ? noteEndpoint : `/api/follow-ups/${item.id}`, terminal ? 'Recent task saved and opportunity marked Not Interested' : 'Recent task updated', { method: terminal ? 'POST' : 'PATCH', closeDrawer: terminal });
-      return;
-    }
-    await saveWorkflow(form, endpoint, note ? 'Note added' : 'Follow-up rescheduled: Contacted');
+    await saveWorkflow(form, recent ? noteEndpoint : endpoint, recent ? 'Recent task saved' : note ? 'Note added' : 'Follow-up rescheduled: Contacted');
   });
 
   if (window.AureumPagination && !window.__aureumFollowupPagerBound) {

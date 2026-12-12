@@ -32,16 +32,6 @@ test('relational follow-up paths persist canonical task data and return activity
   assert.equal(created.task_subtype, 'Email');
   assert.equal(created.task_channel, 'Email');
 
-  const recent = await repository.updateFollowUp(workspace.id, created.id, actor, {
-    notes: 'Customer answered and remains interested.',
-    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested', follow_up_type: 'Call'
-  });
-  assert.equal(recent.follow_up_type, 'Message', 'editing Recent Task must preserve the pending reminder type');
-  assert.equal(recent.task_type, 'Call');
-  assert.equal(recent.task_subtype, 'Answered');
-  assert.equal(recent.task_outcome, 'Interested');
-  assert.equal(recent.task_channel, undefined, 'changing Message to Call must clear the stale channel');
-
   const saved = await repository.addFollowUpNote(workspace.id, created.id, actor, 'Customer connected by phone.', {
     customer_contacted: true, next_followup_days: 'custom', next_due_date: '2099-10-21', next_due_time: '14:45',
     task_type: 'Call', task_subtype: 'connected', task_outcome: 'connected', follow_up_type: 'Call'

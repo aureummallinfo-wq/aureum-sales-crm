@@ -27,23 +27,8 @@ const TASK_TYPE_ALIASES = Object.freeze({
 });
 
 const TASK_CHANNELS = Object.freeze(['WhatsApp', 'SMS', 'Email', 'Catalogue']);
-const CALL_STATES = Object.freeze(['Answered', 'Not answered']);
 const TASK_OUTCOMES = Object.freeze({
-  Call: [
-    'Connected',
-    'Interested',
-    'Needs more details',
-    'Requested site visit',
-    'Asked to call later',
-    'Payment-plan discussion',
-    'Not Interested',
-    'Not Answered',
-    'No answer',
-    'Busy',
-    'Wrong Number',
-    'Phone switched off',
-    'Call rejected'
-  ],
+  Call: ['Not Answered', 'Busy', 'Wrong Number', 'Connected'],
   'Meet client': ['Customer unavailable', 'Visit completed', 'Customer no-show', 'Not Interested']
 });
 
@@ -83,20 +68,19 @@ function canonicalTaskOutcome(value, taskType = '') {
   const allowed = TASK_OUTCOMES[canonicalTaskType(taskType)] || [];
   const exact = lookup(allowed, raw);
   if (exact) return exact;
-  if (allowed.includes('Not Interested') && ['not interested', 'closed lost'].includes(raw.toLowerCase())) return 'Not Interested';
+  if (canonicalTaskType(taskType) === 'Meet client' && ['not interested', 'closed lost'].includes(raw.toLowerCase())) return 'Not Interested';
   return '';
 }
 
-function taskContext(input = {}, { inferNextTaskType = true } = {}) {
+function taskContext(input = {}) {
   const rawType = input.task_type ?? input.activity_type ?? input.current_task_type ?? input.follow_up_type ?? input.type;
   const taskType = canonicalTaskType(rawType);
   if (clean(rawType) && !taskType) throw new Error('Choose a valid task type.');
 
-  // Scheduling commands infer the pending reminder type from the selected
-  // task. Editing a completed/recent activity opts out of that inference so
-  // its task metadata cannot silently rewrite the pending reminder.
-  const rawNextType = input.next_task_type ?? input.next_follow_up_type ?? (inferNextTaskType ? (input.task_type ?? input.follow_up_type ?? input.type) : '');
-  const nextTaskType = clean(rawNextType) ? canonicalTaskType(rawNextType) : (inferNextTaskType ? taskType : '');
+  // The approved drawer schedules the selected primary task. Explicit
+  // next_task_type wins, otherwise use task_type before legacy API labels.
+  const rawNextType = input.next_task_type ?? input.next_follow_up_type ?? input.task_type ?? input.follow_up_type ?? input.type;
+  const nextTaskType = clean(rawNextType) ? canonicalTaskType(rawNextType) : taskType;
   if (clean(rawNextType) && !nextTaskType) throw new Error('Choose a valid next task type.');
 
   const rawChannel = input.task_channel ?? input.channel ?? '';
@@ -108,17 +92,11 @@ function taskContext(input = {}, { inferNextTaskType = true } = {}) {
   const rawSubtype = input.task_subtype ?? '';
   const rawOutcome = input.task_outcome ?? input.outcome ?? '';
   const restrictedOutcomes = TASK_OUTCOMES[taskType];
-  const explicitOutcome = clean(rawOutcome);
-  const restrictedValue = explicitOutcome || (clean(rawSubtype).toLowerCase() !== String(taskType).toLowerCase() ? clean(rawSubtype) : '');
+  const restrictedValue = clean(rawOutcome) || (clean(rawSubtype).toLowerCase() !== String(taskType).toLowerCase() ? clean(rawSubtype) : '');
   const canonicalRestricted = restrictedOutcomes ? canonicalTaskOutcome(restrictedValue, taskType) : '';
   if (restrictedValue && restrictedOutcomes && !canonicalRestricted) throw new Error(`Choose a valid ${taskType} outcome.`);
   const taskOutcome = restrictedOutcomes ? canonicalRestricted : clean(rawOutcome);
-  const callState = taskType === 'Call' ? lookup(CALL_STATES, rawSubtype) : '';
-  const taskSubtype = taskType === 'Message'
-    ? taskChannel
-    : taskType === 'Call' && explicitOutcome && callState
-      ? callState
-      : (canonicalRestricted || clean(rawSubtype));
+  const taskSubtype = taskType === 'Message' ? taskChannel : (canonicalRestricted || clean(rawSubtype));
 
   const managerRemarks = clean(input.manager_remarks, 2000);
   const context = {};
@@ -150,7 +128,6 @@ function metadataForTask(context = {}) {
 module.exports = {
   TASK_TYPES,
   TASK_CHANNELS,
-  CALL_STATES,
   TASK_OUTCOMES,
   canonicalTaskType,
   taskTypeAliases,
