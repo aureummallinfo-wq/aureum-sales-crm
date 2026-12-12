@@ -397,7 +397,7 @@ test('follow-up drawer defaults to Task with Recent above Next Pending, keeps fu
   for (const channel of ['WhatsApp', 'SMS', 'Email', 'Catalogue']) assert.match(html, new RegExp(`data-followup-note-template="${channel}"`));
   assert.doesNotMatch(html, /Customer requested a later call\./);
   assert.doesNotMatch(html, /Reschedule history/);
-  assert.doesNotMatch(html, /Moved to 2026-10-21 � 09:47/);
+  assert.doesNotMatch(html, /Moved to 2026-10-21 · 09:47/);
   assert.doesNotMatch(html, /id="followup-module-reschedule-form"/);
 });
 
