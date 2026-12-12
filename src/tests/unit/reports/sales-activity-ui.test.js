@@ -29,14 +29,16 @@ test('report UI includes the complete filter/reset contract and working-hours ac
   assert.match(v1, /No agents match the selected filters/);
 });
 
-test('report UI matches the approved Figma information hierarchy', () => {
-  for (const heading of ['Activity Performance', 'Next-contact performance', 'Conversion snapshot', 'Lead overview', 'Hourly activity report', 'Follow-up health', 'Top activity agents', 'Manager remarks']) {
-    assert.match(v1.toLowerCase(), new RegExp(heading.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+test('primary report keeps date filtering and removes the extended summary panels', () => {
+  const renderStart = v1.indexOf('function renderReports()');
+  const renderEnd = v1.indexOf('\nfunction reportInsightList', renderStart);
+  const primaryReport = v1.slice(renderStart, renderEnd);
+  assert.match(primaryReport, /<label>Date range<select data-report-date-range>/);
+  assert.match(primaryReport, /data-report-clear-filters/);
+  assert.match(primaryReport, /Agent-wise performance/);
+  for (const heading of ['Recorded sales activity', 'Activity mix', 'Follow-up health', 'Next contact queue', 'Pipeline movement', 'Lead status snapshot', 'Top activity agents', 'Manager remarks', 'Hourly activity report']) {
+    assert.doesNotMatch(primaryReport, new RegExp(heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
-  for (const task of ['Total activities', 'Calls', 'Arrange meetings', 'Messages', 'Meet clients', 'Follow-ups']) assert.match(v1, new RegExp(task));
-  assert.match(v1, /report-activity-drawer/);
-  assert.match(v1, /Next contact queue/);
-  assert.match(v1, /Guidance and action plan/);
 });
 
 test('CSV remains a server-generated feature using the current report filters', () => {
