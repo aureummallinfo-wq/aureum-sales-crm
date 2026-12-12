@@ -494,7 +494,7 @@ function ensureEnhancedReportEvents() {
     if (!form) return;
     event.preventDefault();
     const values = Object.fromEntries(new FormData(form).entries());
-    const agent = state.reports.data?.agents?.find(item => String(item.agentId) === String(values.agentId));
+    const agent = state.reports.data?.agents?.find(item => String(item.agentId) === String(values.agentId)) || (String(state.reports.detail?.agent?.agentId || state.reports.detail?.agent?.id || '') === String(values.agentId) ? state.reports.detail.agent : null);
     const metricMap = { overdue_follow_ups: 'overdueFollowUps', art_percent: 'responseSlaRatePercent', contact_coverage: 'contactCoveragePercent', assigned_leads: 'assignedLeads', closed_won: 'closedWonCount', not_interested: 'notInterestedCount', call: 'call', message: 'message', arrange_meeting: 'arrange_meeting', meet_client: 'meet_client', follow_ups: 'follow_ups' };
     const metricValue = agent && metricMap[values.metricKey] ? agent[metricMap[values.metricKey]] : null;
     const submit = form.querySelector('button[type="submit"]');
@@ -636,10 +636,23 @@ function reportDetailSnapshot(detail = {}) {
     }
   };
 }
-function reportDrawerCoaching(agentId) {
+function legacyReportDrawerCoaching(agentId) {
   const actions = (state.reports?.coachingActions || []).filter(item => String(item.agent_id || item.agentId || '') === String(agentId));
   if (!actions.length) return '<div class="empty-state"><strong>No manager remarks</strong>No coaching action is recorded for this agent in the current report.</div>';
   return `<div class="report-drawer-coaching">${actions.map(item => `<article><div><strong>${AureumUI.escape(item.action_text || item.actionText || '')}</strong><small>${AureumUI.escape(item.metric_key || item.metricKey || 'Report metric')} · Due ${reportDateText(item.due_date || item.dueDate)}</small></div><span class="badge badge-neutral">${AureumUI.escape(String(item.status || 'pending').replace('_', ' '))}</span></article>`).join('')}</div>`;
+}
+// The agent activity report owns its manager-remarks workflow.  Keep this
+// drawer-specific renderer after the legacy read-only helper so the detail
+// screen can save a remark without bringing the removed primary panels back.
+function reportDrawerCoaching(agentId) {
+  const actions = (state.reports?.coachingActions || []).filter(item => String(item.agent_id || item.agentId || '') === String(agentId));
+  const canWrite = ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role);
+  const actionMarkup = actions.length
+    ? `<div class="report-drawer-coaching">${actions.map(item => `<article><div><strong>${AureumUI.escape(item.action_text || item.actionText || '')}</strong><small>${AureumUI.escape(item.metric_key || item.metricKey || 'Report metric')} - Due ${reportDateText(item.due_date || item.dueDate)}</small><small>${item.agent_acknowledged_at ? `Acknowledged${item.agent_acknowledgement ? `: ${AureumUI.escape(item.agent_acknowledgement)}` : ''}` : 'Awaiting agent acknowledgement'}</small></div><label class="coaching-status-control">Status<select data-coaching-status="${AureumUI.escape(item.id)}" data-current-status="${AureumUI.escape(item.status || 'pending')}"><option value="pending" ${item.status === 'pending' ? 'selected' : ''}>Pending</option><option value="in_progress" ${item.status === 'in_progress' ? 'selected' : ''}>In progress</option><option value="completed" ${item.status === 'completed' ? 'selected' : ''}>Completed</option></select></label></article>`).join('')}</div>`
+    : '<div class="empty-state"><strong>No manager remarks yet</strong><p>Record a specific next step for this agent and it will appear here with its due date and status.</p></div>';
+  if (!canWrite) return `${actionMarkup}<div class="empty-state report-drawer-manager-readonly"><strong>Manager-only workspace</strong><p>Manager remarks are visible to permitted sales leadership only.</p></div>`;
+  const metricOptions = [['overdue_follow_ups','Overdue follow-ups'],['art_percent','ART%'],['contact_coverage','Contact coverage'],['assigned_leads','Assigned leads'],['closed_won','Closed Won'],['not_interested','Not Interested'],['call','Calls'],['message','Messages'],['arrange_meeting','Arrange meeting'],['meet_client','Meet client'],['follow_ups','Follow-ups']];
+  return `<form class="coaching-action-form report-drawer-coaching-form" id="manager-coaching-form" data-report-drawer-coaching><input type="hidden" name="agentId" value="${AureumUI.escape(agentId)}" /><div class="report-drawer-coaching-form-agent"><span>Sales agent</span><strong>${AureumUI.escape(state.reports?.detail?.agent?.agentName || state.reports?.detail?.agent?.full_name || 'Selected agent')}</strong></div><label>Metric<select name="metricKey" required>${metricOptions.map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select></label><label>Priority<select name="priority"><option value="normal">Normal</option><option value="low">Low</option><option value="high">High</option><option value="urgent">Urgent</option></select></label><label>Due date<input type="date" name="dueDate" required /></label><label class="coaching-action-wide">Manager remark / action<textarea name="actionText" rows="3" maxlength="2000" required placeholder="Write a specific, measurable next step."></textarea></label><div class="report-drawer-coaching-actions"><button class="btn btn-gold btn-sm" type="submit">Save manager remark</button><small>Saved to this agent's report and sent as an in-app notification.</small></div></form>${actionMarkup}`;
 }
 function renderCompletedReportDrawer() {
   const detail = state.reports.detail;

@@ -342,6 +342,9 @@ test('follow-up drawer defaults to Task with Recent above Next Pending, keeps fu
   assert.match(html, /data-followup-module-drawer-view="task"/);
   assert.match(html, /data-followup-module-drawer-view="history"/);
   assert.ok(html.indexOf('Recent Task') < html.indexOf('Next Pending Task'));
+  assert.match(html, /id="followup-module-recent-form"/);
+  assert.match(html, /Save Recent Task/);
+  assert.match(html, /Save Next Task/);
   const recentTaskMarkup = html.slice(html.indexOf('Recent Task'), html.indexOf('Next Pending Task'));
   assert.doesNotMatch(recentTaskMarkup, /<time|2026-\d{2}-\d{2}/, 'Recent Task must not repeat an activity date/time');
   assert.doesNotMatch(html, /Complete customer history/);
@@ -370,6 +373,9 @@ test('follow-up drawer defaults to Task with Recent above Next Pending, keeps fu
   assert.match(html, /Previous agent note/);
   assert.match(html, /Earlier conversation/);
   assert.match(html, /Earlier Agent/);
+  assert.match(html, /Message history/);
+  assert.match(html, /history-note-templates/);
+  for (const channel of ['WhatsApp', 'SMS', 'Email', 'Catalogue']) assert.match(html, new RegExp(`data-followup-note-template="${channel}"`));
   assert.doesNotMatch(html, /Customer requested a later call\./);
   assert.doesNotMatch(html, /Reschedule history/);
   assert.doesNotMatch(html, /Moved to 2026-10-21 · 09:47/);
@@ -429,12 +435,16 @@ test('rescheduling and adding notes submit the intended workflow payload and clo
   assert.equal(app.requests[0].method, 'POST');
   assert.deepEqual(JSON.parse(app.requests[0].body), { ...reschedule, followup_tags: [reschedule.followup_tag] });
   assert.equal(app.state.drawer, null);
+  const recent = { note: 'Customer confirmed the latest requirement.', customer_contacted: 'true', next_followup_days: 'none' };
+  await app.submit('followup-module-recent-form', recent);
+  assert.equal(app.requests[1].endpoint, '/api/follow-ups/followup/notes');
+  assert.deepEqual(JSON.parse(app.requests[1].body), recent);
   const note = { note: 'Internal preparation.', customer_contacted: 'false', next_followup_days: 'none' };
   await app.submit('followup-module-note-form', note);
-  assert.deepEqual(JSON.parse(app.requests[1].body), note);
+  assert.deepEqual(JSON.parse(app.requests[2].body), note);
   app.state.followupDetail.data.lifecycle_status = 'Completed';
   await app.submit('followup-module-reschedule-form', reschedule);
-  assert.equal(app.requests[2].endpoint, '/api/customers/customer/notes');
+  assert.equal(app.requests[3].endpoint, '/api/customers/customer/notes');
 });
 
 test('next task submission preserves legacy type fields and sends canonical task metadata', async () => {

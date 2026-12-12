@@ -58,6 +58,15 @@ test('manager coaching is rendered from state and agent metadata is escaped befo
   assert.match(v1, /AureumUI\.escape\(\[row\.agentRole, row\.teamName \|\| 'Unassigned'\]/);
 });
 
+test('agent activity detail keeps a manager remarks save surface and status history', () => {
+  assert.match(v1, /function reportDrawerCoaching\(agentId\)/);
+  assert.match(v1, /data-report-drawer-coaching/);
+  assert.match(v1, /Save manager remark/);
+  assert.match(v1, /No manager remarks yet/);
+  assert.match(v1, /data-coaching-status/);
+  assert.match(v1, /Awaiting agent acknowledgement/);
+});
+
 test('report URL state restores canonical filters and legacy agent deep links', () => {
   const defaults = v1.match(/const SALES_REPORT_DEFAULT_FILTERS\s*=\s*Object\.freeze\([^;]+\);/s)?.[0];
   const helperStart = v1.indexOf('function reportFiltersFromUrl(');

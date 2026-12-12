@@ -1120,6 +1120,12 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 .followup-calendar-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .followup-detail-drawer { width: min(570px, 100%); }
 .followup-detail-drawer .drawer-action-row { display: flex; flex-wrap: wrap; gap: 7px; }
+.followup-task-panel { min-width: 0; padding: 17px; overflow: hidden; }
+.followup-task-panel .form-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; align-items: start; }
+.followup-task-panel .form-field { min-width: 0; }
+.followup-task-panel input, .followup-task-panel select, .followup-task-panel textarea { box-sizing: border-box; max-width: 100%; }
+.followup-recent-save-form { display: grid; gap: 2px; margin-top: 15px; padding-top: 15px; border-top: 1px solid var(--line); }
+.followup-recent-save-form .drawer-action-row, .followup-task-panel.is-next .drawer-action-row { justify-content: flex-end; }
 .followup-quick-schedule { display: flex; flex-wrap: wrap; gap: 7px; margin: 2px 0 14px; }
 .followup-quick-schedule .table-action { min-height: 32px; }
 .followup-quick-schedule .table-action.is-selected { color: var(--white); border-color: var(--gold); background: var(--gold); }
@@ -1131,6 +1137,10 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 .followup-history-list { display: grid; gap: 9px; }
 .followup-history-row { display: grid; gap: 4px; padding: 11px; border-left: 3px solid var(--gold); border-radius: 6px; background: #fffaf1; font-size: 11px; }
 .followup-history-row span, .followup-history-row small { color: var(--muted); font-size: 10px; }
+.followup-history-section { border-top: 1px solid var(--line); }
+.followup-message-history-row { border-left-color: var(--blue, #4a8fd8); }
+.history-note-templates { display: flex; flex-wrap: wrap; gap: 7px; margin: 2px 0 9px; }
+.history-note-templates::before { content: 'Prefilled note'; width: 100%; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .followup-table-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 22px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 10px; }
 .followup-sort-controls, .followup-sort-controls label { display: flex; align-items: center; gap: 8px; }
 .followup-sort-controls select { min-height: 32px; padding: 6px 9px; color: var(--ink); border: 1px solid var(--line); border-radius: 7px; background: var(--white); font: inherit; }
@@ -1168,6 +1178,9 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 .followup-manager-remarks strong { font-size: 10px; }
 .followup-manager-remarks p { margin: 5px 0 0; color: var(--muted); font-size: 11px; white-space: pre-wrap; }
 .followup-history-note { margin-top: 14px; border-top: 1px solid var(--line); }
+@media (max-width: 520px) {
+  .followup-task-panel .form-grid { grid-template-columns: minmax(0, 1fr); }
+}
 html[data-theme="dark"] .followup-table-wrap .followup-approved-table thead th,
 html[data-theme="dark"] .followup-task-panel,
 html[data-theme="dark"] .followup-primary-tabs button.active,
@@ -3046,6 +3059,13 @@ html[data-theme="dark"] .app-shell .report-goal-header { background-image: linea
 .report-drawer-coaching article > div { display: grid; gap: 4px; min-width: 0; }
 .report-drawer-coaching strong { color: var(--ink); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .report-drawer-coaching small { color: var(--muted); font-size: 9px; }
+.report-drawer-coaching-form { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 14px 0 16px; }
+.report-drawer-coaching-form-agent { display: grid; align-content: center; gap: 4px; min-height: 42px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); color: var(--muted); font-size: 11px; }
+.report-drawer-coaching-form-agent strong { color: var(--ink); font-size: 13px; }
+.report-drawer-coaching-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; grid-column: 1 / -1; }
+.report-drawer-coaching-actions small { color: var(--muted); font-size: 10px; }
+.report-drawer-coaching article .coaching-status-control { flex: 0 0 130px; }
+.report-drawer-manager-readonly { margin-top: 12px; }
 .report-activity-timeline { margin-top: 4px; }
 html[data-theme="dark"] .app-shell .report-insight-row,
 html[data-theme="dark"] .app-shell .report-drawer-scope,
@@ -3060,6 +3080,8 @@ html[data-theme="dark"] .app-shell .report-drawer-coaching article { background:
   .report-lead-overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .report-activity-drawer-head { padding: 18px 16px 14px; }
   .report-activity-drawer-head h2 { font-size: 24px; }
+  .report-drawer-coaching-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .report-drawer-coaching-actions { align-items: flex-start; flex-direction: column; }
   .report-drawer-scope { grid-template-columns: 1fr 1fr; padding: 12px 16px; }
   .report-drawer-scope .header-actions { grid-column: 1 / -1; }
   .report-activity-drawer .report-drawer-tabs { top: 80px; padding-right: 16px; padding-left: 16px; }

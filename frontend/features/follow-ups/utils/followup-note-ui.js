@@ -19,6 +19,10 @@
     return taskDefinition(label).legacyValue || 'General Follow-up';
   };
   const options = (values, selected = '', emptyLabel = '') => `${emptyLabel ? `<option value="">${escape(emptyLabel)}</option>` : ''}${values.map(value => `<option value="${escape(value)}" ${value === selected ? 'selected' : ''}>${escape(value)}</option>`).join('')}`;
+  const noteTemplateMarkup = () => {
+    const templates = followUpConstants().noteTemplates || {};
+    return `<div class="followup-note-templates history-note-templates" aria-label="Prefilled note templates">${Object.entries(templates).map(([channelName, template]) => `<button type="button" class="table-action" data-followup-note-template="${escape(channelName)}" data-template="${escape(template)}">${escape(channelName)}</button>`).join('')}</div>`;
+  };
 
   function taskFields({ taskType = 'Follow-ups', taskSubtype = '', taskChannel = '', taskOutcome = '', managerRemarks = '', canEditManagerRemarks = false } = {}) {
     const definition = taskDefinition(taskType);
@@ -46,7 +50,7 @@
   }
   function fields({ contacted = false, callNote = false, closed = false } = {}) {
     if(closed) return noteFields() + '<input type="hidden" name="next_followup_days" value="none" /><input type="hidden" name="customer_contacted" value="false" /><p class="form-hint">This opportunity is Not Interested. Notes and history remain available. Choose an active status to reactivate it before scheduling a new follow-up.</p>';
-    return `<div class="form-field"><label>${callNote ? 'Call note / customer response' : 'Note'}<textarea name="note" rows="4" maxlength="2000" required placeholder="What did the customer say? What happens next?"></textarea></label></div>
+    return `<div class="form-field"><label>${callNote ? 'Call note / customer response' : 'Note'}<textarea name="note" rows="4" maxlength="2000" required placeholder="What did the customer say? What happens next?"></textarea></label></div>${noteTemplateMarkup()}
       ${contacted ? '<input type="hidden" name="customer_contacted" value="true" />' : '<div class="form-field"><label>Activity type<select name="customer_contacted"><option value="false">Internal note</option><option value="true">Customer contacted</option></select></label></div>'}
       <div class="form-grid"><div class="form-field"><label>Next contact<select name="next_followup_days" data-next-contact><option value="today">Later today</option><option value="1">Tomorrow</option><option value="2" selected>In 2 days</option><option value="3">In 3 days</option><option value="5">In 5 days</option><option value="7">In 7 days</option><option value="10">In 10 days</option><option value="custom">Choose a date</option><option value="none">No next follow-up</option></select></label></div>
       <div class="form-field" data-next-contact-time><label>Time (Pakistan)<input name="next_due_time" type="time" value="10:00" required /></label></div>
@@ -61,7 +65,7 @@
     return `<div class="followup-latest-response">${escape(description)}</div><div class="person-meta">${escape([item.last_activity_by,time].filter(Boolean).join(' | '))}</div>`;
   }
   function noteFields() {
-    return `<div class="form-field"><label>Note<textarea name="note" rows="4" maxlength="2000" required placeholder="Add a useful detail about this customer."></textarea></label></div><input type="hidden" name="customer_contacted" value="false" /><input type="hidden" name="next_followup_days" value="none" />`;
+    return `<div class="form-field"><label>Note<textarea name="note" rows="4" maxlength="2000" required placeholder="Add a useful detail about this customer."></textarea></label></div>${noteTemplateMarkup()}<input type="hidden" name="customer_contacted" value="false" /><input type="hidden" name="next_followup_days" value="none" />`;
   }
   function scheduleFields({ dueDate = '', dueTime = '10:00', minDate = '', tag = 'Follow-up', selectedTags, taskType = 'Follow-ups', taskSubtype = '', taskChannel = '', taskOutcome = '', managerRemarks = '', canEditManagerRemarks = false } = {}) {
     const tags = window.AureumCRMStatusTags?.tagValues || window.AureumCustomerConstants?.tags || window.AureumLeadConstants?.tags || ["New","Contacted","Qualified","Cold","Follow-up","Visit Scheduled","Negotiation","Closed Won","No Response","Not Interested","Invalid"];
