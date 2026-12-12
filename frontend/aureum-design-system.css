@@ -1217,6 +1217,8 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 /* Plug-and-play task workflow. Each choice is a visible button/card so agents
    can record an activity without opening nested dropdowns. */
 .followup-workflow-panel { display: grid; gap: 17px; min-width: 0; }
+.followup-workflow-panel[hidden],
+.followup-workflow-fields[data-followup-result-set][hidden] { display: none !important; }
 .followup-section-label { display: block; margin: 0 0 8px; color: var(--muted); font-size: 9px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
 .followup-workflow-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--cream-deep); }
 .followup-workflow-tabs.is-four-column { grid-template-columns: repeat(4, minmax(0, 1fr)); }

@@ -378,6 +378,8 @@ test('follow-up drawer keeps Recent Task above Next Pending Task in one continuo
   const recentTaskMarkup = html.slice(html.indexOf('Recent Task'), html.indexOf('Next Pending Task'));
   assert.doesNotMatch(recentTaskMarkup, /<time|2026-\d{2}-\d{2}/, 'Recent Task must not repeat an activity date/time');
   assert.doesNotMatch(html, /Complete customer history/);
+  assert.doesNotMatch(html, /Message history/);
+  assert.doesNotMatch(html, /Notes &(?:amp;)? remarks/);
   assert.match(html, /id="followup-module-reschedule-form"/);
   for (const label of ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups']) assert.match(html, new RegExp(`>${label}<`));
   assert.match(html, /name="follow_up_type" value="General Follow-up" data-followup-legacy-follow-up-type/);
@@ -581,6 +583,59 @@ test('selected workflow tabs inherit their action colour from the shared workflo
   assert.match(sharedRule, /--followup-action:\s*#2f8ff0/);
   assert.match(sharedRule, /--followup-action-soft:/);
   assert.match(selectedTabRule, /background:\s*var\(--followup-action,\s*#2f8ff0\)/);
+});
+
+test('inactive task sections and unselected channel results remain hidden', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'frontend/aureum-design-system.css'), 'utf8');
+  const hiddenRule = css.match(/\.followup-workflow-panel\[hidden\][\s\S]*?\{[^}]+\}/)?.[0] || '';
+  assert.match(hiddenRule, /\.followup-workflow-fields\[data-followup-result-set\]\[hidden\]/);
+  assert.match(hiddenRule, /display:\s*none\s*!important/);
+
+  const app = screen();
+  app.state.followupDetail = {
+    data: {
+      ...reminder('sms-progressive-workflow', '2026-10-20'),
+      customer_id: 'customer',
+      task_type: 'Message',
+      task_subtype: 'SMS',
+      task_channel: 'SMS',
+      task_outcome: 'Delivered',
+      next_task_type: 'Message',
+      follow_up_type: 'SMS'
+    },
+    notes: [], activity: [], followUps: []
+  };
+  app.state.drawer = 'followup';
+  const html = app.drawer();
+  const recentForm = html.match(/<form\b[^>]*id="followup-module-recent-form"[^>]*>[\s\S]*?<\/form>/)?.[0] || '';
+  const nextForm = html.match(/<form\b[^>]*id="followup-module-reschedule-form"[^>]*>[\s\S]*?<\/form>/)?.[0] || '';
+  assert.match(nextForm, /data-followup-workflow-panel="Message"(?![^>]*\bhidden\b)/);
+  for (const panel of ['Call', 'Meeting', 'Follow-up']) {
+    assert.match(nextForm, new RegExp(`data-followup-workflow-panel="${panel}"[^>]*\\bhidden\\b`));
+  }
+  assert.match(nextForm, /data-followup-result-set="sms"(?![^>]*\bhidden\b)/);
+  for (const channel of ['whatsapp', 'email', 'catalogue']) {
+    assert.match(nextForm, new RegExp(`data-followup-result-set="${channel}"[^>]*\\bhidden\\b`));
+  }
+  assert.ok(recentForm.indexOf('data-followup-result-set="sms"') < recentForm.indexOf('<label>Notes / Remarks'));
+  assert.ok(recentForm.indexOf('<label>Notes / Remarks') < recentForm.indexOf('Save changes'));
+  assert.ok(nextForm.indexOf('data-followup-result-set="sms"') < nextForm.indexOf('<label>Notes / Remarks'));
+  assert.ok(nextForm.indexOf('<label>Notes / Remarks') < nextForm.indexOf('name="next_due_date"'));
+  assert.ok(nextForm.indexOf('name="next_due_date"') < nextForm.indexOf('Save Next Task'));
+});
+
+test('follow-up drawer assets share a fresh progressive-disclosure cache version', () => {
+  const index = fs.readFileSync(path.join(ROOT, 'frontend/index.html'), 'utf8');
+  const token = 'followup-progressive=20261212-3';
+  for (const asset of [
+    'aureum-design-system.css',
+    'features/follow-ups/utils/followup-note-ui.js',
+    'features/follow-ups/constants/followup-options.js',
+    'features/follow-ups/followups-module.js'
+  ]) {
+    const escaped = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(index, new RegExp(`${escaped}\\?[^"']*${token}`), `${asset} must force clients to load the progressive drawer`);
+  }
 });
 
 test('New Customer Follow-up selects a permitted customer and saves their note, date, time and tag', async () => {
