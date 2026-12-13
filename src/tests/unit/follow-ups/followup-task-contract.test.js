@@ -4,8 +4,10 @@ const {
   TASK_TYPES,
   canonicalTaskType,
   taskContext,
+  taskCentreContext,
   assertManagerRemarksAccess,
-  activityTypeForTask
+  activityTypeForTask,
+  replaceTaskMetadata
 } = require('../../../../backend/followup-task-contract');
 const { notePlan } = require('../../../../backend/followup-workflow');
 
@@ -24,7 +26,7 @@ test('task context retains the activity, channel, outcome, next task, and manage
     next_task_type: 'Arrange meeting', manager_remarks: '  Review the payment plan.  '
   }), {
     task_type: 'Message', task_subtype: 'WhatsApp', task_channel: 'WhatsApp',
-    next_task_type: 'Arrange meeting', manager_remarks: 'Review the payment plan.'
+    task_outcome: 'Sent', next_task_type: 'Arrange meeting', manager_remarks: 'Review the payment plan.'
   });
 });
 
@@ -34,18 +36,57 @@ test('invalid type, channel, and outcome combinations are rejected', () => {
   assert.throws(() => taskContext({ task_type: 'Call', task_outcome: 'Visit completed' }), /valid Call outcome/);
   assert.throws(() => taskContext({ task_type: 'Call', next_task_type: 'Import' }), /valid next task type/);
   assert.throws(() => taskContext({ task_type: 'Message' }), /Choose WhatsApp/);
+  assert.throws(() => taskContext({ task_type: 'Message', task_channel: 'SMS', task_outcome: 'Opened' }), /valid SMS message result/);
+  assert.throws(() => taskContext({ task_type: 'Message', task_channel: 'Email', task_outcome: 'Delivered' }), /valid Email message result/);
+  assert.throws(() => taskContext({ task_type: 'Message', task_channel: 'Catalogue', task_outcome: 'Read' }), /valid Catalogue message result/);
+});
+
+test('Next Pending Task rejects terminal Not Interested outcomes from stale clients', () => {
+  assert.throws(() => taskCentreContext({
+    recent: {
+      task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected'
+    },
+    next: {
+      task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Not interested'
+    }
+  }), /cannot be scheduled as a Next Pending Task/i);
+});
+
+test('every message channel accepts only its own result matrix', () => {
+  for (const [channel, outcomes] of Object.entries({
+    WhatsApp: ['Sent', 'Delivered', 'Read', 'Customer replied', 'No reply', 'Failed'],
+    SMS: ['Sent', 'Delivered', 'Customer replied', 'No reply', 'Delivery failed'],
+    Email: ['Sent', 'Opened', 'Customer replied', 'No reply', 'Bounced'],
+    Catalogue: ['Sent/shared', 'Customer requested details', 'Customer replied', 'Not delivered']
+  })) {
+    for (const outcome of outcomes) {
+      assert.equal(taskContext({ task_type: 'Message', task_channel: channel, task_outcome: outcome }).task_outcome, outcome);
+    }
+  }
+});
+
+test('replacing a recent task clears stale current metadata and preserves the pending task', () => {
+  assert.deepEqual(replaceTaskMetadata({
+    source: 'test', task_type: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Delivered',
+    next_task_type: 'Message', next_task_subtype: 'SMS', next_task_channel: 'SMS', next_task_outcome: 'Delivered'
+  }, taskContext({ task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested' }, { inferNextTaskType: false })), {
+    source: 'test', task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested',
+    next_task_type: 'Message', next_task_subtype: 'SMS', next_task_channel: 'SMS', next_task_outcome: 'Delivered'
+  });
 });
 
 test('call workflow keeps the Answered state separate from its detailed result', () => {
   assert.deepEqual(taskContext({
     task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested'
   }), {
-    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested', next_task_type: 'Call'
+    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested',
+    next_task_type: 'Call', next_task_subtype: 'Answered', next_task_outcome: 'Interested'
   });
   assert.deepEqual(taskContext({
     task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Phone switched off'
   }), {
-    task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Phone switched off', next_task_type: 'Call'
+    task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Phone switched off',
+    next_task_type: 'Call', next_task_subtype: 'Not answered', next_task_outcome: 'Phone switched off'
   });
 });
 
@@ -64,10 +105,12 @@ test('recent task edits do not infer or rewrite the pending reminder type', () =
 
 test('legacy message channels are inferred and canonicalized', () => {
   assert.deepEqual(taskContext({ follow_up_type: 'Catalogue sent' }), {
-    task_type: 'Message', task_subtype: 'Catalogue', task_channel: 'Catalogue', next_task_type: 'Message'
+    task_type: 'Message', task_subtype: 'Catalogue', task_channel: 'Catalogue', task_outcome: 'Sent/shared',
+    next_task_type: 'Message', next_task_subtype: 'Catalogue', next_task_channel: 'Catalogue', next_task_outcome: 'Sent/shared'
   });
   assert.deepEqual(taskContext({ task_type: 'Call', task_subtype: 'not answered' }), {
-    task_type: 'Call', task_subtype: 'Not Answered', task_outcome: 'Not Answered', next_task_type: 'Call'
+    task_type: 'Call', task_subtype: 'Not Answered', task_outcome: 'Not Answered',
+    next_task_type: 'Call', next_task_subtype: 'Not Answered', next_task_outcome: 'Not Answered'
   });
 });
 

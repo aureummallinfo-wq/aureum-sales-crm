@@ -13,7 +13,8 @@ const { spreadsheetToCsv } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
-const { canonicalTaskType, taskContext, assertManagerRemarksAccess, metadataForTask } = require('./followup-task-contract');
+const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
+const messageFormat = require('../frontend/shared/followup-message-format');
 const { customerCreationPlan } = require('./customer-creation');
 const statusTags = require('../frontend/shared/crm-status-tags');
 const { createMemoryTaskRepository } = require('./memory-task-repository');
@@ -479,7 +480,28 @@ function refreshFollowUpStatuses() {
 
 function followUpView(item) {
   const related=NEON_REPOSITORY ? {} : customers.find(record=>record.id===item.customer_id) || leads.find(record=>record.id===item.lead_id) || {};
-  return { ...item, followup_tags: Array.isArray(related.tags) ? related.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: statusTags.normalize(related.customer_status || related.status || item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
+  return { ...item, ...pendingTaskMetadata(item), followup_tags: Array.isArray(related.tags) ? related.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: statusTags.normalize(related.customer_status || related.status || item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
+}
+function pendingTaskMetadata(item = {}) {
+  if (item.cancelled_by_closure) return {};
+  const pendingType = canonicalTaskType(item.next_task_type || item.follow_up_type || item.type, item.next_task_type || item.follow_up_type || 'Follow-ups');
+  const recentType = canonicalTaskType(item.task_type || item.follow_up_type || item.type, pendingType);
+  const pendingLegacyChannel = pendingType === 'Message' ? messageFormat.canonicalChannel(item.follow_up_type || item.type) : '';
+  const legacyChannel = recentType === 'Message' ? messageFormat.canonicalChannel(item.task_channel || item.task_subtype || (pendingType === recentType ? item.follow_up_type || item.type : '')) : '';
+  const result = { next_task_type: item.next_task_type || pendingType };
+  if (item.next_task_subtype) result.next_task_subtype = item.next_task_subtype;
+  if (item.next_task_channel) result.next_task_channel = item.next_task_channel;
+  if (item.next_task_outcome) result.next_task_outcome = item.next_task_outcome;
+  if (pendingLegacyChannel) {
+    if (!result.next_task_subtype) result.next_task_subtype = pendingLegacyChannel;
+    if (!result.next_task_channel) result.next_task_channel = pendingLegacyChannel;
+  }
+  if (pendingType === recentType) {
+    if (!result.next_task_subtype && (item.task_subtype || legacyChannel)) result.next_task_subtype = item.task_subtype || legacyChannel;
+    if (!result.next_task_channel && (item.task_channel || legacyChannel)) result.next_task_channel = item.task_channel || legacyChannel;
+    if (!result.next_task_outcome && item.task_outcome) result.next_task_outcome = item.task_outcome;
+  }
+  return result;
 }
 
 function findFollowUp(id) { return followUps.find(item => item.id === id); }
@@ -491,6 +513,107 @@ function addFollowUpActivity(item, userId, activityType, description, metadata =
   addCustomerActivity(item.customer_id, userId, activityType, description, metadata);
   const customer = customers.find(entry => entry.id === item.customer_id);
   if (customer?.lead_id) addLeadActivity(customer.lead_id, userId, activityType, description, metadata);
+}
+
+function saveMemoryTaskCentre(user, item, input = {}) {
+  const { recent, next, selectedNext, terminal } = taskCentreContext(input);
+  assertManagerRemarksAccess(recent, user);
+  if (!terminal) assertManagerRemarksAccess(selectedNext, user);
+  const recentInput = input.recent;
+  const nextInput = terminal ? {} : input.next;
+  const recentRawNote = recentInput.notes ?? recentInput.note ?? '';
+  const nextRawNote = nextInput.notes ?? nextInput.note ?? nextInput.next_task_notes ?? '';
+  if (!String(recentRawNote).trim() && recent.task_type !== 'Message') throw new Error('Recent Task notes are required.');
+  if (!terminal && !String(nextRawNote).trim() && selectedNext.task_type !== 'Message') throw new Error('Next Pending Task notes are required.');
+  const recentNote = messageFormat.normalizeTaskNote(recent, safeText(recentRawNote, 2000));
+  const nextNote = terminal ? '' : messageFormat.normalizeTaskNote(selectedNext, safeText(nextRawNote, 2000));
+  const dueDate = String(nextInput.due_date ?? nextInput.next_due_date ?? '').trim();
+  const dueTime = String(nextInput.due_time ?? nextInput.next_due_time ?? '').trim();
+  const schedule = terminal ? null : validateFollowUpSchedule(dueDate, dueTime);
+  const rawTags = terminal ? [] : nextInput.followup_tags ?? nextInput.followup_tag;
+  const tags = [...new Set((Array.isArray(rawTags) ? rawTags : rawTags == null || rawTags === '' ? [] : [rawTags]).map(value => String(value).trim()).filter(Boolean))];
+  if (tags.some(tag => !statusTags.isValidTag(tag))) throw new Error('Choose valid CRM status tags.');
+  if (!terminal && tags.some(tag => statusTags.isTerminal('', [tag]))) throw new Error('A terminal status cannot be combined with a Next Pending Task.');
+  if (['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at)) throw new Error('This follow-up is closed. Schedule a new follow-up from the customer profile.');
+  if (item.cancelled_by_closure) throw new Error('Cancelled follow-up cannot be restored; create a new follow-up.');
+
+  const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
+  const lead = leads.find(record => record.id === (item.lead_id || customer?.lead_id));
+  const now = new Date().toISOString();
+  const recentMetadata = metadataForTask(recent);
+  const combinedTaskMetadata = { ...recentMetadata, ...(terminal ? {} : next) };
+  let metadata = replaceTaskMetadata(item.metadata || {}, recent);
+  TASK_METADATA_KEYS.forEach(key => { delete item[key]; });
+  Object.assign(item, recentMetadata);
+
+  if (terminal) {
+    NEXT_TASK_METADATA_KEYS.forEach(key => { delete item[key]; delete metadata[key]; });
+    delete item.next_task_notes;
+    delete metadata.next_task_notes;
+    metadata = { ...metadata, ...recentMetadata, terminal_status: 'Not Interested' };
+    item.notes = recentNote;
+    item.metadata = metadata;
+    const related = followUps.filter(record => !['Completed', 'Cancelled'].includes(record.status)
+      && ((customer && record.customer_id === customer.id) || (lead && record.lead_id === lead.id)));
+    for (const record of [lead, customer].filter(Boolean)) {
+      if (record === lead) record.status = 'Not Interested';
+      else record.customer_status = 'Not Interested';
+      record.lifecycle_version = Math.max(Number(record.lifecycle_version || 0), 1);
+      record.next_follow_up_at = null;
+      record.tags = statusTags.withStatus(record.tags, ['Not Interested']);
+      record.updated_at = now;
+    }
+    for (const record of related) {
+      record.status = 'Cancelled';
+      record.cancelled_by_closure = true;
+      record.completed_at = null;
+      record.updated_at = now;
+      record.metadata = { ...(record.metadata || {}), cancellation_reason: 'Opportunity Not Interested', cancelled_at: now };
+      if (record !== item) addFollowUpActivity(record, user.id, 'Follow-up cancelled', 'Opportunity Not Interested');
+    }
+    addOpportunityNotInterestedNotification(lead, user);
+  } else {
+    NEXT_TASK_METADATA_KEYS.forEach(key => { delete item[key]; });
+    Object.assign(item, next);
+    item.next_task_notes = nextNote;
+    metadata = replaceTaskMetadata(metadata, next);
+    metadata = {
+      ...metadata,
+      ...combinedTaskMetadata,
+      next_task_notes: nextNote,
+      due_date: dueDate,
+      due_time: dueTime,
+      rescheduled_from_date: item.due_date,
+      rescheduled_from_time: item.due_time,
+      reschedule_reason: 'Task Centre updated.',
+      reschedule_history: [...(item.reschedule_history || []), { fromDate: item.due_date, fromTime: item.due_time, toDate: dueDate, toTime: dueTime, reason: 'Task Centre updated.', changedBy: user.id, createdAt: now }]
+    };
+    Object.assign(item, {
+      follow_up_type: selectedNext.task_type,
+      due_date: schedule.due_date,
+      due_time: schedule.due_time,
+      priority: nextInput.priority || item.priority || 'Medium',
+      status: 'Rescheduled',
+      completed_at: null,
+      notes: recentNote,
+      metadata
+    });
+    if (tags.length) {
+      item.followup_tag = tags[0];
+      item.followup_tags = tags;
+      for (const record of [lead, customer].filter(Boolean)) record.tags = statusTags.withStatus(record.tags, tags);
+    }
+  }
+
+  const summary = { last_activity_at: now, last_activity_type: recent.task_type, last_activity_description: recentNote, last_activity_by: user.full_name || user.id, last_activity_user_id: user.id };
+  Object.assign(item, summary, { updated_at: now });
+  item.metadata = { ...(item.metadata || {}), ...summary };
+  if (customer) customerNotes.set(customer.id, [{ id: crypto.randomUUID(), note: recentNote, user_id: user.id, user_name: user.full_name, created_at: now, ...combinedTaskMetadata }, ...(customerNotes.get(customer.id) || [])]);
+  addFollowUpActivity(item, user.id, recent.task_type, recentNote, combinedTaskMetadata);
+  memoryFollowUpWorkflow().clearNotifications([item.id]);
+  memoryFollowUpWorkflow().refresh(lead?.id, customer?.id);
+  persistState();
+  return followUpView(item);
 }
 
 function addFollowUpNotification(item, eventKey = 'follow_up_due') {
@@ -2587,7 +2710,7 @@ async function handle(req, res) {
   }
 
   const followUpMatch = url.pathname.match(/^\/api\/follow-ups\/([^/]+)$/);
-  const followUpActionMatch = url.pathname.match(/^\/api\/follow-ups\/([^/]+)\/(reschedule|complete|missed|cancel|notes|activity)$/);
+  const followUpActionMatch = url.pathname.match(/^\/api\/follow-ups\/([^/]+)\/(reschedule|complete|missed|cancel|notes|activity|task-centre)$/);
   if (followUpMatch && req.method === 'GET') {
     const user = requireAuth(req, res); const item = findFollowUp(followUpMatch[1]);
     if (!item) { json(res, 404, { error: 'Follow-up not found' }); return; }
@@ -2605,15 +2728,15 @@ async function handle(req, res) {
     let task;
     try { task = taskContext(body, { inferNextTaskType: false }); assertManagerRemarksAccess(task, user); }
     catch (error) { json(res, 422, { error: error.message }); return; }
+    if (body.notes !== undefined) body.notes = messageFormat.normalizeTaskNote(task, safeText(body.notes, 2000));
     ['due_date', 'due_time', 'priority', 'notes'].forEach(field => { if (body[field] !== undefined) item[field] = typeof body[field] === 'string' ? safeText(body[field], field === 'notes' ? 2000 : 120) : body[field]; });
     const taskMetadata = metadataForTask(task);
-    if (task.task_type && task.task_type !== 'Message') {
-      delete item.task_channel;
-      if (item.metadata) delete item.metadata.task_channel;
-    }
+    Object.assign(item, pendingTaskMetadata(item));
+    if (task.task_type) TASK_METADATA_KEYS.forEach(key => { delete item[key]; });
+    if (task.next_task_type) NEXT_TASK_METADATA_KEYS.forEach(key => { delete item[key]; });
     Object.assign(item, taskMetadata);
     if (task.next_task_type) item.follow_up_type = task.next_task_type;
-    item.metadata = { ...(item.metadata || {}), ...taskMetadata };
+    item.metadata = replaceTaskMetadata(item.metadata, task);
     item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up updated', body.notes || 'Follow-up details updated', taskMetadata); persistState(); json(res, 200, { data: followUpView(item) }); return;
   }
   if (followUpActionMatch) {
@@ -2622,6 +2745,11 @@ async function handle(req, res) {
     if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied — follow-up is outside your ownership scope' }); return; }
     if (action === 'activity' && req.method === 'GET') { json(res, 200, { data: followUpActivities.get(item.id) || [] }); return; }
     const body = await readBody(req);
+    if (action === 'task-centre' && req.method === 'PATCH') {
+      try { json(res, 200, { data: saveMemoryTaskCentre(user, item, body) }); }
+      catch (error) { json(res, /closed|cancelled|cannot be restored/i.test(error.message || '') ? 409 : 422, { error: error.message }); }
+      return;
+    }
     if (item.cancelled_by_closure && action !== 'notes') {json(res,409,{error:'Cancelled follow-up cannot be restored; create a new follow-up'});return;}
     if (action === 'reschedule' && req.method === 'PATCH') { if (!body.due_date || !body.due_time || !validateIsoDate(body.due_date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) { json(res, 400, { error: 'A valid new date and time are required' }); return; } try { validateFollowUpSchedule(body.due_date, body.due_time); } catch (error) { json(res, 422, { error: error.message }); return; } const previous = { fromDate: item.due_date, fromTime: item.due_time, toDate: body.due_date, toTime: body.due_time, reason: safeText(body.reason, 500) }; item.rescheduled_from_date = item.due_date; item.rescheduled_from_time = item.due_time; item.reschedule_reason = previous.reason; item.reschedule_history = [...(item.reschedule_history || []), previous]; item.due_date = body.due_date; item.due_time = body.due_time; item.status = 'Rescheduled'; item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up rescheduled', previous.reason || `Moved to ${item.due_date} at ${item.due_time}`); memoryFollowUpWorkflow().refresh(item.lead_id,item.customer_id); json(res, 200, { data: followUpView(item) }); return; }
     if (action === 'complete' && req.method === 'PATCH') { item.status = 'Completed'; item.completed_at = new Date().toISOString(); item.completed_by = user.id; item.completion_note = safeText(body.completion_note || body.note, 2000); item.customer_response = safeText(body.customer_response, 1000); item.updated_at = new Date().toISOString(); addFollowUpActivity(item, user.id, 'Follow-up completed', item.completion_note || 'Follow-up marked as completed'); addFollowUpNotification(item, 'follow_up_completed'); if (body.next_due_date && body.next_due_time && validateIsoDate(body.next_due_date) && /^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.next_due_time))) { item.next_follow_up = { due_date: body.next_due_date, due_time: body.next_due_time }; } memoryFollowUpWorkflow().refresh(item.lead_id,item.customer_id); json(res, 200, { data: followUpView(item) }); return; }

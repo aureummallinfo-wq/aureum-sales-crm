@@ -2,7 +2,8 @@ const crypto = require('node:crypto');
 const dates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { notePlan, activitySummary, uniqueFollowUps } = require('./followup-workflow');
 const statusTags = require('../frontend/shared/crm-status-tags');
-const { taskContext, assertManagerRemarksAccess, activityTypeForTask, metadataForTask } = require('./followup-task-contract');
+const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, taskContext, assertManagerRemarksAccess, activityTypeForTask, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
+const messageFormat = require('../frontend/shared/followup-message-format');
 
 function createMemoryFollowUpWorkflow({ leads, customers, followUps, users, notifications, customerNotes, addLeadActivity, addCustomerActivity, addFollowUpActivity, canViewFollowUp }) {
   function touch(leadId, customerId, userId, type, description) {
@@ -29,6 +30,8 @@ function createMemoryFollowUpWorkflow({ leads, customers, followUps, users, noti
     if (statusTags.isTerminal(customer.customer_status, customer.tags)) throw new Error('Closed opportunity cannot have active follow-ups');
     const task = taskContext(input);
     assertManagerRemarksAccess(task, user);
+    const requestedNote = input.notes ?? input.note;
+    const normalizedNote = requestedNote === undefined ? undefined : messageFormat.normalizeTaskNote(task, requestedNote);
     const related = followUps.filter(item => (item.customer_id === customer.id || (!item.customer_id && item.lead_id === customer.lead_id)) && canViewFollowUp(user,item));
     let item = uniqueFollowUps(related)[0];
     const created = !item;
@@ -45,9 +48,11 @@ function createMemoryFollowUpWorkflow({ leads, customers, followUps, users, noti
       item.customer_id = customer.id; item.lead_id = customer.lead_id;
     }
     Object.assign(item, { due_date:input.due_date, due_time:input.due_time, follow_up_type:task.next_task_type || item.follow_up_type || 'Follow-ups',
-      priority:input.priority || item.priority || 'Medium', notes:input.notes ?? input.note ?? item.notes ?? '', updated_at:now });
+      priority:input.priority || item.priority || 'Medium', notes:normalizedNote ?? item.notes ?? '', updated_at:now });
+    if (task.task_type) TASK_METADATA_KEYS.forEach(key => { delete item[key]; });
+    if (task.next_task_type) NEXT_TASK_METADATA_KEYS.forEach(key => { delete item[key]; });
     Object.assign(item, metadataForTask(task));
-    item.metadata = { ...(item.metadata || {}), ...metadataForTask(task) };
+    item.metadata = replaceTaskMetadata(item.metadata, task);
     if (input.followup_tag) { item.followup_tag = input.followup_tag; item.followup_tags = input.followup_tags || [input.followup_tag]; }
     for (const duplicate of related) if (duplicate !== item && !['Completed','Cancelled'].includes(duplicate.status)) {
       duplicate.status = 'Cancelled'; duplicate.consolidated_into = item.id;
@@ -61,6 +66,7 @@ function createMemoryFollowUpWorkflow({ leads, customers, followUps, users, noti
 
   function saveNote(user, { leadId, customerId, followUpId, note, input = {} }) {
     let plan = notePlan(input);
+    note = messageFormat.normalizeTaskNote(plan, note);
     const terminalCommand = Boolean(plan.terminal_status);
     assertManagerRemarksAccess(plan, user);
     const taskMetadata = metadataForTask(plan);
@@ -109,8 +115,10 @@ function createMemoryFollowUpWorkflow({ leads, customers, followUps, users, noti
         target.status='Rescheduled';target.completed_at=null;target.snoozed_until=plan.schedule.due_at;
       } else if (plan.contacted) { target.status='Completed';target.completed_at=entry.created_at; }
       target.notes=note;
+      if (plan.task_type) TASK_METADATA_KEYS.forEach(key => { delete target[key]; });
+      if (plan.next_task_type) NEXT_TASK_METADATA_KEYS.forEach(key => { delete target[key]; });
       Object.assign(target,taskMetadata);
-      target.metadata={...(target.metadata||{}),...taskMetadata};
+      target.metadata=replaceTaskMetadata(target.metadata, plan);
     } else if (plan.contacted && plan.schedule) {
       target = { id:`followup_${crypto.randomUUID()}`, customer_id:customer?.id,lead_id:lead?.id,customer_name:customer?.full_name || lead?.full_name,customer_phone:customer?.phone || lead?.phone,assigned_agent_id:customer?.assigned_agent_id || lead?.assigned_agent_id || user.id,assigned_agent:customer?.assigned_agent || lead?.assigned_agent || user.full_name,assigned_team_id:customer?.assigned_team_id || lead?.assigned_team_id || user.team_id,created_by:user.id,follow_up_type:plan.next_task_type || 'Follow-ups',due_date:plan.schedule.due_date,due_time:plan.schedule.due_time,status:'Rescheduled',priority:'Medium',notes:note,created_at:entry.created_at,metadata:{...taskMetadata},...taskMetadata };
       followUps.unshift(target);

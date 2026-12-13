@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const { activitySummary } = require('../followup-workflow');
 const statusTags = require('../../frontend/shared/crm-status-tags');
 const { assertManagerRemarksAccess, activityTypeForTask, metadataForTask } = require('../followup-task-contract');
+const messageFormat = require('../../frontend/shared/followup-message-format');
 
 function createFollowUpPipeline(sql, resolveUserId, resolveTeamId) {
   async function recordActivity(workspace, actor, { leadId = null, customerId = null, type, description, metadata = {} }) {
@@ -48,16 +49,18 @@ function createFollowUpPipeline(sql, resolveUserId, resolveTeamId) {
 
   async function saveNote(workspace, actor, { leadId = null, customerId = null, followUpId = null, note, plan }) {
     assertManagerRemarksAccess(plan, actor);
+    const normalizedNote = messageFormat.normalizeTaskNote(plan, note);
     const actorId = await resolveUserId(workspace, actor.id);
     const teamId = await resolveTeamId(workspace, actor.team_id);
     const noteId = crypto.randomUUID();
     const type = activityTypeForTask(plan, plan.contacted);
-    const summary = { ...activitySummary(type, note, actor), ...metadataForTask(plan), ...(plan.tag ? { followup_tag: plan.tag, followup_tags: plan.tags } : {}) };
+    const summary = { ...activitySummary(type, normalizedNote, actor), ...metadataForTask(plan), ...(plan.tag ? { followup_tag: plan.tag, followup_tags: plan.tags } : {}) };
     const schedule = plan.schedule;
     // Replace the previous status tag while retaining unrelated historical labels.
     const tagMetadata = `CASE WHEN $17::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('tags',
       coalesce((SELECT jsonb_agg(value) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(metadata->'tags')='array' THEN metadata->'tags' ELSE '[]'::jsonb END)
         WHERE NOT ($19::jsonb ? (value #>> '{}'))),'[]'::jsonb) || $18::jsonb) END`;
+    const replaceTaskMetadataSql = source => `(CASE WHEN $12::jsonb ? 'next_task_type' THEN (CASE WHEN $12::jsonb ? 'task_type' THEN ${source}-'task_type'-'task_subtype'-'task_channel'-'task_outcome' ELSE ${source} END)-'next_task_type'-'next_task_subtype'-'next_task_channel'-'next_task_outcome' ELSE (CASE WHEN $12::jsonb ? 'task_type' THEN ${source}-'task_type'-'task_subtype'-'task_channel'-'task_outcome' ELSE ${source} END) END)`;
     const result = await sql.query(`WITH context AS (
         SELECT l.id AS lead_id,c.id AS customer_id,l.lifecycle_version,
           coalesce(c.assigned_agent_id,l.assigned_agent_id,$4::uuid) AS agent_id,
@@ -86,7 +89,7 @@ function createFollowUpPipeline(sql, resolveUserId, resolveTeamId) {
           completed_at=CASE WHEN $8 AND $9::timestamptz IS NULL THEN now() WHEN $9::timestamptz IS NOT NULL THEN NULL ELSE f.completed_at END,
           due_at=coalesce($9::timestamptz,f.due_at),
           follow_up_type=CASE WHEN $9::timestamptz IS NOT NULL THEN coalesce($20::text,f.follow_up_type) ELSE f.follow_up_type END,
-          notes=$7,updated_at=now(),metadata=(CASE WHEN NOT $8 AND $9::timestamptz IS NOT NULL THEN f.metadata-'outcome' ELSE f.metadata END) || $12::jsonb || CASE WHEN $8 THEN
+          notes=$7,updated_at=now(),metadata=(CASE WHEN NOT $8 AND $9::timestamptz IS NOT NULL THEN ${replaceTaskMetadataSql('f.metadata')}-'outcome' ELSE ${replaceTaskMetadataSql('f.metadata')} END) || $12::jsonb || CASE WHEN $8 THEN
             jsonb_build_object('outcome','Contacted','contacted_at',now(),'completion_note',$7::text) ELSE '{}'::jsonb END || CASE WHEN $9::timestamptz IS NOT NULL THEN jsonb_build_object('due_date',$10::text,'due_time',$11::text,'snoozed_until',$9::text,
             'rescheduled_from_date',to_char(f.due_at AT TIME ZONE 'Asia/Karachi','YYYY-MM-DD'),
             'rescheduled_from_time',to_char(f.due_at AT TIME ZONE 'Asia/Karachi','HH24:MI'),
@@ -104,7 +107,7 @@ function createFollowUpPipeline(sql, resolveUserId, resolveTeamId) {
         FROM context c LEFT JOIN candidate old ON true WHERE $8 AND $9::timestamptz IS NOT NULL AND NOT EXISTS (SELECT 1 FROM changed)
         ON CONFLICT (workspace_id,legacy_id) DO UPDATE SET due_at=EXCLUDED.due_at,status=EXCLUDED.status,completed_at=NULL,deleted_at=NULL,
           assigned_agent_id=EXCLUDED.assigned_agent_id,assigned_team_id=EXCLUDED.assigned_team_id,
-          follow_up_type=EXCLUDED.follow_up_type,notes=EXCLUDED.notes,updated_at=now(),metadata=crm.follow_ups.metadata || EXCLUDED.metadata || jsonb_build_object('reschedule_history',
+          follow_up_type=EXCLUDED.follow_up_type,notes=EXCLUDED.notes,updated_at=now(),metadata=${replaceTaskMetadataSql('crm.follow_ups.metadata').replaceAll('$12::jsonb', 'EXCLUDED.metadata')} || EXCLUDED.metadata || jsonb_build_object('reschedule_history',
             coalesce(crm.follow_ups.metadata->'reschedule_history','[]'::jsonb) || jsonb_build_array(jsonb_build_object(
               'fromDate',to_char(crm.follow_ups.due_at AT TIME ZONE 'Asia/Karachi','YYYY-MM-DD'),
               'fromTime',to_char(crm.follow_ups.due_at AT TIME ZONE 'Asia/Karachi','HH24:MI'),
@@ -139,11 +142,11 @@ function createFollowUpPipeline(sql, resolveUserId, resolveTeamId) {
         INSERT INTO crm.customer_activities (customer_id,actor_user_id,activity_type,description,metadata)
         SELECT customer_id,$4,$16,$7,$12::jsonb || jsonb_build_object('note_id',$14::text) FROM context WHERE customer_id IS NOT NULL
       ), touch_lead AS (
-        UPDATE crm.leads SET metadata=metadata || $12::jsonb || ${tagMetadata},
+        UPDATE crm.leads SET metadata=${replaceTaskMetadataSql('metadata')} || $12::jsonb || ${tagMetadata},
           last_contacted_at=CASE WHEN $8 THEN now() ELSE last_contacted_at END,updated_at=now()
         WHERE id IN (SELECT lead_id FROM context)
       ), touch_customer AS (
-        UPDATE crm.customers SET metadata=metadata || $12::jsonb || ${tagMetadata} || CASE WHEN $8 THEN jsonb_build_object('last_contacted_at',now()) ELSE '{}'::jsonb END,
+        UPDATE crm.customers SET metadata=${replaceTaskMetadataSql('metadata')} || $12::jsonb || ${tagMetadata} || CASE WHEN $8 THEN jsonb_build_object('last_contacted_at',now()) ELSE '{}'::jsonb END,
           updated_at=now()
         WHERE id IN (SELECT customer_id FROM context)
       ), audit AS (
@@ -161,13 +164,13 @@ function createFollowUpPipeline(sql, resolveUserId, resolveTeamId) {
       ) SELECT $14::text AS id,$7::text AS note,now() AS created_at,
         coalesce((SELECT legacy_id FROM next_followup),(SELECT legacy_id FROM candidate)) AS next_follow_up_id,
         (SELECT count(*)::integer FROM changed) AS affected_followups`,
-    [workspace,leadId,customerId,actorId,teamId,actor.role,note,plan.contacted,schedule?.due_at || null,schedule?.due_date || null,schedule?.due_time || null,
+    [workspace,leadId,customerId,actorId,teamId,actor.role,normalizedNote,plan.contacted,schedule?.due_at || null,schedule?.due_date || null,schedule?.due_time || null,
       JSON.stringify(summary),followUpId,noteId,`followup_${crypto.randomUUID()}`,type,plan.tag || null,JSON.stringify(plan.tags || []),JSON.stringify(statusTags.values),plan.next_task_type || plan.task_type || null]);
     // An internal note does not change the next scheduled action. Avoid a
     // second aggregate query for the common note-only path; contacted notes
     // and scheduled notes still recalculate the lead/customer next action.
     if (schedule || plan.contacted) await refreshNextAction(workspace, leadId, customerId);
-    return { ...result[0], user_id: actor.id, user_name: actor.full_name, customer_contacted: plan.contacted };
+    return { ...result[0], note: normalizedNote, user_id: actor.id, user_name: actor.full_name, customer_contacted: plan.contacted };
   }
 
   async function consolidate(workspace, actor, followUpId) {

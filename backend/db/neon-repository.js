@@ -2,7 +2,7 @@ const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
 const { canViewOwnedRecord, hasCompanyDataAccess, isSalesManagerScopeRole } = require('../security-utils');
 const { createFollowUpPipeline } = require('./followup-pipeline');
-const { notePlan, terminalStatusFromTags, displayStatus, uniqueFollowUps, activitySummary } = require('../followup-workflow');
+const { notePlan, validateFollowUpSchedule, terminalStatusFromTags, displayStatus, uniqueFollowUps, activitySummary } = require('../followup-workflow');
 const { customerCreationPlan } = require('../customer-creation');
 const { insertLeadCustomer } = require('./customer-creation');
 const { deriveAureumEmail } = require('../user-email');
@@ -11,7 +11,8 @@ const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
 const { analyzePhone, clientTypeForPhone, sameSupportingIdentity } = require('../phone-quality');
 const { transitionCoachingAction } = require('../manager-coaching');
-const { canonicalTaskType, taskTypeAliases, taskContext, assertManagerRemarksAccess, metadataForTask } = require('../followup-task-contract');
+const { canonicalTaskType, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
+const messageFormat = require('../../frontend/shared/followup-message-format');
 
 function hashToken(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -916,9 +917,33 @@ function createNeonRepository(sql) {
 
   function followUpRecord(row) {
     const metadata = valueObject(row.metadata); const parts = localDateParts(row.due_at);
+    const rawFollowUpType = row.follow_up_type || metadata.follow_up_type || '';
+    const pendingType = canonicalTaskType(rawFollowUpType, rawFollowUpType || 'Follow-ups');
+    const recentType = canonicalTaskType(metadata.task_type || rawFollowUpType, pendingType);
+    const pendingLegacyChannel = pendingType === 'Message' ? messageFormat.canonicalChannel(rawFollowUpType) : '';
+    const legacyChannel = recentType === 'Message' ? messageFormat.canonicalChannel(metadata.task_channel || metadata.task_subtype || (pendingType === recentType ? rawFollowUpType : '')) : '';
+    if (!metadata.task_type && recentType) metadata.task_type = recentType;
+    if (recentType === 'Message' && legacyChannel) {
+      if (!metadata.task_channel) metadata.task_channel = legacyChannel;
+      if (!metadata.task_subtype) metadata.task_subtype = legacyChannel;
+    }
+    if (!metadata.next_task_type && pendingType) metadata.next_task_type = pendingType;
+    if (pendingLegacyChannel) {
+      if (!metadata.next_task_subtype) metadata.next_task_subtype = pendingLegacyChannel;
+      if (!metadata.next_task_channel) metadata.next_task_channel = pendingLegacyChannel;
+      if (!metadata.next_task_outcome) metadata.next_task_outcome = messageFormat.defaultOutcome(pendingLegacyChannel);
+    }
+    if (pendingType === recentType) {
+      if (!metadata.next_task_subtype && metadata.task_subtype) metadata.next_task_subtype = metadata.task_subtype;
+      if (!metadata.next_task_channel && metadata.task_channel) metadata.next_task_channel = metadata.task_channel;
+      if (!metadata.next_task_outcome && metadata.task_outcome) metadata.next_task_outcome = metadata.task_outcome;
+    }
+    if (row.cancelled_by_closure) {
+      for (const key of ['next_task_type', 'next_task_subtype', 'next_task_channel', 'next_task_outcome', 'next_task_notes']) delete metadata[key];
+    }
     // Backward-compatible alias for legacy metadata/status formatting.
     parts.due_time = parts.time;
-    return { ...metadata, lifecycle_version: row.lifecycle_version, followup_tags: Array.isArray(row.relationship_tags) ? row.relationship_tags.filter(statusTags.isValidTag) : metadata.followup_tags || (metadata.followup_tag ? [metadata.followup_tag] : []), workspace_id: row.workspace_id, cancelled_by_closure: row.cancelled_by_closure, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, customer_id: row.customer_id_legacy || metadata.customer_id || null, customer_name: row.customer_name || row.lead_name || metadata.customer_name || metadata.lead_name || null, lead_name: row.lead_name || metadata.lead_name || null, phone: row.customer_phone || row.lead_phone || metadata.phone || metadata.customer_phone || null, customer_phone: row.customer_phone || row.lead_phone || metadata.customer_phone || null, city: row.followup_city || metadata.city || '', client_type: row.client_type || metadata.client_type || 'unknown', lead_status: statusTags.normalize(row.lead_status || metadata.lead_status), follow_up_type: canonicalTaskType(row.follow_up_type, row.follow_up_type || 'Follow-ups'), due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.time, priority: row.priority, lifecycle_status: row.status, status: displayStatus({ ...metadata, status: row.status, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.due_time }), last_activity_at: row.relationship_activity_at || metadata.last_activity_at || row.updated_at, last_activity_description: row.relationship_activity_description || metadata.last_activity_description || row.notes || '', last_activity_by: row.relationship_activity_by || metadata.last_activity_by || '', notes: row.notes, completed_at: row.completed_at, assigned_agent_id: row.assigned_agent_id_legacy || metadata.assigned_agent_id || null, assigned_agent: row.assigned_agent || metadata.assigned_agent || 'Unassigned', assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, lifecycle_version: row.lifecycle_version, followup_tags: Array.isArray(row.relationship_tags) ? row.relationship_tags.filter(statusTags.isValidTag) : metadata.followup_tags || (metadata.followup_tag ? [metadata.followup_tag] : []), workspace_id: row.workspace_id, cancelled_by_closure: row.cancelled_by_closure, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, customer_id: row.customer_id_legacy || metadata.customer_id || null, customer_name: row.customer_name || row.lead_name || metadata.customer_name || metadata.lead_name || null, lead_name: row.lead_name || metadata.lead_name || null, phone: row.customer_phone || row.lead_phone || metadata.phone || metadata.customer_phone || null, customer_phone: row.customer_phone || row.lead_phone || metadata.customer_phone || null, city: row.followup_city || metadata.city || '', client_type: row.client_type || metadata.client_type || 'unknown', lead_status: statusTags.normalize(row.lead_status || metadata.lead_status), follow_up_type: pendingType, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.time, priority: row.priority, lifecycle_status: row.status, status: displayStatus({ ...metadata, status: row.status, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.due_time }), last_activity_at: row.relationship_activity_at || metadata.last_activity_at || row.updated_at, last_activity_description: row.relationship_activity_description || metadata.last_activity_description || row.notes || '', last_activity_by: row.relationship_activity_by || metadata.last_activity_by || '', notes: row.notes, completed_at: row.completed_at, assigned_agent_id: row.assigned_agent_id_legacy || metadata.assigned_agent_id || null, assigned_agent: row.assigned_agent || metadata.assigned_agent || 'Unassigned', assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function taskRecord(row) {
@@ -1863,7 +1888,7 @@ function createNeonRepository(sql) {
   // Reminder ownership alone is insufficient: it must still match a real,
   // active customer in the same workspace. Never use imported metadata as a
   // substitute for a missing relationship or owner.
-  const followUpSelect = `SELECT f.*,
+  const followUpSelect = `SELECT f.*,l.id AS relationship_lead_id,c.id AS relationship_customer_id,
     coalesce(c.metadata->'tags',l.metadata->'tags') AS relationship_tags,
     coalesce(c.metadata->>'last_activity_at',l.metadata->>'last_activity_at') AS relationship_activity_at,
     coalesce(c.metadata->>'last_activity_description',l.metadata->>'last_activity_description') AS relationship_activity_description,
@@ -2143,10 +2168,13 @@ function createNeonRepository(sql) {
     if (!actor || (actor.workspace_id && actor.workspace_id !== workspace)) return null;
     const task = taskContext(input);
     assertManagerRemarksAccess(task, actor);
+    const requestedNote = input.notes ?? input.note;
+    const normalizedNote = requestedNote === undefined ? undefined : messageFormat.normalizeTaskNote(task, requestedNote);
     input = {
       ...input,
       ...metadataForTask(task),
-      follow_up_type: task.next_task_type || canonicalTaskType(input.follow_up_type || input.type, 'Follow-ups')
+      follow_up_type: task.next_task_type || canonicalTaskType(input.follow_up_type || input.type, 'Follow-ups'),
+      ...(normalizedNote === undefined ? {} : { note: normalizedNote, notes: normalizedNote })
     };
     let customer = input.customer_id ? await getCustomer(workspace, input.customer_id) : null;
     const lead = input.lead_id ? await getLead(workspace, input.lead_id) : null;
@@ -2209,9 +2237,9 @@ function createNeonRepository(sql) {
     const task = taskContext(patch, { inferNextTaskType: Boolean(patch.reopen) });
     assertManagerRemarksAccess(task, actor);
     const taskMetadata = metadataForTask(task);
+    const normalizedNotes = patch.notes === undefined ? undefined : messageFormat.normalizeTaskNote(task, patch.notes);
     const fields=[];const params=[];const assign=(column,value)=>{params.push(value);fields.push(`${column}=$${params.length}`)};
-    const metadata={ ...current, ...taskMetadata };
-    if(task.task_type && task.task_type !== 'Message') delete metadata.task_channel;
+    const metadata=replaceTaskMetadata(current,task);
     if(task.next_task_type)assign('follow_up_type',task.next_task_type);
     if(patch.due_date!==undefined||patch.due_time!==undefined){
       metadata.due_date=patch.due_date||current.due_date; metadata.due_time=patch.due_time||current.due_time;
@@ -2223,17 +2251,127 @@ function createNeonRepository(sql) {
       metadata.reschedule_history=[...(current.reschedule_history||[]),history];metadata.rescheduled_from_date=current.due_date;metadata.reschedule_reason=history.reason;
     }
     if(patch.priority!==undefined)assign('priority',patch.priority);
-    if(patch.notes!==undefined)assign('notes',patch.notes);
-    const summary={...activitySummary('Follow-up updated',patch.notes||patch.reason||'Follow-up details updated.',actor),...taskMetadata};
+    if(patch.notes!==undefined)assign('notes',normalizedNotes);
+    const summary={...activitySummary('Follow-up updated',normalizedNotes||patch.reason||'Follow-up details updated.',actor),...taskMetadata};
     assign('metadata',JSON.stringify({...metadata,...summary}));
     params.push(id);await sql.query(`UPDATE crm.follow_ups SET ${fields.join(',')},updated_at=now() WHERE id=$${params.length}`,params);
     await sql.query('INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)',[id,await resolveUserId(workspace,actor.id),'Follow-up updated',summary.last_activity_description,JSON.stringify(taskMetadata)]);
     await pipeline.recordActivity(workspace,actor,{leadId:await resolveLeadId(workspace,current.lead_id),customerId:await resolveCustomerId(workspace,current.customer_id),type:summary.last_activity_type,description:summary.last_activity_description,metadata:taskMetadata});
     await pipeline.refreshNextAction(workspace,await resolveLeadId(workspace,current.lead_id),await resolveCustomerId(workspace,current.customer_id));
     await sql.query("UPDATE crm.notifications SET is_read=true WHERE related_entity_id=$1 AND event_key='follow_up_overdue'",[id]);
-    await insertAudit(workspace,actor,'follow_up_updated','follow_up',id,patch);
+    await insertAudit(workspace,actor,'follow_up_updated','follow_up',id,patch.notes === undefined ? patch : { ...patch, notes: normalizedNotes });
     await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'follow_up_updated');
     return getFollowUp(workspace,identifier);
+  }
+
+  async function saveFollowUpTaskCentre(workspace, identifier, actor, input = {}) {
+    const id = await resolveFollowUpId(workspace, identifier);
+    const actorId = await resolveUserId(workspace, actor?.id);
+    if (!id || !actorId) return null;
+
+    const { recent, next, selectedNext, terminal } = taskCentreContext(input);
+    assertManagerRemarksAccess(recent, actor);
+    if (!terminal) assertManagerRemarksAccess(selectedNext, actor);
+    const recentInput = input.recent;
+    const nextInput = terminal ? {} : input.next;
+    const recentRawNote = recentInput.notes ?? recentInput.note ?? '';
+    const nextRawNote = nextInput.notes ?? nextInput.note ?? nextInput.next_task_notes ?? '';
+    if (!String(recentRawNote).trim() && recent.task_type !== 'Message') throw new Error('Recent Task notes are required.');
+    if (!terminal && !String(nextRawNote).trim() && selectedNext.task_type !== 'Message') throw new Error('Next Pending Task notes are required.');
+    const recentNote = messageFormat.normalizeTaskNote(recent, String(recentRawNote).slice(0, 2000));
+    const nextNote = terminal ? '' : messageFormat.normalizeTaskNote(selectedNext, String(nextRawNote).slice(0, 2000));
+    const dueDate = String(nextInput.due_date ?? nextInput.next_due_date ?? '').trim();
+    const dueTime = String(nextInput.due_time ?? nextInput.next_due_time ?? '').trim();
+    const schedule = terminal ? null : validateFollowUpSchedule(dueDate, dueTime);
+    const rawTags = terminal ? [] : nextInput.followup_tags ?? nextInput.followup_tag;
+    const tags = [...new Set((Array.isArray(rawTags) ? rawTags : rawTags == null || rawTags === '' ? [] : [rawTags]).map(value => String(value).trim()).filter(Boolean))];
+    if (tags.some(tag => !statusTags.isValidTag(tag))) throw new Error('Choose valid CRM status tags.');
+    if (!terminal && statusTags.isTerminal('', tags)) throw new Error('A terminal status cannot be combined with a Next Pending Task.');
+
+    const saved = await repositoryTransaction(async tx => {
+      const rows = await tx.query(`${followUpSelect} WHERE f.workspace_id=$1 AND f.id=$2 AND f.deleted_at IS NULL FOR UPDATE OF f`, [workspace, id]);
+      if (!rows[0]) return null;
+      const current = followUpRecord(rows[0]);
+      const relationshipLeadId = rows[0].relationship_lead_id || rows[0].lead_id;
+      const relationshipCustomerId = rows[0].relationship_customer_id || rows[0].customer_id;
+      if (!canViewOwnedRecord(actor, current)) throw new Error('Follow-up is outside your ownership scope.');
+      if (current.cancelled_by_closure) throw new Error('Cancelled follow-up cannot be restored; create a new follow-up.');
+      if (['Completed', 'Cancelled'].includes(current.lifecycle_status || current.status) || Boolean(current.completed_at)) throw new Error('This follow-up is closed. Schedule a new follow-up from the customer profile.');
+
+      const recentMetadata = metadataForTask(recent);
+      const combinedTaskMetadata = { ...recentMetadata, ...(terminal ? {} : next) };
+      let metadata = replaceTaskMetadata(valueObject(rows[0].metadata), recent);
+      if (terminal) {
+        metadata = replaceTaskMetadata(metadata, { next_task_type: 'Follow-ups' });
+        for (const key of ['next_task_type', 'next_task_subtype', 'next_task_channel', 'next_task_outcome', 'next_task_notes']) delete metadata[key];
+      } else {
+        metadata = replaceTaskMetadata(metadata, next);
+        metadata.next_task_notes = nextNote;
+        metadata.due_date = dueDate;
+        metadata.due_time = dueTime;
+        metadata.rescheduled_from_date = current.due_date;
+        metadata.rescheduled_from_time = current.due_time;
+        metadata.reschedule_reason = 'Task Centre updated.';
+        metadata.reschedule_history = [...(current.reschedule_history || []), {
+          fromDate: current.due_date,
+          fromTime: current.due_time,
+          toDate: dueDate,
+          toTime: dueTime,
+          reason: 'Task Centre updated.',
+          changedBy: actor.id,
+          createdAt: new Date().toISOString()
+        }];
+        if (tags.length) {
+          metadata.followup_tag = tags[0];
+          metadata.followup_tags = tags;
+        }
+      }
+      const summary = { ...activitySummary(recent.task_type, recentNote, actor), ...combinedTaskMetadata };
+      const relationshipTags = tags.length ? statusTags.withStatus(current.followup_tags || [], tags) : current.followup_tags || [];
+      const relationshipSummary = {
+        ...summary,
+        next_follow_up_at: terminal ? null : schedule.due_at,
+        ...(terminal ? { terminal_status: 'Not Interested' } : {}),
+        ...(!terminal ? { next_task_notes: nextNote } : {}),
+        ...(tags.length ? { tags: relationshipTags, followup_tag: tags[0], followup_tags: tags } : {})
+      };
+      metadata = { ...metadata, ...summary, ...(terminal ? { terminal_status: 'Not Interested' } : {}) };
+
+      if (terminal) {
+        await tx.query('UPDATE crm.follow_ups SET notes=$1,metadata=$2::jsonb,updated_at=now() WHERE id=$3', [recentNote, JSON.stringify(metadata), id]);
+      } else {
+        await tx.query(`UPDATE crm.follow_ups SET follow_up_type=$1,due_at=$2,status='Rescheduled',completed_at=NULL,notes=$3,priority=$4,metadata=$5::jsonb,updated_at=now() WHERE id=$6`, [selectedNext.task_type, schedule.due_at, recentNote, nextInput.priority || current.priority || 'Medium', JSON.stringify(metadata), id]);
+      }
+      await tx.query('INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)', [id, actorId, recent.task_type, recentNote, JSON.stringify(combinedTaskMetadata)]);
+
+      if (relationshipLeadId) {
+        await tx.query('INSERT INTO crm.lead_activities (lead_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)', [relationshipLeadId, actorId, recent.task_type, recentNote, JSON.stringify(combinedTaskMetadata)]);
+        await tx.query("UPDATE crm.leads SET metadata=(metadata-'task_type'-'task_subtype'-'task_channel'-'task_outcome'-'next_task_type'-'next_task_subtype'-'next_task_channel'-'next_task_outcome'-'next_task_notes'-'terminal_status') || $1::jsonb,next_follow_up_at=$2,updated_at=now() WHERE id=$3", [JSON.stringify(relationshipSummary), terminal ? null : schedule.due_at, relationshipLeadId]);
+      }
+      if (relationshipCustomerId) {
+        await tx.query('INSERT INTO crm.customer_activities (customer_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)', [relationshipCustomerId, actorId, recent.task_type, recentNote, JSON.stringify(combinedTaskMetadata)]);
+        await tx.query("UPDATE crm.customers SET metadata=(metadata-'task_type'-'task_subtype'-'task_channel'-'task_outcome'-'next_task_type'-'next_task_subtype'-'next_task_channel'-'next_task_outcome'-'next_task_notes'-'terminal_status') || $1::jsonb,updated_at=now() WHERE id=$2", [JSON.stringify(relationshipSummary), relationshipCustomerId]);
+      }
+
+      if (terminal) {
+        await tx.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)', [workspace, relationshipLeadId, actorId, 'Not Interested', recentNote || 'Not Interested', JSON.stringify({ ...combinedTaskMetadata, notes: recentNote }), 'lead']);
+      } else {
+        await tx.query("UPDATE crm.notifications SET is_read=true WHERE related_entity_id=$1 AND event_key='follow_up_overdue'", [id]);
+      }
+      await tx.query('INSERT INTO crm.audit_events (workspace_id,actor_user_id,action,entity_type,entity_id,after_data) VALUES ($1,$2,$3,$4,$5,$6::jsonb)', [workspace, actorId, terminal ? 'follow_up_not_interested' : 'follow_up_task_centre_saved', 'follow_up', id, JSON.stringify({ recent: { ...recentInput, notes: recentNote }, next: terminal ? null : { ...nextInput, notes: nextNote } })]);
+      await tx.query(`INSERT INTO crm.outbox_events (workspace_id,event_type,aggregate_type,aggregate_id,payload,idempotency_key) VALUES ($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT (idempotency_key) DO NOTHING`, [workspace, terminal ? 'opportunity_not_interested' : 'follow_up_task_centre_saved', 'follow_up', id, JSON.stringify({ terminal, due_date: terminal ? null : dueDate, due_time: terminal ? null : dueTime }), `task-centre:${id}:${crypto.randomUUID()}`]);
+      return { terminal, leadId: relationshipLeadId, legacyId: rows[0].legacy_id || id };
+    });
+    if (!saved) return null;
+    if (saved.terminal) {
+      try {
+        const lead = await getLead(workspace, saved.leadId);
+        if (lead?.status === 'Not Interested') await createOpportunityNotInterestedNotifications(workspace, saved.leadId, lead, actor);
+      } catch (error) {
+        console.warn('Unable to create Not Interested notification after Task Centre save:', error.message);
+      }
+    }
+    return getFollowUp(workspace, saved.legacyId);
   }
 
   async function deleteFollowUp(workspace, identifier, actor) { const id=await resolveFollowUpId(workspace, identifier); if (!id) return null; const rows = await sql.query('UPDATE crm.follow_ups SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, legacy_id', [id]); if (!rows[0]) return null; await insertAudit(workspace, actor, 'follow_up_deleted', 'follow_up', id, { legacy_id: rows[0].legacy_id }); return { id: rows[0].legacy_id || rows[0].id }; }
@@ -3139,7 +3277,7 @@ function createNeonRepository(sql) {
     });
   }
 
-  return { listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
+  return { listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, saveFollowUpTaskCentre, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
 }
 
 async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query = {}) {

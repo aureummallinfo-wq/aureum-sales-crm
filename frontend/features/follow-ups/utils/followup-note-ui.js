@@ -12,6 +12,7 @@
     return scheduleParts(instant);
   };
   const followUpConstants = () => window.AureumFollowUpConstants || {};
+  const messageFormat = () => window.AureumFollowUpMessageFormat || {};
   const taskDefinitions = () => followUpConstants().taskTypes || [];
   const taskDefinition = label => taskDefinitions().find(item => item.label === label) || taskDefinitions().find(item => item.label === 'Follow-ups') || { label: 'Follow-ups', legacyValue: 'General Follow-up', subtypes: ['Follow-ups'], outcomes: [] };
   const legacyType = (label, channel = '') => {
@@ -42,7 +43,7 @@
         { id: 'whatsapp', icon: '&#128172;', label: 'WhatsApp', description: 'Send or record a WhatsApp message', taskType: 'Message', subtype: 'WhatsApp', channel: 'WhatsApp', outcomes: ['Sent', 'Delivered', 'Read', 'Customer replied', 'No reply', 'Failed'] },
         { id: 'sms', icon: '&#128172;', label: 'SMS', description: 'Send or record an SMS', taskType: 'Message', subtype: 'SMS', channel: 'SMS', outcomes: ['Sent', 'Delivered', 'Customer replied', 'No reply', 'Delivery failed'] },
         { id: 'email', icon: '&#9993;', label: 'Email', description: 'Send or record an email', taskType: 'Message', subtype: 'Email', channel: 'Email', outcomes: ['Sent', 'Opened', 'Customer replied', 'No reply', 'Bounced'] },
-        { id: 'catalogue', icon: '&#128196;', label: 'Catalogue sent', description: 'Share project or unit details', taskType: 'Message', subtype: 'Catalogue', channel: 'Catalogue', outcomes: ['Sent/shared', 'Customer requested details', 'Customer replied', 'Not delivered'] }
+        { id: 'catalogue', icon: '&#128196;', label: 'Catalogue', description: 'Share project or unit details', taskType: 'Message', subtype: 'Catalogue', channel: 'Catalogue', outcomes: ['Sent/shared', 'Customer requested details', 'Customer replied', 'Not delivered'] }
       ]
     },
     {
@@ -150,7 +151,10 @@
     const normalized = String(rawValue || '').trim().toLowerCase();
     return values.find(value => String(value).toLowerCase() === normalized) || '';
   };
-  function workflowSelection(taskType, taskSubtype, taskChannel, taskOutcome) {
+  const selectableOutcomes = (choice, allowTerminalOutcome = true) => allowTerminalOutcome
+    ? choice.outcomes
+    : choice.outcomes.filter(outcome => outcome !== 'Not Interested');
+  function workflowSelection(taskType, taskSubtype, taskChannel, taskOutcome, { allowTerminalOutcome = true } = {}) {
     const groups = workflowGroups();
     const canonical = taskDefinition(taskType).label;
     let group = groups.find(item => item.key === 'Follow-up');
@@ -167,10 +171,13 @@
       group = groups.find(item => item.key === 'Meeting');
       choice = group.choices.find(item => item.taskType === canonical) || group.choices[0];
     }
-    const outcome = exactChoice(choice.outcomes, taskOutcome || taskSubtype) || choice.outcomes[0] || '';
-    return { group, choice, outcome };
+    const outcomes = selectableOutcomes(choice, allowTerminalOutcome);
+    const outcome = exactChoice(outcomes, taskOutcome || taskSubtype) || outcomes[0] || '';
+    return { group, choice, outcome, allowTerminalOutcome };
   }
-  const selectionRemark = selection => workflowRemarks[selection.choice?.id]?.[selection.outcome] || autoRemarks[selection.outcome] || '';
+  const selectionRemark = selection => selection.choice?.taskType === 'Message'
+    ? messageFormat().messagePrefix?.(selection.choice.channel, selection.outcome) || workflowRemarks[selection.choice?.id]?.[selection.outcome] || autoRemarks[selection.outcome] || ''
+    : workflowRemarks[selection.choice?.id]?.[selection.outcome] || autoRemarks[selection.outcome] || '';
   const hiddenTaskInputs = selection => {
     const apiType = legacyType(selection.choice.taskType, selection.choice.channel || '');
     return `<input type="hidden" name="task_type" value="${escape(selection.choice.taskType)}" data-followup-task-type />
@@ -183,18 +190,41 @@
   function workflowPanel(group, selection) {
     const selectedGroup = group.key === selection.group.key;
     const cards = group.choices.map(choice => `<button type="button" class="followup-choice-card ${selectedGroup && choice.id === selection.choice.id ? 'is-selected' : ''}" role="radio" aria-checked="${selectedGroup && choice.id === selection.choice.id}" aria-pressed="${selectedGroup && choice.id === selection.choice.id}" data-followup-choice-field="task_subtype" data-followup-choice-value="${escape(choice.label)}" data-followup-choice-id="${escape(choice.id)}" data-task-type="${escape(choice.taskType)}" data-task-subtype="${escape(choice.subtype)}" data-task-channel="${escape(choice.channel || '')}"><span class="followup-choice-icon" aria-hidden="true">${choice.icon}</span><strong>${escape(choice.label)}</strong><small>${escape(choice.description)}</small></button>`).join('');
-    const results = group.choices.map(choice => `<div class="followup-workflow-fields" data-followup-result-set="${escape(choice.id)}" ${selectedGroup && choice.id === selection.choice.id ? '' : 'hidden'}><span class="followup-section-label">${escape(choice.label)} result</span><div class="followup-choice-chips" role="radiogroup" aria-label="${escape(choice.label)} result">${choice.outcomes.map(outcome => { const selected = selectedGroup && choice.id === selection.choice.id && outcome === selection.outcome; return `<button type="button" class="followup-choice-chip ${selected ? 'is-selected' : ''} ${outcome === 'Not Interested' ? 'is-terminal' : ''}" role="radio" aria-checked="${selected}" aria-pressed="${selected}" data-followup-choice-field="task_outcome" data-followup-choice-value="${escape(outcome)}">${escape(outcome)}</button>`; }).join('')}</div></div>`).join('');
+    const results = group.choices.map(choice => `<div class="followup-workflow-fields" data-followup-result-set="${escape(choice.id)}" ${selectedGroup && choice.id === selection.choice.id ? '' : 'hidden'}><span class="followup-section-label">${escape(choice.label)} result</span><div class="followup-choice-chips" role="radiogroup" aria-label="${escape(choice.label)} result">${selectableOutcomes(choice, selection.allowTerminalOutcome).map(outcome => { const selected = selectedGroup && choice.id === selection.choice.id && outcome === selection.outcome; return `<button type="button" class="followup-choice-chip ${selected ? 'is-selected' : ''} ${outcome === 'Not Interested' ? 'is-terminal' : ''}" role="radio" aria-checked="${selected}" aria-pressed="${selected}" data-followup-choice-field="task_outcome" data-followup-choice-value="${escape(outcome)}">${escape(outcome)}</button>`; }).join('')}</div></div>`).join('');
     return `<section class="followup-workflow-panel" data-followup-workflow-panel="${escape(group.key)}" ${selectedGroup ? '' : 'hidden'}><span class="followup-section-label" data-followup-choice-heading>${escape(selectedGroup ? selection.choice.label : group.choices[0].label)}</span><div class="followup-choice-grid ${group.choices.length > 2 ? 'is-three-column' : ''}" role="radiogroup" aria-label="${escape(group.label)} action">${cards}</div>${results}</section>`;
   }
 
-  function taskFields({ taskType = 'Follow-ups', taskSubtype = '', taskChannel = '', taskOutcome = '', managerRemarks = '', canEditManagerRemarks = false } = {}) {
-    const selection = workflowSelection(taskType, taskSubtype, taskChannel, taskOutcome);
+  function taskFields({ taskType = 'Follow-ups', taskSubtype = '', taskChannel = '', taskOutcome = '', allowTerminalOutcome = true } = {}) {
+    const selection = workflowSelection(taskType, taskSubtype, taskChannel, taskOutcome, { allowTerminalOutcome });
     const groups = workflowGroups();
+    const messageSelected = selection.group.key === 'Message';
     return `<div class="followup-task-fields followup-workflow-fields" data-followup-task-fields>${hiddenTaskInputs(selection)}
       <div class="followup-workflow-tabs is-four-column" role="radiogroup" aria-label="Activity type">${groups.map(group => { const selected = group.key === selection.group.key; return `<button type="button" class="followup-workflow-tab ${selected ? 'is-selected' : ''}" role="radio" aria-checked="${selected}" aria-pressed="${selected}" data-followup-workflow-type="${escape(group.key)}"><span aria-hidden="true">${group.icon}</span><strong>${escape(group.label)}</strong></button>`; }).join('')}</div>
       ${groups.map(group => workflowPanel(group, selection)).join('')}
-      ${canEditManagerRemarks ? `<div class="form-field"><label>Manager remarks <span class="form-hint">Optional</span><textarea name="manager_remarks" rows="2" maxlength="2000" placeholder="Add manager context for this next task.">${escape(managerRemarks)}</textarea></label></div>` : managerRemarks ? `<div class="followup-manager-remarks" aria-label="Manager remarks"><strong>Manager remarks</strong><p>${escape(managerRemarks)}</p></div>` : ''}
+      <div class="followup-message-format" data-followup-message-format ${messageSelected ? '' : 'hidden'}>
+        <span class="followup-section-label">Saved message format</span>
+        <p data-followup-message-prefix>${escape(selectionRemark(selection))}</p>
+        <small>The CRM stores this system line followed by a separate Sales Remarks line.</small>
+      </div>
     </div>`;
+  }
+  function noteEditor({ taskType = 'Follow-ups', taskSubtype = '', taskChannel = '', taskOutcome = '', note = '', recent = false, autoRemark = '', allowTerminalOutcome = true } = {}) {
+    const selection = workflowSelection(taskType, taskSubtype, taskChannel, taskOutcome, { allowTerminalOutcome });
+    const messageSelected = selection.group.key === 'Message';
+    const value = messageSelected ? messageFormat().extractSalesRemarks?.(note) ?? note : note;
+    const label = messageSelected ? 'Sales Remarks' : 'Notes / Remarks';
+    const placeholder = messageSelected ? 'Add the salesperson remarks for this message...' : recent ? 'Add or edit the recent task remarks...' : 'Add details about this task...';
+    const automatic = !messageSelected && autoRemark ? ` data-followup-auto-remark="${escape(autoRemark)}"` : '';
+    return `<div class="form-field followup-note-editor" data-followup-note-editor><label><span data-followup-note-label>${label}</span><textarea name="note" rows="4" maxlength="2000" ${messageSelected ? '' : 'required'} placeholder="${escape(placeholder)}" data-followup-note-mode="${messageSelected ? 'message' : 'task'}"${automatic}>${escape(value)}</textarea></label></div>`;
+  }
+  function normalizeTaskNote(form, rawNote = '') {
+    const context = {
+      task_type: form?.querySelector('[data-followup-task-type]')?.value || '',
+      task_subtype: form?.querySelector('[data-followup-task-subtype]')?.value || '',
+      task_channel: form?.querySelector('[data-followup-task-channel]')?.value || '',
+      task_outcome: form?.querySelector('[data-followup-task-outcome]')?.value || ''
+    };
+    return messageFormat().normalizeTaskNote?.(context, rawNote) ?? String(rawNote || '').trim();
   }
   function setScheduleFields(form, date, time) {
     const dateInput = form?.querySelector('[name="next_due_date"]');
@@ -221,14 +251,16 @@
   function noteFields() {
     return `<div class="form-field"><label>Note<textarea name="note" rows="4" maxlength="2000" required placeholder="Add a useful detail about this customer."></textarea></label></div>${noteTemplateMarkup()}<input type="hidden" name="customer_contacted" value="false" /><input type="hidden" name="next_followup_days" value="none" />`;
   }
-  function scheduleFields({ dueDate = '', dueTime = '10:00', minDate = '', tag = 'Follow-up', selectedTags, taskType = 'Follow-ups', taskSubtype = '', taskChannel = '', taskOutcome = '', managerRemarks = '', canEditManagerRemarks = false } = {}) {
-    const tags = window.AureumCRMStatusTags?.tagValues || window.AureumCustomerConstants?.tags || window.AureumLeadConstants?.tags || ["New","Contacted","Qualified","Cold","Follow-up","Visit Scheduled","Negotiation","Closed Won","No Response","Not Interested","Invalid"];
+  function scheduleFields({ dueDate = '', dueTime = '10:00', minDate = '', tag = 'Follow-up', selectedTags, taskType = 'Follow-ups', taskSubtype = '', taskChannel = '', taskOutcome = '', note = '' } = {}) {
+    const terminalTags = new Set(['Closed Won', 'Not Interested', 'Invalid']);
+    const tags = (window.AureumCRMStatusTags?.tagValues || window.AureumCustomerConstants?.tags || window.AureumLeadConstants?.tags || ["New","Contacted","Qualified","Cold","Follow-up","Visit Scheduled","Negotiation","Closed Won","No Response","Not Interested","Invalid"])
+      .filter(value => !terminalTags.has(value));
     const selected = (Array.isArray(selectedTags) ? selectedTags : [tag]).filter(value => tags.includes(value));
     if (!selected.length) selected.push('Follow-up');
-    const selection = workflowSelection(taskType, taskSubtype, taskChannel, taskOutcome);
+    const selection = workflowSelection(taskType, taskSubtype, taskChannel, taskOutcome, { allowTerminalOutcome: false });
     const baseRemark = selectionRemark(selection);
-    const initialNote = baseRemark ? `${baseRemark}\nSales Remarks:` : 'Sales Remarks:';
-    return `${taskFields({ taskType, taskSubtype, taskChannel, taskOutcome, managerRemarks, canEditManagerRemarks })}<div class="form-field"><label>Notes / Remarks<textarea name="note" rows="4" maxlength="2000" required placeholder="Add details about this task..." data-followup-auto-remark="${escape(initialNote)}">${escape(initialNote)}</textarea></label></div>
+    const initialNote = note || (baseRemark ? `${baseRemark}\nSales Remarks:` : 'Sales Remarks:');
+    return `${taskFields({ taskType, taskSubtype, taskChannel, taskOutcome, allowTerminalOutcome: false })}${noteEditor({ taskType, taskSubtype, taskChannel, taskOutcome, note: initialNote, autoRemark: initialNote, allowTerminalOutcome: false })}
       <input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="custom" />
       <div class="followup-quick-schedule" aria-label="Quick follow-up time"><button type="button" class="table-action" data-followup-quick="30">In 30 minutes</button><button type="button" class="table-action" data-followup-quick="60">In 1 hour</button><button type="button" class="table-action" data-followup-quick="today">Later today</button><button type="button" class="table-action" data-followup-quick="tomorrow">Tomorrow</button></div>
       <div class="form-grid"><div class="form-field"><label>Next contact date<input name="next_due_date" type="date" value="${escape(dueDate)}" min="${escape(minDate)}" required /></label></div>
@@ -269,9 +301,31 @@
     const textarea = form?.querySelector('textarea[name="note"]');
     const baseText = selectionRemark({ choice, outcome });
     if (!textarea || !baseText) return;
-    const automatic = `${baseText}\nSales Remarks:`;
+    const label = form.querySelector('[data-followup-note-label]');
+    const messagePreview = form.querySelector('[data-followup-message-format]');
+    const messagePrefix = form.querySelector('[data-followup-message-prefix]');
+    if (choice.taskType === 'Message') {
+      textarea.value = messageFormat().extractSalesRemarks?.(textarea.value) ?? textarea.value;
+      textarea.dataset.followupNoteMode = 'message';
+      textarea.placeholder = 'Add the salesperson remarks for this message...';
+      textarea.required = false;
+      if (label) label.textContent = 'Sales Remarks';
+      if (messagePreview) messagePreview.hidden = false;
+      if (messagePrefix) messagePrefix.textContent = baseText;
+      return;
+    }
+    const previousMode = textarea.dataset.followupNoteMode;
     const previous = textarea.dataset.followupAutoRemark || '';
-    if (!textarea.value.trim() || textarea.value.trim() === previous.trim()) {
+    const current = textarea.value.trim();
+    const structured = previousMode === 'message' || /(?:^|\n)Sales?\s+Remarks\s*:/i.test(current) || current === previous.trim();
+    const remarks = structured ? (messageFormat().extractSalesRemarks?.(current) ?? '') : '';
+    const automatic = `${baseText}\nSales Remarks:${remarks ? ` ${remarks}` : ''}`;
+    textarea.dataset.followupNoteMode = 'task';
+    textarea.placeholder = 'Add details about this task...';
+    textarea.required = true;
+    if (label) label.textContent = 'Notes / Remarks';
+    if (messagePreview) messagePreview.hidden = true;
+    if (!current || structured) {
       textarea.value = automatic;
       textarea.dataset.followupAutoRemark = automatic;
       textarea.dataset.followupTemplate = '';
@@ -306,8 +360,8 @@
       '[data-followup-legacy-follow-up-type]': legacyType(choice.taskType, choice.channel || '')
     };
     Object.entries(values).forEach(([selector, value]) => { const field = root.querySelector(selector); if (field) field.value = value; });
-    const templates = root.querySelector('[data-followup-message-templates]');
-    if (templates) templates.hidden = group.key !== 'Message';
+    const heading = form.closest?.('.followup-task-panel')?.querySelector('[data-followup-task-heading]');
+    if (heading) heading.textContent = choice.taskType;
     syncTerminalStatusTag(form, outcome);
     if (applyRemark) applyBaseRemark(form, choice, outcome);
   }
@@ -411,5 +465,5 @@
     setScheduleFields(form, next.date, next.time);
     form?.querySelectorAll('[data-followup-quick]').forEach(item => item.classList.toggle('is-selected', item === button));
   });
-  window.AureumFollowUpNoteUI={fields,activity,noteFields,scheduleFields,taskFields,legacyType};
+  window.AureumFollowUpNoteUI={fields,activity,noteFields,scheduleFields,taskFields,noteEditor,normalizeTaskNote,legacyType};
 }());

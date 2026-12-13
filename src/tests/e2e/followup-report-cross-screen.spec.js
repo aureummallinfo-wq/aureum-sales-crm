@@ -18,7 +18,7 @@ test('goal-based Follow-up task remains coherent in filters, history, and Sales 
   const dueDate = '2099-12-20';
   const dueTime = '15:45';
   const managerRemark = 'Coach the advisor to confirm the customer budget before the meeting.';
-  const taskNote = 'WhatsApp message was sent to the customer.\nSale Remarks: Customer requested the updated payment plan.';
+  const taskNote = 'WhatsApp message was sent to the customer via WhatsApp.\nSales Remarks: Customer requested the updated payment plan.';
 
   const seeded = await api.request(`/api/follow-ups/${followUpId}`, { headers: { cookie: agent } });
   assert.equal(seeded.response.status, 200, seeded.text);
@@ -62,12 +62,13 @@ test('goal-based Follow-up task remains coherent in filters, history, and Sales 
     task_type: 'Message',
     task_subtype: 'WhatsApp',
     task_channel: 'WhatsApp',
-    task_outcome: '',
+    task_outcome: 'Sent',
     next_task_type: 'Message'
   });
   assert.equal(savedTask.response.status, 201, savedTask.text);
   assert.equal(savedTask.body.data.task_type, 'Message');
   assert.equal(savedTask.body.data.task_channel, 'WhatsApp');
+  assert.equal(savedTask.body.data.task_outcome, 'Sent');
   assert.equal(savedTask.body.data.follow_up_type, 'Message');
   assert.equal(savedTask.body.data.due_date, dueDate);
   assert.equal(savedTask.body.data.due_time, dueTime);
