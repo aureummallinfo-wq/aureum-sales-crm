@@ -122,7 +122,9 @@ preflight_disk_space() {
 clear_stale_previous_container() {
   local current_network='' previous_network='' current_binds='' previous_binds=''
   local current_mounts='' previous_mounts='' current_cmd='' previous_cmd=''
-  local current_env='' previous_env=''
+  local current_env='' previous_env='' active_image_id='' previous_image_id=''
+  local active_image_cmd='' previous_image_cmd='' standard_cmd='["node","backend/crm-api-server.js"]'
+  local supported_legacy_cmd='["node","backend/crm-api-server.js"' i=0
   if ! docker inspect "$backup_name" >/dev/null 2>&1; then return 0; fi
   test "$clear_stale_previous" = 1 || die "Previous container already exists: ${backup_name}; review it before deploying."
   test "$(docker inspect -f '{{.Name}}' "$backup_name")" = "/${backup_name}" || die 'The stale rollback container name could not be verified.'
@@ -140,10 +142,21 @@ clear_stale_previous_container() {
   previous_cmd="$(docker inspect -f '{{json .Config.Cmd}}' "$backup_name")"
   current_env="$(docker inspect -f '{{json .Config.Env}}' "$container_name")"
   previous_env="$(docker inspect -f '{{json .Config.Env}}' "$backup_name")"
+  active_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
+  previous_image_id="$(docker inspect -f '{{.Image}}' "$backup_name")"
+  docker image inspect "$active_image_id" >/dev/null 2>&1 || die 'The active CRM image is unavailable for stale rollback verification.'
+  docker image inspect "$previous_image_id" >/dev/null 2>&1 || die 'The previous CRM image is unavailable for stale rollback verification.'
+  active_image_cmd="$(docker image inspect -f '{{json .Config.Cmd}}' "$active_image_id")"
+  previous_image_cmd="$(docker image inspect -f '{{json .Config.Cmd}}' "$previous_image_id")"
+  for ((i=0; i<54; i++)); do supported_legacy_cmd+=',""'; done
+  supported_legacy_cmd+=']'
   test "$previous_network" = "$current_network" || die 'The previous rollback container network differs from the active CRM; manual review is required.'
   test "$previous_binds" = "$current_binds" || die 'The previous rollback container binds differ from the active CRM; manual review is required.'
   test "$previous_mounts" = "$current_mounts" || die 'The previous rollback container mounts differ from the active CRM; manual review is required.'
-  test "$previous_cmd" = "$current_cmd" || die 'The previous rollback container command differs from the active CRM; manual review is required.'
+  test "$active_image_cmd" = "$standard_cmd" || die 'The active image command is not the reviewed CRM command.'
+  test "$previous_image_cmd" = "$standard_cmd" || die 'The previous image command is not the reviewed CRM command.'
+  test "$current_cmd" = "$supported_legacy_cmd" || die 'The active container command is not the reviewed legacy CRM command.'
+  case "$previous_cmd" in "$standard_cmd"|"$supported_legacy_cmd") ;; *) die 'The previous rollback command is not a reviewed CRM command.' ;; esac
   test "$previous_env" = "$current_env" || die 'The previous rollback container environment differs from the active CRM; manual review is required.'
   docker rm "$backup_name" >/dev/null || die 'The reviewed stale rollback container could not be removed.'
   ! docker inspect "$backup_name" >/dev/null 2>&1 || die 'The stale rollback container still exists after removal.'

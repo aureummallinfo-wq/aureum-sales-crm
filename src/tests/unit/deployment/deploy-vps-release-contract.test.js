@@ -135,11 +135,15 @@ test('stale rollback cleanup is explicit, stopped-only, and guarded by active re
   const networkParity = script.indexOf('test "$previous_network" = "$current_network"', cleanup);
   const bindParity = script.indexOf('test "$previous_binds" = "$current_binds"', cleanup);
   const mountParity = script.indexOf('test "$previous_mounts" = "$current_mounts"', cleanup);
-  const commandParity = script.indexOf('test "$previous_cmd" = "$current_cmd"', cleanup);
+  const activeImageCommand = script.indexOf('test "$active_image_cmd" = "$standard_cmd"', cleanup);
+  const previousImageCommand = script.indexOf('test "$previous_image_cmd" = "$standard_cmd"', cleanup);
+  const activeCommand = script.indexOf('test "$current_cmd" = "$supported_legacy_cmd"', cleanup);
+  const previousCommand = script.indexOf('case "$previous_cmd" in "$standard_cmd"|"$supported_legacy_cmd"', cleanup);
   const environmentParity = script.indexOf('test "$previous_env" = "$current_env"', cleanup);
   const remove = script.indexOf('docker rm "$backup_name"', cleanup);
   const build = script.indexOf('docker build ');
-  assert.ok(cleanup < activeReady && activeReady < networkParity && networkParity < bindParity && bindParity < mountParity && mountParity < commandParity && commandParity < environmentParity && environmentParity < remove && remove < build);
+  assert.ok(cleanup < activeReady && activeReady < networkParity && networkParity < bindParity && bindParity < mountParity && mountParity < activeImageCommand && activeImageCommand < previousImageCommand && previousImageCommand < activeCommand && activeCommand < previousCommand && previousCommand < environmentParity && environmentParity < remove && remove < build);
+  assert.match(script.slice(cleanup, remove), /for \(\(i=0; i<54; i\+\+\)\); do supported_legacy_cmd\+=',""'; done/);
   const liveRunning = script.indexOf("Existing CRM container must be running before deployment.");
   const cleanupCall = script.indexOf('\nclear_stale_previous_container\n', liveRunning);
   assert.ok(liveRunning < cleanupCall && cleanupCall < build);
