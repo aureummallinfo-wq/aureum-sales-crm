@@ -22,8 +22,8 @@ function portal(fetch, { timeout = setTimeout } = {}) {
   const shell = read('frontend/app-shell.js');
   vm.runInContext(shell.slice(0, shell.indexOf('/* Personal display preferences')) + '\nglobalThis.portalState = state;', context);
   // Exercise the actual final renderer/drawer router, after the settings layers.
-  const team = read('frontend/team-chat-reports-agents.js');
-  vm.runInContext(team.split('\n').filter(line => line.startsWith('function render()') || line.startsWith('function renderDrawer()')).join('\n'), context);
+  const reportsUsersRuntime = read('frontend/reports-users-runtime.js');
+  vm.runInContext(reportsUsersRuntime.split('\n').filter(line => line.startsWith('function render()') || line.startsWith('function renderDrawer()')).join('\n'), context);
   const runtime = read('frontend/app-runtime.js');
   vm.runInContext(runtime.slice(runtime.indexOf('let portalBootPromise;'), runtime.indexOf('window.aureumFinalBind')), context);
   return { context, state: context.portalState, app };

@@ -21,8 +21,6 @@
 | FT-017 | Follow-ups | Create follow-up | Permitted user | Customer exists | Create follow-up | Follow-up is scheduled | P1 | High | Functional |
 | FT-018 | Follow-ups | Reschedule follow-up | Permitted user | Follow-up exists | Reschedule date/time | History updates and status changes | P1 | High | Functional |
 | FT-019 | Follow-ups | Mark follow-up done | Permitted user | Follow-up exists | Complete with note | Status becomes Completed and note saved | P1 | High | Functional |
-| FT-020 | Team Chat | Channels | All | Logged in | Open chat | Channels, groups, DMs, input, info panel work; agent cannot see management channel | P1 | High | E2E |
-| FT-021 | Team Chat | Group permissions | All | Logged in | Create group by role | Admin/manager can create within scope; agent denied | P0 | High | E2E |
 | FT-022 | Reports | Reports access | Leadership, Agent | Logged in | Open reports | Admin/manager allowed; agent denied | P0 | Critical | E2E |
 | FT-023 | Reports | Agent detail drawer | Leadership | Agent in scope | Open report detail | Tabs render and data is scoped | P1 | High | Functional |
 | FT-024 | Users | Users access | All | Logged in | Open users | Admin all users; manager team agents; agent denied | P0 | Critical | E2E |

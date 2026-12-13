@@ -39,7 +39,7 @@ test('notification center is wired after the final module binding layer', () => 
 });
 
 test('final drawer router uses the feature module renderers', () => {
-  const runtime = read('frontend/team-chat-reports-agents.js');
+  const runtime = read('frontend/reports-users-runtime.js');
   assert.match(runtime, /window\.renderCustomerDrawer \? window\.renderCustomerDrawer\(\)/);
   assert.match(runtime, /window\.renderFollowupDrawer \? window\.renderFollowupDrawer\(\)/);
   assert.match(runtime, /window\.renderLeadDrawer \? window\.renderLeadDrawer\(\)/);

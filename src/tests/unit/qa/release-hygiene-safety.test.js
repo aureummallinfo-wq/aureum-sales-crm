@@ -29,7 +29,6 @@ test('browser QA server environment cannot inherit production database or secret
   assert.equal(env.AUREUM_DATABASE_DRIVER, 'neon');
   assert.equal(env.AUREUM_PERSISTENCE, '0');
   assert.equal(env.AUREUM_WORKSPACE_ID, 'workspace_default');
-  assert.equal(env.AUREUM_TEAM_COMMUNICATION, 'false');
   assert.equal(env.VERCEL_ENV, '');
   for (const key of ['NODE_OPTIONS', 'AUREUM_SESSION_SECRET', 'N8N_WEBHOOK_SECRET']) {
     assert.equal(Object.hasOwn(env, key), false, `${key} must not reach the QA server`);

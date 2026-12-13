@@ -10,7 +10,7 @@ test('every operational registry renders and stores a date filter', () => {
   const leads = read('frontend/features/leads/leads-module.js');
   const customers = read('frontend/features/customers/customers-module.js');
   const tasks = read('frontend/features/tasks/tasks-module.js');
-  const agents = read('frontend/team-chat-reports-agents.js');
+  const agents = read('frontend/reports-users-runtime.js');
   const followups = read('frontend/features/follow-ups/followups-module.js');
   assert.match(leads, /AureumDateFilter\?\.render\('leads'/);
   assert.match(customers, /AureumDateFilter\?\.render\('customers'/);
@@ -31,7 +31,7 @@ test('date filters propagate to both relational and fallback data paths', () => 
   const relational = read('backend/db/relational-api.js');
   const repository = read('backend/db/neon-repository.js');
   const fallback = read('backend/crm-api-server.js');
-  const agents = read('frontend/team-chat-reports-agents.js');
+  const agents = read('frontend/reports-users-runtime.js');
   assert.match(appShell, /query\.set\('dateFrom'/);
   assert.match(appShell, /query\.set\('dateTo'/);
   assert.match(appShell, /query\.set\('assignment', filters\.assignment\)/);

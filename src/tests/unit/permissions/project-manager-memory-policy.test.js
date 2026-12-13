@@ -5,11 +5,9 @@ const path = require('node:path');
 
 const source = fs.readFileSync(path.resolve(__dirname, '../../../../backend/crm-api-server.js'), 'utf8');
 
-test('memory policy imports and reuses the shared team-manager role helper', () => {
+test('memory policy imports and reuses the shared team-manager role helper for agent management', () => {
   assert.match(source, /hasCompanyDataAccess, isSalesManagerScopeRole, canAccessScreen/);
   assert.match(source, /isSalesManagerScopeRole\(actor\.role\).*target\.role === 'sales_agent'/);
-  assert.match(source, /function canCreateGroup\(user\).*isSalesManagerScopeRole\(user\.role\)/);
-  assert.match(source, /function canAddGroupMember\(user, target\).*isSalesManagerScopeRole\(user\.role\).*target\.team_id === user\.team_id/);
 });
 
 test('Project Manager dashboard remains team scoped while HR record cards are redacted', () => {

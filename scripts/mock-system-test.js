@@ -184,31 +184,6 @@ async function runPortal(api, role, email, id, label) {
     await request('/api/notifications/read-all', 'PATCH');
     assert.equal((await request('/api/notifications')).body.unread, 0);
   });
-  await check(role, 'Chat', 'List permitted channels, contacts, groups and unread counts', async () => {
-    const channels = (await request('/api/chat/channels')).body.data;
-    assert.ok(channels.some(row => row.id === 'channel_general'));
-    if (!manager) assert.ok(!channels.some(row => row.id === 'channel_management'));
-    for (const route of ['users', 'direct', 'groups']) assert.ok(Array.isArray((await request(`/api/chat/${route}`)).body.data));
-    assert.ok(Number.isFinite((await request('/api/chat/unread-counts')).body.data.total));
-  });
-  await check(role, 'Chat', 'Post and retrieve a mock channel message', async () => {
-    const text = `${label}: mock channel message.`;
-    const sent = (await request('/api/chat/channels/channel_general/messages', 'POST', { message_text: text }, 201)).body.data;
-    assert.ok((await request('/api/chat/channels/channel_general/messages?markRead=1')).body.data.some(row => row.id === sent.id));
-    await request('/api/chat/channels/channel_general/messages', 'POST', { message_text: '' }, 400);
-  });
-  await check(role, 'Chat', 'Post and retrieve a mock direct message', async () => {
-    const target = manager ? 'usr_003' : 'usr_002';
-    const sent = (await request(`/api/chat/direct/${target}/messages`, 'POST', { message_text: `${label}: mock direct message.` }, 201)).body.data;
-    assert.ok((await request(`/api/chat/direct/${target}/messages`)).body.data.some(row => row.id === sent.id));
-  });
-  await check(role, 'Chat', 'Store a test attachment and shared link; reject unsafe URLs', async () => {
-    await request('/api/chat/channels/channel_general/messages', 'POST', { message_text: 'Mock attachment.', attachment_name: 'mock.txt', attachment_content: 'data:text/plain;base64,TW9jaw==', attachment_mime: 'text/plain', attachment_size: 4 }, 201);
-    assert.ok((await request('/api/chat/channel_general/attachments')).body.data.some(row => (row.file_name || row.fileName) === 'mock.txt'));
-    await request('/api/chat/channel_general/links', 'POST', { title: 'Mock link', url: 'https://example.test/mock' }, 201);
-    assert.ok((await request('/api/chat/channel_general/links')).body.data.some(row => row.url === 'https://example.test/mock'));
-    await request('/api/chat/channel_general/links', 'POST', { title: 'Unsafe', url: 'javascript:alert(1)' }, 400);
-  });
   await check(role, 'Account', 'Read profile and login activity; reject privilege changes', async () => {
     const before = (await request('/api/account/me/profile')).body.user;
     const after = (await request('/api/account/me/profile', 'PATCH', { role: 'super_admin', teamId: 'other_team', status: 'Suspended' })).body.user;
@@ -252,10 +227,8 @@ async function runPortal(api, role, email, id, label) {
     });
     await runManagement(api, request);
   } else {
-    await check(role, 'Permissions', 'All Leads, company customers, reports, users and group creation are blocked', async () => {
+    await check(role, 'Permissions', 'All Leads, company customers, reports, and users are blocked', async () => {
       for (const route of ['/api/leads', '/api/customers', '/api/reports', '/api/users']) await request(route, 'GET', undefined, 403);
-      await request('/api/chat/groups', 'POST', { groupName: 'Forbidden mock', memberIds: ['usr_004'] }, 403);
-      await request('/api/chat/channels/channel_management/messages', 'GET', undefined, 403);
     });
     await check(role, 'Permissions', 'Another agent cannot read or edit this relationship', async () => {
       need(customer, 'Customer');
@@ -278,16 +251,6 @@ async function runPortal(api, role, email, id, label) {
 
 async function runManagement(api, request) {
   const role = 'Sales Manager';
-  await check(role, 'Chat', 'Create, rename, message, change members and archive a group', async () => {
-    const group = (await request('/api/chat/groups', 'POST', { groupName: 'Mock QA group', description: 'Disposable QA', memberIds: ['usr_003'] }, 201)).body.data;
-    await request(`/api/chat/groups/${group.id}`, 'PATCH', { groupName: 'Mock renamed group' });
-    await request(`/api/chat/groups/${group.id}/members`, 'POST', { memberIds: ['usr_004'] });
-    const sent = (await request(`/api/chat/groups/${group.id}/messages`, 'POST', { message_text: 'Mock group message.' }, 201)).body.data;
-    assert.ok((await request(`/api/chat/groups/${group.id}/messages`)).body.data.some(row => row.id === sent.id));
-    await request(`/api/chat/groups/${group.id}/members/usr_004`, 'DELETE');
-    await request(`/api/chat/groups/${group.id}/archive`, 'PATCH');
-    assert.ok(!(await request('/api/chat/groups')).body.data.some(row => row.id === group.id));
-  });
   for (const report of ['summary', 'agents', 'leads', 'customers', 'follow-ups', 'conversion-overview']) {
     await check(role, 'Reports', `Load ${report} report and scoped agent detail`, async () => {
       assert.ok((await request(`/api/reports/${report}`)).body.data !== undefined);

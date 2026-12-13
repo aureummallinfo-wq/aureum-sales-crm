@@ -43,7 +43,6 @@ const IS_VERCEL_PREVIEW = String(process.env.VERCEL_ENV || '').trim().toLowerCas
 const IS_PRODUCTION_RUNTIME = NODE_ENV === 'production' && !IS_VERCEL_PREVIEW;
 const DATABASE_DRIVER = String(process.env.AUREUM_DATABASE_DRIVER || (NODE_ENV === 'production' ? 'postgres' : 'neon')).trim().toLowerCase();
 const USING_NEON = DATABASE_DRIVER === 'neon';
-const TEAM_COMMUNICATION_ENABLED = String(process.env.AUREUM_TEAM_COMMUNICATION || (IS_PRODUCTION_RUNTIME ? 'false' : 'true')).trim().toLowerCase() !== 'false';
 let neon;
 let neonConfig;
 let databaseConnectionError;
@@ -116,13 +115,13 @@ const webhookLogs = [];
 const failedWebhookLeads = [];
 
 const rolePermissions = {
-  super_admin: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'goals', 'agents', 'users', 'my-account', 'change-password', 'settings'],
-  sales_manager: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password'],
-  sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'my-account', 'change-password'],
+  super_admin: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'agents', 'users', 'my-account', 'change-password', 'settings'],
+  sales_manager: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', 'reports', 'agents', 'users', 'my-account', 'change-password'],
+  sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account', 'change-password'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', 'change-password'],
   // Project Managers use the same operational workspace as Sales Managers;
   // their identity remains distinct, but screens and team data scope match.
-  project_manager: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', ...(TEAM_COMMUNICATION_ENABLED ? ['team-chat'] : []), 'reports', 'agents', 'users', 'my-account', 'change-password']
+  project_manager: ['dashboard', 'leads', 'add-lead', 'customers', 'follow-ups', 'reports', 'agents', 'users', 'my-account', 'change-password']
 };
 
 const dashboardByRole = {
@@ -287,7 +286,7 @@ function userActivityStatus(user, now = Date.now()) {
 }
 function userManagementView(actor, target) {
   const safe = publicUser(target);
-  return { ...safe, fullName: target.full_name, avatarUrl: target.avatar_url, roleLabel: USER_ROLE_LABELS[target.role] || target.role, teamId: target.team_id || undefined, teamName: userTeamName(target.team_id) || target.team_name || '', status: USER_STATUS_LABELS[target.status] || target.status, inviteStatus: target.invite_status || 'Not Sent', activityStatus: userActivityStatus(target), mustChangePassword: Boolean(target.must_change_password), hasTemporaryPassword: Boolean(target.has_temporary_password), temporaryPasswordExpiresAt: target.temporary_password_expires_at, accessEmailSentAt: target.access_email_sent_at, inviteAcceptedAt: target.invite_accepted_at, lastLoginAt: target.last_login_at, lastActivityAt: target.last_activity_at, createdBy: target.created_by || 'usr_001', createdByName: target.created_by_name || 'Mian Waqas Ashraf', createdAt: target.created_at, updatedAt: target.updated_at, canManage: userScopedTo(actor, target), canDelete: actor?.role === 'super_admin' && target.role !== 'super_admin' && target.id !== actor.id, canMessage: canMessageUser(actor, target), reportPath: `/reports?agentId=${encodeURIComponent(target.id)}` };
+  return { ...safe, fullName: target.full_name, avatarUrl: target.avatar_url, roleLabel: USER_ROLE_LABELS[target.role] || target.role, teamId: target.team_id || undefined, teamName: userTeamName(target.team_id) || target.team_name || '', status: USER_STATUS_LABELS[target.status] || target.status, inviteStatus: target.invite_status || 'Not Sent', activityStatus: userActivityStatus(target), mustChangePassword: Boolean(target.must_change_password), hasTemporaryPassword: Boolean(target.has_temporary_password), temporaryPasswordExpiresAt: target.temporary_password_expires_at, accessEmailSentAt: target.access_email_sent_at, inviteAcceptedAt: target.invite_accepted_at, lastLoginAt: target.last_login_at, lastActivityAt: target.last_activity_at, createdBy: target.created_by || 'usr_001', createdByName: target.created_by_name || 'Mian Waqas Ashraf', createdAt: target.created_at, updatedAt: target.updated_at, canManage: userScopedTo(actor, target), canDelete: actor?.role === 'super_admin' && target.role !== 'super_admin' && target.id !== actor.id, reportPath: `/reports?agentId=${encodeURIComponent(target.id)}` };
 }
 function userManagementTeams(actor) { return teams.filter(team => actor.role === 'super_admin' || team.id === actor.team_id).map(team => ({ id: team.id, name: team.name, description: team.description, managerId: team.manager_id, managerName: users.find(user => user.id === team.manager_id)?.full_name || '', memberCount: users.filter(user => user.team_id === team.id).length })); }
 function generateTemporaryPassword() { return `Aureum${crypto.randomBytes(Math.max(8, Math.ceil((Number(systemSettings.security?.minimum_password_length) || 8) / 2))).toString('hex')}!9`; }
@@ -652,42 +651,6 @@ function dashboardForUser(user, searchParams = new URLSearchParams()) {
   return { ...base, scopeLabel: user.role === 'super_admin' ? 'Company-wide data' : isSalesManagerScopeRole(user.role) ? `${userTeamName(user.team_id) || 'Sales team'} · Team data` : user.role === 'hr' ? 'People operations overview' : 'My data only', summary, leadInflow: dashboardLeadInflow(visibleLeads, bounds), leadSources, conversionOverview, agentPerformance: ['sales_agent', 'hr'].includes(user.role) ? null : dashboardAgentPerformance(dashboardScopeUser, bounds), todayFollowUps, recentLeads, followUpPerformance: [{ name: 'Completed', value: completed }, { name: 'Pending', value: pending }, { name: 'Overdue', value: overdue }, { name: 'Missed', value: visibleFollowUps.filter(item => item.status === 'Missed').length }, { name: 'Rescheduled', value: visibleFollowUps.filter(item => item.status === 'Rescheduled').length }], dateRange: bounds.dateRange, meta: { generatedAt: new Date().toISOString(), timezone: REPORT_TIMEZONE, startDate: bounds.startDate, endDate: bounds.endDate } };
 }
 
-const chatChannels = [
-  { id: 'channel_general', name: 'General', description: 'Company-wide internal updates and helpful context.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_sales', name: 'Sales Team', description: 'Daily sales coordination and pipeline movement.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_announcements', name: 'Announcements', description: 'Important updates from sales leadership.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_followups', name: 'Follow-ups', description: 'Coordinate daily client touchpoints and recovery actions.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_bookings', name: 'Bookings', description: 'Internal booking and reservation coordination.', visibility: 'public', members: ['usr_001', 'usr_002', 'usr_003'] },
-  { id: 'channel_management', name: 'Management', description: 'Private management-level sales operations.', visibility: 'management', members: ['usr_001', 'usr_002'] }
-];
-const chatMessages = new Map([
-  ['channel_general', [{ id: 'msg_general_1', sender_id: 'usr_002', message_text: 'Welcome to the Aureum internal workspace. Keep client updates clear and actionable.', created_at: '2026-10-08T08:30:00.000Z' }]],
-  ['channel_sales', [{ id: 'msg_sales_1', sender_id: 'usr_003', message_text: 'Ahmed Khan requested the payment plan for the 1 Bed Apartment.', created_at: '2026-10-08T10:20:00.000Z' }, { id: 'msg_sales_2', sender_id: 'usr_002', message_text: 'I will share the updated schedule before the 4 PM follow-up.', created_at: '2026-10-08T10:24:00.000Z' }]],
-  ['channel_announcements', [{ id: 'msg_announcement_1', sender_id: 'usr_001', message_text: 'October sales review will take place this Friday at 4 PM.', created_at: '2026-10-08T09:00:00.000Z' }]],
-  ['channel_followups', [{ id: 'msg_followups_1', sender_id: 'usr_002', message_text: 'Please recover overdue payment-plan follow-ups before close of day.', created_at: '2026-10-08T09:45:00.000Z' }]],
-  ['channel_bookings', [{ id: 'msg_bookings_1', sender_id: 'usr_003', message_text: 'The Ahmed Khan site visit is confirmed for this afternoon.', created_at: '2026-10-08T10:05:00.000Z' }]],
-  ['channel_management', [{ id: 'msg_management_1', sender_id: 'usr_001', message_text: 'Management review: team conversion is tracking against the October target.', created_at: '2026-10-08T08:50:00.000Z' }]]
-]);
-const directMessages = new Map();
-const chatReadReceipts = new Map();
-const groupChats = [
-  { id: 'group_hot_leads', group_name: 'Hot Leads Team', description: 'High-intent opportunities requiring coordinated attention.', created_by: 'usr_002', member_ids: ['usr_001', 'usr_002', 'usr_003', 'usr_004'], is_archived: false, created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T10:24:00.000Z' },
-  { id: 'group_followups_today', group_name: 'Today Follow-ups', description: 'Time-sensitive client touchpoints for today.', created_by: 'usr_002', member_ids: ['usr_001', 'usr_002', 'usr_003', 'usr_005'], is_archived: false, created_at: '2026-10-08T08:10:00.000Z', updated_at: '2026-10-08T09:45:00.000Z' },
-  { id: 'group_bookings', group_name: 'Booking Discussion', description: 'Booking readiness, documents, and handoffs.', created_by: 'usr_001', member_ids: ['usr_001', 'usr_002', 'usr_003', 'usr_005'], is_archived: false, created_at: '2026-10-08T08:20:00.000Z', updated_at: '2026-10-08T10:05:00.000Z' }
-];
-const groupMessages = new Map([
-  ['group_hot_leads', [{ id: 'msg_group_hot_1', group_id: 'group_hot_leads', sender_id: 'usr_002', message_text: 'Please keep the high-intent apartment inquiries updated before the afternoon review.', created_at: '2026-10-08T10:15:00.000Z' }]],
-  ['group_followups_today', [{ id: 'msg_group_follow_1', group_id: 'group_followups_today', sender_id: 'usr_003', message_text: 'I have confirmed Ahmed Khan for the 4 PM payment-plan follow-up.', created_at: '2026-10-08T09:45:00.000Z' }]],
-  ['group_bookings', [{ id: 'msg_group_booking_1', group_id: 'group_bookings', sender_id: 'usr_001', message_text: 'Use this group for booking documents and reservation handoffs.', created_at: '2026-10-08T10:05:00.000Z' }]]
-]);
-const chatAttachments = new Map([
-  ['channel_sales', [{ id: 'attachment_sales_1', chat_id: 'channel_sales', message_id: 'msg_sales_2', file_name: 'October-payment-plan.pdf', file_type: 'pdf', file_size: '1.8 MB', uploaded_by: 'usr_002', uploaded_at: '2026-10-08T10:24:00.000Z' }]],
-  ['group_bookings', [{ id: 'attachment_booking_1', chat_id: 'group_bookings', message_id: 'msg_group_booking_1', file_name: 'Booking-checklist.docx', file_type: 'document', file_size: '248 KB', uploaded_by: 'usr_001', uploaded_at: '2026-10-08T10:05:00.000Z' }]]
-]);
-const chatLinks = new Map([
-  ['channel_sales', [{ id: 'link_sales_1', chat_id: 'channel_sales', title: 'Aureum payment plan workspace', url: 'https://aureum.example/internal/payment-plan', shared_by: 'usr_002', shared_at: '2026-10-08T10:24:00.000Z' }]],
-  ['group_hot_leads', [{ id: 'link_hot_1', chat_id: 'group_hot_leads', title: 'Hot lead review board', url: 'https://aureum.example/internal/hot-leads', shared_by: 'usr_002', shared_at: '2026-10-08T10:15:00.000Z' }]]
-]);
 function persistenceSnapshot() {
   return {
     version: 2,
@@ -696,7 +659,6 @@ function persistenceSnapshot() {
     goals,
     revokedSessions: [...revokedSessions.entries()],
     teams,
-    chatChannels,
     userInvites: [...userInvites.entries()],
     userAuditLogs: [...userAuditLogs.entries()],
     leads,
@@ -707,13 +669,6 @@ function persistenceSnapshot() {
     customerFollowUps: [...customerFollowUps.entries()],
     followUps,
     followUpActivities: [...followUpActivities.entries()],
-    chatMessages: [...chatMessages.entries()],
-    chatReadReceipts: [...chatReadReceipts.entries()],
-    groupChats,
-    groupMessages: [...groupMessages.entries()],
-    directMessages: [...directMessages.entries()],
-    chatAttachments: [...chatAttachments.entries()],
-    chatLinks: [...chatLinks.entries()],
     userActivities: [...userActivities.entries()],
     systemSettings,
     accountPreferences: [...accountPreferences.entries()],
@@ -780,7 +735,6 @@ function applyStoredState(saved) {
   replaceArray(goals, saved.goals);
   replaceMap(revokedSessions, saved.revokedSessions);
   replaceArray(teams, saved.teams);
-  replaceArray(chatChannels, saved.chatChannels);
   replaceMap(userInvites, saved.userInvites);
   replaceMap(userAuditLogs, saved.userAuditLogs);
   if (Array.isArray(saved.leads)) leads = saved.leads.map(lead => ({ ...lead, status: statusTags.normalize(lead.status) }));
@@ -791,13 +745,6 @@ function applyStoredState(saved) {
   replaceMap(customerFollowUps, saved.customerFollowUps);
   if (Array.isArray(saved.followUps)) followUps = saved.followUps;
   replaceMap(followUpActivities, saved.followUpActivities);
-  replaceMap(chatMessages, saved.chatMessages);
-  replaceMap(chatReadReceipts, saved.chatReadReceipts);
-  replaceArray(groupChats, saved.groupChats);
-  replaceMap(groupMessages, saved.groupMessages);
-  replaceMap(directMessages, saved.directMessages);
-  replaceMap(chatAttachments, saved.chatAttachments);
-  replaceMap(chatLinks, saved.chatLinks);
   replaceMap(userActivities, saved.userActivities);
   if (saved.systemSettings && typeof saved.systemSettings === 'object') {
     Object.keys(systemSettings).forEach(key => {
@@ -805,13 +752,21 @@ function applyStoredState(saved) {
     });
   }
   replaceMap(accountPreferences, saved.accountPreferences);
+  const allowedAccountNotifications = new Set(ACCOUNT_NOTIFICATION_KEYS);
+  for (const preferences of accountPreferences.values()) {
+    if (!preferences?.notifications || typeof preferences.notifications !== 'object') continue;
+    preferences.notifications = Object.fromEntries(Object.entries(preferences.notifications).filter(([key]) => allowedAccountNotifications.has(key)));
+  }
   // leadStatuses uses the shared CRM status tags.
   // leadTags uses the shared CRM status tags.
   replaceArray(leadSources, saved.leadSources);
   replaceMap(notificationSettings, saved.notificationSettings);
+  const activeNotificationEvents = new Set(notificationDefinitions.map(item => item.event_key));
+  for (const [userId, settings] of notificationSettings) notificationSettings.set(userId, (Array.isArray(settings) ? settings : []).filter(item => activeNotificationEvents.has(item.event_key)));
   const inboundLeadDefinition = notificationDefinitions.find(item => item.event_key === 'new_lead_received');
   if (inboundLeadDefinition) users.forEach(user => { const settings = notificationSettings.get(user.id) || []; if (!settings.some(item => item.event_key === inboundLeadDefinition.event_key)) settings.push({ ...inboundLeadDefinition }); notificationSettings.set(user.id, settings); });
   replaceMap(notifications, saved.notifications);
+  for (const [userId, entries] of notifications) notifications.set(userId, (Array.isArray(entries) ? entries : []).filter(item => activeNotificationEvents.has(item.event_type)));
   replaceMap(mobilePushTokens, saved.mobilePushTokens);
   replaceMap(webPushSubscriptions, saved.webPushSubscriptions);
   replaceArray(activityLogs, saved.activityLogs);
@@ -848,8 +803,9 @@ const systemSettings = {
   security: { temporary_password_expiry_hours: 72, force_password_change_first_login: true, minimum_password_length: 8, require_uppercase: true, require_lowercase: true, require_number: true, require_special_character: true, block_inactive_suspended_login: true },
   email_access: { sender_name: 'Aureum Sales CRM', sender_email: 'noreply@aureum.com', access_email_subject: 'Your Aureum CRM access', access_email_template: 'Welcome to the Aureum Sales CRM workspace. Use the secure access details provided by your administrator.', password_reset_subject: 'Your Aureum CRM password was reset', password_reset_template: 'Your temporary password has been reset. Sign in and change it immediately.', email_enabled: true }
 };
+const ACCOUNT_NOTIFICATION_KEYS = Object.freeze(['new_lead_assigned', 'new_lead_received', 'follow_up_due', 'follow_up_overdue', 'follow_up_completed', 'task_assigned', 'daily_digest']);
 const accountPreferences = new Map(users.map(user => [user.id, {
-  notifications: { new_lead_assigned: true, new_lead_received: true, follow_up_due: true, follow_up_overdue: true, follow_up_completed: true, opportunity_not_interested: true, team_chat_message: true, daily_digest: false },
+  notifications: { new_lead_assigned: true, new_lead_received: true, follow_up_due: true, follow_up_overdue: true, follow_up_completed: true, opportunity_not_interested: true, daily_digest: false },
   appearance: { theme: 'light', compact_mode: false, sidebar_collapsed: false },
   display: { language: 'English', timezone: 'Asia/Karachi', date_format: 'DD MMM YYYY', time_format: '12-hour' }
 }]));
@@ -858,18 +814,17 @@ const customerStatuses = statusTags.values.map(name => [name, statusTags.colors[
 const leadTags = statusTags.tagValues.map((name, index) => ({ id: `tag_${String(index + 1).padStart(3, '0')}`, name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), color: index % 2 ? '#b6904f' : '#8d7658', tag_type: 'lead', is_active: true, created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' }));
 const leadSources = ['Website', 'WhatsApp', 'Facebook', 'Sales Partner', 'Walk-in', 'Referral', 'Manual Entry'].map((name, index) => ({ id: `source_${String(index + 1).padStart(3, '0')}`, name, slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), is_active: true, is_default: name === 'Manual Entry', created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' }));
 const notificationDefinitions = [
-  ['new_lead_assigned', 'New lead assigned'], ['new_lead_received', 'New lead received'], ['follow_up_due', 'Follow-up due'], ['follow_up_overdue', 'Follow-up overdue'], ['follow_up_completed', 'Follow-up completed'], ['task_assigned', 'Task assigned'], ['lead_status_changed', 'Lead status changed'], ['customer_note_added', 'Customer note added'], ['team_chat_message', 'New team chat message'], ['user_added', 'User added'], ['deal_closed_won', 'Deal closed won'], ['opportunity_not_interested', 'Not Interested outcome']
+  ['new_lead_assigned', 'New lead assigned'], ['new_lead_received', 'New lead received'], ['follow_up_due', 'Follow-up due'], ['follow_up_overdue', 'Follow-up overdue'], ['follow_up_completed', 'Follow-up completed'], ['task_assigned', 'Task assigned'], ['lead_status_changed', 'Lead status changed'], ['customer_note_added', 'Customer note added'], ['user_added', 'User added'], ['deal_closed_won', 'Deal closed won'], ['opportunity_not_interested', 'Not Interested outcome']
 ].map(([event_key, event_name]) => ({ event_key, event_name, in_app_enabled: true, email_enabled: false, whatsapp_enabled: false, sms_enabled: false }));
 const notificationSettings = new Map(users.map(user => [user.id, notificationDefinitions.map(item => ({ ...item }))]));
 const mobilePushTokens = new Map();
 const webPushSubscriptions = new Map();
 const notifications = new Map(users.map(user => [user.id, [
-  { id: `${user.id}_notification_1`, event_type: 'follow_up_due', title: 'Follow-up due today', message: 'Review the next promised customer touchpoint in your workspace.', related_entity_type: 'follow_up', related_entity_id: 'followup_001', is_read: false, created_at: '2026-10-08T08:30:00.000Z' },
-  { id: `${user.id}_notification_2`, event_type: 'team_chat_message', title: 'Team chat update', message: 'Sales Team has a new internal message.', related_entity_type: 'channel', related_entity_id: 'channel_sales', is_read: user.role === 'sales_agent', created_at: '2026-10-08T08:15:00.000Z' }
+  { id: `${user.id}_notification_1`, event_type: 'follow_up_due', title: 'Follow-up due today', message: 'Review the next promised customer touchpoint in your workspace.', related_entity_type: 'follow_up', related_entity_id: 'followup_001', is_read: false, created_at: '2026-10-08T08:30:00.000Z' }
 ]]));
 const activityLogs = [{ id: 'audit_001', actor_user_id: 'usr_001', entity_type: 'system', entity_id: 'settings', action_type: 'Workspace initialized', description: 'Aureum Sales CRM workspace initialized.', metadata: {}, created_at: '2026-10-08T08:00:00.000Z' }];
 const permissionCatalog = [
-  ['dashboard.view', 'View dashboard'], ['leads.view_all', 'View all leads'], ['leads.view_own', 'View own leads'], ['leads.create', 'Add new lead'], ['leads.assign', 'Assign leads'], ['customers.view', 'View customers'], ['followups.manage', 'Manage follow-ups'], ['chat.use', 'Use team chat'], ['reports.view', 'View reports'], ['agents.manage', 'Manage agents'], ['settings.manage', 'Access settings']
+  ['dashboard.view', 'View dashboard'], ['leads.view_all', 'View all leads'], ['leads.view_own', 'View own leads'], ['leads.create', 'Add new lead'], ['leads.assign', 'Assign leads'], ['customers.view', 'View customers'], ['followups.manage', 'Manage follow-ups'], ['reports.view', 'View reports'], ['agents.manage', 'Manage agents'], ['settings.manage', 'Access settings']
 ];
 
 function addActivityLog(actorUserId, entityType, entityId, actionType, description, metadata = {}) {
@@ -946,34 +901,6 @@ function ingestWebhookLead(connection, payload, options = {}) {
 
 const demoWebhookSecretHash = webhookHash('aureum-demo-webhook-secret');
 webhookConnections.push({ id: 'wh_demo_meta', connection_name: 'Meta Lead Ads · Demo intake', source_type: 'meta_lead_ads', source_platform: 'meta', webhook_url: '/api/webhooks/leads/wh_demo_meta', secret_hash: demoWebhookSecretHash, secret_token_masked: '••••••••', status: 'Inactive', default_lead_source: 'Meta Lead Ads', default_lead_status: 'New', default_tags: ['Meta Lead', 'Imported Lead'], default_assigned_team: null, default_assigned_agent: null, auto_assign_lead: false, duplicate_check_rule: 'externalLeadId', field_mappings: {}, failed_attempts: 0, unauthorized_attempts: 0, created_by: 'usr_001', created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' });
-
-function canViewChannel(user, channel) { return Boolean(user && (channel.visibility !== 'management' || user.role === 'super_admin' || isSalesManagerScopeRole(user.role))); }
-function chatUserView(user) { const presenceStatus = userActivityStatus(user); return { id: user.id, full_name: user.full_name, initials: user.full_name.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), role: user.role, status: user.status, online: presenceStatus === 'Online', presenceStatus, lastActivityAt: user.last_activity_at || user.last_login_at || null }; }
-function chatMessageView(message) { const sender = users.find(user => user.id === message.sender_id); return { ...message, sender: sender ? chatUserView(sender) : { full_name: 'Unknown user', initials: '??' } }; }
-const chatDefaultUnread = { channel_general: 0, channel_sales: 4, channel_announcements: 0, channel_followups: 2, channel_bookings: 0, channel_management: 1 };
-function chatReadKey(userId, chatId) { return `${userId}:${chatId}`; }
-function markChatRead(user, chatId) { if (user?.id && chatId) chatReadReceipts.set(chatReadKey(user.id, chatId), new Date().toISOString()); }
-function chatUnreadCount(user, chatId, messages, fallback = 0) { const readAt = chatReadReceipts.get(chatReadKey(user?.id, chatId)); if (readAt) return messages.filter(message => message.sender_id !== user.id && String(message.created_at) > readAt).length; return Number.isFinite(Number(fallback)) ? Number(fallback) : messages.filter(message => message.sender_id !== user?.id).length; }
-function chatAttachmentPayload(body) {
-  const name = safeText(body.attachment_name, 180);
-  if (!name) return null;
-  if (!/\.(pdf|png|jpe?g|docx?|xlsx?|csv|txt)$/i.test(name)) return { error: 'Attachment name must use an allowed file type.' };
-  const content = typeof body.attachment_content === 'string' ? body.attachment_content : '';
-  if (!content.startsWith('data:') || content.length > 2400000) return { error: 'Attachment content is missing or exceeds the 1.5 MB limit.' };
-  return { name, url: content, type: safeText(body.attachment_mime || 'application/octet-stream', 120), size: Number(body.attachment_size) || 0 };
-}
-function directKey(first, second) { return [first, second].sort().join(':'); }
-function canMessageUser(user, target) { return Boolean(user && target && user.id !== target.id && (user.role === 'super_admin' || target.team_id === user.team_id)); }
-function canCreateGroup(user) { return Boolean(user && (user.role === 'super_admin' || isSalesManagerScopeRole(user.role))); }
-function canManageGroup(user, group) { return Boolean(user && group && (user.role === 'super_admin' || isSalesManagerScopeRole(user.role))); }
-function canAccessGroup(user, group) { return Boolean(user && group && !group.is_archived && group.member_ids.includes(user.id)); }
-function canAddGroupMember(user, target) { return Boolean(user && target && (user.role === 'super_admin' || (isSalesManagerScopeRole(user.role) && target.team_id === user.team_id))); }
-function groupView(user, group) {
-  const messages = groupMessages.get(group.id) || []; const last = messages[messages.length - 1]; const creator = users.find(item => item.id === group.created_by);
-  return { id: group.id, groupName: group.group_name, description: group.description, createdBy: group.created_by, createdByName: creator?.full_name || 'Aureum user', ownerRole: creator?.role || 'sales_manager', memberIds: [...group.member_ids], members: group.member_ids.map(id => users.find(item => item.id === id)).filter(Boolean).map(chatUserView), isArchived: group.is_archived, createdAt: group.created_at, updatedAt: group.updated_at, lastMessage: last ? { messageId: last.id, senderId: last.sender_id, senderName: users.find(item => item.id === last.sender_id)?.full_name || 'Aureum user', body: last.message_text, messageType: last.message_type || 'text', createdAt: last.created_at } : undefined, unreadCount: chatUnreadCount(user, group.id, messages, messages.filter(message => message.sender_id !== user?.id).length), canManage: canManageGroup(user, group) };
-}
-function chatAttachmentView(attachment) { const uploader = users.find(item => item.id === attachment.uploaded_by); return { ...attachment, fileName: attachment.file_name, fileType: attachment.file_type, fileSize: attachment.file_size, uploadedBy: attachment.uploaded_by, uploadedByName: uploader?.full_name || 'Aureum user', uploadedAt: attachment.uploaded_at }; }
-function chatLinkView(link) { const sharer = users.find(item => item.id === link.shared_by); return { ...link, sharedBy: link.shared_by, sharedByName: sharer?.full_name || 'Aureum user', sharedAt: link.shared_at }; }
 
 function reportUsersFor(user) { const companyScope = ['super_admin', 'hr'].includes(user.role); return users.filter(item => ['sales_agent', 'sales_manager'].includes(item.role) && (companyScope || item.team_id === user.team_id)); }
 function reportRowsFor(user) {
@@ -1403,6 +1330,7 @@ async function handle(req, res) {
   }
   if (!url.pathname.startsWith('/api/')) { staticFile(res, url.pathname); return; }
   if (url.pathname === '/api/health/live' && req.method === 'GET') { json(res, 200, { status: 'ok' }); return; }
+  if (url.pathname === '/api/chat' || url.pathname.startsWith('/api/chat/')) { json(res, 410, { error: 'Team Communication has been removed from this CRM.' }); return; }
   const localBudget = await LOCAL_REQUEST_BUDGETS.consume(hashKey(['ingress', clientAddress(req, process.env.VERCEL === '1')]), 3000);
   if (!localBudget.allowed) { json(res, 429, { error: 'Too many requests. Please wait before trying again.', code: 'RATE_LIMITED' }, { 'Retry-After': String(localBudget.retryAfter) }); return; }
   // Pages and assets must stay available while the database is unavailable. Only API
@@ -1714,7 +1642,7 @@ async function handle(req, res) {
       if (req.method === 'PATCH') {
         const body = await readBody(req);
         const allowed = key === 'notifications'
-          ? ['new_lead_assigned', 'new_lead_received', 'follow_up_due', 'follow_up_overdue', 'follow_up_completed', 'task_assigned', ...(TEAM_COMMUNICATION_ENABLED ? ['team_chat_message'] : []), 'daily_digest']
+          ? ACCOUNT_NOTIFICATION_KEYS
           : key === 'appearance' ? ['theme', 'compact_mode', 'sidebar_collapsed'] : ['language', 'date_format', 'time_format'];
         const next = { ...(current[key] || {}) };
         allowed.forEach(field => { if (body[field] !== undefined) next[field] = key === 'notifications' || key === 'appearance' && ['compact_mode', 'sidebar_collapsed'].includes(field) ? Boolean(body[field]) : String(body[field]); });
@@ -2238,104 +2166,6 @@ async function handle(req, res) {
     json(res, 405, { error: 'Method not allowed' }); return;
   }
 
-  if (!TEAM_COMMUNICATION_ENABLED && (url.pathname === '/api/chat' || url.pathname.startsWith('/api/chat/'))) {
-    json(res, 410, { error: 'Team Communication has been removed from this CRM.' }); return;
-  }
-  if (req.method === 'GET' && url.pathname === '/api/chat/users') {
-    const user = requireAuth(req, res); if (user) { const visible = user.role === 'super_admin' ? users : users.filter(target => target.team_id === user.team_id || target.id === user.id); json(res, 200, { data: visible.filter(target => target.id !== user.id).map(target => ({ ...chatUserView(target), team_id: target.team_id, team_name: target.team_id === 'team_a' || target.team_id === 'team_b' ? 'Sales Team A' : 'Leadership' })) }); } return;
-  }
-  if (req.method === 'GET' && url.pathname === '/api/chat/groups') {
-    const user = requireAuth(req, res); if (user) json(res, 200, { data: groupChats.filter(group => canAccessGroup(user, group)).map(group => groupView(user, group)) }); return;
-  }
-  if (req.method === 'POST' && url.pathname === '/api/chat/groups') {
-    const actor = requireAuth(req, res); if (!actor) return;
-    if (!canCreateGroup(actor)) { json(res, 403, { error: 'Sales Executives cannot create group chats' }); return; }
-    const body = await readBody(req); const groupName = safeText(body.groupName, 100); const requestedMembers = Array.isArray(body.memberIds) ? body.memberIds.map(id => safeText(id, 80)) : [];
-    if (!groupName) { json(res, 400, { error: 'Group name is required' }); return; }
-    const uniqueMembers = [...new Set([actor.id, ...requestedMembers])]; const selectedUsers = uniqueMembers.map(id => users.find(item => item.id === id));
-    if (selectedUsers.some(item => !item)) { json(res, 400, { error: 'One or more selected users are invalid' }); return; }
-    if (isSalesManagerScopeRole(actor.role) && selectedUsers.some(item => !canAddGroupMember(actor, item))) { json(res, 403, { error: 'Managers can only add users from their own team' }); return; }
-    const group = { id: `group_${crypto.randomUUID().slice(0, 8)}`, group_name: groupName, description: safeText(body.description, 500), created_by: actor.id, member_ids: uniqueMembers, is_archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
-    groupChats.push(group); groupMessages.set(group.id, [{ id: crypto.randomUUID(), group_id: group.id, sender_id: actor.id, message_type: 'system', message_text: `Group created by ${actor.full_name}.`, created_at: new Date().toISOString() }]); persistState();
-    addActivityLog(actor.id, 'team_chat_group', group.id, 'Group created', `${group.group_name} created by ${actor.full_name}.`); json(res, 201, { data: groupView(actor, group), event: 'group_created' }); return;
-  }
-  const groupMatch = url.pathname.match(/^\/api\/chat\/groups\/([^/]+)$/);
-  if (groupMatch) {
-    const user = requireAuth(req, res); const group = groupChats.find(item => item.id === groupMatch[1]);
-    if (!user) return;
-    if (!group) { json(res, 404, { error: 'Group chat not found' }); return; }
-    if (!canAccessGroup(user, group)) { json(res, 403, { error: 'You do not have access to this group' }); return; }
-    if (req.method === 'PATCH') { if (!canManageGroup(user, group)) { json(res, 403, { error: 'You do not have permission to manage this group' }); return; } const body = await readBody(req); if (body.groupName !== undefined && !safeText(body.groupName, 100)) { json(res, 400, { error: 'Group name cannot be empty' }); return; } if (body.groupName !== undefined) group.group_name = safeText(body.groupName, 100); if (body.description !== undefined) group.description = safeText(body.description, 500); group.updated_at = new Date().toISOString(); persistState(); json(res, 200, { data: groupView(user, group), event: 'group_updated' }); return; }
-    json(res, 405, { error: 'Method not allowed' }); return;
-  }
-  const groupMembersMatch = url.pathname.match(/^\/api\/chat\/groups\/([^/]+)\/members(?:\/([^/]+))?$/);
-  if (groupMembersMatch) {
-    const user = requireAuth(req, res); const group = groupChats.find(item => item.id === groupMembersMatch[1]);
-    if (!user) return;
-    if (!group) { json(res, 404, { error: 'Group chat not found' }); return; }
-    if (!canAccessGroup(user, group)) { json(res, 403, { error: 'You do not have access to this group' }); return; }
-    if (!canManageGroup(user, group)) { json(res, 403, { error: 'You do not have permission to manage members' }); return; }
-    if (req.method === 'POST') { const body = await readBody(req); const memberIds = Array.isArray(body.memberIds) ? body.memberIds : []; const selectedUsers = memberIds.map(id => users.find(item => item.id === id)); if (selectedUsers.some(item => !item || !canAddGroupMember(user, item))) { json(res, 403, { error: 'One or more members are outside your permitted scope' }); return; } group.member_ids = [...new Set([...group.member_ids, ...memberIds])]; group.updated_at = new Date().toISOString(); persistState(); json(res, 200, { data: groupView(user, group), event: 'member_added' }); return; }
-    if (req.method === 'DELETE' && groupMembersMatch[2]) { const removeId = groupMembersMatch[2]; if (removeId === group.created_by) { json(res, 400, { error: 'The group owner cannot be removed' }); return; } group.member_ids = group.member_ids.filter(id => id !== removeId); group.updated_at = new Date().toISOString(); persistState(); json(res, 200, { data: groupView(user, group), event: 'member_removed' }); return; }
-    json(res, 405, { error: 'Method not allowed' }); return;
-  }
-  const groupArchiveMatch = url.pathname.match(/^\/api\/chat\/groups\/([^/]+)\/archive$/);
-  if (groupArchiveMatch && req.method === 'PATCH') {
-    const user = requireAuth(req, res); if (!user) return; const group = groupChats.find(item => item.id === groupArchiveMatch[1]); if (!group) { json(res, 404, { error: 'Group chat not found' }); return; } if (!canAccessGroup(user, group)) { json(res, 403, { error: 'You do not have access to this group' }); return; } if (!canManageGroup(user, group)) { json(res, 403, { error: 'You do not have permission to archive this group' }); return; } group.is_archived = true; group.updated_at = new Date().toISOString(); persistState(); json(res, 200, { data: groupView(user, group), event: 'group_archived' }); return;
-  }
-  const groupMessagesMatch = url.pathname.match(/^\/api\/chat\/groups\/([^/]+)\/messages$/);
-  if (groupMessagesMatch) {
-    const user = requireAuth(req, res); if (!user) return; const group = groupChats.find(item => item.id === groupMessagesMatch[1]); if (!group) { json(res, 404, { error: 'Group chat not found' }); return; } if (!canAccessGroup(user, group)) { json(res, 403, { error: 'You do not have access to this group' }); return; }
-    if (req.method === 'GET') { const messages = groupMessages.get(group.id) || []; if (url.searchParams.get('markRead') === '1') markChatRead(user, group.id); json(res, 200, { data: messages.map(chatMessageView) }); return; }
-    if (req.method === 'POST') { const body = await readBodyLimited(req, 3000000); const messageText = safeText(body.message_text, 4000); const attachment = chatAttachmentPayload(body); if (attachment?.error) { json(res, 400, { error: attachment.error }); return; } if (!messageText && !attachment) { json(res, 400, { error: 'Message text or attachment is required' }); return; } const message = { id: crypto.randomUUID(), group_id: group.id, sender_id: user.id, message_type: attachment ? 'attachment' : 'text', message_text: messageText, attachment_name: attachment?.name || '', attachment_url: attachment?.url || '', attachment_mime: attachment?.type || '', attachment_size: attachment?.size || 0, created_at: new Date().toISOString() }; groupMessages.set(group.id, [...(groupMessages.get(group.id) || []), message]); group.updated_at = message.created_at; if (attachment) { const files = chatAttachments.get(group.id) || []; files.push({ id: crypto.randomUUID(), chat_id: group.id, message_id: message.id, file_name: attachment.name, file_type: attachment.type, file_size: attachment.size, attachment_url: attachment.url, uploaded_by: user.id, uploaded_at: message.created_at }); chatAttachments.set(group.id, files); } persistState(); json(res, 201, { data: chatMessageView(message), event: 'message:new' }); return; }
-    json(res, 405, { error: 'Method not allowed' }); return;
-  }
-  const chatAssetsMatch = url.pathname.match(/^\/api\/chat\/([^/]+)\/(attachments|links)$/);
-  if (chatAssetsMatch && req.method === 'POST' && chatAssetsMatch[2] === 'links') {
-    const user = requireAuth(req, res); if (!user) return;
-    const chatId = chatAssetsMatch[1]; const channel = chatChannels.find(item => item.id === chatId); const group = groupChats.find(item => item.id === chatId);
-    if (channel && !canViewChannel(user, channel)) { json(res, 403, { error: 'You do not have access to this channel' }); return; }
-    if (group && !canAccessGroup(user, group)) { json(res, 403, { error: 'You do not have access to this group' }); return; }
-    if (!channel && !group) { json(res, 404, { error: 'Chat not found' }); return; }
-    const body = await readBody(req); const title = safeText(body.title, 160); const sharedUrl = safeText(body.url, 1000);
-    if (!title || !/^https?:\/\//i.test(sharedUrl)) { json(res, 400, { error: 'A title and valid http(s) URL are required.' }); return; }
-    const link = { id: crypto.randomUUID(), chat_id: chatId, title, url: sharedUrl, shared_by: user.id, shared_at: new Date().toISOString() };
-    chatLinks.set(chatId, [...(chatLinks.get(chatId) || []), link]); json(res, 201, { data: chatLinkView(link) }); return;
-  }
-  if (chatAssetsMatch && req.method === 'GET') {
-    const user = requireAuth(req, res); if (!user) return; const chatId = chatAssetsMatch[1]; const channel = chatChannels.find(item => item.id === chatId); const group = groupChats.find(item => item.id === chatId); if (channel && !canViewChannel(user, channel)) { json(res, 403, { error: 'You do not have access to this channel' }); return; } if (group && !canAccessGroup(user, group)) { json(res, 403, { error: 'You do not have access to this group' }); return; } if (!channel && !group) { json(res, 404, { error: 'Chat not found' }); return; } json(res, 200, { data: chatAssetsMatch[2] === 'attachments' ? (chatAttachments.get(chatId) || []).map(chatAttachmentView) : (chatLinks.get(chatId) || []).map(chatLinkView) }); return;
-  }
-  if (req.method === 'GET' && url.pathname === '/api/chat/channels') {
-    const user = requireAuth(req, res); if (user) { json(res, 200, { data: chatChannels.filter(channel => canViewChannel(user, channel)).map(channel => { const messages = chatMessages.get(channel.id) || []; const last = messages[messages.length - 1]; return { ...channel, unread: chatUnreadCount(user, channel.id, messages, chatDefaultUnread[channel.id] || 0), memberCount: channel.members.length, memberIds: channel.members, lastMessage: last ? { messageId: last.id, senderId: last.sender_id, senderName: users.find(item => item.id === last.sender_id)?.full_name || 'Aureum user', body: last.message_text, messageType: last.message_type || 'text', createdAt: last.created_at } : undefined, lastMessageAt: last?.created_at || '' }; }) }); } return;
-  }
-  const chatChannelMessagesMatch = url.pathname.match(/^\/api\/chat\/channels\/([^/]+)\/messages$/);
-  if (chatChannelMessagesMatch) {
-    const user = requireAuth(req, res); const channel = chatChannels.find(item => item.id === chatChannelMessagesMatch[1]);
-    if (!user) return;
-    if (!channel) { json(res, 404, { error: 'Channel not found' }); return; }
-    if (!canViewChannel(user, channel)) { json(res, 403, { error: 'Access denied — private channel' }); return; }
-    if (req.method === 'GET') { const messages = chatMessages.get(channel.id) || []; if (url.searchParams.get('markRead') === '1') markChatRead(user, channel.id); json(res, 200, { data: messages.map(chatMessageView) }); return; }
-    if (req.method === 'POST') { const body = await readBodyLimited(req, 3000000); const messageText = safeText(body.message_text, 4000); const attachment = chatAttachmentPayload(body); if (attachment?.error) { json(res, 400, { error: attachment.error }); return; } if (!messageText && !attachment) { json(res, 400, { error: 'Message text or attachment is required' }); return; } const message = { id: crypto.randomUUID(), channel_id: channel.id, sender_id: user.id, message_type: attachment ? 'file' : 'text', message_text: messageText, attachment_name: attachment?.name || '', attachment_url: attachment?.url || '', attachment_mime: attachment?.type || '', attachment_size: attachment?.size || 0, created_at: new Date().toISOString() }; chatMessages.set(channel.id, [...(chatMessages.get(channel.id) || []), message]); if (attachment) { const files = chatAttachments.get(channel.id) || []; files.push({ id: crypto.randomUUID(), chat_id: channel.id, message_id: message.id, file_name: attachment.name, file_type: attachment.type, file_size: attachment.size, attachment_url: attachment.url, uploaded_by: user.id, uploaded_at: message.created_at }); chatAttachments.set(channel.id, files); } persistState(); json(res, 201, { data: chatMessageView(message), event: 'message:new' }); return; }
-    json(res, 405, { error: 'Method not allowed' }); return;
-  }
-  if (req.method === 'GET' && url.pathname === '/api/chat/direct') {
-    const user = requireAuth(req, res); if (user) { const data = users.filter(target => target.id !== user.id && canMessageUser(user, target)).map(target => { const messages = directMessages.get(directKey(user.id, target.id)) || []; const last = messages[messages.length - 1]; return { user: chatUserView(target), lastMessage: last?.message_text || 'Start a conversation', lastMessageAt: last?.created_at || '', unread: messages.filter(item => item.receiver_id === user.id && !item.read_at).length }; }); json(res, 200, { data }); } return;
-  }
-  const directMessagesMatch = url.pathname.match(/^\/api\/chat\/direct\/([^/]+)\/messages$/);
-  if (directMessagesMatch) {
-    const user = requireAuth(req, res); const target = users.find(item => item.id === directMessagesMatch[1]);
-    if (!user) return;
-    if (!target) { json(res, 404, { error: 'User not found' }); return; }
-    if (!canMessageUser(user, target)) { json(res, 403, { error: 'Access denied — direct message scope' }); return; }
-    const key = directKey(user.id, target.id);
-    if (req.method === 'GET') { const messages = directMessages.get(key) || []; messages.filter(item => item.receiver_id === user.id).forEach(item => { item.read_at = item.read_at || new Date().toISOString(); }); json(res, 200, { data: messages.map(chatMessageView) }); return; }
-    if (req.method === 'POST') { const body = await readBodyLimited(req, 3000000); const messageText = safeText(body.message_text, 4000); const attachment = chatAttachmentPayload(body); if (attachment?.error) { json(res, 400, { error: attachment.error }); return; } if (!messageText && !attachment) { json(res, 400, { error: 'Message text or attachment is required' }); return; } const message = { id: crypto.randomUUID(), sender_id: user.id, receiver_id: target.id, message_type: attachment ? 'file' : 'text', message_text: messageText, attachment_name: attachment?.name || '', attachment_url: attachment?.url || '', attachment_mime: attachment?.type || '', attachment_size: attachment?.size || 0, created_at: new Date().toISOString(), read_at: null }; directMessages.set(key, [...(directMessages.get(key) || []), message]); persistState(); json(res, 201, { data: chatMessageView(message), event: 'message:new' }); return; }
-    json(res, 405, { error: 'Method not allowed' }); return;
-  }
-  if (req.method === 'POST' && url.pathname === '/api/chat/attachments') { const user = requireAuth(req, res); if (user) { const body = await readBodyLimited(req, 3000000); const attachment = chatAttachmentPayload(body); if (!attachment || attachment.error) { json(res, 400, { error: attachment?.error || 'Attachment content is required.' }); return; } json(res, 201, { data: { id: crypto.randomUUID(), attachment_name: attachment.name, attachment_url: attachment.url, attachment_mime: attachment.type, attachment_size: attachment.size, uploaded_by: user.id, created_at: new Date().toISOString() } }); } return; }
-  if (req.method === 'PATCH' && url.pathname.match(/^\/api\/chat\/messages\/([^/]+)\/read$/)) { const user = requireAuth(req, res); if (user) json(res, 200, { ok: true, read_at: new Date().toISOString() }); return; }
-  if (req.method === 'GET' && url.pathname === '/api/chat/unread-counts') { const user = requireAuth(req, res); if (user) { const channels = Object.fromEntries(chatChannels.filter(channel => canViewChannel(user, channel)).map(channel => [channel.id, chatUnreadCount(user, channel.id, chatMessages.get(channel.id) || [], chatDefaultUnread[channel.id] || 0)])); const groups = Object.fromEntries(groupChats.filter(group => canAccessGroup(user, group)).map(group => [group.id, chatUnreadCount(user, group.id, groupMessages.get(group.id) || [], (groupMessages.get(group.id) || []).filter(message => message.sender_id !== user.id).length)])); const direct = {}; const total = [...Object.values(channels), ...Object.values(groups), ...Object.values(direct)].reduce((sum, value) => sum + Number(value || 0), 0); json(res, 200, { data: { total, channels, groups, direct } }); } return; }
-
   if (url.pathname === '/api/reports/coaching-actions') {
     if (req.method === 'GET') {
       const actor = requireRole(req, res, ['super_admin', 'sales_manager', 'project_manager', 'sales_agent']);
@@ -2629,8 +2459,8 @@ async function handle(req, res) {
     }
     if (req.method === 'GET' && url.pathname === '/api/settings/permissions') {
       const roleKey = { super_admin: 'SUPER_ADMIN', sales_manager: 'SALES_MANAGER', sales_agent: 'SALES_AGENT', hr: 'HR', project_manager: 'PROJECT_MANAGER' };
-      const managerPermissions = ['dashboard.view', 'leads.view_all', 'leads.view_own', 'leads.create', 'leads.assign', 'customers.view', 'followups.manage', 'chat.use', 'reports.view', 'agents.manage'];
-      const data = permissionCatalog.map(([key, label]) => ({ key, label, super_admin: true, sales_manager: managerPermissions.includes(key), sales_agent: ['dashboard.view', 'leads.view_own', 'leads.create', 'customers.view', 'followups.manage', 'chat.use'].includes(key), hr: ['dashboard.view', 'followups.manage', 'reports.view'].includes(key), project_manager: managerPermissions.includes(key) }));
+      const managerPermissions = ['dashboard.view', 'leads.view_all', 'leads.view_own', 'leads.create', 'leads.assign', 'customers.view', 'followups.manage', 'reports.view', 'agents.manage'];
+      const data = permissionCatalog.map(([key, label]) => ({ key, label, super_admin: true, sales_manager: managerPermissions.includes(key), sales_agent: ['dashboard.view', 'leads.view_own', 'leads.create', 'customers.view', 'followups.manage'].includes(key), hr: ['dashboard.view', 'followups.manage', 'reports.view'].includes(key), project_manager: managerPermissions.includes(key) }));
       json(res, 200, { roles: roleKey, data }); return;
     }
     if (req.method === 'PATCH' && url.pathname === '/api/settings/permissions') { addActivityLog(user.id, 'settings', 'permissions', 'Permission settings reviewed', 'Fixed Phase 1 role permissions were reviewed.'); json(res, 200, { data: { message: 'Phase 1 role permissions are fixed by policy.' } }); return; }

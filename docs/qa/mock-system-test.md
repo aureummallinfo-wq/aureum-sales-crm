@@ -6,11 +6,11 @@ Open `output/mock-system-test-report.html` for an easy report. Filter by portal,
 
 ## Coverage
 
-Both portals: login/session, presence, seven dashboard widgets and date ranges, personal/team lead scope, create/search/edit/status/notes, create customer with an optional reminder, customer tabs and custom property types, tags, reschedule/add note, duplicate reminder prevention, global search, notifications, channel/direct chat, attachments/links, profile/preferences/password validation, logout and permission boundaries.
+Both portals: login/session, presence, seven dashboard widgets and date ranges, personal/team lead scope, create/search/edit/status/notes, create customer with an optional reminder, customer tabs and custom property types, tags, reschedule/add note, duplicate reminder prevention, global search, notifications, profile/preferences/password validation, logout and permission boundaries.
 
-Manager: lead reassignment across linked records, group management, six report views and five CSV exports, advisor creation/onboarding/status/audit, team restrictions and denied administrator creation.
+Manager: lead reassignment across linked records, six report views and five CSV exports, advisor creation/onboarding/status/audit, team restrictions and denied administrator creation.
 
-Agent: denied management actions, private channels, another agent's records, lead reassignment and task creation/deletion/reassignment.
+Agent: denied management actions, another agent's records, lead reassignment and task creation/deletion/reassignment.
 
 Database checks: real relational API and SQL repository for task creation, validation, assignment, scope, completion/reopening, filtering, reassignment and deletion; manager/agent lead imports, duplicates, invalid contacts, ownership and a generated Excel workbook preview.
 
@@ -31,7 +31,6 @@ Use a disposable development workspace for these checks. Do not change live cust
 | Follow-up reschedule | Save note, future date/time and tag | Same | Contacted until due; same reminder ID; history retained |
 | Follow-up add note | Save an internal note | Same | Due date/time, status and last-contact time remain unchanged |
 | Tasks | Create/edit/assign/delete | Complete/reopen assigned task | Reassignment removes the previous agent's access |
-| Team Chat | Channel/direct/group messages and assets | Permitted channel/direct/group messages | No private channel leaks; agent cannot create/manage groups |
 | Reports | Date/agent filters, details, CSV export | Screen absent and direct route blocked | Team scope preserved in report and exported rows |
 | Users | Create/edit/onboard/suspend team advisor | Screen absent and direct route blocked | No privilege escalation or management outside the team |
 | My Account | Profile, preferences, activity | Same | Invalid submissions preserve saved values; password rules apply |

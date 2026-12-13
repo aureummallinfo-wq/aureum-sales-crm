@@ -215,12 +215,6 @@ function handleMobileSidebarClick9(event) {
   const opening = !state.mobileSidebarOpen;
   state.mobileSidebarOpen = !state.mobileSidebarOpen;
 
-  // The CRM drawer and Team Chat inbox are both mobile overlays. Never leave
-  // them open together or their headers can visually stack/splice.
-  if (opening) {
-    state.chatSidebarOpen = false;
-    state.chatRightInfoOpen = false;
-  }
   render();
   if (opening) focusMobileSidebarControl9('[data-mobile-sidebar-close]');
 }

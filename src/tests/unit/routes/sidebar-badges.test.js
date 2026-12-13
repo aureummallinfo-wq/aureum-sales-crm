@@ -23,8 +23,7 @@ function portal(role = 'SALES_AGENT') {
       { status: 'Pending', completed_at: '2026-10-19T10:00:00Z' }
     ],
     '/api/tasks': [{ status: 'Pending' }, { status: 'In Progress' }, { status: 'Overdue' }, { status: 'Completed' }, { status: 'Cancelled' }],
-    '/api/meta/staging?status=Pending%20review&page=1&pageSize=10': { summary: { pendingReview: 5 }, meta: { total: 5 }, data: [] },
-    '/api/chat/unread-counts': { total: 4 }
+    '/api/meta/staging?status=Pending%20review&page=1&pageSize=10': { summary: { pendingReview: 5 }, meta: { total: 5 }, data: [] }
   };
   data['/api/follow-ups'] = data['/api/follow-ups/my'];
   let timerId = 0;
@@ -68,12 +67,10 @@ test('sidebar counts overdue follow-ups and today\'s new leads on every screen',
   assert.equal(app.state.sidebarCounts['follow-ups'], 1);
   assert.equal(app.state.sidebarCounts.tasks, 3);
   assert.equal(app.state.sidebarCounts['my-leads'], 1);
-  assert.equal(app.state.sidebarCounts['team-chat'], 4);
   app.state.screen = 'customers';
   const navigation = app.context.renderSidebarNavigation();
   assert.match(navigation, /aria-label="Follow-ups, 1 overdue follow-up"/);
   assert.match(navigation, /aria-label="Tasks, 3 unfinished tasks"/);
-  assert.match(navigation, /aria-label="Team Chat, 4 unread messages"/);
   assert.equal(app.requests.some(request => request.url === '/api/leads'), false);
 });
 
@@ -130,7 +127,7 @@ test('filtered task and lead responses cannot change the overall navigation coun
   assert.equal(app.requests.some(request => request.url === '/api/follow-ups/my'), false);
 });
 
-test('completing work and reading chat refreshes badges without rerendering the page', async () => {
+test('completing work refreshes badges without rerendering the page', async () => {
   const app = portal();
   let renders = 0;
   app.context.render = () => { renders += 1; };
@@ -139,10 +136,6 @@ test('completing work and reading chat refreshes badges without rerendering the 
   await app.context.apiFetch('/api/tasks/task-a', { method: 'PATCH' });
   await app.runQueuedRefresh();
   assert.equal(app.state.sidebarCounts.tasks, 0);
-  app.data['/api/chat/unread-counts'] = { total: 0 };
-  await app.context.apiFetch('/api/chat/channels/general/messages?markRead=1');
-  await app.runQueuedRefresh();
-  assert.equal(app.state.sidebarCounts['team-chat'], 0);
   assert.equal(renders, 0);
 });
 
@@ -162,17 +155,17 @@ test('presence heartbeat leaves cached CRM data intact', async () => {
 test('badge updates change the existing sidebar elements and retain exact accessible counts', async () => {
   const app = portal();
   const badge = {};
-  const button = { dataset: { screen: 'team-chat' }, querySelector: () => badge, setAttribute(key, value) { this[key] = value; } };
+  const button = { dataset: { screen: 'tasks' }, querySelector: () => badge, setAttribute(key, value) { this[key] = value; } };
   app.document.querySelectorAll = () => [button];
-  app.data['/api/chat/unread-counts'] = { total: 130 };
-  await app.context.apiFetch('/api/chat/unread-counts');
+  app.state.sidebarCounts.tasks = 130;
+  app.context.updateSidebarBadges();
   assert.equal(badge.textContent, '99+');
   assert.equal(badge.hidden, false);
-  assert.equal(button['aria-label'], 'Team Chat, 130 unread messages');
-  app.data['/api/chat/unread-counts'] = { total: 0 };
-  await app.context.apiFetch('/api/chat/unread-counts');
+  assert.equal(button['aria-label'], 'Tasks, 130 unfinished tasks');
+  app.state.sidebarCounts.tasks = 0;
+  app.context.updateSidebarBadges();
   assert.equal(badge.hidden, true);
-  assert.equal(button['aria-label'], 'Team Chat');
+  assert.equal(button['aria-label'], 'Tasks');
 });
 
 test('transient API failures retain the last known badge counts', async () => {

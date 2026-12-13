@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startApiServer } = require('../helpers/api-test-server');
 
-test('E2E Sales Agent flow stays scoped to own leads, customers, follow-ups, and permitted chat', async t => {
+test('E2E Sales Agent flow stays scoped to own leads, customers, and follow-ups', async t => {
   const api = await startApiServer(t);
   const cookie = await api.login('adan@aureum.com');
 
@@ -36,14 +36,4 @@ test('E2E Sales Agent flow stays scoped to own leads, customers, follow-ups, and
   assert.equal(followUps.response.status, 200);
   assert.ok(followUps.body.data.every(item => item.assigned_agent_id === 'usr_003'));
 
-  const channels = await api.request('/api/chat/channels', { headers: { cookie } });
-  assert.equal(channels.response.status, 200);
-  assert.equal(channels.body.data.some(channel => channel.id === 'channel_management'), false);
-
-  const groupCreate = await api.request('/api/chat/groups', {
-    method: 'POST',
-    headers: { cookie, 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'Agent Restricted Group', memberIds: ['usr_004'] })
-  });
-  assert.equal(groupCreate.response.status, 403);
 });

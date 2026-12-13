@@ -8,7 +8,7 @@ test('auth permissions expose the five canonical CRM roles and explicit route gr
   assert.equal(CRM_ROLES.includes('staff'), false);
   assert.equal(CRM_ROLES.includes('owner'), false);
 
-  for (const route of ['dashboard', 'my-leads', 'customers', 'follow-ups', 'team-chat', 'my-account', 'change-password']) {
+  for (const route of ['dashboard', 'my-leads', 'customers', 'follow-ups', 'my-account', 'change-password']) {
     assert.equal(canAccessRoute('sales_agent', route), true, `Sales Agent should access ${route}`);
   }
 
@@ -17,7 +17,8 @@ test('auth permissions expose the five canonical CRM roles and explicit route gr
   assert.equal(canAccessRoute('hr', 'tasks'), true);
   assert.equal(canAccessRoute('hr', 'follow-ups'), true);
   assert.equal(canAccessRoute('hr', 'reports'), true);
-  assert.equal(canAccessRoute('hr', 'team-chat'), false);
+  assert.equal(Object.hasOwn(ROUTE_PERMISSIONS, 'team-chat'), false);
+  for (const role of CRM_ROLES) assert.equal(canAccessRoute(role, 'team-chat'), false, `${role} must not access retired Team Chat`);
   assert.equal(canAccessRoute('hr', 'all-leads'), false);
   assert.equal(canAccessRoute('project_manager', 'reports'), true);
   for (const route of ['all-leads', 'add-lead', 'customers', 'follow-ups', 'meta-inbox', 'users']) {

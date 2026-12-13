@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const source = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/team-chat-reports-agents.js'), 'utf8');
+const source = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/reports-users-runtime.js'), 'utf8');
 const v1Start = source.indexOf('/* Goal-based Sales Activity Report V1');
 const v1 = source.slice(v1Start, source.indexOf('/* MODULE_8_USERS_ACCESS_RUNTIME */', v1Start));
 

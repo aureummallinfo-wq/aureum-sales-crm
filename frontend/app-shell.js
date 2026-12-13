@@ -1,10 +1,9 @@
 const app = document.querySelector('#app');
-const TEAM_COMMUNICATION_ENABLED = window.__AUREUM_TEAM_COMMUNICATION_ENABLED__ !== false;
 const API_BASE_URL = String(window.__AUREUM_API_BASE_URL__ || '').replace(/\/+$/, '');
 function apiUrl(path) { if (/^https?:\/\//i.test(path)) return path; const normalized = path.startsWith('/') ? path : `/${path}`; return `${API_BASE_URL}${normalized}`; }
 
 const icons = {
-  dashboard: window.AureumUI?.icon('home'), leads: window.AureumUI?.icon('chart'), customers: window.AureumUI?.icon('users'), followups: window.AureumUI?.icon('calendar'), chat: window.AureumUI?.icon('message'), reports: window.AureumUI?.icon('chart'), agents: window.AureumUI?.icon('users'), settings: window.AureumUI?.icon('settings'), search: window.AureumUI?.icon('search'), bell: window.AureumUI?.icon('bell'), plus: window.AureumUI?.icon('plus'), arrow: window.AureumUI?.icon('arrow'), close: window.AureumUI?.icon('close'), lock: window.AureumUI?.icon('shield'), eye: window.AureumUI?.icon('eye'), eyeOff: window.AureumUI?.icon('eyeOff'), key: window.AureumUI?.icon('key'), mail: window.AureumUI?.icon('mail'), calendar: window.AureumUI?.icon('calendar'), filter: '≡', phone: window.AureumUI?.icon('phone'), whatsapp: '?'
+  dashboard: window.AureumUI?.icon('home'), leads: window.AureumUI?.icon('chart'), customers: window.AureumUI?.icon('users'), followups: window.AureumUI?.icon('calendar'), reports: window.AureumUI?.icon('chart'), agents: window.AureumUI?.icon('users'), settings: window.AureumUI?.icon('settings'), search: window.AureumUI?.icon('search'), bell: window.AureumUI?.icon('bell'), plus: window.AureumUI?.icon('plus'), arrow: window.AureumUI?.icon('arrow'), close: window.AureumUI?.icon('close'), lock: window.AureumUI?.icon('shield'), eye: window.AureumUI?.icon('eye'), eyeOff: window.AureumUI?.icon('eyeOff'), key: window.AureumUI?.icon('key'), mail: window.AureumUI?.icon('mail'), calendar: window.AureumUI?.icon('calendar'), filter: '≡', phone: window.AureumUI?.icon('phone'), whatsapp: '?'
 };
 const icon = (name) => `<span class="nav-icon" aria-hidden="true">${icons[name] || '&#8226;'}</span>`;
 
@@ -16,7 +15,6 @@ const routePermissions = {
   customers: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   'follow-ups': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   tasks: ['SALES_AGENT', 'HR'],
-  'team-chat': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'],
   'meta-inbox': ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
   agents: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
@@ -32,7 +30,7 @@ const retiredScreensByRole = Object.freeze({
   SALES_MANAGER: Object.freeze(['my-leads', 'tasks']),
   PROJECT_MANAGER: Object.freeze(['my-leads', 'tasks'])
 });
-const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', 'team-chat': '/team-chat', reports: '/reports', agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
+const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', reports: '/reports', agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
 const screenForPath = Object.fromEntries(Object.entries(routePaths).map(([screen, path]) => [path, screen]));
 screenForPath['/meta-intake'] = 'meta-inbox';
 screenForPath['/access-denied'] = 'unauthorized';
@@ -46,7 +44,6 @@ function defaultApiCacheTtl(path, method) {
   if (!['GET', 'HEAD'].includes(method)) return 0;
   const pathname = String(path || '').split('?')[0];
   if (pathname.startsWith('/api/auth/') || pathname.includes('/download')) return 0;
-  if (pathname === '/api/chat/unread-counts') return 0;
   if (pathname === '/api/search' || pathname.startsWith('/api/notifications')) return 5000;
   if (pathname.startsWith('/api/dashboard/')) return 30000;
   if (pathname.startsWith('/api/account/preferences/') || pathname.startsWith('/api/users') || pathname.startsWith('/api/agents')) return 60000;
@@ -179,7 +176,6 @@ function renderPortalContent() {
       case 'customers': return renderCustomers();
       case 'follow-ups': return renderFollowups();
       case 'tasks': return renderTasks();
-      case 'team-chat': return renderChat();
       case 'reports': return renderReports();
       case 'agents': return typeof renderUsers === 'function' ? renderUsers() : renderAgents();
       case 'access-control': return typeof renderAccessControl === 'function' ? renderAccessControl() : renderDashboard();
@@ -249,7 +245,6 @@ const state = {
   drawer: null,
   followupPrefill: null,
   metaInbox: { loading: false, refreshing: false, checking: false, retrying: false, retryToken: 0, requestToken: 0, lastLoadedAt: 0, lastCheckedAt: 0, version: '', error: '', items: [], selected: null, selectedIds: [], summary: null, meta: { page: 1, pageSize: 25, total: 0, totalPages: 0 }, pagination: { page: 1, pageSize: 25 }, filters: { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', formId: '', dateFrom: '', dateTo: '' } },
-  selectedChannel: 'Sales Team',
   toast: ''
 };
 
@@ -268,16 +263,15 @@ function clearPortalData() {
     tasks: { ...collection(), users: [], leads: [], customers: [], followUps: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 }, formOpen: false, editing: null },
     users: { ...collection(), teams: [], detail: null, filters: { search: '', role: 'All', status: 'All', inviteStatus: 'All', teamId: 'All', activityStatus: 'All' }, drawer: '' },
     account: { loading: false, error: '', data: null },
-    chat: { loading: false, error: '', channels: [], groups: [], direct: [], users: [], messages: [], attachments: [], links: [], unread: {} },
     reports: { loading: false, error: '', data: null, detail: null, summary: null, agents: [], filters: { dateRange: 'this_month', teamId: 'all', agentId: 'all', leadStatus: 'all', leadSource: 'all', followUpStatus: 'all' } },
     settings: { loading: false, error: '', data: null, permissions: [], statuses: [], customerStatuses: [], tags: [], sources: [], notifications: [], activities: [] },
     webhooks: { loading: false, error: '', connections: [], logs: [], failed: [], selected: null, panel: null, oneTimeSecret: '' },
     notificationsData: [], notificationsUnread: 0, notificationOpen: false,
     sidebarCounts: {},
     leadDetail: null, customerDetail: null, customerId: null, followupDetail: null, followupPrefill: null,
-    agentDetail: null, reportAgentDetail: null, chatActive: null, chatGroupDraft: null,
+    agentDetail: null, reportAgentDetail: null,
     drawer: null, drawerName: '', userMenu: false, toast: '',
-    chatSearch: '', chatGroupModalOpen: false, customerSearch: '', customerStatusFilter: '', customerListFilter: '',
+    customerSearch: '', customerStatusFilter: '', customerListFilter: '',
     followupSearch: '', followupTab: 'all', followupDateFilter: 'all', followupType: '', followupPriority: '',
     dashboardRecentLeadAgentId: '', dashboardAgentFilter: []
   });
@@ -368,13 +362,13 @@ function syncSidebarCollapsedDom() {
 const roleLabels = { SUPER_ADMIN: 'Super Admin', SALES_MANAGER: 'Sales Manager', SALES_AGENT: 'Sales Executive', HR: 'HR', PROJECT_MANAGER: 'Project Manager' };
 const isSalesManagerRole = role => ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(String(role || '').toUpperCase());
 const navByRole = {
-  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
-  SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
-  SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['my-leads', 'My Leads', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['my-account', 'My Account', 'users']],
+  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
+  SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
+  SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['my-leads', 'My Leads', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['my-account', 'My Account', 'users']],
   HR: [['dashboard', 'Dashboard', 'dashboard'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']],
-  PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']]
+  PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']]
 };
-const configurableNavigation = [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['team-chat', 'Team Chat', 'chat'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']];
+const configurableNavigation = [['dashboard', 'Dashboard', 'dashboard'], ['leads', 'All Leads', 'leads'], ['my-leads', 'My Leads', 'leads'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['customers', 'Customers', 'customers'], ['follow-ups', 'Follow-ups', 'followups'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']];
 
 function badge(status) {
   if (window.AureumUI?.render?.statusBadge) return window.AureumUI.render.statusBadge(status);
@@ -398,7 +392,6 @@ function userInitials() {
 }
 
 function canAccess(screen) {
-  if (screen === 'team-chat' && !TEAM_COMMUNICATION_ENABLED) return false;
   if ((retiredScreensByRole[state.role] || []).includes(String(screen || '').toLowerCase())) return false;
   const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
   if (Array.isArray(configured)) {
@@ -443,7 +436,7 @@ function isOverdueSidebarItem(item) {
   return Number.isFinite(due.getTime()) && due.getTime() < Date.now();
 }
 
-const sidebarBadgeDescriptions = { leads: 'new leads today', 'my-leads': 'new leads today', 'meta-inbox': 'pending Meta leads', 'follow-ups': 'overdue follow-ups', tasks: 'unfinished tasks', 'team-chat': 'unread messages' };
+const sidebarBadgeDescriptions = { leads: 'new leads today', 'my-leads': 'new leads today', 'meta-inbox': 'pending Meta leads', 'follow-ups': 'overdue follow-ups', tasks: 'unfinished tasks' };
 const sidebarSeenLeadsStoragePrefix = 'aureum.crm.sidebar-seen-leads.v1:';
 let sidebarBadgeSession = '';
 let sidebarBadgeTimer = null;
@@ -524,7 +517,7 @@ function isOpenSidebarItem(item) {
 }
 
 function sidebarBadgeCount(id) {
-  const count = state.sidebarCounts[id] ?? (id === 'follow-ups' ? openFollowupCount() : id === 'team-chat' ? state.chat?.unread?.total : 0);
+  const count = state.sidebarCounts[id] ?? (id === 'follow-ups' ? openFollowupCount() : 0);
   return Math.max(0, Math.floor(Number(count) || 0));
 }
 
@@ -553,7 +546,7 @@ function renderSidebarNavigation() {
   const groups = [
     { label: 'Overview', ids: new Set(['dashboard', 'reports']) },
     { label: 'Sales', ids: new Set(['leads', 'my-leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups']) },
-    { label: 'Team', ids: new Set(['tasks', 'team-chat', 'agents', 'users']) },
+    { label: 'Team', ids: new Set(['tasks', 'agents', 'users']) },
     { label: 'Manage', ids: new Set(['access-control', 'settings', 'my-account']) }
   ];
   const groupedEntries = groups.map(group => {
@@ -621,7 +614,6 @@ async function refreshSidebarCounts(force = false) {
   const endpoints = [state.role === 'SALES_AGENT' ? '/api/follow-ups/my' : '/api/follow-ups'];
   if (canAccess('my-leads')) endpoints.push('/api/leads/my');
   if (canAccess('tasks')) endpoints.push('/api/tasks');
-  if (TEAM_COMMUNICATION_ENABLED) endpoints.push('/api/chat/unread-counts');
   if (canAccess('meta-inbox')) endpoints.push('/api/meta/staging?status=Pending%20review&page=1&pageSize=10');
   if (canAccess('leads')) endpoints.push('/api/leads');
   const loading = Promise.allSettled(endpoints.map(endpoint => apiFetch(endpoint, { cacheTtl: 15000, force })));
@@ -638,13 +630,11 @@ async function refreshSidebarCounts(force = false) {
 function observeSidebarResponse(path, method, body) {
   if (!state.authUser) return;
   const routes = { '/api/leads': 'leads', '/api/leads/my': 'my-leads', '/api/meta/staging': 'meta-inbox', '/api/follow-ups': 'follow-ups', '/api/follow-ups/my': 'follow-ups', '/api/tasks': 'tasks' };
-  if (TEAM_COMMUNICATION_ENABLED) routes['/api/chat/unread-counts'] = 'team-chat';
   const pathKey = String(path || '');
   const id = routes[pathKey] || (pathKey.startsWith('/api/meta/staging?') ? 'meta-inbox' : undefined);
   // Filtered lists must never replace the full navigation count.
   if (method === 'GET' && id) {
-    if (id === 'team-chat') state.sidebarCounts[id] = Number(body.data?.total) || 0;
-    else if (id === 'meta-inbox') state.sidebarCounts[id] = Number(body.summary?.pendingReview ?? body.meta?.total ?? 0);
+    if (id === 'meta-inbox') state.sidebarCounts[id] = Number(body.summary?.pendingReview ?? body.meta?.total ?? 0);
     else if (Array.isArray(body.data)) {
       if (id === 'leads' || id === 'my-leads') {
         loadSidebarSeenLeads();
@@ -654,9 +644,7 @@ function observeSidebarResponse(path, method, body) {
     }
     updateSidebarBadges();
   }
-  const marksChatRead = TEAM_COMMUNICATION_ENABLED && method === 'GET' && /\/api\/chat\/.*[?&]markRead=1(?:&|$)/.test(path);
-  if (marksChatRead) apiInvalidateCache('/api/chat/unread-counts');
-  if ((method !== 'GET' && method !== 'HEAD' && /^\/api\/(?:leads|customers|follow-ups|tasks|chat|meta\/staging)(?:\/|\?|$)/.test(path)) || marksChatRead) queueSidebarBadgeRefresh();
+  if (method !== 'GET' && method !== 'HEAD' && /^\/api\/(?:leads|customers|follow-ups|tasks|meta\/staging)(?:\/|\?|$)/.test(path)) queueSidebarBadgeRefresh();
 }
 
 window.AureumSidebarBadges = { observeResponse: observeSidebarResponse, reset: resetSidebarBadges, markLeadSeen: markSidebarLeadSeen, markLeadsSeen: markSidebarLeadsSeen };
@@ -669,7 +657,7 @@ function layout(content) {
   return `<div class="app-shell${state.sidebarCollapsed ? ' sidebar-collapsed' : ''}"><aside class="sidebar">${renderSidebarCollapseToggle()}<div class="brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside><div class="main"><header class="topbar"><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast">${state.toast}</div>` : ''}</div>`;
 }
 
-function screenLabel(screen) { return ({dashboard: 'Dashboard', leads: 'All Leads', 'my-leads': 'My Leads', 'meta-inbox': 'Meta Intake', 'add-lead': 'Add New Lead', customers: 'Customers', 'follow-ups': 'Follow-ups', tasks: 'Tasks', 'team-chat': 'Team Chat', reports: 'Reports', agents: 'Users', users: 'Users', 'my-account': 'My Account', 'change-password': 'Change Password', 'access-denied': 'Access Denied', settings: 'Settings', unauthorized: 'Access Denied'})[screen] || 'Dashboard'; }
+function screenLabel(screen) { return ({dashboard: 'Dashboard', leads: 'All Leads', 'my-leads': 'My Leads', 'meta-inbox': 'Meta Intake', 'add-lead': 'Add New Lead', customers: 'Customers', 'follow-ups': 'Follow-ups', tasks: 'Tasks', reports: 'Reports', agents: 'Users', users: 'Users', 'my-account': 'My Account', 'change-password': 'Change Password', 'access-denied': 'Access Denied', settings: 'Settings', unauthorized: 'Access Denied'})[screen] || 'Dashboard'; }
 
 function pageHeader(_eyebrow, title, subtitle, actions = '') { return `<div class="page-header"><div><h1>${title}</h1>${subtitle ? `<p class="page-subtitle">${subtitle}</p>` : ''}</div><div class="header-actions">${actions}</div></div>`; }
 
@@ -677,17 +665,6 @@ function kpi(label, value, foot, tone = 'up') { return `<div class="card kpi-car
 
 function leadTable(rows, full = true) {
   return `<div class="table-wrap"><table><thead><tr><th>Lead & contact</th><th>Interest & budget</th><th>Source</th><th>Advisor</th><th>Status</th>${full ? '<th>Next follow-up</th><th>Action</th>' : ''}</tr></thead><tbody>${rows.map((l) => `<tr><td>${person(l.name, l.initials, l.meta)}</td><td><b>${l.interest}</b><div class="person-meta">${l.budget}</div></td><td>${l.source}</td><td>${l.agent}</td><td>${badge(l.status)}</td>${full ? `<td>${l.next}</td><td><button class="table-action" data-drawer="lead" data-name="${l.name}">Open ${icons.arrow}</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
-}
-
-const chatMessages = {
-  'Sales Team': [['Ali Raza', 'AR', '10:20 AM', 'Ahmed Khan requested the payment plan for 1 Bed Apartment (Sector C). I will follow up at 4:00 PM.'], ['Sales Manager', 'SM', '10:23 AM', 'Good. Mark him as Hot Lead and update the follow-up note in the CRM registry immediately after the call.'], ['Sara Ahmed', 'SA', '10:28 AM', 'Fatima Ahmed\\u2019s site visit is confirmed for 6:00 PM today at Bahria Town show gallery.'], ['Hamza Khan', 'HK', '10:35 AM', 'I have shared the complete commercial floor brochure with Sara Malik on WhatsApp.']],
-  'General': [['Admin Console', 'AD', '09:15 AM', 'Weekly sales target updated. Please review the new Q4 pacing notes.'], ['Ali Raza', 'AR', '09:22 AM', 'Acknowledged. Team A will prioritize the Sector C apartment inventory today.']],
-  'Follow-ups': [['Sales Manager', 'SM', '10:04 AM', '14 follow-ups are scheduled for today. Please update notes within 30 minutes of every touchpoint.'], ['Ayesha Noor', 'AN', '10:11 AM', 'The Fatima Ahmed gallery booking is confirmed and assigned.']]
-};
-
-function renderChat() {
-  const messages = chatMessages[state.selectedChannel] || chatMessages['Sales Team'];
-  return pageHeader('Communication / internal only', 'Team chat', 'Keep sales coordination focused, searchable, and inside the Aureum workspace.', '') + `<section class="card chat-layout"><aside class="chat-sidebar"><div class="search-box chat-search">${icons.search}<input placeholder="Search chat" /></div><button class="btn btn-gold btn-sm" style="width:100%">+ New chat</button><div class="chat-label">Channels ? 6 active</div>${['General', 'Sales Team', 'Announcements', 'Follow-ups', 'Bookings', 'Management'].map((c, i) => `<button class="channel ${state.selectedChannel === c ? 'active' : ''}" data-channel="${c}"><span># ${c}</span>${i === 1 || i === 3 ? '<span class="unread">'+(i === 1 ? 4 : 2)+'</span>' : ''}</button>`).join('')}<div class="chat-label">Direct advisors</div>${[['Ali Raza','AR'],['Hamza Khan','HK'],['Sara Ahmed','SA'],['Ayesha Noor','AN']].map(([n, i]) => `<button class="channel"><span>${i} &nbsp; ${n}</span><span class="online"></span></button>`).join('')}</aside><div class="chat-main"><div class="chat-header"><div><div class="chat-channel-title"># ${state.selectedChannel}</div><div class="chat-channel-copy">12 advisors ? Internal sales coordination & high-value pipeline updates</div></div><div class="header-actions"><button class="icon-btn">?</button><button class="icon-btn">?</button></div></div><div class="messages">${messages.map((m, i) => `<div class="message ${i === 1 ? 'mine' : ''}"><div class="person-avatar">${m[1]}</div><div class="message-body"><div class="message-meta"><b>${m[0]}</b><span>${m[2]}</span></div><div class="message-bubble">${m[3]}</div></div></div>`).join('')}</div><div class="chat-compose"><button class="icon-btn">+</button><input id="chat-input" placeholder="Message #${state.selectedChannel}" /><button class="btn btn-gold btn-sm" data-send-chat>Send</button></div></div><aside class="chat-details"><div class="section-title"><div><h3>Channel details</h3><p>Sales Team</p></div></div><p class="page-subtitle">Internal coordination hub for senior sales advisors, client visits, unit reservations, and priority follow-ups.</p><div class="chat-label">Active advisors ? 5 / 12</div><div class="member-list">${[['Ali Raza','AR',true],['Hamza Khan','HK',true],['Sara Ahmed','SA',false],['Ayesha Noor','AN',false],['Sales Manager','SM',true]].map(m => `<div class="member"><div class="person-avatar">${m[1]}</div><span>${m[0]}</span><i class="${m[2] ? 'online' : 'online offline'}"></i></div>`).join('')}</div><div class="chat-label">Shared collateral</div><div class="timeline-copy">Payment Plan ? 1 & 2 Bed.pdf<br/><br/>Aureum Mall Luxury Brochure.pdf<br/><br/>Site Walkthrough Schedule.xlsx</div></aside></section>`;
 }
 
 function renderReports() {
@@ -1050,7 +1027,6 @@ function baseBind() {
   document.querySelectorAll('[data-toast]').forEach(el => el.addEventListener('click', () => showToast(el.dataset.toast)));
   document.querySelectorAll('[data-user-menu]').forEach(el => el.addEventListener('click', () => { state.userMenu = !state.userMenu; render(); }));
   document.querySelectorAll('[data-logout]').forEach(el => el.addEventListener('click', logout));
-  document.querySelectorAll('[data-channel]').forEach(el => el.addEventListener('click', () => { state.selectedChannel = el.dataset.channel; render(); }));
   document.querySelectorAll('[data-customer-id]').forEach(el => el.addEventListener('click', () => openCustomer(el.dataset.customerId)));
   document.querySelectorAll('[data-reload-customers]').forEach(el => el.addEventListener('click', () => loadCustomers(true)));
   document.querySelectorAll('[data-customer-tab]').forEach(el => el.addEventListener('click', () => { state.customerTab = el.dataset.customerTab; render(); }));
@@ -1078,13 +1054,11 @@ function baseBind() {
   if (login) login.addEventListener('submit', async event => { event.preventDefault(); const identifier = login.querySelector('#userIdentifier'); const password = login.querySelector('#userPassword'); const submitBtn = login.querySelector('.login-submit'); state.loginError = ''; if (submitBtn) { submitBtn.disabled = true; submitBtn.querySelector('.login-submit-label').hidden = true; submitBtn.querySelector('.login-submit-loading').hidden = false; } try { const result = await apiFetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier: identifier?.value || '', password: password?.value || '' }) }); state.authUser = result.user; state.role = result.user.role.toUpperCase(); state.screen = 'dashboard'; state.ready = true; window.aureumEnsurePresenceHeartbeat?.(); window.aureumEnsureNotificationPolling?.(); render(); if (typeof loadDashboard === 'function') loadDashboard(); loadFollowups(); showToast('Welcome to the Aureum workspace'); } catch (error) { state.loginError = error.message; render(); } });
   const passwordToggle = document.querySelector('[data-toggle-password]');
   if (passwordToggle) passwordToggle.addEventListener('click', () => { const password = document.querySelector('#userPassword'); if (!password) return; const willShow = password.type === 'password'; password.type = willShow ? 'text' : 'password'; passwordToggle.innerHTML = willShow ? icons.eyeOff : icons.eye; passwordToggle.setAttribute('aria-label', willShow ? 'Hide password' : 'Show password'); passwordToggle.setAttribute('aria-pressed', String(willShow)); });
-  const send = document.querySelector('[data-send-chat]');
-  if (send) send.addEventListener('click', () => { const input = document.querySelector('#chat-input'); if (input && input.value.trim()) { showToast('Message sent to #' + state.selectedChannel); input.value = ''; } });
 }
 
 async function boot() {
   const requestedScreen = screenForPath[window.location.pathname] || 'dashboard';
-  try { const result = await apiFetch('/api/auth/me'); state.authUser = result.user; state.role = result.user.role.toUpperCase(); state.screen = !TEAM_COMMUNICATION_ENABLED && requestedScreen === 'team-chat' ? 'dashboard' : requestedScreen; }
+  try { const result = await apiFetch('/api/auth/me'); state.authUser = result.user; state.role = result.user.role.toUpperCase(); state.screen = requestedScreen; }
   catch { state.authUser = null; state.screen = 'login'; }
   state.ready = true;
   render();

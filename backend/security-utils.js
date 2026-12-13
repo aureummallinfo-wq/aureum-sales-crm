@@ -1,11 +1,10 @@
 const CRM_ROLES = Object.freeze(['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']);
-const TEAM_COMMUNICATION_ENABLED = String(process.env.AUREUM_TEAM_COMMUNICATION || (String(process.env.NODE_ENV || 'development').toLowerCase() === 'production' ? 'false' : 'true')).trim().toLowerCase() !== 'false';
 // These are the operational screens a Super Admin can turn on or off per
 // person.  Administration screens deliberately stay outside this list: a
 // screen switch must never silently grant account-management authority.
 const ACCESS_CONTROLLED_SCREENS = Object.freeze([
   'dashboard', 'leads', 'my-leads', 'meta-inbox', 'add-lead', 'customers',
-  'follow-ups', 'tasks', 'team-chat', 'reports', 'goals', 'my-account'
+  'follow-ups', 'tasks', 'reports', 'goals', 'my-account'
 ]);
 const COMPANY_DATA_ACCESS = 'company-data';
 const ADMIN_ONLY_SCREENS = Object.freeze(['agents', 'users', 'settings', 'access-control']);
@@ -18,14 +17,14 @@ const RETIRED_SCREENS_BY_ROLE = Object.freeze({
   project_manager: Object.freeze(['my-leads', 'tasks'])
 });
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
-  super_admin: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
-  sales_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'my-account'],
-  sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'team-chat', 'my-account'],
+  super_admin: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
+  sales_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
+  sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account'],
   // Project Managers operate the same sales workspace as Sales Managers.
   // Keep this role distinct for reporting/identity, but give it the same
   // operational screens and team-scoped data rules.
-  project_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'my-account']
+  project_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account']
 });
 const ROUTE_PERMISSIONS = Object.freeze({
   dashboard: CRM_ROLES,
@@ -36,7 +35,6 @@ const ROUTE_PERMISSIONS = Object.freeze({
   customers: ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
   'follow-ups': ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'],
   tasks: ['sales_agent', 'hr'],
-  'team-chat': TEAM_COMMUNICATION_ENABLED ? ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'] : [],
   reports: ['super_admin', 'sales_manager', 'hr', 'project_manager'],
   users: ['super_admin', 'sales_manager', 'project_manager'],
   settings: ['super_admin'],
@@ -64,7 +62,7 @@ function normalizeScreenAccess(value) {
 function defaultScreenAccess(role) {
   const screens = DEFAULT_SCREEN_ACCESS[normalizedRole(role)] || [];
   const retired = new Set(RETIRED_SCREENS_BY_ROLE[normalizedRole(role)] || []);
-  return screens.filter(screen => !retired.has(screen) && (screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED));
+  return screens.filter(screen => !retired.has(screen));
 }
 function effectiveScreenAccess(user) {
   const role = normalizedRole(user?.role);
@@ -75,7 +73,7 @@ function effectiveScreenAccess(user) {
   const custom = normalizeScreenAccess(user?.screen_access ?? user?.screenAccess);
   const retired = new Set(RETIRED_SCREENS_BY_ROLE[role] || []);
   const selected = custom === null ? defaultScreenAccess(role) : custom;
-  return selected.filter(screen => screen !== COMPANY_DATA_ACCESS && !retired.has(screen) && (screen !== 'team-chat' || TEAM_COMMUNICATION_ENABLED));
+  return selected.filter(screen => screen !== COMPANY_DATA_ACCESS && !retired.has(screen));
 }
 function hasCustomScreenAccess(user) { return normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) !== null; }
 function canAccessScreen(user, screen) {
@@ -93,7 +91,6 @@ function operationalScreensForPath(pathname, method = 'GET') {
   if (path.startsWith('/api/dashboard')) return ['dashboard'];
   if (path.startsWith('/api/goals')) return ['goals'];
   if (path.startsWith('/api/meta/')) return ['meta-inbox'];
-  if (path.startsWith('/api/chat')) return ['team-chat'];
   if (path.startsWith('/api/reports')) return ['reports'];
   if (path === '/api/leads/my') return ['my-leads'];
   if (path === '/api/leads') return verb === 'POST' ? ['add-lead'] : ['leads'];

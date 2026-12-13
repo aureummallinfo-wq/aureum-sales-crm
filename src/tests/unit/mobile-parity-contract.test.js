@@ -41,12 +41,12 @@ test('mobile project exposes the expected CRM screens and Android release config
     ['app', '(tabs)', 'follow-ups.tsx'],
     ['app', '(tabs)', 'tasks.tsx'],
     ['app', '(tabs)', 'reports.tsx'],
-    ['app', '(tabs)', 'team-chat.tsx'],
     ['app', '(tabs)', 'users.tsx'],
     ['app', '(tabs)', 'settings.tsx'],
     ['app', '(tabs)', 'account.tsx']
   ];
   for (const route of expectedRoutes) assert.equal(fs.existsSync(mobile(...route)), true, route.join('/'));
+  assert.equal(fs.existsSync(mobile('app', '(tabs)', 'team-chat.tsx')), false, 'retired Team Chat must not ship as a mobile tab');
   const entry = read(['app', 'index.tsx']);
   assert.match(entry, /useSession/);
   assert.match(entry, /Redirect href=\{user \? '\/\(tabs\)' : '\/login'\}/);

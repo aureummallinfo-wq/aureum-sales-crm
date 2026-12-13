@@ -48,7 +48,6 @@ function createSafeQaServerEnv(sourceEnv = process.env, port) {
     AUREUM_DATABASE_DRIVER: 'neon',
     AUREUM_PERSISTENCE: '0',
     AUREUM_WORKSPACE_ID: 'workspace_default',
-    AUREUM_TEAM_COMMUNICATION: 'false',
     VERCEL_ENV: ''
   };
 }
