@@ -8,6 +8,7 @@ const { notePlan } = require('../../../../backend/followup-workflow');
 const root = path.resolve(__dirname, '../../../..');
 const expected = ['New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking', 'Closed Won', 'No Response', 'Not Interested', 'Invalid'];
 const expectedTags = ['New', 'Contacted', 'Qualified', 'Cold', 'Follow-up', 'Visit Scheduled', 'Negotiation', 'Closed Won', 'No Response', 'Not Interested', 'Invalid'];
+const expectedPendingTaskTags = expectedTags.filter(tag => !['Closed Won', 'Not Interested', 'Invalid'].includes(tag));
 
 test('lead, customer, report and follow-up forms expose exactly the approved status tags', () => {
   const window = {};
@@ -22,7 +23,7 @@ test('lead, customer, report and follow-up forms expose exactly the approved sta
   assert.match(form, /<select name="followup_tag"[^>]*multiple[^>]*hidden/);
   assert.match(form, /data-followup-status-tag=/, 'status tags use visible plug-and-play chips');
   const statusOptions = form.match(/<select name="followup_tag"[^>]*>([\s\S]*?)<\/select>/)?.[1] || '';
-  assert.deepEqual([...statusOptions.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]), expectedTags);
+  assert.deepEqual([...statusOptions.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]), expectedPendingTaskTags);
   assert.match(form, /value="Follow-up" selected/);
   const multiple = window.AureumFollowUpNoteUI.scheduleFields({ selectedTags: ['Qualified', 'Follow-up', 'Visit Scheduled'] });
   for (const tag of ['Qualified', 'Follow-up', 'Visit Scheduled']) assert.ok(multiple.includes(`value="${tag}" selected`));

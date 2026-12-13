@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startApiServer } = require('../helpers/api-test-server');
+const messageFormat = require('../../../frontend/shared/followup-message-format');
 
 test('goal-based Sales Activity Report returns a scoped coherent snapshot and matching CSV', async t => {
   const api = await startApiServer(t);
@@ -94,5 +95,6 @@ test('Sales Activity Report counts work performed in range on a lead received be
   const detail = await api.request(`/api/reports/agents/usr_003?${query}`, { headers: { cookie: manager } });
   assert.equal(detail.response.status, 200, detail.text);
   assert.equal(detail.body.data.leads.length, 0, 'the older lead is outside the intake cohort');
-  assert.ok(detail.body.data.activity.some(item => item.activityType === 'Message' && item.description === note), 'drill-down must include in-range activity on the older lead');
+  const formattedNote = messageFormat.formatTaskMessage({ channel: 'WhatsApp', outcome: 'Sent', note });
+  assert.ok(detail.body.data.activity.some(item => item.activityType === 'Message' && item.description === formattedNote), 'drill-down must include the formatted in-range message activity on the older lead');
 });
