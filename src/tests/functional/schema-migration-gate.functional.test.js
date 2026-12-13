@@ -137,6 +137,30 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
     await db.query('UPDATE crm.schema_migrations SET checksum=$1 WHERE name=$2', [current, name]);
   });
 
+  await t.test('exact retired production migrations are accepted while checksum drift still blocks', async () => {
+    const retired = [
+      ['023_sales_activity_reporting.sql', '8ae517776958e0734e9bed88c42a2fb07b248a3401135305e05098e9af106a3a'],
+      ['024_followup_command_center.sql', 'cd5f0dc5547b96ccca53e83ca7b2134c849726ac0c0347801a5d46523f7c35a2'],
+      ['025_canonicalize_not_interested.sql', '60b6118d79c6ded130caab95e9d408023e11395e76f5f5161ec6930d8e2db477']
+    ];
+    for (const [name, checksum] of retired) {
+      await db.query('INSERT INTO crm.schema_migrations(name,checksum) VALUES($1,$2)', [name, checksum]);
+    }
+    let result = await gate('--require-current');
+    assert.equal(result.exit, 0);
+    assert.deepEqual(result.body.unknownApplied, []);
+    for (const [name] of retired) assert.ok(result.body.acceptedHistorical.includes(name));
+
+    await db.query("UPDATE crm.schema_migrations SET checksum='tampered-retired-value' WHERE name=$1", [retired[1][0]]);
+    result = await gate('--require-current');
+    assert.equal(result.exit, 5);
+    assert.deepEqual(result.body.unknownApplied, [retired[1][0]]);
+    assert.doesNotMatch(JSON.stringify(result.body), /tampered-retired-value/);
+
+    await db.query('DELETE FROM crm.schema_migrations WHERE name = ANY($1::text[])', [retired.map(([name]) => name)]);
+    assert.equal((await gate('--require-current')).exit, 0);
+  });
+
   await t.test('checksum and unknown-file drift are reported safely and block writes', async () => {
     const migration = '042_manager_coaching_actions.sql';
     const original = (await db.query('SELECT checksum FROM crm.schema_migrations WHERE name=$1', [migration])).rows[0].checksum;

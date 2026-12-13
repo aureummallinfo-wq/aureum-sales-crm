@@ -89,6 +89,15 @@ const ACCEPTED_HISTORICAL_CHECKSUMS = new Map([
     current: '4c0068e260861e021390d8077cab1ff022c220638a736dd53d11ac90c45edce1'
   }]
 ]);
+// These migrations were applied by production release 05792eb before their
+// functionality was consolidated into the current numbered migration set.
+// The exact historical blobs remain in Git. Accept only their recorded SHA-256
+// values; a reused name or altered ledger checksum remains blocking drift.
+const ACCEPTED_REMOVED_MIGRATIONS = new Map([
+  ['023_sales_activity_reporting.sql', '8ae517776958e0734e9bed88c42a2fb07b248a3401135305e05098e9af106a3a'],
+  ['024_followup_command_center.sql', 'cd5f0dc5547b96ccca53e83ca7b2134c849726ac0c0347801a5d46523f7c35a2'],
+  ['025_canonicalize_not_interested.sql', '60b6118d79c6ded130caab95e9d408023e11395e76f5f5161ec6930d8e2db477']
+]);
 
 function migrationFiles() {
   return fs.readdirSync(migrationsDir).filter(name => /^\d{3}_[\w-]+\.sql$/.test(name)).sort();
@@ -120,6 +129,10 @@ function checksum(name) {
 function acceptedHistoricalChecksum(name, recorded) {
   const known = ACCEPTED_HISTORICAL_CHECKSUMS.get(name);
   return Boolean(known && recorded === known.recorded && checksum(name) === known.current);
+}
+
+function acceptedRemovedMigration(name, recorded) {
+  return ACCEPTED_REMOVED_MIGRATIONS.get(name) === recorded;
 }
 
 async function readLedger(client) {
@@ -169,14 +182,22 @@ async function status(client) {
   const localFiles = new Set(files);
   const currentLedger = await readLedger(client);
   const applied = files.filter(name => currentLedger.entries.has(name));
-  const acceptedHistorical = applied.filter(name => acceptedHistoricalChecksum(name, currentLedger.entries.get(name)));
+  const acceptedHistorical = [...currentLedger.entries.entries()]
+    .filter(([name, recorded]) => localFiles.has(name)
+      ? acceptedHistoricalChecksum(name, recorded)
+      : acceptedRemovedMigration(name, recorded))
+    .map(([name]) => name)
+    .sort();
   return {
     baselined: currentLedger.entries.size > 0,
     applied,
     pending: files.filter(name => !currentLedger.entries.has(name)),
     acceptedHistorical,
     checksumMismatches: applied.filter(name => currentLedger.entries.get(name) !== checksum(name) && !acceptedHistorical.includes(name)),
-    unknownApplied: [...currentLedger.entries.keys()].filter(name => !localFiles.has(name)).sort(),
+    unknownApplied: [...currentLedger.entries.entries()]
+      .filter(([name, recorded]) => !localFiles.has(name) && !acceptedRemovedMigration(name, recorded))
+      .map(([name]) => name)
+      .sort(),
     missingObjects: await checkObjects(client),
     missingInvariants: await checkInvariants(client)
   };
