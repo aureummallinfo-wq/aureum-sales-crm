@@ -11,7 +11,6 @@ Final QA date: 2026-10-09
 - Leads
 - Customers
 - Follow-ups
-- Internal Team Chat
 - Reports
 - Users and Access Management
 - Super Admin Settings

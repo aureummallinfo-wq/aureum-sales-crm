@@ -15,7 +15,7 @@ Every operational CRM list screen must show the correct records for the selected
 | Users / Agents | User creation date | All, today, yesterday, this week, this month, last month | Yes | `users.created_at` in Asia/Karachi |
 | Reports / Dashboard | Existing report range | Existing report controls | Existing | Existing report date bounds |
 
-The date filter is intentionally not added to Add Lead, My Account, Settings, or Team Chat because those screens are forms or conversations rather than date-indexed record registries.
+The date filter is intentionally not added to Add Lead, My Account, or Settings because those screens are forms rather than date-indexed record registries.
 
 ## Goal-based QA scenarios
 
@@ -60,7 +60,7 @@ The date filter is intentionally not added to Add Lead, My Account, Settings, or
 
 - `npm run check`: passed; all changed JavaScript files parse successfully.
 - Date-filter unit and contract checks: 138/138 passed, including CRM timezone bounds, custom-range normalization, malformed custom input, all operational registries, and both relational/fallback server paths.
-- Mock-system QA: 112 passed, 0 failed, 0 blocked across Sales Manager and Sales Agent workflows, permissions, lead/customer/follow-up lifecycle, search, assignment, reports, tasks, imports, notifications, chat, account controls, and logout.
+- Mock-system QA covers Sales Manager and Sales Agent workflows, permissions, lead/customer/follow-up lifecycle, search, assignment, reports, tasks, imports, notifications, account controls, and logout.
 - Affected PostgreSQL functional checks: 7/7 passed, including auto-linked customers, atomic reminder creation, retry idempotency, and closure propagation.
 - Full repository suite: 261 passed, 3 skipped, 0 failed under the unrestricted local test runner. The earlier restricted-runner failures were environment-only localhost port errors.
 - Latest full repository suite: 268 passed, 3 skipped, 0 failed under the unrestricted local test runner. Mobile API requests also have a bounded timeout, honor screen cancellation, and share one token refresh when multiple requests receive an expired session.

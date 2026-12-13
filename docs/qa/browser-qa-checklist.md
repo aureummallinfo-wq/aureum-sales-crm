@@ -11,7 +11,6 @@
 | BS-007 | Leads | Add Lead visual smoke | Sales Manager | Logged in | Open add lead | Fields, labels, validation align | P1 | Medium | Browser Smoke |
 | BS-008 | Customers | Customers visual smoke | All | Logged in | Open customers/drawer | Cards/table, filters, tabs, notes, timeline render | P1 | Medium | Browser Smoke |
 | BS-009 | Follow-ups | Follow-ups visual smoke | All | Logged in | Open follow-ups | Calendar, tabs, cards, filters, table align | P1 | Medium | Browser Smoke |
-| BS-010 | Team Chat | Chat visual smoke | All | Logged in | Open chat | Sidebar, DMs, messages, input, info panel render | P1 | Medium | Browser Smoke |
 | BS-011 | Reports | Reports visual smoke | Leadership | Logged in | Open reports | Cards, charts, tables, drawer, filters render | P1 | Medium | Browser Smoke |
 | BS-012 | Users | Users visual smoke | Leadership | Logged in | Open users | Table, badges, invite status, drawers render | P1 | Medium | Browser Smoke |
 | BS-013 | Settings | Settings visual smoke | Super Admin | Logged in | Open settings | Section nav, forms, save bar, tabs align | P1 | Medium | Browser Smoke |

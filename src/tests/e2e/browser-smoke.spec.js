@@ -4,7 +4,7 @@ const { startApiServer } = require('../helpers/api-test-server');
 
 test('browser smoke: SPA routes, static assets, and security headers are served safely', async t => {
   const api = await startApiServer(t);
-  const routes = ['/login', '/dashboard', '/all-leads', '/my-leads', '/add-lead', '/customers', '/follow-ups', '/team-chat', '/reports', '/users', '/settings', '/my-account', '/change-password', '/access-denied'];
+  const routes = ['/login', '/dashboard', '/all-leads', '/my-leads', '/add-lead', '/customers', '/follow-ups', '/reports', '/users', '/settings', '/my-account', '/change-password', '/access-denied'];
 
   for (const route of routes) {
     const result = await api.request(route);

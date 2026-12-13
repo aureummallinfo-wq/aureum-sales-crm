@@ -38,7 +38,7 @@ The following implementation is present in the local worktree:
 - `backend/db/relational-api.js` — relational report query and route integration with role/team scope.
 - `backend/db/neon-repository.js` — source queries and manager coaching persistence for the Neon-backed repository.
 - `db/migrations/042_manager_coaching_actions.sql` — local migration definition for coaching actions/history/acknowledgement support. It has not been applied to production.
-- `frontend/team-chat-reports-agents.js` — report filters, summary cards, sortable table, agent detail drawer, activity mix, follow-up health, hourly activity table, CSV action, and manager coaching interactions.
+- `frontend/reports-users-runtime.js` — report filters, summary cards, sortable table, agent detail drawer, activity mix, follow-up health, hourly activity table, CSV action, and manager coaching interactions.
 - `frontend/aureum-design-system.css` — report/hourly/coaching layout rules, responsive breakpoints, shared Aureum theme tokens, and dark theme adjustments.
 - `frontend/index.html` — local cache-busting versions for the report script and design-system stylesheet.
 - `src/tests/unit/reports/` and `src/tests/e2e/` — report domain, UI contract, theme contract, API, and smoke coverage.
@@ -79,7 +79,7 @@ The three skipped tests are reported by the existing test harness. Confirm their
 5. **ART% zero denominator needs a product decision.** Prefer displaying `—` with explanatory text/tooltip when no qualifying first response exists, rather than implying a measured 0% SLA result. If changed, update API/UI tests and export definitions consistently.
 6. **CSV escaping needs explicit evidence.** Add a fixture containing commas, quotes, embedded newlines, and Unicode unless an existing shared test proves this path.
 7. **Hourly operating-window boundary needs confirmation.** Current data buckets represent hours 11 through 20, with 21:00 as the exclusive boundary. Confirm this is the intended 11 AM–9 PM convention.
-8. **Renderer duplication/code clarity.** `frontend/team-chat-reports-agents.js` contains legacy and goal-based `renderReports`/`loadReports` declarations; the later declarations currently take precedence. Review safely and consolidate if possible without breaking other report integrations.
+8. **Renderer duplication/code clarity.** `frontend/reports-users-runtime.js` contains legacy and goal-based `renderReports`/`loadReports` declarations; the later declarations currently take precedence. Review safely and consolidate if possible without breaking other report integrations.
 9. **QA document count drift.** `docs/qa/MANAGER_COACHING_ACTIONS_QA.md` still records the earlier full-suite count (336 passed). Update it to the latest verified count after confirming the current test run, or make it clear which commit it describes.
 10. **Live-data reconciliation is pending.** Compare a known date/team/agent sample against the operational CRM and reconcile counts before release. Do not use synthetic test values as business sign-off.
 

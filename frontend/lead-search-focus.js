@@ -14,7 +14,6 @@
     '[data-meta-intake-search]',
     '[data-search]',
     '[data-agent-search]',
-    '[data-chat-search]',
     '[data-users-search]'
   ];
 

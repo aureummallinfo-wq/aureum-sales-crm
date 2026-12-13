@@ -2,7 +2,7 @@
 
 | Test Case ID | Module | Feature | Role | Precondition | Steps | Expected Result | Priority | Severity | Automation Type |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| UT-001 | Auth / Routes | Super Admin route access | Super Admin | Route matrix loaded | Check all admin routes | Admin can access dashboard, all-leads, my-leads, customers, follow-ups, team-chat, reports, users, settings, my-account | P0 | Critical | Unit |
+| UT-001 | Auth / Routes | Super Admin route access | Super Admin | Route matrix loaded | Check all admin routes | Admin can access dashboard, all-leads, customers, follow-ups, reports, users, settings, my-account | P0 | Critical | Unit |
 | UT-002 | Auth / Routes | Sales Manager route access | Sales Manager | Route matrix loaded | Check manager routes | Manager can access allowed team routes and cannot access settings | P0 | Critical | Unit |
 | UT-003 | Auth / Routes | Sales Agent route access | Sales Agent | Route matrix loaded | Check agent routes | Agent can access own workspace routes and add-lead, while remaining blocked from all-leads, reports, users, settings | P0 | Critical | Unit |
 | UT-004 | Auth / Routes | Unknown role deny | Unknown | Unknown role supplied | Check any protected route | Unknown role is denied by default | P0 | Critical | Unit |

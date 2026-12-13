@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function passwordUi(apiFetch = async () => ({ user: { id: 'agent', fullName: 'Agent', email: 'agent@example.test' }, credentials: { email: 'agent@example.test', temporaryPassword: 'TestAccess123!', expiresAt: '2099-01-01T00:00:00Z' } })) {
-  const source = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/team-chat-reports-agents.js'), 'utf8');
+  const source = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/reports-users-runtime.js'), 'utf8');
   const helpers = source.slice(source.indexOf('// Keep only the just-issued credential'), source.indexOf('function userText('));
   const drawers = source.split('\n').filter(line => line.startsWith('function renderUserDrawer()') || line.startsWith('function renderDrawer()')).join('\n');
   const listeners = { click: [], submit: [] }; const windowEvents = {}; const copied = [];

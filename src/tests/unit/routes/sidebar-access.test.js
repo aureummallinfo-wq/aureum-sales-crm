@@ -4,10 +4,10 @@ const { canAccessRoute } = require('../../helpers/security-fixtures');
 
 test('sidebar access hides restricted navigation destinations for each role', () => {
   const sidebar = {
-    super_admin: ['dashboard', 'all-leads', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'users', 'my-account', 'settings'],
-    sales_manager: ['dashboard', 'all-leads', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'users', 'my-account'],
-    sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'my-account'],
-    project_manager: ['dashboard', 'all-leads', 'add-lead', 'customers', 'follow-ups', 'team-chat', 'reports', 'users', 'my-account']
+    super_admin: ['dashboard', 'all-leads', 'add-lead', 'customers', 'follow-ups', 'reports', 'users', 'my-account', 'settings'],
+    sales_manager: ['dashboard', 'all-leads', 'add-lead', 'customers', 'follow-ups', 'reports', 'users', 'my-account'],
+    sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'my-account'],
+    project_manager: ['dashboard', 'all-leads', 'add-lead', 'customers', 'follow-ups', 'reports', 'users', 'my-account']
   };
 
   assert.equal(sidebar.sales_agent.includes('all-leads'), false);
@@ -22,5 +22,6 @@ test('sidebar access hides restricted navigation destinations for each role', ()
 
   for (const [role, routes] of Object.entries(sidebar)) {
     routes.forEach(route => assert.equal(canAccessRoute(role, route), true, `${role} sidebar item ${route}`));
+    assert.equal(routes.includes('team-chat'), false, `${role} sidebar must not expose retired Team Chat`);
   }
 });

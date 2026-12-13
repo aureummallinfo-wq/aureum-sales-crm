@@ -12,7 +12,7 @@ test('Add User derives a sign-in username from first name and preserves manual e
   const page = await browser.newPage();
   await page.setContent('<form id="user-create-form"><div class="form-field"><label>Email</label><input name="email" type="email"></div><input name="fullName"></form>');
   await page.addScriptTag({ path: path.resolve(__dirname, '../../../frontend/features/users/utils/user-email-utils.js') });
-  const source = fs.readFileSync(path.resolve(__dirname, '../../../frontend/team-chat-reports-agents.js'), 'utf8');
+  const source = fs.readFileSync(path.resolve(__dirname, '../../../frontend/reports-users-runtime.js'), 'utf8');
   const start = source.indexOf('function userEmailSuggestion');
   const end = source.indexOf('function ensureUsersEvents');
   await page.addScriptTag({ content: `const state = {}; ${source.slice(start, end)}` });
