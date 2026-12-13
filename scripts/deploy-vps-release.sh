@@ -15,6 +15,7 @@ backup_name="${container_name}.previous"
 migration_mode="${AUREUM_MIGRATION_MODE:-require-current}"
 manifest_sha="${AUREUM_RELEASE_MANIFEST_SHA256:-}"
 maintenance_ack="${AUREUM_MAINTENANCE_ACKNOWLEDGEMENT:-}"
+clear_stale_previous="${AUREUM_CLEAR_STALE_PREVIOUS:-0}"
 minimum_free_kb="${AUREUM_MIN_FREE_KB:-5242880}"
 runtime_env_file=''
 gate_env_file=''
@@ -118,6 +119,37 @@ preflight_disk_space() {
   (( available_kb >= minimum_free_kb )) || die "Insufficient Docker disk space ${stage}: ${available_kb} KiB available, ${minimum_free_kb} KiB required."
 }
 
+clear_stale_previous_container() {
+  local current_network='' previous_network='' current_binds='' previous_binds=''
+  local current_mounts='' previous_mounts='' current_cmd='' previous_cmd=''
+  local current_env='' previous_env=''
+  if ! docker inspect "$backup_name" >/dev/null 2>&1; then return 0; fi
+  test "$clear_stale_previous" = 1 || die "Previous container already exists: ${backup_name}; review it before deploying."
+  test "$(docker inspect -f '{{.Name}}' "$backup_name")" = "/${backup_name}" || die 'The stale rollback container name could not be verified.'
+  test "$(docker inspect -f '{{.State.Running}}' "$backup_name")" = false || die 'The previous rollback container is running; refusing to remove it.'
+  test "$(docker inspect -f '{{.State.Status}}' "$backup_name")" = exited || die 'The previous rollback container is not in the expected exited state; manual review is required.'
+  test "$(docker inspect -f '{{.State.Running}}' "$container_name")" = true || die 'The active CRM container is not running; refusing to remove rollback protection.'
+  curl --fail --silent --show-error --max-time 3 "$health_url" >/dev/null || die 'The active CRM failed readiness; refusing to remove rollback protection.'
+  current_network="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container_name")"
+  previous_network="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$backup_name")"
+  current_binds="$(docker inspect -f '{{json .HostConfig.Binds}}' "$container_name")"
+  previous_binds="$(docker inspect -f '{{json .HostConfig.Binds}}' "$backup_name")"
+  current_mounts="$(docker inspect -f '{{json .HostConfig.Mounts}}' "$container_name")"
+  previous_mounts="$(docker inspect -f '{{json .HostConfig.Mounts}}' "$backup_name")"
+  current_cmd="$(docker inspect -f '{{json .Config.Cmd}}' "$container_name")"
+  previous_cmd="$(docker inspect -f '{{json .Config.Cmd}}' "$backup_name")"
+  current_env="$(docker inspect -f '{{json .Config.Env}}' "$container_name")"
+  previous_env="$(docker inspect -f '{{json .Config.Env}}' "$backup_name")"
+  test "$previous_network" = "$current_network" || die 'The previous rollback container network differs from the active CRM; manual review is required.'
+  test "$previous_binds" = "$current_binds" || die 'The previous rollback container binds differ from the active CRM; manual review is required.'
+  test "$previous_mounts" = "$current_mounts" || die 'The previous rollback container mounts differ from the active CRM; manual review is required.'
+  test "$previous_cmd" = "$current_cmd" || die 'The previous rollback container command differs from the active CRM; manual review is required.'
+  test "$previous_env" = "$current_env" || die 'The previous rollback container environment differs from the active CRM; manual review is required.'
+  docker rm "$backup_name" >/dev/null || die 'The reviewed stale rollback container could not be removed.'
+  ! docker inspect "$backup_name" >/dev/null 2>&1 || die 'The stale rollback container still exists after removal.'
+  echo "Removed stopped stale rollback container ${backup_name} after active CRM readiness and runtime checks."
+}
+
 image_config_value() { docker image inspect -f "{{json .Config.$2}}" "$1"; }
 container_config_value() { docker inspect -f "{{json .Config.$2}}" "$1"; }
 
@@ -196,11 +228,12 @@ stop_current_for_change() {
 
 validate_release_source
 docker info >/dev/null 2>&1 || die 'Docker daemon is not available to the deploy user.'
+case "$clear_stale_previous" in 0|1) ;; *) die 'AUREUM_CLEAR_STALE_PREVIOUS must be 0 or 1.' ;; esac
 preflight_disk_space 'before the image build'
 docker inspect "$container_name" >/dev/null 2>&1 || die "Existing container not found: ${container_name}"
 test "$(docker inspect -f '{{.State.Running}}' "$container_name")" = true || die 'Existing CRM container must be running before deployment.'
 ! docker inspect "$candidate_name" >/dev/null 2>&1 || die "Candidate container already exists: ${candidate_name}"
-! docker inspect "$backup_name" >/dev/null 2>&1 || die "Previous container already exists: ${backup_name}; review it before deploying."
+clear_stale_previous_container
 current_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
 docker image inspect "$current_image_id" >/dev/null 2>&1 || die 'Existing container image is unavailable for configuration verification.'
 write_runtime_env_files

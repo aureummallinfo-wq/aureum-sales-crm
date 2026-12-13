@@ -121,6 +121,33 @@ test('rollback is armed immediately before stop and disarmed only after readines
   assert.ok(renameOld < renameNew && renameNew < start && start < ready && ready < disarm);
 });
 
+test('stale rollback cleanup is explicit, stopped-only, and guarded by active readiness and runtime parity', () => {
+  const script = read('scripts/deploy-vps-release.sh');
+  const workflow = read('.github/workflows/deploy-production.yml');
+  assert.match(script, /clear_stale_previous="\$\{AUREUM_CLEAR_STALE_PREVIOUS:-0\}"/);
+  assert.match(script, /case "\$clear_stale_previous" in 0\|1\)/);
+  assert.match(script, /test "\$clear_stale_previous" = 1 \|\| die "Previous container already exists/);
+  assert.match(script, /State\.Running\}\}' "\$backup_name"\)" = false/);
+  assert.match(script, /State\.Status\}\}' "\$backup_name"\)" = exited/);
+  assert.match(script, /State\.Running\}\}' "\$container_name"\)" = true/);
+  const cleanup = script.indexOf('clear_stale_previous_container()');
+  const activeReady = script.indexOf('curl --fail --silent --show-error --max-time 3 "$health_url"', cleanup);
+  const networkParity = script.indexOf('test "$previous_network" = "$current_network"', cleanup);
+  const bindParity = script.indexOf('test "$previous_binds" = "$current_binds"', cleanup);
+  const mountParity = script.indexOf('test "$previous_mounts" = "$current_mounts"', cleanup);
+  const commandParity = script.indexOf('test "$previous_cmd" = "$current_cmd"', cleanup);
+  const environmentParity = script.indexOf('test "$previous_env" = "$current_env"', cleanup);
+  const remove = script.indexOf('docker rm "$backup_name"', cleanup);
+  const build = script.indexOf('docker build ');
+  assert.ok(cleanup < activeReady && activeReady < networkParity && networkParity < bindParity && bindParity < mountParity && mountParity < commandParity && commandParity < environmentParity && environmentParity < remove && remove < build);
+  const liveRunning = script.indexOf("Existing CRM container must be running before deployment.");
+  const cleanupCall = script.indexOf('\nclear_stale_previous_container\n', liveRunning);
+  assert.ok(liveRunning < cleanupCall && cleanupCall < build);
+  assert.doesNotMatch(script.slice(cleanup, build), /docker rm -f "\$backup_name"/);
+  assert.match(workflow, /CLEAR_STALE_PREVIOUS: \$\{\{ contains\(github\.event\.head_commit\.message, '\[clear-stale-rollback\]'\) && '1' \|\| '0' \}\}/);
+  assert.match(workflow, /AUREUM_CLEAR_STALE_PREVIOUS='\$CLEAR_STALE_PREVIOUS'/);
+});
+
 test('every pre-migration backup must publish exact paths and pass an isolated restore drill', () => {
   const script = read('scripts/deploy-vps-release.sh');
   const workflow = read('.github/workflows/deploy-production.yml');
