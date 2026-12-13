@@ -119,12 +119,30 @@ preflight_disk_space() {
   (( available_kb >= minimum_free_kb )) || die "Insufficient Docker disk space ${stage}: ${available_kb} KiB available, ${minimum_free_kb} KiB required."
 }
 
+assert_reviewed_crm_command() {
+  local name="$1" count='' first='' second='' non_empty_tail=''
+  count="$(docker inspect -f '{{len .Config.Cmd}}' "$name")"
+  [[ "$count" =~ ^[0-9]+$ ]] || die "Could not determine the command length for ${name}."
+  (( count >= 2 && count <= 64 )) || die "Container ${name} has an unsupported command length."
+  first="$(docker inspect -f '{{index .Config.Cmd 0}}' "$name")"
+  second="$(docker inspect -f '{{index .Config.Cmd 1}}' "$name")"
+  test "$first" = node && test "$second" = backend/crm-api-server.js || die "Container ${name} does not use the reviewed CRM command."
+  non_empty_tail="$(docker inspect -f '{{range $index, $value := .Config.Cmd}}{{if ge $index 2}}{{printf "%s" $value}}{{end}}{{end}}' "$name")"
+  test -z "$non_empty_tail" || die "Container ${name} has an unsupported non-empty command override."
+}
+
+normalized_runtime_env() {
+  local name="$1"
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" \
+    | awk -F= '$1 != "PATH" && $1 != "NODE_VERSION" && $1 != "YARN_VERSION" && NF >= 2' \
+    | LC_ALL=C sort
+}
+
 clear_stale_previous_container() {
   local current_network='' previous_network='' current_binds='' previous_binds=''
-  local current_mounts='' previous_mounts='' current_cmd='' previous_cmd=''
+  local current_mounts='' previous_mounts=''
   local current_env='' previous_env='' active_image_id='' previous_image_id=''
   local active_image_cmd='' previous_image_cmd='' standard_cmd='["node","backend/crm-api-server.js"]'
-  local supported_legacy_cmd='["node","backend/crm-api-server.js"' i=0
   if ! docker inspect "$backup_name" >/dev/null 2>&1; then return 0; fi
   test "$clear_stale_previous" = 1 || die "Previous container already exists: ${backup_name}; review it before deploying."
   test "$(docker inspect -f '{{.Name}}' "$backup_name")" = "/${backup_name}" || die 'The stale rollback container name could not be verified.'
@@ -138,25 +156,21 @@ clear_stale_previous_container() {
   previous_binds="$(docker inspect -f '{{json .HostConfig.Binds}}' "$backup_name")"
   current_mounts="$(docker inspect -f '{{json .HostConfig.Mounts}}' "$container_name")"
   previous_mounts="$(docker inspect -f '{{json .HostConfig.Mounts}}' "$backup_name")"
-  current_cmd="$(docker inspect -f '{{json .Config.Cmd}}' "$container_name")"
-  previous_cmd="$(docker inspect -f '{{json .Config.Cmd}}' "$backup_name")"
-  current_env="$(docker inspect -f '{{json .Config.Env}}' "$container_name")"
-  previous_env="$(docker inspect -f '{{json .Config.Env}}' "$backup_name")"
+  current_env="$(normalized_runtime_env "$container_name")"
+  previous_env="$(normalized_runtime_env "$backup_name")"
   active_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
   previous_image_id="$(docker inspect -f '{{.Image}}' "$backup_name")"
   docker image inspect "$active_image_id" >/dev/null 2>&1 || die 'The active CRM image is unavailable for stale rollback verification.'
   docker image inspect "$previous_image_id" >/dev/null 2>&1 || die 'The previous CRM image is unavailable for stale rollback verification.'
   active_image_cmd="$(docker image inspect -f '{{json .Config.Cmd}}' "$active_image_id")"
   previous_image_cmd="$(docker image inspect -f '{{json .Config.Cmd}}' "$previous_image_id")"
-  for ((i=0; i<54; i++)); do supported_legacy_cmd+=',""'; done
-  supported_legacy_cmd+=']'
   test "$previous_network" = "$current_network" || die 'The previous rollback container network differs from the active CRM; manual review is required.'
   test "$previous_binds" = "$current_binds" || die 'The previous rollback container binds differ from the active CRM; manual review is required.'
   test "$previous_mounts" = "$current_mounts" || die 'The previous rollback container mounts differ from the active CRM; manual review is required.'
   test "$active_image_cmd" = "$standard_cmd" || die 'The active image command is not the reviewed CRM command.'
   test "$previous_image_cmd" = "$standard_cmd" || die 'The previous image command is not the reviewed CRM command.'
-  test "$current_cmd" = "$supported_legacy_cmd" || die 'The active container command is not the reviewed legacy CRM command.'
-  case "$previous_cmd" in "$standard_cmd"|"$supported_legacy_cmd") ;; *) die 'The previous rollback command is not a reviewed CRM command.' ;; esac
+  assert_reviewed_crm_command "$container_name"
+  assert_reviewed_crm_command "$backup_name"
   test "$previous_env" = "$current_env" || die 'The previous rollback container environment differs from the active CRM; manual review is required.'
   docker rm "$backup_name" >/dev/null || die 'The reviewed stale rollback container could not be removed.'
   ! docker inspect "$backup_name" >/dev/null 2>&1 || die 'The stale rollback container still exists after removal.'
@@ -251,14 +265,14 @@ current_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
 docker image inspect "$current_image_id" >/dev/null 2>&1 || die 'Existing container image is unavailable for configuration verification.'
 write_runtime_env_files
 
-# The existing container was started with 54 empty trailing command arguments.
-# Reproduce this exact, inert override while rejecting any other command shape.
+# Preserve the active container's exact count of inert empty command arguments
+# while rejecting any different executable, script, non-empty tail, or an
+# unbounded command vector.
 test "$(image_config_value "$current_image_id" Cmd)" = '["node","backend/crm-api-server.js"]' || die 'Unexpected current image command.'
-legacy_cmd='["node","backend/crm-api-server.js"'
+assert_reviewed_crm_command "$container_name"
+current_cmd_count="$(docker inspect -f '{{len .Config.Cmd}}' "$container_name")"
 candidate_cmd=(node backend/crm-api-server.js)
-for ((i=0; i<54; i++)); do legacy_cmd+=',""'; candidate_cmd+=(''); done
-legacy_cmd+=']'
-test "$(container_config_value "$container_name" Cmd)" = "$legacy_cmd" || die 'Unsupported current command override.'
+for ((i=2; i<current_cmd_count; i++)); do candidate_cmd+=(''); done
 
 docker build --label "org.opencontainers.image.revision=${release_sha}" --tag "$image_name" "$release_dir"
 built_image_id="$(docker image inspect -f '{{.Id}}' "$image_name")"

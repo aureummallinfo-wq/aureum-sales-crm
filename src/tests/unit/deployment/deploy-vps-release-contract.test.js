@@ -99,11 +99,16 @@ test('candidate preserves only the two reviewed production bind mounts', () => {
   assert.ok(parity < preview && preview < migration, 'preflight returns before migration or cutover');
 });
 
-test('candidate reproduces the exact legacy empty command tail and rejects other overrides', () => {
+test('candidate reproduces the validated empty command tail and rejects other overrides', () => {
   const script = read('scripts/deploy-vps-release.sh');
   assert.match(script, /test "\$\(image_config_value "\$current_image_id" Cmd\)" = '\["node","backend\/crm-api-server\.js"\]'/);
-  assert.match(script, /for \(\(i=0; i<54; i\+\+\)\); do legacy_cmd\+=',""'; candidate_cmd\+=\(''\); done/);
-  assert.match(script, /test "\$\(container_config_value "\$container_name" Cmd\)" = "\$legacy_cmd"/);
+  assert.match(script, /\(\( count >= 2 && count <= 64 \)\)/);
+  assert.match(script, /index \.Config\.Cmd 0/);
+  assert.match(script, /index \.Config\.Cmd 1/);
+  assert.match(script, /range \$index, \$value := \.Config\.Cmd/);
+  assert.match(script, /test -z "\$non_empty_tail"/);
+  assert.match(script, /current_cmd_count="\$\(docker inspect -f '\{\{len \.Config\.Cmd\}\}' "\$container_name"\)"/);
+  assert.match(script, /for \(\(i=2; i<current_cmd_count; i\+\+\)\); do candidate_cmd\+=\(''\); done/);
   assert.match(script, /docker create "\$\{create_args\[@\]\}" "\$image_name" "\$\{candidate_cmd\[@\]\}"/);
   assert.match(script, /for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr/);
 });
@@ -137,13 +142,15 @@ test('stale rollback cleanup is explicit, stopped-only, and guarded by active re
   const mountParity = script.indexOf('test "$previous_mounts" = "$current_mounts"', cleanup);
   const activeImageCommand = script.indexOf('test "$active_image_cmd" = "$standard_cmd"', cleanup);
   const previousImageCommand = script.indexOf('test "$previous_image_cmd" = "$standard_cmd"', cleanup);
-  const activeCommand = script.indexOf('test "$current_cmd" = "$supported_legacy_cmd"', cleanup);
-  const previousCommand = script.indexOf('case "$previous_cmd" in "$standard_cmd"|"$supported_legacy_cmd"', cleanup);
+  const activeCommand = script.indexOf('assert_reviewed_crm_command "$container_name"', cleanup);
+  const previousCommand = script.indexOf('assert_reviewed_crm_command "$backup_name"', cleanup);
   const environmentParity = script.indexOf('test "$previous_env" = "$current_env"', cleanup);
   const remove = script.indexOf('docker rm "$backup_name"', cleanup);
   const build = script.indexOf('docker build ');
   assert.ok(cleanup < activeReady && activeReady < networkParity && networkParity < bindParity && bindParity < mountParity && mountParity < activeImageCommand && activeImageCommand < previousImageCommand && previousImageCommand < activeCommand && activeCommand < previousCommand && previousCommand < environmentParity && environmentParity < remove && remove < build);
-  assert.match(script.slice(cleanup, remove), /for \(\(i=0; i<54; i\+\+\)\); do supported_legacy_cmd\+=',""'; done/);
+  assert.match(script.slice(cleanup, remove), /normalized_runtime_env "\$container_name"/);
+  assert.match(script.slice(cleanup, remove), /normalized_runtime_env "\$backup_name"/);
+  assert.match(script, /\$1 != "PATH" && \$1 != "NODE_VERSION" && \$1 != "YARN_VERSION"/);
   const liveRunning = script.indexOf("Existing CRM container must be running before deployment.");
   const cleanupCall = script.indexOf('\nclear_stale_previous_container\n', liveRunning);
   assert.ok(liveRunning < cleanupCall && cleanupCall < build);
