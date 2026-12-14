@@ -45,10 +45,9 @@ function NavigationDrawer({ visible, onClose }: { visible: boolean; onClose: () 
   const canManageSettings = role === 'super_admin';
   const links = [
     { label: 'Dashboard', route: '/(tabs)', visible: true },
-    { label: 'All Leads', route: '/(tabs)/leads', visible: canSeeAllLeads },
-    { label: 'My Leads', route: '/(tabs)/my-leads', visible: canSeeMyLeads },
-    { label: 'Customers', route: '/(tabs)/customers', visible: canSeeLeads },
-    { label: 'Follow-ups', route: '/(tabs)/follow-ups', visible: canSeeFollowUps },
+    { label: 'Clients', route: '/(tabs)/customers', visible: canSeeLeads, section: 'Sales' },
+    { label: 'Leads', route: canSeeAllLeads ? '/(tabs)/leads' : '/(tabs)/my-leads', visible: canSeeAllLeads || canSeeMyLeads, section: 'Sales' },
+    { label: 'Follow-up', route: '/(tabs)/follow-ups', visible: canSeeFollowUps, section: 'Sales' },
     { label: 'Tasks', route: '/(tabs)/tasks', visible: true },
     { label: 'Reports', route: '/(tabs)/reports', visible: canSeeReports },
     { label: 'Users', route: '/(tabs)/users', visible: canManageUsers },
@@ -56,13 +55,14 @@ function NavigationDrawer({ visible, onClose }: { visible: boolean; onClose: () 
     { label: 'Notifications', route: '/notifications', visible: true },
     { label: 'My Account', route: '/(tabs)/account', visible: true }
   ];
+  const visibleLinks = links.filter(item => item.visible);
   return <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
     <View style={styles.drawerLayer}>
       <Pressable accessibilityLabel="Close navigation" onPress={onClose} style={styles.drawerBackdrop} />
       <View style={styles.drawer}>
         <View style={styles.drawerHeader}><View><Text style={styles.drawerEyebrow}>AUREUM SALES CRM</Text><Text style={styles.drawerTitle}>Workspace</Text></View><Pressable accessibilityLabel="Close navigation" hitSlop={8} onPress={onClose} style={styles.drawerClose}><Text style={styles.drawerCloseText}>×</Text></Pressable></View>
         <ScrollView style={styles.drawerLinksScroll} contentContainerStyle={styles.drawerLinks} showsVerticalScrollIndicator={false}>
-          {links.filter(item => item.visible).map(item => <Pressable key={item.route} onPress={() => { onClose(); router.replace(item.route as never); }} style={styles.drawerLink}><Text style={styles.drawerLinkText}>{item.label}</Text><Text style={styles.drawerChevron}>›</Text></Pressable>)}
+          {visibleLinks.map((item, index) => <View key={item.route}>{item.section && item.section !== visibleLinks[index - 1]?.section ? <Text style={styles.drawerSectionLabel}>{item.section}</Text> : null}<Pressable onPress={() => { onClose(); router.replace(item.route as never); }} style={styles.drawerLink}><Text style={styles.drawerLinkText}>{item.label}</Text><Text style={styles.drawerChevron}>›</Text></Pressable></View>)}
         </ScrollView>
         <View style={styles.drawerFooter}><Text style={styles.drawerRole}>{String(user?.role || 'CRM user').replaceAll('_', ' ')}</Text><Text style={styles.drawerFooterText}>Connected to the Aureum workspace</Text></View>
       </View>
@@ -156,6 +156,7 @@ export const styles = StyleSheet.create({
   drawerCloseText: { color: colors.sidebarText, fontSize: 30, fontWeight: '300' },
   drawerLinksScroll: { flex: 1, minHeight: 0 },
   drawerLinks: { gap: 6, paddingBottom: spacing.md, paddingTop: spacing.md },
+  drawerSectionLabel: { color: colors.sidebarMuted, fontSize: 10, fontWeight: '800', letterSpacing: 1.1, paddingBottom: 5, paddingHorizontal: 13, paddingTop: 10, textTransform: 'uppercase' },
   drawerLink: { alignItems: 'center', borderRadius: 11, flexDirection: 'row', justifyContent: 'space-between', minHeight: 48, paddingHorizontal: 13 },
   drawerLinkText: { color: colors.sidebarMuted, fontSize: 14, fontWeight: '600' },
   drawerChevron: { color: colors.goldSoft, fontSize: 23 },

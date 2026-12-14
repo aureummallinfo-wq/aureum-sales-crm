@@ -69,9 +69,24 @@ test('sidebar counts overdue follow-ups and today\'s new leads on every screen',
   assert.equal(app.state.sidebarCounts['my-leads'], 1);
   app.state.screen = 'customers';
   const navigation = app.context.renderSidebarNavigation();
-  assert.match(navigation, /aria-label="Follow-ups, 1 overdue follow-up"/);
+  assert.match(navigation, /aria-label="Follow-up, 1 overdue follow-up"/);
   assert.match(navigation, /aria-label="Tasks, 3 unfinished tasks"/);
   assert.equal(app.requests.some(request => request.url === '/api/leads'), false);
+});
+
+test('sidebar groups the primary sales screens as Clients, Leads, then Follow-up', () => {
+  const app = portal('SALES_MANAGER');
+  const navigation = app.context.renderSidebarNavigation();
+  const sales = navigation.indexOf('aria-label="Sales"');
+  const clients = navigation.indexOf('data-screen="customers"');
+  const leads = navigation.indexOf('data-screen="leads"');
+  const followUp = navigation.indexOf('data-screen="follow-ups"');
+
+  assert.ok(sales >= 0);
+  assert.ok(sales < clients && clients < leads && leads < followUp);
+  assert.match(navigation, /data-screen="customers"[^>]*aria-label="Clients"/);
+  assert.match(navigation, /data-screen="leads"[^>]*aria-label="Leads"/);
+  assert.match(navigation, /data-screen="follow-ups"[^>]*aria-label="Follow-up"/);
 });
 
 test('badge polling requests Tasks and My Leads only when the current user can access them', async () => {

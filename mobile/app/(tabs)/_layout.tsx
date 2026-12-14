@@ -20,10 +20,10 @@ export default function TabsLayout() {
       }}
     >
       <Tabs.Screen name="index" options={{ title: 'Dashboard' }} />
-      <Tabs.Screen name="leads" options={{ title: role === 'sales_agent' ? 'My Leads' : 'Leads', href: canSeeLeads ? undefined : null }} />
+      <Tabs.Screen name="customers" options={{ title: 'Clients', href: canSeeCustomers ? undefined : null }} />
+      <Tabs.Screen name="leads" options={{ title: 'Leads', href: canSeeLeads ? undefined : null }} />
       <Tabs.Screen name="my-leads" options={{ title: 'My Leads', href: null }} />
-      <Tabs.Screen name="customers" options={{ title: 'Customers', href: canSeeCustomers ? undefined : null }} />
-      <Tabs.Screen name="follow-ups" options={{ title: 'Follow-ups', href: canSeeFollowUps ? undefined : null }} />
+      <Tabs.Screen name="follow-ups" options={{ title: 'Follow-up', href: canSeeFollowUps ? undefined : null }} />
       <Tabs.Screen name="tasks" options={{ title: 'Tasks' }} />
       <Tabs.Screen name="reports" options={{ title: 'Reports', href: null }} />
       <Tabs.Screen name="users" options={{ title: 'Users', href: null }} />
