@@ -239,7 +239,7 @@ test('search keeps keyboard focus and selection while filtering customer rows', 
   assert.doesNotMatch(app.render(), /Open tasks for Sara Malik/);
 });
 
-test('approved follow-up table exposes the final columns, masked number actions, sorting and Add New Task', async () => {
+test('approved follow-up table exposes the final columns, masked number actions and Add New Task without retired controls', async () => {
   const app = screen(undefined, [
     { ...reminder('Zulu Customer', '2026-10-20'), id: 'zulu', phone: '0300-1234567' },
     { ...reminder('Alpha Customer', '2026-10-21'), id: 'alpha', phone: '0311-7654321' }
@@ -249,12 +249,11 @@ test('approved follow-up table exposes the final columns, masked number actions,
     .map(match => match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
   assert.deepEqual(headings, ['Name', 'Number', 'Recent Task', 'Last Activity Date', 'Status', 'Last Activity', 'Assigned Agent', 'Add New Task']);
 
-  const sortControl = html.match(/<select\b[^>]*data-followup-module-sort[\s\S]*?<\/select>/)?.[0];
-  assert.ok(sortControl, 'table must expose its sort state and control');
-  for (const [key, label] of [['name', 'Name'], ['lastActivityDate', 'Last Activity Date'], ['status', 'Status']]) {
-    assert.match(sortControl, new RegExp(`value="${key}"[^>]*>${label}<`));
-  }
-  assert.match(html, /data-followup-module-sort-direction/);
+  assert.doesNotMatch(html, /data-followup-module-sort/);
+  assert.doesNotMatch(html, /data-followup-module-sort-direction/);
+  assert.doesNotMatch(html, />Sort by\s*</);
+  assert.doesNotMatch(html, /followup-filter-more/);
+  assert.doesNotMatch(html, />More filters</);
 
   const phoneCell = html.match(/<td\b[^>]*data-followup-phone[^>]*>[\s\S]*?<\/td>/)?.[0];
   assert.ok(phoneCell, 'Number cell must expose a stable accessibility contract');
@@ -267,13 +266,6 @@ test('approved follow-up table exposes the final columns, masked number actions,
   assert.match(html, /data-followup-module-add-task="alpha"/);
   await app.clickCopy('0300-1234567');
   assert.deepEqual(app.copied, ['0300-1234567']);
-
-  app.changeSort('name');
-  html = app.render();
-  assert.ok(html.indexOf('Alpha Customer') < html.indexOf('Zulu Customer'), 'Name selection sorts ascending');
-  app.toggleSortDirection();
-  html = app.render();
-  assert.ok(html.indexOf('Zulu Customer') < html.indexOf('Alpha Customer'), 'direction control sorts descending');
 
   app.state.followupDetail = { data: reminder('Alpha Customer', '2026-10-21') };
   app.clickAddTask('alpha');
@@ -307,7 +299,9 @@ test('date filters use the final labels and canonical task taxonomy without the 
   const html = app.render();
   assert.doesNotMatch(html, /data-followup-module-overdue-type/);
   assert.doesNotMatch(html, />All overdue</);
-  for (const label of ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups']) assert.match(html, new RegExp(`>${label}<`));
+  for (const label of ['Call', 'Meeting', 'Message']) assert.match(html, new RegExp(`>${label}<`));
+  assert.doesNotMatch(html, /data-followup-module-task-type/);
+  assert.doesNotMatch(html, /followup-filter-more/);
 });
 
 test('follow-up screen uses one compact summary and the grouped Figma filter layout', () => {
@@ -332,7 +326,10 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.match(html, />All statuses</);
   assert.match(html, />All clients</);
   assert.match(html, />All cities</);
-  assert.match(html, /followup-filter-more/);
+  assert.doesNotMatch(html, /followup-filter-more/);
+  assert.doesNotMatch(html, />More filters</);
+  assert.doesNotMatch(html, /data-followup-module-sort/);
+  assert.doesNotMatch(html, /data-followup-module-sort-direction/);
   assert.doesNotMatch(html, /followup-status-tabs/);
   assert.doesNotMatch(html, /followup-performance-card/);
   assert.doesNotMatch(html, /Completion rate/);
