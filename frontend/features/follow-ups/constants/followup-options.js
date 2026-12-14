@@ -1,18 +1,26 @@
 (function () {
+  const callOutcomes = ['Connected', 'Interested', 'Needs more details', 'Requested site visit', 'Asked to call later', 'Payment-plan discussion', 'Not Interested', 'Not Answered', 'No answer', 'Busy', 'Wrong Number', 'Phone switched off', 'Call rejected'];
+  const messageOutcomes = ['Sent', 'Delivered', 'Read', 'Opened', 'Customer replied', 'No reply', 'Failed', 'Delivery failed', 'Bounced', 'Sent/shared', 'Customer requested details', 'Not delivered'];
+
   window.AureumFollowUpConstants = {
     timezone: 'Asia/Karachi',
-    types: ['Call', 'WhatsApp', 'Email', 'Payment Plan Follow-up', 'Booking Follow-up', 'Site Visit Reminder', 'General Follow-up'],
-    // Canonical labels are a presentation contract. legacyValue/legacyValues
-    // keep the current API and stored follow_up_type values compatible until
-    // the backend taxonomy is fully migrated.
+    types: ['Call', 'Meeting', 'Message', 'Closed Won'],
+    // New writes use the normalized v2 labels. legacyValues keep old reminders
+    // and history readable while the API canonicalizes them to the v2 model.
     taskTypes: [
-      { label: 'Call', legacyValue: 'Call', legacyValues: ['Call', 'Phone call', 'Phone Call'], subtypes: ['Answered', 'Not answered'], outcomes: ['Connected', 'Interested', 'Needs more details', 'Requested site visit', 'Asked to call later', 'Payment-plan discussion', 'Not Interested', 'Not Answered', 'No answer', 'Busy', 'Wrong Number', 'Phone switched off', 'Call rejected'] },
-      { label: 'Message', legacyValue: 'WhatsApp', legacyValues: ['Message', 'WhatsApp', 'SMS', 'Email', 'Catalogue', 'Catalogue sent'], subtypes: ['WhatsApp', 'SMS', 'Email', 'Catalogue'], channels: ['WhatsApp', 'SMS', 'Email', 'Catalogue'], outcomes: ['Sent', 'Delivered', 'Read', 'Opened', 'Customer replied', 'No reply', 'Failed', 'Delivery failed', 'Bounced', 'Sent/shared', 'Customer requested details', 'Not delivered'] },
-      { label: 'Arrange meeting', legacyValue: 'Booking Follow-up', legacyValues: ['Arrange meeting', 'Meeting', 'Booking Follow-up'], subtypes: ['Arrange meeting'], outcomes: ['Done', 'Attempt', 'Rescheduled', 'Cancelled'] },
-      { label: 'Meet client', legacyValue: 'Site Visit Reminder', legacyValues: ['Meet client', 'Site Visit', 'Site Visit Reminder', 'Outdoor visit', 'Company/site visit'], subtypes: ['Meet client'], outcomes: ['Customer unavailable', 'Visit completed', 'Customer no-show', 'Not Interested'] },
-      { label: 'Follow-ups', legacyValue: 'General Follow-up', legacyValues: ['Follow-ups', 'Follow-up', 'General Follow-up', 'Payment Plan Follow-up'], subtypes: ['Follow-ups'], outcomes: ['Contacted', 'Needs more details', 'Asked to call later', 'Rescheduled'] }
+      { label: 'Call', legacyValue: 'Call', legacyValues: ['Call', 'Phone call', 'Phone Call'], subtypes: ['Answered', 'Not answered'], outcomes: callOutcomes },
+      { label: 'Meeting', legacyValue: 'Meeting', legacyValues: ['Meeting', 'Arrange meeting', 'Meet client', 'Follow-up', 'Follow-ups', 'General Follow-up', 'Payment Plan Follow-up', 'Booking Follow-up', 'Site Visit', 'Site Visit Reminder', 'Outdoor visit', 'Company/site visit'], subtypes: ['Company', 'Outside', 'Video Meeting', 'Arrange Meeting', 'Meet Client', 'Follow-up', 'Not Interested Client'], outcomes: ['Done', 'Attempt', 'Not Interested'] },
+      { label: 'Message', legacyValue: 'WhatsApp', legacyValues: ['Message', 'WhatsApp', 'SMS', 'Email', 'Catalogue', 'Catalogue sent'], subtypes: ['WhatsApp', 'SMS', 'Email', 'Catalogue'], channels: ['WhatsApp', 'SMS', 'Email', 'Catalogue'], outcomes: messageOutcomes },
+      { label: 'Closed Won', legacyValue: 'Closed Won', legacyValues: ['Closed Won'], subtypes: ['Closed Won'], outcomes: ['Won'] }
     ],
-    overdueTaskTypes: ['Arrange meeting', 'Meet client', 'Follow-ups'],
+    recentTaskTypes: ['Call', 'Meeting', 'Message', 'Closed Won'],
+    nextTaskTypes: ['Call', 'Meeting', 'Message'],
+    meetingRecentSubtypes: ['Company', 'Outside', 'Video Meeting'],
+    meetingNextSubtypes: ['Meet Client', 'Follow-up', 'Not Interested Client'],
+    meetingEvidenceRequired: ['Outside', 'Video Meeting'],
+    // Priority order: the hottest opportunities are intentionally first.
+    temperatures: ['Very Hot', 'Hot', 'Moderate', 'Cold', 'Very Cold'],
+    overdueTaskTypes: ['Meeting', 'Call', 'Message'],
     noteTemplates: {
       WhatsApp: 'WhatsApp message was sent to the customer via WhatsApp.\nSales Remarks:',
       SMS: 'SMS was sent to the customer via SMS.\nSales Remarks:',

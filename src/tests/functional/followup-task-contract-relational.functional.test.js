@@ -13,10 +13,15 @@ test('relational follow-up paths persist canonical task data and return activity
   await db.exec(migration('003_workspace_settings.sql'));
   await db.exec(migration('012_opportunity_closure.sql'));
   await db.exec(migration('014_edit_saved_notes.sql'));
+  await db.exec(migration('016_closed_won_followup_lifecycle.sql'));
+  await db.exec(migration('040_merge_closed_lost_into_not_interested.sql'));
+  await db.exec(migration('043_followup_task_centre_v2.sql'));
   const sql = { query: async (text, params) => (await db.query(text, params)).rows };
   const repository = createNeonRepository(sql);
   const [workspace] = await sql.query("INSERT INTO crm.workspaces (name,legacy_id) VALUES ('Task contract','task-contract') RETURNING id");
-  await sql.query("INSERT INTO crm.lead_statuses (workspace_id,legacy_id,name,slug) VALUES ($1,'closed_lost','Closed Lost','closed-lost')", [workspace.id]);
+  await sql.query(`INSERT INTO crm.lead_statuses (workspace_id,legacy_id,name,slug) VALUES
+    ($1,'new','New','new'),($1,'contacted','Contacted','contacted'),
+    ($1,'not_interested','Not Interested','not-interested'),($1,'closed_won','Closed Won','closed-won')`, [workspace.id]);
   const [team] = await sql.query("INSERT INTO crm.teams (workspace_id,legacy_id,name) VALUES ($1,'team','Team') RETURNING id", [workspace.id]);
   const [user] = await sql.query("INSERT INTO crm.users (workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES ($1,'agent','agent@example.test','Agent','test','sales_agent',$2) RETURNING id", [workspace.id, team.id]);
   const actor = { id: 'agent', role: 'sales_agent', team_id: 'team', full_name: 'Agent' };
@@ -68,7 +73,7 @@ test('relational follow-up paths persist canonical task data and return activity
   const general = await repository.updateFollowUp(workspace.id, created.id, actor, {
     notes: 'Continue the customer conversation.', task_type: 'Follow-ups', follow_up_type: 'General Follow-up'
   });
-  assert.equal(general.task_type, 'Follow-ups');
+  assert.equal(general.task_type, 'Meeting');
   assert.equal(general.task_subtype, undefined);
   assert.equal(general.task_outcome, undefined);
   assert.equal(general.task_channel, undefined);
@@ -89,21 +94,17 @@ test('relational follow-up paths persist canonical task data and return activity
 
   const filtered = await repository.listFollowUps({ workspaceId: workspace.id, user: actor, taskType: 'Call', notify: false });
   assert.deepEqual(filtered.map(item => item.id), [created.id]);
+  const ignoredTags = await repository.saveFollowUpTaskCentre(workspace.id, created.id, actor, {
+    recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', notes: 'Customer contacted.' },
+    next: { task_type: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Sent', notes: 'Schedule this.', due_date: '2099-10-23', due_time: '15:30', followup_tags: ['Invalid'] }
+  });
+  assert.equal(ignoredTags.next_task_type, 'Message');
+  assert.equal((ignoredTags.followup_tags || []).includes('Invalid'), false);
   const beforeRejectedNext = await repository.getFollowUp(workspace.id, created.id);
-  await assert.rejects(repository.saveFollowUpTaskCentre(workspace.id, created.id, actor, {
-    recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', notes: 'This must roll back.' },
-    next: { task_type: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Sent', notes: 'Do not schedule this.', due_date: '2099-10-23', due_time: '15:30', followup_tags: ['Invalid'] }
-  }), /terminal status/i);
-  const afterRejectedNext = await repository.getFollowUp(workspace.id, created.id);
-  assert.equal(afterRejectedNext.task_type, beforeRejectedNext.task_type);
-  assert.equal(afterRejectedNext.next_task_type, beforeRejectedNext.next_task_type);
-  assert.equal(afterRejectedNext.due_date, beforeRejectedNext.due_date);
-  assert.equal(afterRejectedNext.due_time, beforeRejectedNext.due_time);
-  assert.equal(afterRejectedNext.notes, beforeRejectedNext.notes);
   await assert.rejects(repository.saveFollowUpTaskCentre(workspace.id, created.id, actor, {
     recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', notes: 'This must also roll back.' },
     next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Not interested', notes: 'Do not schedule this.', due_date: '2099-10-24', due_time: '16:30', followup_tags: ['Follow-up'] }
-  }), /cannot be scheduled as a Next Pending Task/i);
+  }), /cannot be scheduled as a future task/i);
   const afterRejectedOutcome = await repository.getFollowUp(workspace.id, created.id);
   assert.equal(afterRejectedOutcome.task_type, beforeRejectedNext.task_type);
   assert.equal(afterRejectedOutcome.next_task_type, beforeRejectedNext.next_task_type);
@@ -119,17 +120,47 @@ test('relational follow-up paths persist canonical task data and return activity
   });
   assert.equal(compound.next_task_channel, 'SMS');
   assert.equal(compound.next_task_notes, 'SMS was delivered to the customer.\nSales Remarks: Saved next reminder.');
-  assert.deepEqual(compound.followup_tags, ['Qualified']);
+  assert.deepEqual(compound.followup_tags, ['Contacted']);
   const taggedLead = await repository.getLead(workspace.id, 'lead');
   const taggedCustomer = await repository.getCustomer(workspace.id, 'customer');
-  assert.deepEqual(taggedLead.tags, ['Qualified']);
-  assert.deepEqual(taggedCustomer.tags, ['Qualified']);
+  assert.deepEqual(taggedLead.tags, ['Contacted']);
+  assert.deepEqual(taggedCustomer.tags, ['Contacted']);
+  assert.equal(taggedLead.status, 'Contacted', 'first successful Task Centre save must stop at Contacted');
+  assert.equal(taggedCustomer.customer_status, 'Contacted');
   assert.equal(taggedLead.task_channel, undefined, 'Message to Call must clear stale lead task_channel');
   assert.equal(taggedCustomer.task_channel, undefined, 'Message to Call must clear stale customer task_channel');
   assert.equal(taggedLead.next_task_channel, 'SMS');
   assert.equal(taggedCustomer.next_task_channel, 'SMS');
   assert.equal(taggedLead.next_task_notes, 'SMS was delivered to the customer.\nSales Remarks: Saved next reminder.');
   assert.equal(taggedCustomer.next_task_notes, 'SMS was delivered to the customer.\nSales Remarks: Saved next reminder.');
+
+  const evidence = await repository.createFollowUpEvidence(workspace.id, created.id, actor, {
+    storage_key: 'outside-meeting.png', original_file_name: 'باہر میٹنگ 📷.png', mime_type: 'image/png',
+    byte_size: 8, sha256: 'a'.repeat(64)
+  });
+  const meeting = await repository.saveFollowUpTaskCentre(workspace.id, created.id, actor, {
+    recent: {
+      task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Outside', task_outcome: 'Done',
+      evidence_ids: [evidence.id], notes: 'Met the client outside the company.'
+    },
+    next: {
+      task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later',
+      notes: 'Call after the client reviews the proposal.', due_date: '2099-10-24', due_time: '16:30'
+    },
+    temperature: 'Very Hot'
+  });
+  assert.equal(meeting.lead_temperature, 'very_hot');
+  const temperatureLead = await repository.getLead(workspace.id, 'lead');
+  assert.equal(temperatureLead.lead_temperature, 'very_hot');
+  assert.equal(temperatureLead.status, 'Contacted', 'scheduling Next must not overwrite Contacted with Follow-up');
+  const meetingHistory = await repository.listFollowUpActivities(workspace.id, created.id);
+  const outsideHistory = meetingHistory.find(item => item.metadata?.task_subtype === 'Outside');
+  assert.deepEqual(outsideHistory.metadata.evidence_ids, [evidence.id]);
+  assert.equal(outsideHistory.evidence[0].id, evidence.id);
+  assert.equal(outsideHistory.evidence[0].file_name, 'باہر میٹنگ 📷.png');
+  const [attachedEvidence] = await sql.query('SELECT state,follow_up_activity_id FROM crm.follow_up_evidence WHERE id=$1', [evidence.id]);
+  assert.equal(attachedEvidence.state, 'attached');
+  assert.ok(attachedEvidence.follow_up_activity_id);
   await repository.saveFollowUpTaskCentre(workspace.id, created.id, actor, {
     recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', notes: 'Customer answered again.' },
     next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later', notes: 'Call the customer again.', due_date: '2099-10-24', due_time: '16:30', followup_tags: ['Follow-up'] }
@@ -140,6 +171,25 @@ test('relational follow-up paths persist canonical task data and return activity
   assert.equal(callCustomer.next_task_channel, undefined, 'Message to Call must clear stale customer next_task_channel');
   assert.equal(callLead.next_task_outcome, 'Asked to call later');
   assert.equal(callCustomer.next_task_outcome, 'Asked to call later');
+  const abandoned = await repository.createFollowUpEvidence(workspace.id, created.id, actor, {
+    storage_key: 'abandoned-meeting.webp', original_file_name: 'abandoned.webp', mime_type: 'image/webp',
+    byte_size: 12, sha256: 'b'.repeat(64)
+  });
+  await assert.rejects(repository.saveFollowUpTaskCentre(workspace.id, created.id, actor, {
+    recent: {
+      task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Video Meeting', task_outcome: 'Attempt',
+      evidence_ids: [abandoned.id], notes: 'This invalid save must roll back.'
+    },
+    next: { task_type: 'Call', notes: 'Invalid past schedule.', due_date: '2000-01-01', due_time: '10:00' }
+  }), /later than the current Pakistan time/i);
+  const [stillStaged] = await sql.query('SELECT state,follow_up_activity_id FROM crm.follow_up_evidence WHERE id=$1', [abandoned.id]);
+  assert.equal(stillStaged.state, 'staged');
+  assert.equal(stillStaged.follow_up_activity_id, null);
+  await sql.query("UPDATE crm.follow_up_evidence SET expires_at=now()-interval '1 minute' WHERE id=$1", [abandoned.id]);
+  const expired = await repository.claimExpiredFollowUpEvidence(workspace.id);
+  assert.deepEqual(expired.map(item => item.id), [abandoned.id]);
+  await repository.purgeDeletedFollowUpEvidence(workspace.id, [abandoned.id]);
+  assert.equal((await sql.query('SELECT id FROM crm.follow_up_evidence WHERE id=$1', [abandoned.id])).length, 0);
   await assert.rejects(repository.createFollowUp(workspace.id, actor, {
     customer_id: 'customer', due_date: '2099-10-22', due_time: '15:00', task_type: 'Call',
     manager_remarks: 'Agent must not write this.'
@@ -182,14 +232,77 @@ test('relational follow-up paths persist canonical task data and return activity
   assert.equal(closedAfter.task_outcome, closedBefore.task_outcome);
   const closedLeadAfter = await repository.getLead(workspace.id, 'closed-lead');
   assert.notEqual(closedLeadAfter.status, 'Not Interested');
+  const [wonLeadRow] = await sql.query("INSERT INTO crm.leads (workspace_id,legacy_id,full_name,assigned_agent_id,assigned_team_id) VALUES ($1,'won-lead','Won Customer',$2,$3) RETURNING id", [workspace.id, user.id, team.id]);
+  await sql.query("INSERT INTO crm.customers (workspace_id,legacy_id,lead_id,full_name,assigned_agent_id,assigned_team_id) VALUES ($1,'won-customer',$2,'Won Customer',$3,$4)", [workspace.id, wonLeadRow.id, user.id, team.id]);
+  const wonFollowUp = await repository.createFollowUp(workspace.id, actor, {
+    customer_id: 'won-customer', due_date: '2099-10-26', due_time: '11:00', task_type: 'Call', notes: 'Open opportunity.'
+  });
+  const won = await repository.saveFollowUpTaskCentre(workspace.id, wonFollowUp.id, actor, {
+    recent: { task_type: 'Closed Won', task_outcome: 'Won', notes: 'Client confirmed the booking.' },
+    next: null, temperature: 'Hot'
+  });
+  assert.equal(won.lifecycle_status, 'Cancelled');
+  const wonLead = await repository.getLead(workspace.id, 'won-lead');
+  const wonCustomer = await repository.getCustomer(workspace.id, 'won-customer');
+  assert.equal(wonLead.status, 'Closed Won');
+  assert.equal(wonCustomer.customer_status, 'Closed Won');
+  assert.equal(wonLead.lifecycle_version, 1);
+  assert.equal(wonCustomer.lifecycle_version, 1, 'Closed Won compatibility triggers must not double-increment the customer lifecycle');
+  assert.equal(wonLead.closure_reason, 'Client confirmed the booking.');
+  assert.equal(wonCustomer.closure_reason, 'Client confirmed the booking.');
+  assert.ok(wonLead.closed_at);
+  assert.ok(wonCustomer.closed_at);
+  assert.deepEqual(wonLead.tags, ['Closed Won']);
+  assert.equal(wonLead.lead_temperature, 'hot');
+  const [wonFollowUpRow] = await sql.query(`SELECT id,status,cancelled_by_closure,metadata
+    FROM crm.follow_ups WHERE workspace_id=$1 AND legacy_id=$2`, [workspace.id, wonFollowUp.id]);
+  assert.equal(wonFollowUpRow.status, 'Cancelled');
+  assert.equal(wonFollowUpRow.cancelled_by_closure, true);
+  assert.equal(wonFollowUpRow.metadata.cancellation_reason, 'Opportunity Closed Won');
+  const [wonCancellationHistory] = await sql.query(`SELECT count(*)::integer AS count
+    FROM crm.follow_up_status_history
+    WHERE follow_up_id=$1 AND from_status='Pending' AND to_status='Cancelled'`, [wonFollowUpRow.id]);
+  assert.equal(wonCancellationHistory.count, 1);
+  const [wonCancellationActivity] = await sql.query(`SELECT count(*)::integer AS count
+    FROM crm.follow_up_activities
+    WHERE follow_up_id=$1 AND activity_type='Follow-up cancelled' AND description='Opportunity Closed Won'`, [wonFollowUpRow.id]);
+  assert.equal(wonCancellationActivity.count, 1);
+  const [wonActiveFollowUps] = await sql.query(`SELECT count(*)::integer AS count FROM crm.follow_ups
+    WHERE workspace_id=$1 AND (lead_id=$2 OR customer_id IN (
+      SELECT id FROM crm.customers WHERE workspace_id=$1 AND lead_id=$2
+    )) AND deleted_at IS NULL AND status NOT IN ('Completed','Cancelled')`, [workspace.id, wonLeadRow.id]);
+  assert.equal(wonActiveFollowUps.count, 0);
+  const [wonCustomerHistory] = await sql.query(`SELECT from_status,to_status
+    FROM crm.customer_status_history WHERE customer_id=(
+      SELECT id FROM crm.customers WHERE workspace_id=$1 AND legacy_id='won-customer'
+    ) ORDER BY created_at DESC LIMIT 1`, [workspace.id]);
+  assert.deepEqual(wonCustomerHistory, { from_status: 'Active', to_status: 'Closed Won' });
+  const [wonAudit] = await sql.query(`SELECT action,after_data FROM crm.audit_events
+    WHERE entity_type='lead' AND entity_id=$1 AND action='opportunity_closed_won'
+    ORDER BY created_at DESC LIMIT 1`, [wonLeadRow.id]);
+  assert.equal(wonAudit.action, 'opportunity_closed_won');
+  assert.deepEqual(wonAudit.after_data, {
+    status: 'Closed Won', reason: 'Client confirmed the booking.', version: 1
+  });
   const terminal = await repository.saveFollowUpTaskCentre(workspace.id, created.id, actor, {
-    recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Not Interested', notes: 'Customer confirmed they are not interested.' },
-    next: null
+    recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', notes: 'Customer answered the final call.' },
+    next: null,
+    terminal_disposition: {
+      task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Not Interested Client',
+      task_outcome: 'Not Interested', notes: '  Client selected another project.\r\n  Sales Remarks: Preserve this salesperson remark.  '
+    }
   });
   assert.equal(terminal.lifecycle_status, 'Cancelled');
   assert.equal(terminal.next_task_type, undefined);
   const closedLead = await repository.getLead(workspace.id, 'lead');
   const closedCustomer = await repository.getCustomer(workspace.id, 'customer');
+  assert.equal(closedLead.lead_temperature, 'very_hot', 'terminal save must preserve an omitted temperature');
+  const terminalHistory = await repository.listFollowUpActivities(workspace.id, created.id);
+  const dispositionHistory = terminalHistory.find(item => item.metadata?.task_subtype === 'Not Interested Client');
+  assert.equal(dispositionHistory.description, 'Client selected another project.\nSales Remarks: Preserve this salesperson remark.');
+  assert.equal(dispositionHistory.metadata.notes, dispositionHistory.description);
+  assert.equal(dispositionHistory.metadata.task_action, 'Arrange Meeting');
+  assert.doesNotMatch(JSON.stringify(dispositionHistory), /Closed Lost/);
   for (const record of [closedLead, closedCustomer]) {
     assert.equal(record.next_task_type, undefined);
     assert.equal(record.next_task_subtype, undefined);

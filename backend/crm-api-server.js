@@ -24,6 +24,7 @@ const { deriveAureumEmail } = require('./user-email');
 const { sendExpoPushMessages } = require('./push-notifications');
 const { publicKey: webPushPublicKey, validSubscription, sendWebPushMessages } = require('./web-push-notifications');
 const appReleaseStorage = require('./app-release-storage');
+const followUpEvidenceStorage = require('./followup-evidence-storage');
 const {
   ReportFilterError,
   activityMetrics,
@@ -38,6 +39,7 @@ const PORT = Number(process.env.PORT || 4173);
 const ROOT = path.resolve(__dirname, '..');
 const API_DEADLINE_MS = positiveInteger(process.env.AUREUM_API_DEADLINE_MS, 18000, 55000);
 const DATABASE_TIMEOUT_MS = Math.min(API_DEADLINE_MS, positiveInteger(process.env.AUREUM_DATABASE_TIMEOUT_MS, 10000, 30000));
+const FOLLOWUP_EVIDENCE_UPLOAD_DEADLINE_MS = positiveInteger(process.env.AUREUM_FOLLOWUP_EVIDENCE_UPLOAD_DEADLINE_MS, 130000, 300000);
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const NODE_ENV = String(process.env.NODE_ENV || 'development').trim().toLowerCase();
 const IS_VERCEL_PREVIEW = String(process.env.VERCEL_ENV || '').trim().toLowerCase() === 'preview';
@@ -261,6 +263,7 @@ let followUps = followUpSeed.map(item => {
   return { ...item, customer_name: customer?.full_name || 'Unknown customer', customer_phone: customer?.phone || '', assigned_agent_id: customer?.assigned_agent_id || null, assigned_agent: customer?.assigned_agent || 'Unassigned', assigned_team_id: customer?.assigned_team_id || null, lead_status: customer?.customer_status || 'Active', last_activity: customer?.last_contacted_at || 'Not contacted', created_by: customer?.created_by || customer?.assigned_agent_id || null, created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z', reschedule_history: [] };
 });
 const followUpActivities = new Map(followUps.map(item => [item.id, [{ id: `${item.id}_activity_1`, activity_type: 'Follow-up scheduled', description: `${item.follow_up_type} scheduled for ${item.due_date} at ${item.due_time}`, user_id: item.assigned_agent_id, created_at: item.created_at }]]));
+const followUpEvidence = new Map();
 
 function publicUser(user) {
   const { password_hash, screen_access, screenAccess, ...safe } = user;
@@ -508,15 +511,24 @@ function findFollowUp(id) { return followUps.find(item => item.id === id); }
 
 function addFollowUpActivity(item, userId, activityType, description, metadata = {}) {
   const entries = followUpActivities.get(item.id) || [];
-  entries.unshift({ id: crypto.randomUUID(), follow_up_id: item.id, user_id: userId, activity_type: activityType, description, metadata, created_at: new Date().toISOString() });
+  const activity = { id: crypto.randomUUID(), follow_up_id: item.id, user_id: userId, activity_type: activityType, description, metadata, evidence: [], created_at: new Date().toISOString() };
+  entries.unshift(activity);
   followUpActivities.set(item.id, entries);
   addCustomerActivity(item.customer_id, userId, activityType, description, metadata);
   const customer = customers.find(entry => entry.id === item.customer_id);
   if (customer?.lead_id) addLeadActivity(customer.lead_id, userId, activityType, description, metadata);
+  return activity;
+}
+
+function memoryFollowUpActivityView(activity) {
+  const evidence = [...followUpEvidence.values()]
+    .filter(item => item.state === 'attached' && item.follow_up_activity_id === activity.id)
+    .map(item => ({ id: item.id, file_name: item.original_file_name, mime_type: item.mime_type, byte_size: item.byte_size }));
+  return { ...activity, evidence };
 }
 
 function saveMemoryTaskCentre(user, item, input = {}) {
-  const { recent, next, selectedNext, terminal } = taskCentreContext(input);
+  const { recent, next, selectedNext, terminal, terminalStatus, terminalDisposition, temperature, evidenceIds } = taskCentreContext(input);
   assertManagerRemarksAccess(recent, user);
   if (!terminal) assertManagerRemarksAccess(selectedNext, user);
   const recentInput = input.recent;
@@ -530,17 +542,25 @@ function saveMemoryTaskCentre(user, item, input = {}) {
   const dueDate = String(nextInput.due_date ?? nextInput.next_due_date ?? '').trim();
   const dueTime = String(nextInput.due_time ?? nextInput.next_due_time ?? '').trim();
   const schedule = terminal ? null : validateFollowUpSchedule(dueDate, dueTime);
-  const rawTags = terminal ? [] : nextInput.followup_tags ?? nextInput.followup_tag;
-  const tags = [...new Set((Array.isArray(rawTags) ? rawTags : rawTags == null || rawTags === '' ? [] : [rawTags]).map(value => String(value).trim()).filter(Boolean))];
-  if (tags.some(tag => !statusTags.isValidTag(tag))) throw new Error('Choose valid CRM status tags.');
-  if (!terminal && tags.some(tag => statusTags.isTerminal('', [tag]))) throw new Error('A terminal status cannot be combined with a Next Pending Task.');
   if (['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at)) throw new Error('This follow-up is closed. Schedule a new follow-up from the customer profile.');
   if (item.cancelled_by_closure) throw new Error('Cancelled follow-up cannot be restored; create a new follow-up.');
 
   const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
   const lead = leads.find(record => record.id === (item.lead_id || customer?.lead_id));
   const now = new Date().toISOString();
+  const stagedEvidence = evidenceIds.map(id => followUpEvidence.get(id));
+  if (stagedEvidence.some(evidence => !evidence
+    || evidence.follow_up_id !== item.id
+    || evidence.uploaded_by !== user.id
+    || evidence.state !== 'staged'
+    || Number.isNaN(Date.parse(evidence.expires_at || ''))
+    || Date.parse(evidence.expires_at) <= Date.now())) {
+    throw new Error('Meeting evidence is missing, expired, already used, or outside your access scope.');
+  }
+
   const recentMetadata = metadataForTask(recent);
+  const terminalDispositionMetadata = terminalDisposition ? metadataForTask(terminalDisposition) : null;
+  const terminalDispositionNote = terminalDisposition?.notes || '';
   const combinedTaskMetadata = { ...recentMetadata, ...(terminal ? {} : next) };
   let metadata = replaceTaskMetadata(item.metadata || {}, recent);
   TASK_METADATA_KEYS.forEach(key => { delete item[key]; });
@@ -550,17 +570,17 @@ function saveMemoryTaskCentre(user, item, input = {}) {
     NEXT_TASK_METADATA_KEYS.forEach(key => { delete item[key]; delete metadata[key]; });
     delete item.next_task_notes;
     delete metadata.next_task_notes;
-    metadata = { ...metadata, ...recentMetadata, terminal_status: 'Not Interested' };
+    metadata = { ...metadata, ...recentMetadata, terminal_status: terminalStatus };
     item.notes = recentNote;
     item.metadata = metadata;
     const related = followUps.filter(record => !['Completed', 'Cancelled'].includes(record.status)
       && ((customer && record.customer_id === customer.id) || (lead && record.lead_id === lead.id)));
     for (const record of [lead, customer].filter(Boolean)) {
-      if (record === lead) record.status = 'Not Interested';
-      else record.customer_status = 'Not Interested';
+      if (record === lead) record.status = terminalStatus;
+      else record.customer_status = terminalStatus;
       record.lifecycle_version = Math.max(Number(record.lifecycle_version || 0), 1);
       record.next_follow_up_at = null;
-      record.tags = statusTags.withStatus(record.tags, ['Not Interested']);
+      record.tags = statusTags.withStatus(record.tags, [terminalStatus]);
       record.updated_at = now;
     }
     for (const record of related) {
@@ -568,10 +588,10 @@ function saveMemoryTaskCentre(user, item, input = {}) {
       record.cancelled_by_closure = true;
       record.completed_at = null;
       record.updated_at = now;
-      record.metadata = { ...(record.metadata || {}), cancellation_reason: 'Opportunity Not Interested', cancelled_at: now };
-      if (record !== item) addFollowUpActivity(record, user.id, 'Follow-up cancelled', 'Opportunity Not Interested');
+      record.metadata = { ...(record.metadata || {}), cancellation_reason: `Opportunity ${terminalStatus}`, cancelled_at: now };
+      if (record !== item) addFollowUpActivity(record, user.id, 'Follow-up cancelled', `Opportunity ${terminalStatus}`);
     }
-    addOpportunityNotInterestedNotification(lead, user);
+    if (terminalStatus === 'Not Interested') addOpportunityNotInterestedNotification(lead, user);
   } else {
     NEXT_TASK_METADATA_KEYS.forEach(key => { delete item[key]; });
     Object.assign(item, next);
@@ -598,20 +618,43 @@ function saveMemoryTaskCentre(user, item, input = {}) {
       notes: recentNote,
       metadata
     });
-    if (tags.length) {
-      item.followup_tag = tags[0];
-      item.followup_tags = tags;
-      for (const record of [lead, customer].filter(Boolean)) record.tags = statusTags.withStatus(record.tags, tags);
+    if (lead && statusTags.normalize(lead.status) === 'New') {
+      lead.status = 'Contacted';
+      lead.tags = statusTags.withStatus(lead.tags, ['Contacted']);
+      if (customer) {
+        customer.customer_status = 'Contacted';
+        customer.tags = statusTags.withStatus(customer.tags, ['Contacted']);
+      }
     }
   }
+
+  if (temperature && lead) {
+    lead.lead_temperature = temperature;
+    if (customer) customer.lead_temperature = temperature;
+  }
+  if (lead?.lead_temperature) item.lead_temperature = lead.lead_temperature;
+  item.lead_status = lead?.status || customer?.customer_status || item.lead_status;
 
   const summary = { last_activity_at: now, last_activity_type: recent.task_type, last_activity_description: recentNote, last_activity_by: user.full_name || user.id, last_activity_user_id: user.id };
   Object.assign(item, summary, { updated_at: now });
   item.metadata = { ...(item.metadata || {}), ...summary };
   if (customer) customerNotes.set(customer.id, [{ id: crypto.randomUUID(), note: recentNote, user_id: user.id, user_name: user.full_name, created_at: now, ...combinedTaskMetadata }, ...(customerNotes.get(customer.id) || [])]);
-  addFollowUpActivity(item, user.id, recent.task_type, recentNote, combinedTaskMetadata);
+  const activity = addFollowUpActivity(item, user.id, recent.task_type, recentNote, combinedTaskMetadata);
+  if (stagedEvidence.length) {
+    const attached = stagedEvidence.map(evidence => {
+      Object.assign(evidence, { state: 'attached', follow_up_activity_id: activity.id, attached_at: now, expires_at: null });
+      return { id: evidence.id, file_name: evidence.original_file_name, mime_type: evidence.mime_type, byte_size: evidence.byte_size };
+    });
+    activity.evidence = attached;
+  }
+  if (terminalDispositionMetadata) {
+    addFollowUpActivity(item, user.id, 'Meeting',
+      terminalDispositionNote || 'Arrange Meeting · Not Interested Client · Not Interested',
+      { ...terminalDispositionMetadata, ...(terminalDispositionNote ? { notes: terminalDispositionNote } : {}), terminal_status: 'Not Interested' });
+  }
   memoryFollowUpWorkflow().clearNotifications([item.id]);
   memoryFollowUpWorkflow().refresh(lead?.id, customer?.id);
+  if (!terminal) addFollowUpNotification(item, 'follow_up_due');
   persistState();
   return followUpView(item);
 }
@@ -792,6 +835,7 @@ function persistenceSnapshot() {
     customerFollowUps: [...customerFollowUps.entries()],
     followUps,
     followUpActivities: [...followUpActivities.entries()],
+    followUpEvidence: [...followUpEvidence.entries()],
     userActivities: [...userActivities.entries()],
     systemSettings,
     accountPreferences: [...accountPreferences.entries()],
@@ -868,6 +912,7 @@ function applyStoredState(saved) {
   replaceMap(customerFollowUps, saved.customerFollowUps);
   if (Array.isArray(saved.followUps)) followUps = saved.followUps;
   replaceMap(followUpActivities, saved.followUpActivities);
+  replaceMap(followUpEvidence, saved.followUpEvidence);
   replaceMap(userActivities, saved.userActivities);
   if (saved.systemSettings && typeof saved.systemSettings === 'object') {
     Object.keys(systemSettings).forEach(key => {
@@ -1381,6 +1426,45 @@ function requireRole(req, res, allowedRoles) {
 function readBody(req) {
   return readBodyLimited(req);
 }
+
+function createFollowUpEvidenceUploadContext(req) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => {
+    const error = new Error('Evidence upload timed out.');
+    error.code = 'UPLOAD_TIMEOUT';
+    controller.abort(error);
+  }, FOLLOWUP_EVIDENCE_UPLOAD_DEADLINE_MS);
+  timeout.unref?.();
+  const abortFromRequest = () => {
+    if (controller.signal.aborted) return;
+    const error = new Error('Evidence upload was interrupted.');
+    error.code = 'UPLOAD_ABORTED';
+    controller.abort(error);
+  };
+  const abortFromSignal = () => {
+    if (controller.signal.aborted) return;
+    const source = req.signal?.reason;
+    const error = source instanceof Error ? source : new Error('Evidence upload was interrupted.');
+    if (!error.code) error.code = 'UPLOAD_ABORTED';
+    controller.abort(error);
+  };
+  req.once('aborted', abortFromRequest);
+  req.signal?.addEventListener('abort', abortFromSignal, { once: true });
+  if (req.signal?.aborted) abortFromSignal();
+  return {
+    signal: controller.signal,
+    deadlineMs: FOLLOWUP_EVIDENCE_UPLOAD_DEADLINE_MS,
+    dispose() {
+      clearTimeout(timeout);
+      req.removeListener('aborted', abortFromRequest);
+      req.signal?.removeEventListener('abort', abortFromSignal);
+    }
+  };
+}
+
+function runWithFreshDatabaseDeadline(work) {
+  return databaseContext.run({ signal: AbortSignal.timeout(API_DEADLINE_MS) }, work);
+}
 function readBodyLimited(req, limit = 100_000) {
   return new Promise((resolve, reject) => {
     let chunks = []; let size = 0; let settled = false;
@@ -1447,7 +1531,7 @@ async function handle(req, res) {
   res.__aureumRequest = req;
   if (req.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
     if (!isAllowedFrontendOrigin(req.headers.origin, req)) { json(res, 403, { error: 'Request origin is not allowed.' }); return; }
-    res.writeHead(204, { ...corsHeaders(req), 'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-Aureum-Webhook-Secret, X-Aureum-Portal-Scope', 'Access-Control-Max-Age': '600' });
+    res.writeHead(204, { ...corsHeaders(req), 'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-Aureum-Webhook-Secret, X-Aureum-Portal-Scope, X-Aureum-File-Name', 'Access-Control-Max-Age': '600' });
     res.end();
     return;
   }
@@ -1718,7 +1802,7 @@ async function handle(req, res) {
         sendMemoryPush(userId, notification, '/(tabs)/tasks', task.id);
       }
     });
-    const handled = await createRelationalApi({ repository, workspaceId: user.workspace_id || 'local', json, readBody, safeText, appReleaseDownloadSecret: SESSION_SECRET }).handle(req, res, url, user);
+    const handled = await createRelationalApi({ repository, workspaceId: user.workspace_id || 'local', json, readBody, safeText, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET }).handle(req, res, url, user);
     if (handled === false) json(res, 405, { error: 'Method not allowed' });
     return;
   }
@@ -2639,11 +2723,11 @@ async function handle(req, res) {
       if (status) data = data.filter(item => displayStatus(item) === status);
       if (type) data = data.filter(item => item.follow_up_type === type);
       if (taskType) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskType);
-      if (taskGroup === 'Meeting') data = data.filter(item => ['Arrange meeting', 'Meet client'].includes(canonicalTaskType(item.task_type || item.follow_up_type)));
+      if (taskGroup === 'Meeting') data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === 'Meeting');
       if (['Call', 'Message'].includes(taskGroup)) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskGroup);
       if (date === 'overdue' && overdueTask) data = data.filter(item => {
         const canonical = canonicalTaskType(item.task_type || item.follow_up_type, 'Follow-ups');
-        return overdueTask === 'Follow-ups' ? !['Arrange meeting', 'Meet client'].includes(canonical) : canonical === overdueTask;
+        return canonical === overdueTask;
       });
       if (priority) data = data.filter(item => item.priority === priority);
       const followUpContact = item => customers.find(customer => customer.id === item.customer_id || (!item.customer_id && customer.lead_id === item.lead_id)) || {};
@@ -2709,6 +2793,87 @@ async function handle(req, res) {
     json(res,result.created ? 201 : 200,{data:followUpView(result.item)}); return;
   }
 
+  const memoryEvidenceDownload = url.pathname.match(/^\/api\/follow-up-evidence\/([^/]+)$/);
+  if (memoryEvidenceDownload && req.method === 'GET') {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!canAccessScreen(user, 'follow-ups')) { json(res, 403, { error: 'Access denied - insufficient permission' }); return; }
+    const evidence = followUpEvidence.get(memoryEvidenceDownload[1]);
+    const evidenceFollowUp = evidence ? findFollowUp(evidence.follow_up_id) : null;
+    if (!evidence || !['staged', 'attached'].includes(evidence.state) || !evidenceFollowUp) { json(res, 404, { error: 'Meeting evidence not found.' }); return; }
+    if (evidence.state === 'staged' && (!evidence.expires_at || Date.parse(evidence.expires_at) <= Date.now())) {
+      try {
+        await followUpEvidenceStorage.remove(evidence.storage_key);
+        followUpEvidence.delete(evidence.id);
+        persistState();
+      } catch (error) { console.warn('Unable to remove expired meeting evidence file:', error.message); }
+      json(res, 404, { error: 'Meeting evidence not found.' }); return;
+    }
+    if (!canViewFollowUp(user, evidenceFollowUp, true)
+      || (evidence.state === 'staged' && evidence.uploaded_by !== user.id)) {
+      json(res, 403, { error: 'Access denied - meeting evidence is outside your ownership scope' }); return;
+    }
+    if (!followUpEvidenceStorage.fileExists(evidence.storage_key)) { json(res, 404, { error: 'Meeting evidence file is unavailable.' }); return; }
+    const downloadName = String(evidence.original_file_name || 'meeting-evidence').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 180);
+    res.writeHead(200, { 'Content-Type': evidence.mime_type, 'Content-Length': String(evidence.byte_size), 'Content-Disposition': `inline; filename="${downloadName}"`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+    followUpEvidenceStorage.createReadStream(evidence.storage_key)
+      .on('error', error => { console.error('Meeting evidence download failed:', error.message); if (!res.headersSent) res.writeHead(500); res.end(); })
+      .pipe(res);
+    return;
+  }
+
+  const memoryEvidenceUpload = url.pathname.match(/^\/api\/follow-ups\/([^/]+)\/evidence$/);
+  if (memoryEvidenceUpload && req.method === 'POST') {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!canAccessScreen(user, 'follow-ups')) { json(res, 403, { error: 'Access denied - insufficient permission' }); return; }
+    const item = findFollowUp(memoryEvidenceUpload[1]);
+    if (!item) { json(res, 404, { error: 'Follow-up not found' }); return; }
+    if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied - follow-up is outside your ownership scope' }); return; }
+    if (item.cancelled_by_closure || ['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || item.completed_at) {
+      json(res, 409, { error: 'This follow-up is closed.' }); return;
+    }
+    for (const [evidenceId, evidence] of followUpEvidence) {
+      if (evidence.state !== 'staged' || Date.parse(evidence.expires_at || '') > Date.now()) continue;
+      try {
+        await followUpEvidenceStorage.remove(evidence.storage_key);
+        followUpEvidence.delete(evidenceId);
+      } catch (error) {
+        console.warn('Unable to remove expired meeting evidence file:', error.message);
+      }
+    }
+    const contentType = String(req.headers['content-type'] || '');
+    const extension = contentType.toLowerCase().startsWith('image/png') ? '.png' : contentType.toLowerCase().startsWith('image/webp') ? '.webp' : '.jpg';
+    const storageKey = `${crypto.randomUUID()}${extension}`;
+    const originalFileName = followUpEvidenceStorage.originalFileName(req.headers['x-aureum-file-name'], `meeting-evidence${extension}`);
+    const uploadContext = createFollowUpEvidenceUploadContext(req);
+    try {
+      let stored;
+      try {
+        stored = await followUpEvidenceStorage.writeImageRequest(req, storageKey, contentType, { signal: uploadContext.signal });
+      } finally {
+        uploadContext.dispose();
+      }
+      const now = new Date();
+      const evidence = {
+        id: crypto.randomUUID(), follow_up_id: item.id, uploaded_by: user.id,
+        storage_key: stored.storageKey, original_file_name: originalFileName,
+        mime_type: stored.mimeType, byte_size: stored.byteSize, sha256: stored.sha256,
+        state: 'staged', expires_at: new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+        follow_up_activity_id: null, attached_at: null, created_at: now.toISOString()
+      };
+      followUpEvidence.set(evidence.id, evidence);
+      persistState();
+      json(res, 201, { data: { id: evidence.id, file_name: evidence.original_file_name, mime_type: evidence.mime_type, byte_size: evidence.byte_size } });
+    } catch (error) {
+      const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413
+        : error.code === 'UNSUPPORTED_MEDIA_TYPE' ? 415
+          : ['UPLOAD_TIMEOUT', 'UPLOAD_ABORTED'].includes(error.code) ? 408 : 422;
+      json(res, status, { error: error.message, code: error.code });
+    }
+    return;
+  }
+
   const followUpMatch = url.pathname.match(/^\/api\/follow-ups\/([^/]+)$/);
   const followUpActionMatch = url.pathname.match(/^\/api\/follow-ups\/([^/]+)\/(reschedule|complete|missed|cancel|notes|activity|task-centre)$/);
   if (followUpMatch && req.method === 'GET') {
@@ -2717,7 +2882,7 @@ async function handle(req, res) {
     if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied — follow-up is outside your ownership scope' }); return; }
     const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
     const relatedFollowUps = customer ? followUps.filter(record => (record.customer_id === customer.id || (!record.customer_id && record.lead_id === customer.lead_id)) && canViewFollowUp(user, record, true)).map(followUpView) : [];
-    json(res, 200, { data: followUpView(item), activity: followUpActivities.get(item.id) || [], notes: customer ? customerNotes.get(customer.id) || [] : [], timeline: customer ? customerActivities.get(customer.id) || [] : [], followUps: relatedFollowUps }); return;
+    json(res, 200, { data: followUpView(item), activity: (followUpActivities.get(item.id) || []).map(memoryFollowUpActivityView), notes: customer ? customerNotes.get(customer.id) || [] : [], timeline: customer ? customerActivities.get(customer.id) || [] : [], followUps: relatedFollowUps }); return;
   }
   if (followUpMatch && req.method === 'PATCH') {
     const user = requireAuth(req, res); const item = findFollowUp(followUpMatch[1]);
@@ -2743,7 +2908,7 @@ async function handle(req, res) {
     const user = requireAuth(req, res); const item = findFollowUp(followUpActionMatch[1]); const action = followUpActionMatch[2];
     if (!item) { json(res, 404, { error: 'Follow-up not found' }); return; }
     if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied — follow-up is outside your ownership scope' }); return; }
-    if (action === 'activity' && req.method === 'GET') { json(res, 200, { data: followUpActivities.get(item.id) || [] }); return; }
+    if (action === 'activity' && req.method === 'GET') { json(res, 200, { data: (followUpActivities.get(item.id) || []).map(memoryFollowUpActivityView) }); return; }
     const body = await readBody(req);
     if (action === 'task-centre' && req.method === 'PATCH') {
       try { json(res, 200, { data: saveMemoryTaskCentre(user, item, body) }); }
@@ -2841,7 +3006,7 @@ async function initializeDatabase() {
     ADD COLUMN IF NOT EXISTS locked_until timestamptz`);
   NEON_WORKSPACE_ID = await NEON_REPOSITORY.workspaceId(NEON_WORKSPACE_LEGACY_ID);
   if (!NEON_WORKSPACE_ID) throw new Error('Aureum CRM workspace is missing; run the database migration before starting the API.');
-  RELATIONAL_API = createRelationalApi({ repository: NEON_REPOSITORY, workspaceId: NEON_WORKSPACE_ID, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword, temporaryPasswordExpiry, leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, crmTimezone: CRM_TIMEZONE, appReleaseStorage, appReleaseDownloadSecret: SESSION_SECRET });
+  RELATIONAL_API = createRelationalApi({ repository: NEON_REPOSITORY, workspaceId: NEON_WORKSPACE_ID, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword, temporaryPasswordExpiry, leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, crmTimezone: CRM_TIMEZONE, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET });
   // The normalized crm schema is authoritative whenever a database is configured.
   // Do not hydrate the legacy compatibility snapshot here: doing so can load
   // stale users/records and overwrite newer relational data during a cold

@@ -8,25 +8,22 @@ const { notePlan } = require('../../../../backend/followup-workflow');
 const root = path.resolve(__dirname, '../../../..');
 const expected = ['New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking', 'Closed Won', 'No Response', 'Not Interested', 'Invalid'];
 const expectedTags = ['New', 'Contacted', 'Qualified', 'Cold', 'Follow-up', 'Visit Scheduled', 'Negotiation', 'Closed Won', 'No Response', 'Not Interested', 'Invalid'];
-const expectedPendingTaskTags = expectedTags.filter(tag => !['Closed Won', 'Not Interested', 'Invalid'].includes(tag));
+const expectedTemperatures = ['Very Hot', 'Hot', 'Moderate', 'Cold', 'Very Cold'];
 
-test('lead, customer, report and follow-up forms expose exactly the approved status tags', () => {
+test('lead, customer and report forms expose canonical statuses while Follow-ups use one temperature', () => {
   const window = {};
   const context = vm.createContext({ window, document: { addEventListener() {} } });
-  for (const file of ['shared/crm-status-tags.js', 'features/leads/constants/lead-statuses.js', 'features/leads/constants/lead-sources.js', 'features/customers/constants/customer-options.js', 'features/reports/constants/report-canonical-enums.js', 'features/follow-ups/utils/followup-note-ui.js']) {
+  for (const file of ['shared/crm-status-tags.js', 'features/leads/constants/lead-statuses.js', 'features/leads/constants/lead-sources.js', 'features/customers/constants/customer-options.js', 'features/reports/constants/report-canonical-enums.js', 'features/follow-ups/constants/followup-options.js', 'features/follow-ups/utils/followup-note-ui.js']) {
     vm.runInContext(fs.readFileSync(path.join(root, 'frontend', file), 'utf8'), context);
   }
   for (const values of [policy.values, window.AureumLeadConstants.statuses, window.AureumCustomerConstants.statuses, window.AureumReportEnums.leadStatuses, window.AureumReportEnums.customerStatuses]) assert.deepEqual(Array.from(values), expected);
   for (const values of [policy.tagValues, window.AureumLeadConstants.tags, window.AureumCustomerConstants.tags]) assert.deepEqual(Array.from(values), expectedTags);
-  const form = window.AureumFollowUpNoteUI.scheduleFields({ tag: 'VIP' });
-  assert.match(form, /followup-status-tag-label">Status tags/);
-  assert.match(form, /<select name="followup_tag"[^>]*multiple[^>]*hidden/);
-  assert.match(form, /data-followup-status-tag=/, 'status tags use visible plug-and-play chips');
-  const statusOptions = form.match(/<select name="followup_tag"[^>]*>([\s\S]*?)<\/select>/)?.[1] || '';
-  assert.deepEqual([...statusOptions.matchAll(/<option value="([^"]+)"/g)].map(match => match[1]), expectedPendingTaskTags);
-  assert.match(form, /value="Follow-up" selected/);
-  const multiple = window.AureumFollowUpNoteUI.scheduleFields({ selectedTags: ['Qualified', 'Follow-up', 'Visit Scheduled'] });
-  for (const tag of ['Qualified', 'Follow-up', 'Visit Scheduled']) assert.ok(multiple.includes(`value="${tag}" selected`));
+  const form = window.AureumFollowUpNoteUI.scheduleFields({ temperature: 'Hot' });
+  assert.match(form, /followup-status-tag-label">Lead temperature/);
+  assert.doesNotMatch(form, /name="followup_tag"|data-followup-status-tag=/, 'lifecycle status tags stay outside the Task Centre editor');
+  assert.match(form, /name="temperature" value="Hot"/);
+  assert.deepEqual([...form.matchAll(/data-followup-temperature="([^"]+)"/g)].map(match => match[1]), expectedTemperatures);
+  assert.match(form, /aria-checked="true"[^>]*data-followup-temperature="Hot"/);
 });
 
 test('workflow validates status tags and replaces a previous status without erasing historical labels', () => {

@@ -1,131 +1,178 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
+  TASK_SCHEMA_VERSION,
   TASK_TYPES,
+  TEMPERATURE_PRIORITY,
   canonicalTaskType,
+  taskTypeAliases,
+  canonicalTemperature,
   taskContext,
   taskCentreContext,
   assertManagerRemarksAccess,
   activityTypeForTask,
+  metadataForTask,
   replaceTaskMetadata
 } = require('../../../../backend/followup-task-contract');
 const { notePlan } = require('../../../../backend/followup-workflow');
 
-test('canonical task contract maps legacy reminder labels without changing the approved taxonomy', () => {
-  assert.deepEqual(TASK_TYPES, ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups']);
+const EVIDENCE_ID = '11111111-1111-4111-8111-111111111111';
+
+function recentCall(outcome = 'Connected') {
+  return { task_type: 'Call', task_subtype: 'Answered', task_outcome: outcome };
+}
+
+test('v2 taxonomy is canonical while legacy task labels remain readable', () => {
+  assert.equal(TASK_SCHEMA_VERSION, 2);
+  assert.deepEqual(TASK_TYPES, ['Call', 'Meeting', 'Message', 'Closed Won']);
   assert.equal(canonicalTaskType('Phone call'), 'Call');
   assert.equal(canonicalTaskType('WhatsApp'), 'Message');
-  assert.equal(canonicalTaskType('Site Visit Reminder'), 'Meet client');
-  assert.equal(canonicalTaskType('Booking Follow-up'), 'Arrange meeting');
-  assert.equal(canonicalTaskType('Payment Plan Follow-up'), 'Follow-ups');
-});
-
-test('task context retains the activity, channel, outcome, next task, and manager remarks', () => {
-  assert.deepEqual(taskContext({
-    task_type: 'Message', task_subtype: 'WhatsApp', task_channel: 'whatsapp',
-    next_task_type: 'Arrange meeting', manager_remarks: '  Review the payment plan.  '
-  }), {
-    task_type: 'Message', task_subtype: 'WhatsApp', task_channel: 'WhatsApp',
-    task_outcome: 'Sent', next_task_type: 'Arrange meeting', manager_remarks: 'Review the payment plan.'
-  });
-});
-
-test('invalid type, channel, and outcome combinations are rejected', () => {
-  assert.throws(() => taskContext({ task_type: 'Import' }), /valid task type/);
-  assert.throws(() => taskContext({ task_type: 'Call', task_channel: 'WhatsApp' }), /only be used with the Message/);
-  assert.throws(() => taskContext({ task_type: 'Call', task_outcome: 'Visit completed' }), /valid Call outcome/);
-  assert.throws(() => taskContext({ task_type: 'Call', next_task_type: 'Import' }), /valid next task type/);
-  assert.throws(() => taskContext({ task_type: 'Message' }), /Choose WhatsApp/);
-  assert.throws(() => taskContext({ task_type: 'Message', task_channel: 'SMS', task_outcome: 'Opened' }), /valid SMS message result/);
-  assert.throws(() => taskContext({ task_type: 'Message', task_channel: 'Email', task_outcome: 'Delivered' }), /valid Email message result/);
-  assert.throws(() => taskContext({ task_type: 'Message', task_channel: 'Catalogue', task_outcome: 'Read' }), /valid Catalogue message result/);
-});
-
-test('Next Pending Task rejects terminal Not Interested outcomes from stale clients', () => {
-  assert.throws(() => taskCentreContext({
-    recent: {
-      task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected'
-    },
-    next: {
-      task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Not interested'
-    }
-  }), /cannot be scheduled as a Next Pending Task/i);
-});
-
-test('every message channel accepts only its own result matrix', () => {
-  for (const [channel, outcomes] of Object.entries({
-    WhatsApp: ['Sent', 'Delivered', 'Read', 'Customer replied', 'No reply', 'Failed'],
-    SMS: ['Sent', 'Delivered', 'Customer replied', 'No reply', 'Delivery failed'],
-    Email: ['Sent', 'Opened', 'Customer replied', 'No reply', 'Bounced'],
-    Catalogue: ['Sent/shared', 'Customer requested details', 'Customer replied', 'Not delivered']
-  })) {
-    for (const outcome of outcomes) {
-      assert.equal(taskContext({ task_type: 'Message', task_channel: channel, task_outcome: outcome }).task_outcome, outcome);
-    }
+  assert.equal(canonicalTaskType('Site Visit Reminder'), 'Meeting');
+  assert.equal(canonicalTaskType('Booking Follow-up'), 'Meeting');
+  assert.equal(canonicalTaskType('Payment Plan Follow-up'), 'Meeting');
+  assert.equal(canonicalTaskType('Follow-up'), 'Meeting');
+  assert.equal(canonicalTaskType('Follow-ups'), 'Meeting');
+  const meetingAliases = taskTypeAliases('Meeting');
+  for (const alias of ['follow-up', 'follow-ups', 'general follow-up', 'payment plan follow-up', 'booking follow-up', 'arrange meeting', 'meet client', 'site visit reminder']) {
+    assert.equal(meetingAliases.includes(alias), true, `${alias} must stay visible in the Meeting filter`);
   }
 });
 
-test('replacing a recent task clears stale current metadata and preserves the pending task', () => {
-  assert.deepEqual(replaceTaskMetadata({
-    source: 'test', task_type: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Delivered',
-    next_task_type: 'Message', next_task_subtype: 'SMS', next_task_channel: 'SMS', next_task_outcome: 'Delivered'
-  }, taskContext({ task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested' }, { inferNextTaskType: false })), {
-    source: 'test', task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested',
-    next_task_type: 'Message', next_task_subtype: 'SMS', next_task_channel: 'SMS', next_task_outcome: 'Delivered'
-  });
-});
-
-test('call workflow keeps the Answered state separate from its detailed result', () => {
+test('generic task context emits schema v2 and preserves legacy message reads', () => {
   assert.deepEqual(taskContext({
-    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested'
+    task_type: 'Message', task_channel: 'whatsapp',
+    next_task_type: 'Arrange meeting', manager_remarks: '  Review the payment plan.  '
   }), {
-    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested',
-    next_task_type: 'Call', next_task_subtype: 'Answered', next_task_outcome: 'Interested'
+    task_schema_version: 2,
+    task_type: 'Message', task_subtype: 'WhatsApp', task_channel: 'WhatsApp', task_outcome: 'Sent',
+    next_task_type: 'Meeting', manager_remarks: 'Review the payment plan.'
   });
-  assert.deepEqual(taskContext({
-    task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Phone switched off'
-  }), {
-    task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Phone switched off',
-    next_task_type: 'Call', next_task_subtype: 'Not answered', next_task_outcome: 'Phone switched off'
-  });
-});
-
-test('recent task edits do not infer or rewrite the pending reminder type', () => {
-  assert.deepEqual(taskContext({
-    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested', follow_up_type: 'Call'
-  }, { inferNextTaskType: false }), {
-    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested'
-  });
-  assert.deepEqual(taskContext({
-    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested', next_task_type: 'Meet client'
-  }, { inferNextTaskType: false }), {
-    task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested', next_task_type: 'Meet client'
-  });
-});
-
-test('legacy message channels are inferred and canonicalized', () => {
   assert.deepEqual(taskContext({ follow_up_type: 'Catalogue sent' }), {
+    task_schema_version: 2,
     task_type: 'Message', task_subtype: 'Catalogue', task_channel: 'Catalogue', task_outcome: 'Sent/shared',
     next_task_type: 'Message', next_task_subtype: 'Catalogue', next_task_channel: 'Catalogue', next_task_outcome: 'Sent/shared'
   });
-  assert.deepEqual(taskContext({ task_type: 'Call', task_subtype: 'not answered' }), {
-    task_type: 'Call', task_subtype: 'Not Answered', task_outcome: 'Not Answered',
-    next_task_type: 'Call', next_task_subtype: 'Not Answered', next_task_outcome: 'Not Answered'
-  });
 });
 
-test('manager remarks are write-protected and task activity labels are specific', () => {
+test('Recent Meeting uses Meeting / subtype / Done-or-Attempt and requires evidence only outside the company', () => {
+  const company = taskCentreContext({
+    recent: { task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Company', task_outcome: 'Done' },
+    next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later' }
+  });
+  assert.deepEqual(company.recent, {
+    task_schema_version: 2, task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Company', task_outcome: 'Done'
+  });
+  assert.throws(() => taskCentreContext({
+    recent: { task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Outside', task_outcome: 'Attempt' },
+    next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later' }
+  }), /requires at least one meeting image/i);
+  const video = taskCentreContext({
+    recent: { task_type: 'Meeting', task_subtype: 'Video Meeting', task_outcome: 'Attempt', evidence_ids: [EVIDENCE_ID] },
+    next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later' }
+  });
+  assert.deepEqual(video.evidenceIds, [EVIDENCE_ID]);
+  assert.equal(video.recent.task_action, 'Meeting');
+});
+
+test('Next Meeting canonicalizes Arrange Meeting and its schedulable subtypes', () => {
+  const context = taskCentreContext({
+    recent: recentCall(),
+    next: { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client' }
+  });
+  assert.equal(context.terminal, false);
+  assert.deepEqual(context.next, {
+    next_task_type: 'Meeting', next_task_action: 'Arrange Meeting', next_task_subtype: 'Meet Client'
+  });
+  assert.throws(() => taskCentreContext({
+    recent: recentCall(),
+    next: { task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Meet Client' }
+  }), /Arrange Meeting/);
+});
+
+test('terminal disposition validates the full Meeting command and preserves salesperson remarks', () => {
+  const context = taskCentreContext({
+    recent: recentCall(),
+    next: null,
+    terminal_disposition: {
+      task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Not Interested Client',
+      task_outcome: 'Not Interested', notes: '  Line 1\r\n  Sales Remarks: Line 2  '
+    }
+  });
+  assert.equal(context.terminal, true);
+  assert.equal(context.terminalStatus, 'Not Interested');
+  assert.deepEqual(context.terminalDisposition, {
+    task_schema_version: 2, task_type: 'Meeting', task_action: 'Arrange Meeting',
+    task_subtype: 'Not Interested Client', task_outcome: 'Not Interested', notes: 'Line 1\nSales Remarks: Line 2'
+  });
+  assert.throws(() => taskCentreContext({
+    recent: recentCall(), next: null,
+    terminal_disposition: { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Follow-up', task_outcome: 'Not Interested' }
+  }), /Not Interested Client/);
+  assert.throws(() => taskCentreContext({
+    recent: recentCall(), next: null,
+    terminal_disposition: {
+      task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Not Interested Client',
+      task_outcome: 'Not Interested', notes: ' \r\n  '
+    }
+  }), /notes are required/i);
+});
+
+test('legacy terminal_outcome stays compatible but always returns canonical Not Interested data', () => {
+  const context = taskCentreContext({ recent: recentCall(), next: null, terminal_outcome: 'Closed Lost', terminal_notes: 'Legacy client note.' });
+  assert.equal(context.terminalStatus, 'Not Interested');
+  assert.equal(context.terminalDisposition.task_outcome, 'Not Interested');
+  assert.equal(context.terminalDisposition.notes, 'Legacy client note.');
+  assert.doesNotMatch(JSON.stringify(context), /Closed Lost/);
+});
+
+test('Closed Won is a Recent terminal task and cannot be scheduled', () => {
+  const context = taskCentreContext({ recent: { task_type: 'Closed Won', task_outcome: 'Won' }, next: null });
+  assert.equal(context.terminal, true);
+  assert.equal(context.terminalStatus, 'Closed Won');
+  assert.equal(context.recent.task_action, 'Close Opportunity');
+  assert.throws(() => taskCentreContext({ recent: recentCall(), next: { task_type: 'Closed Won' } }), /cannot be scheduled/i);
+});
+
+test('temperature accepts display or normalized values and exposes stable priority', () => {
+  assert.equal(canonicalTemperature('Very Hot'), 'very_hot');
+  assert.equal(canonicalTemperature('very-cold'), 'very_cold');
+  assert.deepEqual(TEMPERATURE_PRIORITY, { very_cold: 1, cold: 2, moderate: 3, hot: 4, very_hot: 5 });
+  const withTemperature = taskCentreContext({ recent: recentCall(), next: { task_type: 'Call' }, temperature: 'Very Hot' });
+  assert.equal(withTemperature.temperature, 'very_hot');
+  assert.equal(withTemperature.recent.temperature_at_event, 'very_hot');
+  assert.equal(taskCentreContext({ recent: recentCall(), next: { task_type: 'Call' } }).temperature, '');
+  assert.throws(() => taskCentreContext({ recent: recentCall(), next: { task_type: 'Call' }, temperature: 'Boiling' }), /Very Cold/);
+});
+
+test('evidence IDs are canonical, deduplicated, validated, and survive history metadata replacement', () => {
+  const task = taskContext({
+    task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Outside', task_outcome: 'Done',
+    evidence_ids: [EVIDENCE_ID, EVIDENCE_ID]
+  }, { inferNextTaskType: false });
+  assert.deepEqual(task.evidence_ids, [EVIDENCE_ID]);
+  assert.deepEqual(metadataForTask(task).evidence_ids, [EVIDENCE_ID]);
+  const replaced = replaceTaskMetadata({ task_type: 'Call', task_evidence_ids: ['legacy'], evidence_ids: ['stale'], source: 'test' }, task);
+  assert.deepEqual(replaced.evidence_ids, [EVIDENCE_ID]);
+  assert.equal(replaced.task_evidence_ids, undefined);
+  assert.throws(() => taskContext({ task_type: 'Call', evidence_ids: ['not-a-uuid'] }), /valid uploaded meeting evidence/i);
+});
+
+test('invalid channel/outcome combinations and future terminal Call results are rejected', () => {
+  assert.throws(() => taskContext({ task_type: 'Import' }), /valid task type/);
+  assert.throws(() => taskContext({ task_type: 'Call', task_channel: 'WhatsApp' }), /only be used with the Message/);
+  assert.throws(() => taskContext({ task_type: 'Message' }), /Choose WhatsApp/);
+  assert.throws(() => taskCentreContext({
+    recent: recentCall(),
+    next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Not interested' }
+  }), /cannot be scheduled as a future task/i);
+});
+
+test('manager remarks remain protected and legacy Not Interested history remains readable', () => {
   const context = taskContext({ task_type: 'Call', manager_remarks: 'Needs manager review.' });
   assert.throws(() => assertManagerRemarksAccess(context, { role: 'sales_agent' }), /Only managers/);
   assert.doesNotThrow(() => assertManagerRemarksAccess(context, { role: 'sales_manager' }));
   assert.equal(activityTypeForTask(context, true), 'Call');
-});
-
-test('Not Interested task outcome is a terminal lifecycle command', () => {
   const plan = notePlan({ task_type: 'Meet client', task_outcome: 'Not interested', next_followup_days: 'custom', next_due_date: '2099-01-01', next_due_time: '10:00' });
   assert.equal(plan.terminal_status, 'Not Interested');
   assert.equal(plan.schedule, null);
-  const callPlan = notePlan({ task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Not interested', next_followup_days: 'custom', next_due_date: '2099-01-01', next_due_time: '10:00' });
-  assert.equal(callPlan.terminal_status, 'Not Interested');
-  assert.equal(callPlan.schedule, null);
 });

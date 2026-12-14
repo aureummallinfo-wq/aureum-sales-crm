@@ -6,7 +6,7 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '../../../..');
 const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 
-test('record drawers expose editing and the compact follow-up note workflow', () => {
+test('record drawers expose editing and the unified Follow-up Task Centre workflow', () => {
   const leads = read('frontend/features/leads/leads-module.js');
   const customers = read('frontend/features/customers/customers-module.js');
   const followups = read('frontend/features/follow-ups/followups-module.js');
@@ -17,9 +17,13 @@ test('record drawers expose editing and the compact follow-up note workflow', ()
   assert.match(customers, /data-customer-module-action="edit"/);
   assert.match(customers, /id="customer-module-note-form"/);
   assert.match(followups, /AureumFollowUpNoteUI.scheduleFields/);
-  assert.match(followups, /AureumFollowUpNoteUI.noteFields/);
-  assert.match(followups, /Reschedule/);
-  assert.match(followups, /'followup-module-note-form'/);
+  assert.match(followups, /AureumFollowUpNoteUI.taskFields/);
+  assert.match(followups, /AureumFollowUpNoteUI.noteEditor/);
+  assert.match(followups, /id="followup-module-recent-form"/);
+  assert.match(followups, /id="followup-module-reschedule-form"/);
+  assert.match(followups, /data-followup-module-save-task-centre/);
+  assert.match(followups, /renderUnifiedHistory/);
+  assert.doesNotMatch(followups, /AureumFollowUpNoteUI\.noteFields|'followup-module-note-form'/, 'History stays read-only and has no Add note fallback');
 });
 
 test('All Leads exposes assignment filters', () => {

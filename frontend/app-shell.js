@@ -73,7 +73,8 @@ async function apiFetch(path, options = {}) {
   // Some POST requests (for example, the online-presence heartbeat) do not
   // change CRM business data.  They must not invalidate every list cache or
   // force in-flight screens to reload.
-  const { cacheTtl: requestedCacheTtl, force = false, invalidateCache = true, ...requestOptions } = options;
+  const { cacheTtl: requestedCacheTtl, force = false, invalidateCache = true, timeoutMs: requestedTimeoutMs, ...requestOptions } = options;
+  const timeoutMs = Number.isFinite(Number(requestedTimeoutMs)) && Number(requestedTimeoutMs) > 0 ? Number(requestedTimeoutMs) : API_REQUEST_TIMEOUT_MS;
   const method = String(requestOptions.method || 'GET').toUpperCase();
   const cacheTtl = requestedCacheTtl === undefined ? defaultApiCacheTtl(path, method) : Number(requestedCacheTtl);
   const cacheable = method === 'GET' && Number(cacheTtl) > 0;
@@ -88,7 +89,7 @@ async function apiFetch(path, options = {}) {
   }
   const request = (async () => {
     const controller = requestOptions.signal ? null : new AbortController();
-    const timeoutId = controller ? window.setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS) : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
     let response, body;
     try {
       response = await fetch(apiUrl(path), {
@@ -653,7 +654,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { en
 function layout(content) {
   const nav = renderSidebarNavigation();
   const userMenu = state.userMenu ? `<div class="user-menu"><div class="user-menu-name">${state.authUser.full_name}</div><div class="user-menu-role">${roleLabels[state.role]} ? ${state.authUser.email}</div><button class="user-menu-link" type="button" data-screen="my-account">My Account</button><button class="user-menu-link" type="button" data-screen="change-password">Change Password</button><button class="user-menu-link user-menu-signout" type="button" data-logout>Sign out</button></div>` : '';
-  return `<div class="app-shell${state.sidebarCollapsed ? ' sidebar-collapsed' : ''}"><aside class="sidebar">${renderSidebarCollapseToggle()}<div class="brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside><div class="main"><header class="topbar"><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast">${state.toast}</div>` : ''}</div>`;
+  return `<div class="app-shell${state.sidebarCollapsed ? ' sidebar-collapsed' : ''}"><aside class="sidebar">${renderSidebarCollapseToggle()}<div class="brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside><div class="main"><header class="topbar"><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast" role="status" aria-live="polite">${esc(state.toast)}</div>` : ''}</div>`;
 }
 
 function screenLabel(screen) { return ({dashboard: 'Dashboard', leads: 'Leads', 'my-leads': 'Leads', 'meta-inbox': 'Meta Intake', 'add-lead': 'Add New Lead', customers: 'Clients', 'follow-ups': 'Follow-up', tasks: 'Tasks', reports: 'Reports', agents: 'Users', users: 'Users', 'my-account': 'My Account', 'change-password': 'Change Password', 'access-denied': 'Access Denied', settings: 'Settings', unauthorized: 'Access Denied'})[screen] || 'Dashboard'; }

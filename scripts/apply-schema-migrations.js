@@ -60,7 +60,11 @@ const REQUIRED_OBJECTS = [
   ['037_meta_assignment_needs_action.sql', 'column', 'lead_assignment_history', 'assignment_source'],
   ['040_merge_closed_lost_into_not_interested.sql', 'function', 'crm.transition_opportunity(uuid,uuid,uuid,text,text,jsonb,text)'],
   ['042_manager_coaching_actions.sql', 'table', 'crm.manager_coaching_actions'],
-  ['042_manager_coaching_actions.sql', 'table', 'crm.manager_coaching_action_events']
+  ['042_manager_coaching_actions.sql', 'table', 'crm.manager_coaching_action_events'],
+  ['043_followup_task_centre_v2.sql', 'column', 'leads', 'lead_temperature'],
+  ['043_followup_task_centre_v2.sql', 'column', 'leads', 'lead_temperature_rank'],
+  ['043_followup_task_centre_v2.sql', 'table', 'crm.lead_temperature_history'],
+  ['043_followup_task_centre_v2.sql', 'table', 'crm.follow_up_evidence']
 ];
 const REQUIRED_INVARIANTS = [
   {
@@ -75,6 +79,35 @@ const REQUIRED_INVARIANTS = [
         SELECT 1 FROM crm.notification_definitions
         WHERE event_key IN ('deal_closed_lost', 'opportunity_closed_lost') AND is_active = true
       )
+    ) AS present`
+  },
+  {
+    source: '043_followup_task_centre_v2.sql',
+    label: 'lead temperature values and derived priority rank use the canonical scale',
+    table: 'crm.leads',
+    query: `SELECT EXISTS (
+      SELECT 1
+      FROM pg_constraint
+      WHERE conrelid = 'crm.leads'::regclass
+        AND conname = 'leads_lead_temperature_check'
+    ) AND EXISTS (
+      SELECT 1
+      FROM information_schema.columns
+      WHERE table_schema = 'crm'
+        AND table_name = 'leads'
+        AND column_name = 'lead_temperature_rank'
+        AND is_generated = 'ALWAYS'
+    ) AS present`
+  },
+  {
+    source: '043_followup_task_centre_v2.sql',
+    label: 'follow-up evidence lifecycle validation is active',
+    table: 'crm.follow_up_evidence',
+    query: `SELECT EXISTS (
+      SELECT 1
+      FROM pg_constraint
+      WHERE conrelid = 'crm.follow_up_evidence'::regclass
+        AND conname = 'follow_up_evidence_lifecycle_check'
     ) AS present`
   }
 ];

@@ -188,18 +188,29 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
     assert.equal((await gate('--require-current')).exit, 0);
   });
 
-  await t.test('required 040-042 checks detect schema and notification drift without returning rows', async () => {
+  await t.test('required 040-043 checks detect schema and notification drift without returning rows', async () => {
     await db.exec(`
       DROP FUNCTION crm.transition_opportunity(uuid,uuid,uuid,text,text,jsonb,text);
       DROP TABLE crm.manager_coaching_action_events;
       DROP TABLE crm.manager_coaching_actions;
+      DROP TABLE crm.follow_up_evidence;
+      DROP TABLE crm.lead_temperature_history;
+      ALTER TABLE crm.leads DROP COLUMN lead_temperature CASCADE;
       UPDATE crm.notification_definitions SET is_active=false WHERE event_key='opportunity_not_interested';
     `);
     const { body } = await gate('--status');
     assert.ok(body.missingObjects.includes('function crm.transition_opportunity(uuid,uuid,uuid,text,text,jsonb,text) (from 040_merge_closed_lost_into_not_interested.sql)'));
     assert.ok(body.missingObjects.includes('table crm.manager_coaching_actions (from 042_manager_coaching_actions.sql)'));
     assert.ok(body.missingObjects.includes('table crm.manager_coaching_action_events (from 042_manager_coaching_actions.sql)'));
-    assert.deepEqual(body.missingInvariants, ['canonical Not Interested notification definition is active and legacy definitions are inactive (from 041_canonical_not_interested_notifications.sql)']);
+    assert.ok(body.missingObjects.includes('column crm.leads.lead_temperature (from 043_followup_task_centre_v2.sql)'));
+    assert.ok(body.missingObjects.includes('column crm.leads.lead_temperature_rank (from 043_followup_task_centre_v2.sql)'));
+    assert.ok(body.missingObjects.includes('table crm.lead_temperature_history (from 043_followup_task_centre_v2.sql)'));
+    assert.ok(body.missingObjects.includes('table crm.follow_up_evidence (from 043_followup_task_centre_v2.sql)'));
+    assert.deepEqual(body.missingInvariants, [
+      'canonical Not Interested notification definition is active and legacy definitions are inactive (from 041_canonical_not_interested_notifications.sql)',
+      'lead temperature values and derived priority rank use the canonical scale (from 043_followup_task_centre_v2.sql)',
+      'follow-up evidence lifecycle validation is active (from 043_followup_task_centre_v2.sql)'
+    ]);
     assert.equal((await gate('--require-current')).exit, 1);
   });
 });

@@ -15,7 +15,7 @@ const {
   validateReportFilters
 } = require('../report-domain');
 
-function createRelationalApi({ repository, workspaceId, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword = () => `Aureum${crypto.randomBytes(8).toString('hex')}!9`, temporaryPasswordExpiry = () => new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(), leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, crmTimezone, appReleaseStorage, appReleaseDownloadSecret = process.env.AUREUM_APP_RELEASE_DOWNLOAD_SECRET || process.env.AUREUM_SESSION_SECRET || process.env.SESSION_SECRET || 'aureum-sales-crm-development-session-secret' }) {
+function createRelationalApi({ repository, workspaceId, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword = () => `Aureum${crypto.randomBytes(8).toString('hex')}!9`, temporaryPasswordExpiry = () => new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(), leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, crmTimezone, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret = process.env.AUREUM_APP_RELEASE_DOWNLOAD_SECRET || process.env.AUREUM_SESSION_SECRET || process.env.SESSION_SECRET || 'aureum-sales-crm-development-session-secret' }) {
   const APP_RELEASE_DOWNLOAD_TTL_MS = 15 * 60 * 1000;
   function createAppReleaseDownloadToken(release) {
     const expiresAt = Date.now() + APP_RELEASE_DOWNLOAD_TTL_MS;
@@ -49,6 +49,20 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (!user) { unauthenticated(res); return false; }
     if (roles.includes(user.role)) return true;
     deny(res); return false;
+  }
+  async function cleanupExpiredFollowUpEvidence() {
+    if (!followUpEvidenceStorage || !repository.claimExpiredFollowUpEvidence || !repository.purgeDeletedFollowUpEvidence) return;
+    const expired = await repository.claimExpiredFollowUpEvidence(workspaceId, 100);
+    const removed = [];
+    for (const evidence of expired) {
+      try {
+        await followUpEvidenceStorage.remove(evidence.storage_key);
+        removed.push(String(evidence.id));
+      } catch (error) {
+        console.warn('Unable to remove expired meeting evidence file:', error.message);
+      }
+    }
+    if (removed.length) await repository.purgeDeletedFollowUpEvidence(workspaceId, removed);
   }
   function companyScopeUser(user) { return hasCompanyDataAccess(user) ? { ...user, role: 'super_admin' } : user; }
   function hasCompanyReportScope(user) { return ['super_admin', 'hr'].includes(user?.role); }
@@ -768,6 +782,81 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const assigned=await repository.findUser(workspaceId,user.role==='sales_agent' ? user.id : body.assigned_agent_id || customer?.assigned_agent_id || lead?.assigned_agent_id || user.id);
       if (!assigned || assigned.status!=='active' || (user.role==='sales_manager' && assigned.team_id!==user.team_id)) return json(res,422,{error:'Choose an active advisor from your permitted scope.'});
       let item; try { item = await repository.createFollowUp(workspaceId, user, {...body,assigned_agent_id:assigned.id,assigned_team_id:assigned.team_id}); } catch (error) { return json(res,/closed opportunity/i.test(error.message) ? 409 : 422,{error:error.message}); } return item ? json(res, 201, { data: followUpView(item) }) : json(res, 400, { error: 'A valid customer or lead is required' }); }
+    const evidenceDownload = pathname.match(/^\/api\/follow-up-evidence\/([^/]+)$/);
+    if (evidenceDownload && req.method === 'GET') {
+      if (!user) return unauthenticated(res);
+      if (!canAccessScreen(user, 'follow-ups')) return deny(res);
+      const evidence = await repository.getFollowUpEvidence(workspaceId, evidenceDownload[1]);
+      if (!evidence) return json(res, 404, { error: 'Meeting evidence not found.' });
+      if (!['staged', 'attached'].includes(evidence.state)) return json(res, 404, { error: 'Meeting evidence not found.' });
+      if (evidence.state === 'staged') {
+        if (!evidence.expires_at || Date.parse(evidence.expires_at) <= Date.now()) {
+          try { await cleanupExpiredFollowUpEvidence(); } catch { /* Best-effort expiration cleanup. */ }
+          return json(res, 404, { error: 'Meeting evidence not found.' });
+        }
+        if (String(evidence.uploaded_by_legacy || '') !== String(user.id || '')) {
+          return deny(res, 'Access denied - staged meeting evidence belongs to another user');
+        }
+      }
+      const evidenceFollowUp = await repository.getFollowUp(workspaceId, evidence.follow_up_id);
+      if (!evidenceFollowUp || !canView(user, evidenceFollowUp)) return deny(res, 'Access denied - meeting evidence is outside your ownership scope');
+      if (!followUpEvidenceStorage?.fileExists(evidence.storage_key)) return json(res, 404, { error: 'Meeting evidence file is unavailable.' });
+      const downloadName = String(evidence.original_file_name || 'meeting-evidence').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 180);
+      res.writeHead(200, { 'Content-Type': evidence.mime_type, 'Content-Length': String(evidence.byte_size), 'Content-Disposition': `inline; filename="${downloadName}"`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
+      followUpEvidenceStorage.createReadStream(evidence.storage_key).on('error', error => { console.error('Meeting evidence download failed:', error.message); if (!res.headersSent) res.writeHead(500); res.end(); }).pipe(res);
+      return true;
+    }
+    const evidenceUpload = pathname.match(/^\/api\/follow-ups\/([^/]+)\/evidence$/);
+    if (evidenceUpload && req.method === 'POST') {
+      if (!user) return unauthenticated(res);
+      if (!canAccessScreen(user, 'follow-ups')) return deny(res);
+      const evidenceFollowUp = await repository.getFollowUp(workspaceId, evidenceUpload[1]);
+      if (!evidenceFollowUp) return json(res, 404, { error: 'Follow-up not found' });
+      if (!canView(user, evidenceFollowUp)) return deny(res, 'Access denied - follow-up is outside your ownership scope');
+      if (!followUpEvidenceStorage) return json(res, 503, { error: 'Meeting evidence storage is unavailable.' });
+      try { await cleanupExpiredFollowUpEvidence(); }
+      catch (error) { console.warn('Meeting evidence cleanup failed:', error.message); }
+      const contentType = String(req.headers['content-type'] || '');
+      const extension = contentType.toLowerCase().startsWith('image/png') ? '.png' : contentType.toLowerCase().startsWith('image/webp') ? '.webp' : '.jpg';
+      const storageKey = `${crypto.randomUUID()}${extension}`;
+      const originalFileName = followUpEvidenceStorage.originalFileName
+        ? followUpEvidenceStorage.originalFileName(req.headers['x-aureum-file-name'], `meeting-evidence${extension}`)
+        : safeText(req.headers['x-aureum-file-name'] || `meeting-evidence${extension}`, 180).replace(/[\\/\0]/g, '_');
+      const uploadContext = typeof createFollowUpEvidenceUploadContext === 'function'
+        ? createFollowUpEvidenceUploadContext(req)
+        : { signal: undefined, dispose() {} };
+      try {
+        let stored;
+        try {
+          stored = await followUpEvidenceStorage.writeImageRequest(req, storageKey, contentType, { signal: uploadContext.signal });
+        } finally {
+          uploadContext.dispose();
+        }
+        try {
+          const persistEvidence = async () => {
+            const evidence = await repository.createFollowUpEvidence(workspaceId, evidenceFollowUp.id, user, {
+              storage_key: stored.storageKey, original_file_name: originalFileName, mime_type: stored.mimeType,
+              byte_size: stored.byteSize, sha256: stored.sha256
+            });
+            try { await cleanupExpiredFollowUpEvidence(); }
+            catch (error) { console.warn('Meeting evidence cleanup failed:', error.message); }
+            return evidence;
+          };
+          const evidence = typeof runWithFreshDatabaseDeadline === 'function'
+            ? await runWithFreshDatabaseDeadline(persistEvidence)
+            : await persistEvidence();
+          return json(res, 201, { data: { id: evidence.id, file_name: evidence.original_file_name, mime_type: evidence.mime_type, byte_size: Number(evidence.byte_size) } });
+        } catch (error) {
+          await followUpEvidenceStorage.remove(stored.storageKey).catch(() => undefined);
+          throw error;
+        }
+      } catch (error) {
+        const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413
+          : error.code === 'UNSUPPORTED_MEDIA_TYPE' ? 415
+            : ['UPLOAD_TIMEOUT', 'UPLOAD_ABORTED'].includes(error.code) ? 408 : 422;
+        return json(res, status, { error: error.message || 'Meeting evidence upload failed.', code: error.code });
+      }
+    }
     const followUp = pathname.match(/^\/api\/follow-ups\/([^/]+)$/); const followUpAction = pathname.match(/^\/api\/follow-ups\/([^/]+)\/(reschedule|complete|missed|cancel|notes|activity|task-centre)$/);
     if (followUp || followUpAction) { if (!user) return unauthenticated(res); if (!canAccessScreen(user, 'follow-ups')) return deny(res); const identifier = (followUp || followUpAction)[1]; const item = await repository.getFollowUp(workspaceId, identifier); if (!item) return json(res, 404, { error: 'Follow-up not found' }); if (followUp && req.method === 'DELETE') { if (!role(user, ['super_admin'], res)) return true; const deleted = await repository.deleteFollowUp(workspaceId, item.id, user); return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Follow-up not found' }); } if (!canView(user, item)) return deny(res, 'Access denied - follow-up is outside your ownership scope'); if (followUp && req.method === 'GET') { const [activity, notes, timeline, followUps] = await Promise.all([repository.listFollowUpActivities(workspaceId, item.id), item.customer_id ? repository.listCustomerNotes(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id ? repository.listCustomerActivities(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id && repository.listCustomerFollowUpHistory ? repository.listCustomerFollowUpHistory(workspaceId, item.customer_id, user) : Promise.resolve([])]); return json(res, 200, { data: followUpView(item), activity, notes, timeline, followUps: followUps.map(followUpView) }); } if (followUp && req.method === 'PATCH') { const body = await readBody(req); if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res,422,{error:'Choose a valid time.'}); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) return json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return json(res, 200, { data: followUpView(await repository.updateFollowUp(workspaceId, item.id, user, body)) }); } const action = followUpAction[2]; if (action === 'activity' && req.method === 'GET') return json(res, 200, { data: await repository.listFollowUpActivities(workspaceId, item.id) }); const body = await readBody(req); if (action === 'task-centre' && req.method === 'PATCH') {
       try {
