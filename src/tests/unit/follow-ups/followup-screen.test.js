@@ -230,35 +230,6 @@ test('Tomorrow shows the scheduled next Pakistan date, including month and year 
   }
 });
 
-test('calendar arrows move one month in both directions and Today restores the current month', () => {
-  const originalTimezone = process.env.TZ;
-  try {
-    for (const timezone of ['Asia/Karachi', 'UTC', 'America/Los_Angeles']) {
-      process.env.TZ = timezone;
-      const app = screen();
-      app.state.followupModule.calendarOpen = true;
-      app.clickMonth('next');
-      assert.equal(app.state.followupModule.calendarMonth, '2026-11', timezone);
-      assert.match(app.render(), /November 2026/);
-      app.clickMonth('prev');
-      assert.equal(app.state.followupModule.calendarMonth, '2026-10', timezone);
-      app.clickMonth('prev');
-      assert.equal(app.state.followupModule.calendarMonth, '2026-09', timezone);
-      app.clickMonth('today');
-      assert.equal(app.state.followupModule.calendarMonth, '2026-10', timezone);
-      // October 1, 2026 is Thursday, regardless of the browser's timezone.
-      const grid = app.render().split('class="followup-calendar-grid">')[1].split('<button')[0];
-      assert.equal((grid.match(/followup-calendar-empty/g) || []).length, 4, timezone);
-      app.state.followupModule.calendarMonth = '2026-12';
-      app.clickMonth('next');
-      assert.equal(app.state.followupModule.calendarMonth, '2027-01', timezone);
-    }
-  } finally {
-    if (originalTimezone === undefined) delete process.env.TZ;
-    else process.env.TZ = originalTimezone;
-  }
-});
-
 test('search keeps keyboard focus and selection while filtering customer rows', () => {
   const app = screen(undefined, [reminder('Ahmed Khan', '2026-10-20'), reminder('Sara Malik', '2026-10-20')]);
   const input = app.search('Ahmed', 2, 4, 'backward');
@@ -276,7 +247,7 @@ test('approved follow-up table exposes the final columns, masked number actions,
   let html = app.render();
   const headings = [...html.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)]
     .map(match => match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
-  assert.deepEqual(headings, ['Name', 'Number', 'Recent Task', 'Next Pending Task', 'Last Activity Date', 'Status', 'Last Activity', 'Assigned Agent', 'Add New Task']);
+  assert.deepEqual(headings, ['Name', 'Number', 'Recent Task', 'Last Activity Date', 'Status', 'Last Activity', 'Assigned Agent', 'Add New Task']);
 
   const sortControl = html.match(/<select\b[^>]*data-followup-module-sort[\s\S]*?<\/select>/)?.[0];
   assert.ok(sortControl, 'table must expose its sort state and control');
@@ -319,7 +290,7 @@ test('international number masks preserve the complete E.164 calling code', () =
   assert.match(html, /data-followup-phone-mask>\+92/);
 });
 
-test('date and overdue filters use the final labels and canonical task taxonomy', () => {
+test('date filters use the final labels and canonical task taxonomy without the retired overdue selector', () => {
   const app = screen();
   const dateLabels = app.window.AureumFollowUpConstants.dateFilters.map(option => option[1]);
   assert.deepEqual(Array.from(dateLabels), ['All dates', 'Today', 'Yesterday', 'Tomorrow', 'Overdue', 'Custom range']);
@@ -334,9 +305,8 @@ test('date and overdue filters use the final labels and canonical task taxonomy'
 
   app.state.followupModule.date = 'overdue';
   const html = app.render();
-  const overdueFilter = html.match(/<select\b[^>]*data-followup-module-overdue-type[\s\S]*?<\/select>/)?.[0];
-  assert.ok(overdueFilter, 'Overdue task type must be a separate filter');
-  for (const label of ['Arrange meeting', 'Meet client', 'Follow-ups']) assert.match(overdueFilter, new RegExp(`>${label}<`));
+  assert.doesNotMatch(html, /data-followup-module-overdue-type/);
+  assert.doesNotMatch(html, />All overdue</);
   for (const label of ['Call', 'Message', 'Arrange meeting', 'Meet client', 'Follow-ups']) assert.match(html, new RegExp(`>${label}<`));
 });
 
@@ -366,6 +336,8 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.doesNotMatch(html, /followup-status-tabs/);
   assert.doesNotMatch(html, /followup-performance-card/);
   assert.doesNotMatch(html, /Completion rate/);
+  assert.doesNotMatch(html, /data-followup-module-calendar-toggle/);
+  assert.doesNotMatch(html, />Calendar view</);
 });
 
 test('a predefined message note uses the approved channel wording', () => {
@@ -745,7 +717,7 @@ test('Message history collapses copies of one save but preserves a later repeate
   assert.equal((messageHistory.match(/SMS message/g) || []).length, 2);
 });
 
-test('table and drawer read Recent Task and Next Pending Task from independent task sources', () => {
+test('table shows only Recent Task while the drawer keeps Next Pending Task independent', () => {
   const app = screen();
   const item = {
     ...reminder('independent-task-sources', '2026-10-20'),
@@ -759,9 +731,8 @@ test('table and drawer read Recent Task and Next Pending Task from independent t
   app.state.drawer = 'followup';
   const table = app.render();
   const recentCell = table.match(/<div class="followup-task-cell"><strong>[\s\S]*?<\/div>/)?.[0] || '';
-  const pendingCell = table.match(/<div class="followup-task-cell is-next"><strong>[\s\S]*?<\/div>/)?.[0] || '';
   assert.match(recentCell, /<strong>Call<\/strong>/);
-  assert.match(pendingCell, /<strong>Meet client<\/strong>/);
+  assert.doesNotMatch(table, /followup-task-cell is-next/);
 
   const html = app.drawer();
   const recent = html.match(/<section class="drawer-section followup-task-panel is-recent">[\s\S]*?<\/section>/)?.[0] || '';
