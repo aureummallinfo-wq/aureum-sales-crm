@@ -45,11 +45,11 @@ export default function CustomersScreen() {
   });
 
   if (query.isLoading) return <LoadingState />;
-  if (query.isError) return <Screen><ErrorState message="The customer registry could not load." onRetry={() => { void query.refetch(); }} /></Screen>;
+  if (query.isError) return <Screen><ErrorState message="The client registry could not load." onRetry={() => { void query.refetch(); }} /></Screen>;
   const customers = query.data?.pages.flatMap(page => page.data) || [];
   const total = query.data?.pages[0]?.meta?.total ?? customers.length;
 
-  if (!canViewCustomers) return <Screen><ErrorState message="Customers are not available for this CRM role." /></Screen>;
+  if (!canViewCustomers) return <Screen><ErrorState message="Clients are not available for this CRM role." /></Screen>;
 
   function updateDateRange(next: { value?: DateRangeValue; customStart?: string; customEnd?: string }) {
     if (next.value) { setDateRange(next.value); setAppliedStart(''); setAppliedEnd(''); }
@@ -79,14 +79,14 @@ export default function CustomersScreen() {
       const fileUri = `${directory}aureum-customers.csv`;
       await FileSystem.writeAsStringAsync(fileUri, csv, { encoding: FileSystem.EncodingType.UTF8 });
       if (!(await Sharing.isAvailableAsync())) throw new Error('File sharing is unavailable on this device.');
-      await Sharing.shareAsync(fileUri, { mimeType: 'text/csv', dialogTitle: 'Export Aureum customers' });
-    } catch (error) { Alert.alert('Export failed', error instanceof Error ? error.message : 'Customers could not be exported.'); }
+      await Sharing.shareAsync(fileUri, { mimeType: 'text/csv', dialogTitle: 'Export Aureum clients' });
+    } catch (error) { Alert.alert('Export failed', error instanceof Error ? error.message : 'Clients could not be exported.'); }
     finally { setExporting(false); }
   }
 
   return <Screen refreshing={query.isRefetching} onRefresh={() => { void query.refetch(); }}>
-    <PageTitle eyebrow="Relationships" title="Customers" copy={`${total} permitted records`} />
-    <SecondaryButton label={exporting ? 'Preparing CSV…' : 'Export customers (CSV)'} onPress={() => { void exportCustomers(); }} disabled={exporting || !rangeReady} />
+    <PageTitle eyebrow="Relationships" title="Clients" copy={`${total} permitted records`} />
+    <SecondaryButton label={exporting ? 'Preparing CSV…' : 'Export clients (CSV)'} onPress={() => { void exportCustomers(); }} disabled={exporting || !rangeReady} />
     <DateRangeControls value={dateRange} customStart={customStart} customEnd={customEnd} onChange={updateDateRange} onApply={applyCustomRange} applyDisabled={!/^\d{4}-\d{2}-\d{2}$/.test(customStart) || !/^\d{4}-\d{2}-\d{2}$/.test(customEnd)} />
     <Card>
       <TextInput autoCapitalize="none" value={search} onChangeText={setSearch} placeholder="Search name, phone, email…" placeholderTextColor={colors.muted} style={styles.input} />
@@ -95,8 +95,8 @@ export default function CustomersScreen() {
     </Card>
     {!rangeReady ? <Card><Text style={styles.copy}>Apply both custom dates to load this view.</Text></Card> : <Card>
       {customers.map(customer => <Pressable key={customer.id} style={styles.row} onPress={() => router.push(`/customer/${customer.id}`)}><View style={styles.rowBody}><View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}><Text style={styles.rowTitle}>{customer.full_name}</Text><Text style={styles.badge}>{customer.customer_status || customer.status || 'New'}</Text></View><Text style={styles.rowMeta}>{`${customer.interested_in || 'Requirement pending'} · ${customer.assigned_agent || 'Unassigned'}`}</Text><Text style={styles.rowMeta}>{customer.phone || customer.email || 'No contact details'}</Text></View></Pressable>)}
-      {!customers.length ? <Text style={styles.copy}>No customers match the selected filters.</Text> : null}
-      {query.hasNextPage ? <SecondaryButton label={query.isFetchingNextPage ? 'Loading…' : 'Load more customers'} onPress={() => { void query.fetchNextPage(); }} disabled={query.isFetchingNextPage} /> : null}
+      {!customers.length ? <Text style={styles.copy}>No clients match the selected filters.</Text> : null}
+      {query.hasNextPage ? <SecondaryButton label={query.isFetchingNextPage ? 'Loading…' : 'Load more clients'} onPress={() => { void query.fetchNextPage(); }} disabled={query.isFetchingNextPage} /> : null}
     </Card>}
   </Screen>;
 }
