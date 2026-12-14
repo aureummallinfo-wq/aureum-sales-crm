@@ -32,5 +32,5 @@ test('CRM exposes a stable Meta versus manual lead origin contract', () => {
   assert.match(leads, /item\('Meta Lead ID'/);
   assert.match(leads, /formatLeadAttributionDate/);
   assert.match(index, /features\/leads\/leads-module\.js\?v=20261207-lead-attribution-main-fields/);
-  assert.match(index, /features\/customers\/customers-module\.js\?v=20261207-attribution-main-fields/);
+  assert.match(index, /features\/customers\/customers-module\.js\?v=20261214-client-navigation/);
 });
