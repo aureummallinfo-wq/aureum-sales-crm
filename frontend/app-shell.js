@@ -254,7 +254,7 @@ const state = {
   leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
   leadDetail: null,
   customers: { loading: false, error: '', items: [] },
-  followups: { loading: false, error: '', items: [] },
+  followups: { loading: false, error: '', items: [], lastSuccessfulAt: 0 },
   sidebarCounts: {},
   tasks: { loading: false, error: '', items: [], users: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '' }, formOpen: false, editing: null },
   followupTab: 'all',
@@ -278,7 +278,7 @@ function clearPortalData() {
   const collection = () => ({ loading: false, error: '', items: [] });
   Object.assign(state, {
     dashboard: { loading: false, error: '', data: null },
-    leads: collection(), customers: collection(), followups: collection(), agents: collection(),
+    leads: collection(), customers: collection(), followups: { ...collection(), lastSuccessfulAt: 0 }, agents: collection(),
     leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
     customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', source: '', city: '', clientType: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
@@ -1049,7 +1049,7 @@ async function loadFollowups(force = false) {
     const result = await apiFetch(endpoint, { cacheTtl: 15 * 1000, force });
     if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return;
     const terminal = item => window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags) || item.cancelled_by_closure;
-    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null };
+    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null, lastSuccessfulAt: Date.now() };
   } catch (error) { if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return; state.followups = { ...state.followups, requestToken, loading: false, error: error.message, items: state.followups.items || [] }; }
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-followup-module-search], [data-followup-search]'); else render();
 }

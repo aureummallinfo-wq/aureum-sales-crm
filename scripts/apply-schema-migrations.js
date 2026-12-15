@@ -64,7 +64,12 @@ const REQUIRED_OBJECTS = [
   ['043_followup_task_centre_v2.sql', 'column', 'leads', 'lead_temperature'],
   ['043_followup_task_centre_v2.sql', 'column', 'leads', 'lead_temperature_rank'],
   ['043_followup_task_centre_v2.sql', 'table', 'crm.lead_temperature_history'],
-  ['043_followup_task_centre_v2.sql', 'table', 'crm.follow_up_evidence']
+  ['043_followup_task_centre_v2.sql', 'table', 'crm.follow_up_evidence'],
+  ['044_followup_command_receipts.sql', 'table', 'crm.follow_up_command_receipts'],
+  ['045_lead_multi_phone_storage.sql', 'table', 'crm.lead_phone_numbers'],
+  ['045_lead_multi_phone_storage.sql', 'function', 'crm.sync_lead_phone_numbers(uuid)'],
+  ['046_pakistan_city_normalization.sql', 'table', 'crm.pakistan_city_aliases'],
+  ['046_pakistan_city_normalization.sql', 'function', 'crm.normalize_pakistan_city(text)']
 ];
 const REQUIRED_INVARIANTS = [
   {
@@ -108,6 +113,89 @@ const REQUIRED_INVARIANTS = [
       FROM pg_constraint
       WHERE conrelid = 'crm.follow_up_evidence'::regclass
         AND conname = 'follow_up_evidence_lifecycle_check'
+    ) AS present`
+  },
+  {
+    source: '044_followup_command_receipts.sql',
+    label: 'follow-up command receipts enforce one idempotency key per actor command scope',
+    table: 'crm.follow_up_command_receipts',
+    query: `SELECT EXISTS (
+      SELECT 1
+      FROM pg_constraint
+      WHERE conrelid = 'crm.follow_up_command_receipts'::regclass
+        AND conname = 'follow_up_command_receipts_idempotency_unique'
+        AND contype = 'u'
+    ) AS present`
+  },
+  {
+    source: '045_lead_multi_phone_storage.sql',
+    label: 'active phone identities and primary numbers are uniquely constrained',
+    table: 'crm.lead_phone_numbers',
+    query: `SELECT (
+      EXISTS (
+        SELECT 1 FROM pg_index
+        WHERE indexrelid = to_regclass('crm.uq_lead_phone_numbers_active_identity')
+          AND indisunique = true
+          AND indpred IS NOT NULL
+      ) AND EXISTS (
+        SELECT 1 FROM pg_index
+        WHERE indexrelid = to_regclass('crm.uq_lead_phone_numbers_active_primary')
+          AND indisunique = true
+          AND indpred IS NOT NULL
+      ) AND EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'crm'
+          AND table_name = 'lead_phone_numbers'
+          AND column_name = 'identity_key'
+          AND is_generated = 'ALWAYS'
+      )
+    ) AS present`
+  },
+  {
+    source: '045_lead_multi_phone_storage.sql',
+    label: 'lead and customer phone synchronization and primary election triggers are active',
+    table: 'crm.lead_phone_numbers',
+    query: `SELECT NOT EXISTS (
+      SELECT 1
+      FROM (VALUES
+        ('crm.lead_phone_numbers'::regclass, 'trg_ensure_lead_phone_primary_after_insert'),
+        ('crm.lead_phone_numbers'::regclass, 'trg_ensure_lead_phone_primary_after_delete'),
+        ('crm.lead_phone_numbers'::regclass, 'trg_ensure_lead_phone_primary_after_update'),
+        ('crm.leads'::regclass, 'trg_sync_lead_phone_numbers_from_lead'),
+        ('crm.customers'::regclass, 'trg_sync_lead_phone_numbers_from_customer')
+      ) required(table_id, trigger_name)
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM pg_trigger trigger_row
+        WHERE trigger_row.tgrelid = required.table_id
+          AND trigger_row.tgname = required.trigger_name
+          AND NOT trigger_row.tgisinternal
+          AND trigger_row.tgenabled <> 'D'
+      )
+    ) AS present`
+  },
+  {
+    source: '046_pakistan_city_normalization.sql',
+    label: 'Pakistan city catalogue and write-time canonicalization triggers are active',
+    table: 'crm.pakistan_city_aliases',
+    query: `SELECT (
+      (SELECT count(DISTINCT canonical_city) FROM crm.pakistan_city_aliases) = 80
+      AND crm.normalize_pakistan_city('LHR') = 'Lahore'
+      AND crm.normalize_pakistan_city('D.G. Khan') = 'Dera Ghazi Khan'
+      AND EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgrelid = 'crm.leads'::regclass
+          AND tgname = 'trg_canonicalize_lead_city'
+          AND NOT tgisinternal
+          AND tgenabled <> 'D'
+      )
+      AND EXISTS (
+        SELECT 1 FROM pg_trigger
+        WHERE tgrelid = 'crm.customers'::regclass
+          AND tgname = 'trg_canonicalize_customer_city'
+          AND NOT tgisinternal
+          AND tgenabled <> 'D'
+      )
     ) AS present`
   }
 ];

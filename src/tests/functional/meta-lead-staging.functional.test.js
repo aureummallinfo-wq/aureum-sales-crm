@@ -10,7 +10,7 @@ const migration = file => fs.readFileSync(path.join(__dirname, '../../../db/migr
 test('Meta leads can be reviewed in staging and promoted idempotently into the CRM', async t => {
   const db = new PGlite();
   t.after(() => db.close());
-  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '004_crm_integration_metadata.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '015_meta_crm_feedback.sql', '023_lead_received_at.sql', '027_meta_lead_staging.sql', '028_meta_lead_attribution.sql', '029_meta_lead_final_fields.sql', '038_meta_duplicate_phone_quality.sql']) await db.exec(migration(file));
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '004_crm_integration_metadata.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '015_meta_crm_feedback.sql', '023_lead_received_at.sql', '027_meta_lead_staging.sql', '028_meta_lead_attribution.sql', '029_meta_lead_final_fields.sql', '038_meta_duplicate_phone_quality.sql', '045_lead_multi_phone_storage.sql']) await db.exec(migration(file));
   const sql = { query: async (text, params) => (await db.query(text, params)).rows };
   const repo = createNeonRepository(sql);
   const [workspace] = await sql.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Meta staging test','meta-staging') RETURNING id");
@@ -200,6 +200,26 @@ test('Meta leads can be reviewed in staging and promoted idempotently into the C
   assert.equal(overseasStaging.normalized_phone, '+971501234567');
   assert.equal(overseasStaging.duplicate_status, 'Duplicate');
   assert.equal(overseasStaging.duplicate_match_lead_id, overseasLead.id);
+
+  const alternatePhoneLead = await repo.createLead({ workspaceId: workspace.id, actor, lead: {
+    full_name: 'Alternate Phone Buyer',
+    email: 'alternate-phone@example.test',
+    lead_source: 'Manual Entry',
+    status: 'New',
+    phone_numbers: [
+      { number: '+92 300 2223344', label: 'Primary', is_primary: true },
+      { number: '+971 55 444 3322', label: 'UAE alternate' }
+    ]
+  } });
+  const alternatePhoneStaging = await repo.createMetaLeadStaging(workspace.id, {
+    external_lead_id: 'meta-alternate-phone-match-1',
+    idempotency_key: 'meta-alternate-phone-match-1',
+    full_name: 'Alternate Phone Buyer',
+    phone: '00971 55 444 3322',
+    email: 'different-alternate@example.test'
+  });
+  assert.equal(alternatePhoneStaging.duplicate_status, 'Duplicate');
+  assert.equal(alternatePhoneStaging.duplicate_match_lead_id, alternatePhoneLead.id, 'Meta Intake duplicate detection must match an active alternate number');
 
   const invalidPhone = await repo.createMetaLeadStaging(workspace.id, {
     external_lead_id: 'meta-invalid-phone-1',

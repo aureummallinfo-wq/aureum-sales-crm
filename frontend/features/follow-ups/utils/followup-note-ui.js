@@ -137,10 +137,10 @@
   const selectionRemark = selection => {
     const { choice, outcome } = selection;
     if (choice.taskType === 'Message') return outcome ? (messageFormat().messagePrefix?.(choice.channel, outcome) || autoRemarks[outcome] || '') : '';
+    if (choice.terminal && outcome === 'Not Interested') return 'Customer was marked Not Interested.';
     if (choice.taskType === 'Meeting' && choice.subtype && outcome) return `${choice.subtype} meeting: ${autoRemarks[outcome] || outcome}`;
     if (choice.taskType === 'Meeting' && choice.action === 'Arrange Meeting' && choice.subtype === 'Meet Client') return 'Meeting with the client was arranged.';
     if (choice.taskType === 'Meeting' && choice.action === 'Arrange Meeting' && choice.subtype === 'Follow-up') return 'Meeting follow-up was scheduled.';
-    if (choice.terminal && outcome === 'Not Interested') return 'Customer was marked Not Interested.';
     return autoRemarks[outcome] || '';
   };
   const hiddenTaskInputs = selection => {

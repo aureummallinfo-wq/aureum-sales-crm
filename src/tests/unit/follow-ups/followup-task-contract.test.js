@@ -9,6 +9,7 @@ const {
   canonicalTemperature,
   taskContext,
   taskCentreContext,
+  isSuccessfulContact,
   assertManagerRemarksAccess,
   activityTypeForTask,
   metadataForTask,
@@ -175,4 +176,40 @@ test('manager remarks remain protected and legacy Not Interested history remains
   const plan = notePlan({ task_type: 'Meet client', task_outcome: 'Not interested', next_followup_days: 'custom', next_due_date: '2099-01-01', next_due_time: '10:00' });
   assert.equal(plan.terminal_status, 'Not Interested');
   assert.equal(plan.schedule, null);
+});
+
+test('successful contact is classified from the completed Recent Task, not from merely scheduling work', () => {
+  const cases = [
+    [{ task_type: 'Call', task_outcome: 'Connected' }, true],
+    [{ task_type: 'Call', task_outcome: 'Interested' }, true],
+    [{ task_type: 'Call', task_outcome: 'Needs more details' }, true],
+    [{ task_type: 'Call', task_outcome: 'Requested site visit' }, true],
+    [{ task_type: 'Call', task_outcome: 'Asked to call later' }, true],
+    [{ task_type: 'Call', task_outcome: 'Payment-plan discussion' }, true],
+    [{ task_type: 'Call', task_outcome: 'Not Answered' }, false],
+    [{ task_type: 'Call', task_outcome: 'Busy' }, false],
+    [{ task_type: 'Call', task_outcome: 'Wrong Number' }, false],
+    [{ task_type: 'Meeting', task_outcome: 'Done' }, true],
+    [{ task_type: 'Meeting', task_outcome: 'Attempt' }, false],
+    [{ task_type: 'Message', task_outcome: 'Customer replied' }, true],
+    [{ task_type: 'Message', task_outcome: 'Customer requested details' }, true],
+    [{ task_type: 'Message', task_outcome: 'Sent' }, false],
+    [{ task_type: 'Message', task_outcome: 'Delivered' }, false],
+    [{ task_type: 'Message', task_outcome: 'Read' }, false],
+    [{ task_type: 'Message', task_outcome: 'No reply' }, false],
+    [{ task_type: 'Closed Won', task_outcome: 'Won' }, false],
+    [{ task_type: 'Call', task_outcome: 'Not Interested' }, false]
+  ];
+  for (const [task, expected] of cases) assert.equal(isSuccessfulContact(task), expected, JSON.stringify(task));
+
+  const contacted = taskCentreContext({
+    recent: recentCall('Connected'),
+    next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later' }
+  });
+  const attempted = taskCentreContext({
+    recent: recentCall('Busy'),
+    next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later' }
+  });
+  assert.equal(contacted.successfulContact, true);
+  assert.equal(attempted.successfulContact, false);
 });

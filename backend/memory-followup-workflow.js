@@ -23,7 +23,7 @@ function createMemoryFollowUpWorkflow({ leads, customers, followUps, users, noti
   }
 
   function clearNotifications(ids) {
-    for (const list of notifications.values()) for (const item of list) if (ids.includes(item.related_entity_id) && item.event_type === 'follow_up_overdue') item.is_read = true;
+    for (const list of notifications.values()) for (const item of list) if (ids.includes(item.related_entity_id) && ['follow_up_due', 'follow_up_overdue'].includes(item.event_type)) item.is_read = true;
   }
 
   function schedule(user, customer, input) {

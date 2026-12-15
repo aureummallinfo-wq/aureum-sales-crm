@@ -25,7 +25,7 @@
   const role = () => state.role === 'PROJECT_MANAGER' ? 'SALES_MANAGER' : (state.role || '');
   const currentDate = () => dateUtils.todayInTimezone();
   const value = (item, ...keys) => { for (const key of keys) if (item?.[key] !== undefined && item?.[key] !== null && item[key] !== '') return item[key]; return '-'; };
-  const status = item => dateUtils.getComputedFollowUpStatus(item);
+  const status = item => String(item?.status || dateUtils.getComputedFollowUpStatus(item));
   const allowedTags = () => window.AureumCRMStatusTags?.tagValues || window.AureumCustomerConstants?.tags || [];
   const canonicalTag = tag => { const choices = allowedTags(); const text = String(tag || '').trim(); const normalized = window.AureumCRMStatusTags?.normalize ? window.AureumCRMStatusTags.normalize(text, '') : text; return choices.includes(normalized) ? normalized : ''; };
   const followupTags = item => [...new Set((item.followup_tags || (item.followup_tag ? [item.followup_tag] : [])).map(canonicalTag).filter(Boolean))];
@@ -36,15 +36,6 @@
     return /^Created automatically from the Follow-up status tag\.?$/i.test(note) ? '' : note;
   };
   const statusBadge = item => status(item) === 'Contacted' ? '<span class="badge followup-contacted-badge">Contacted</span>' : badge(status(item));
-  const followupContactMarkup = item => {
-    const privacy = window.AureumContactPrivacy;
-    if (!privacy) return '<span class="contact-private contact-private-empty">Number hidden</span>';
-    const customer = value(item, 'customer', 'customer_name');
-    return privacy.render(value(item, 'phone', 'customer_phone'), {
-      ...privacy.permissions(item),
-      label: customer && customer !== '-' ? `phone number for ${customer}` : 'phone number'
-    });
-  };
   const taskDefinitions = () => constants.taskTypes || [];
   const taskDefinition = rawValue => {
     const normalized = String(rawValue || '').trim().toLowerCase();
@@ -53,9 +44,9 @@
   const canonicalTaskType = item => taskDefinition(item?.task_type || item?.type || item?.follow_up_type).label;
   const taskAction = item => item?.task_action || (canonicalTaskType(item) === 'Meeting' ? 'Meeting' : canonicalTaskType(item));
   const taskSubtype = item => item?.task_subtype || (canonicalTaskType(item) === 'Message' && ['WhatsApp', 'SMS', 'Email', 'Catalogue', 'Catalogue sent'].includes(String(item?.type || item?.follow_up_type || '')) ? String(item.type || item.follow_up_type).replace(' sent', '') : '');
+  const visibleTaskSubtype = raw => String(raw || '').trim().toLowerCase() === 'not interested client' ? 'Not Interested' : String(raw || '');
   const taskChannel = item => item?.task_channel || (canonicalTaskType(item) === 'Message' ? taskSubtype(item) : '');
   const nextPendingTaskType = item => taskDefinition(item?.next_task_type || item?.follow_up_type || item?.type).label;
-  const nextPendingTaskHeading = () => 'Arrange Meeting';
   const legacyNextSubtype = (item, taskType) => {
     const candidates = [item?.next_task_type, item?.follow_up_type, item?.type].map(value => String(value || '').trim().toLowerCase()).filter(Boolean);
     if (taskType === 'Meeting') {
@@ -70,7 +61,7 @@
   };
   const stateForModule = () => {
     state.followupModule = state.followupModule || {};
-    const defaults = { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', overdueType: '', leadStatus: '', priority: '', clientType: '', city: '', historyTask: 'All', sortKey: 'dueDate', sortDirection: 'asc', drawerView: 'task', calendarMonth: currentDate().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } };
+    const defaults = { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', overdueType: '', leadStatus: '', priority: '', clientType: '', city: '', historyTask: 'All', sortKey: 'dueDate', sortDirection: 'asc', drawerView: 'task', drawerFocus: '', taskAnchor: '', taskCommandKey: '', taskCommandFingerprint: '', taskEvidenceFingerprint: '', taskEvidenceIds: [], calendarMonth: currentDate().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } };
     for (const [key, initial] of Object.entries(defaults)) if (state.followupModule[key] === undefined) state.followupModule[key] = initial;
     state.followupModule.pagination = { page: 1, pageSize: 25, ...(state.followupModule.pagination || {}) };
     return state.followupModule;
@@ -98,8 +89,16 @@
       .sort(([leftName, leftValue], [rightName, rightValue]) => leftName.localeCompare(rightName) || leftValue.localeCompare(rightValue));
     return JSON.stringify(entries);
   };
+  const evidenceFileIdentities = new WeakMap();
+  let nextEvidenceFileIdentity = 1;
+  const evidenceFileFingerprint = file => {
+    if (!file || (typeof file !== 'object' && typeof file !== 'function')) return '';
+    if (!evidenceFileIdentities.has(file)) evidenceFileIdentities.set(file, nextEvidenceFileIdentity++);
+    return `${evidenceFileIdentities.get(file)}:${file.name || ''}:${Number(file.size || 0)}:${Number(file.lastModified || 0)}`;
+  };
+  const followupEditorSelector = '#followup-module-create-form, #followup-module-recent-form, #followup-module-reschedule-form';
   function rememberTaskFormBaseline(form) {
-    if (!form?.matches?.('#followup-module-recent-form, #followup-module-reschedule-form')) return;
+    if (!form?.matches?.(followupEditorSelector)) return;
     if (form.dataset.followupBaseline === undefined) form.dataset.followupBaseline = taskFormFingerprint(form);
   }
   function taskFormIsDirty(form) {
@@ -107,8 +106,8 @@
     if (form.querySelector?.('[data-followup-evidence-input]')?.files?.length) return true;
     return form.dataset.followupBaseline !== undefined && form.dataset.followupBaseline !== taskFormFingerprint(form);
   }
-  function taskCentreIsDirty() {
-    return taskFormIsDirty(document.querySelector?.('#followup-module-recent-form')) || taskFormIsDirty(document.querySelector?.('#followup-module-reschedule-form'));
+  function followupDrawerIsDirty() {
+    return [...(document.querySelectorAll?.(followupEditorSelector) || [])].some(taskFormIsDirty);
   }
   const scheduleDrawerFocus = callback => {
     if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(callback);
@@ -118,28 +117,102 @@
     const active = document.activeElement;
     if (active?.focus) stateForModule().drawerOpener = active;
   }
-  function focusFollowupDrawer() {
+  function focusFollowupDrawer(target = '') {
     scheduleDrawerFocus(() => {
       const dialog = document.querySelector?.('.followup-detail-drawer[role="dialog"]');
-      (dialog?.querySelector?.('[data-followup-module-close]') || dialog)?.focus?.({ preventScroll: true });
+      dialog?.querySelectorAll?.(followupEditorSelector)?.forEach(rememberTaskFormBaseline);
+      const requested = target === 'hub'
+        ? dialog?.querySelector?.('[data-followup-hub-action]:not([disabled])')
+        : target === 'recent' || target === 'next'
+          ? dialog?.querySelector?.(`[data-followup-task-section="${target}"]`)
+          : target === 'history'
+            ? dialog?.querySelector?.('[data-followup-history-task]')
+            : null;
+      (requested || dialog?.querySelector?.('[data-followup-module-close]') || dialog)?.focus?.({ preventScroll: true });
+      requested?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
     });
+  }
+  function activateTaskAnchor(anchor) {
+    const moduleState = stateForModule();
+    moduleState.drawerView = 'task';
+    moduleState.form = 'reschedule';
+    moduleState.taskAnchor = anchor;
+    const dialog = document.querySelector?.('.followup-detail-drawer[role="dialog"]');
+    dialog?.querySelectorAll?.('[data-followup-task-section]')?.forEach(section => {
+      section.closest?.('.followup-task-panel')?.classList?.toggle('is-targeted', section.dataset.followupTaskSection === anchor);
+    });
+    dialog?.querySelectorAll?.('[data-followup-hub-action]')?.forEach(button => {
+      const selectedAction = anchor === 'next' ? 'add' : 'recent';
+      const active = button.dataset.followupHubAction === selectedAction;
+      button.classList?.toggle('active', active);
+      button.setAttribute?.('aria-pressed', String(active));
+    });
+    focusFollowupDrawer(anchor);
   }
   function restoreFollowupDrawerOpener(opener = stateForModule().drawerOpener) {
     delete stateForModule().drawerOpener;
     if (!opener?.focus) return;
     scheduleDrawerFocus(() => opener.focus({ preventScroll: true }));
   }
-  function closeFollowupDrawer() {
+  function resetTaskCommandState() {
+    const moduleState = stateForModule();
+    moduleState.taskCommandKey = '';
+    moduleState.taskCommandFingerprint = '';
+    moduleState.taskEvidenceFingerprint = '';
+    moduleState.taskEvidenceIds = [];
+  }
+  const newTaskCommandKey = itemId => `task-centre:${String(itemId || 'follow-up')}:${window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`}`;
+  function hideDiscardPrompt({ restoreFocus = true } = {}) {
+    const moduleState = stateForModule();
+    const prompt = document.querySelector?.('[data-followup-discard-prompt]');
+    if (prompt) {
+      prompt.hidden = true;
+      prompt.setAttribute?.('aria-hidden', 'true');
+    }
+    const trigger = moduleState.discardPromptTrigger;
+    delete moduleState.discardPromptTrigger;
+    if (restoreFocus) trigger?.focus?.({ preventScroll: true });
+  }
+  function showDiscardPrompt(trigger) {
+    const moduleState = stateForModule();
+    const prompt = document.querySelector?.('[data-followup-discard-prompt]');
+    if (!prompt) return false;
+    moduleState.discardPromptTrigger = trigger || document.activeElement;
+    prompt.hidden = false;
+    prompt.setAttribute?.('aria-hidden', 'false');
+    prompt.querySelector?.('[data-followup-discard-action="continue"]')?.focus?.({ preventScroll: true });
+    return true;
+  }
+  function finalizeFollowupDrawerClose() {
     const moduleState = stateForModule();
     const opener = moduleState.drawerOpener;
     state.drawer = null;
     moduleState.form = '';
     moduleState.drawerView = 'task';
+    moduleState.drawerFocus = '';
+    moduleState.taskAnchor = '';
+    resetTaskCommandState();
+    delete moduleState.discardPromptTrigger;
     state.followupPrefill = null;
     render();
     restoreFollowupDrawerOpener(opener);
   }
-  const items = () => (state.followups?.items || []).filter(item => !window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags) && !item.cancelled_by_closure).map(item => ({ ...item, status: status(item), customer: value(item, 'customer', 'customer_name'), phone: value(item, 'phone', 'customer_phone'), agent: value(item, 'agent', 'assigned_agent'), type: value(item, 'type', 'follow_up_type'), city: String(item.city || '').trim(), client_type: item.client_type || 'unknown' }));
+  function requestFollowupDrawerClose(trigger) {
+    if (window.__aureumFollowupSaveInProgress) return;
+    if (!followupDrawerIsDirty()) {
+      finalizeFollowupDrawerClose();
+      return;
+    }
+    showDiscardPrompt(trigger);
+  }
+  function renderDiscardPrompt() {
+    return `<section class="followup-discard-prompt" data-followup-discard-prompt role="alertdialog" aria-modal="true" aria-labelledby="followup-discard-title" aria-describedby="followup-discard-description" aria-hidden="true" hidden><div><span class="eyebrow">Unsaved changes</span><h3 id="followup-discard-title">Keep your task updates?</h3><p id="followup-discard-description">Your remarks, task selections, schedule, or meeting evidence have not been saved.</p></div><div class="drawer-action-row"><button type="button" class="btn btn-secondary" data-followup-discard-action="continue">Continue editing</button><button type="button" class="btn btn-secondary followup-discard-button" data-followup-discard-action="discard">Discard changes</button><button type="button" class="btn btn-gold" data-followup-discard-action="save">Save changes</button></div></section>`;
+  }
+  const items = () => (state.followups?.items || []).filter(item => !window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags) && !item.cancelled_by_closure).map(item => {
+    const mapped = { ...item, status: status(item), customer: value(item, 'customer', 'customer_name'), phone: value(item, 'phone', 'customer_phone'), agent: value(item, 'agent', 'assigned_agent'), type: value(item, 'type', 'follow_up_type'), city: String(item.city || '').trim(), client_type: item.client_type || 'unknown' };
+    const phoneNumbers = phoneEntries(mapped);
+    return { ...mapped, phone: mapped.phone || phoneNumbers[0]?.number || '', phone_numbers: phoneNumbers };
+  });
   const select = (name, options, selected, label, required = false) => `<select name="${name}" ${required ? 'required' : ''}>${label ? `<option value="">${esc(label)}</option>` : ''}${options.map(option => { const val = Array.isArray(option) ? option[0] : option; const text = Array.isArray(option) ? option[1] : option; return `<option value="${esc(val)}" ${String(val) === String(selected || '') ? 'selected' : ''}>${esc(text)}</option>`; }).join('')}</select>`;
 
   // Calendar values are dates in Pakistan, not instants to convert to UTC.
@@ -190,7 +263,7 @@
       const task = canonicalTaskType(item);
       return task === moduleState.taskGroup;
     };
-    return items().filter(item => (!moduleState.status || status(item) === moduleState.status) && followupDateMatches(item, moduleState.date, moduleState) && (!moduleState.selectedDate || item.due_date === moduleState.selectedDate) && (!moduleState.agentId || item.assigned_agent_id === moduleState.agentId) && (!moduleState.type || item.type === moduleState.type) && (!moduleState.taskGroup || matchesTaskGroup(item)) && (!moduleState.taskType || canonicalTaskType(item) === moduleState.taskType) && (!moduleState.overdueType || (status(item) === 'Overdue' && matchesOverdueTask(item))) && (!moduleState.leadStatus || item.lead_status === moduleState.leadStatus) && (!moduleState.priority || item.priority === moduleState.priority) && (!moduleState.clientType || item.client_type === moduleState.clientType) && (!moduleState.city || String(item.city || '').trim().toLowerCase() === String(moduleState.city).trim().toLowerCase()) && (!search || [item.customer, item.phone, item.agent, item.type, item.notes, item.last_activity_description].some(part => String(part || '').toLowerCase().includes(search))));
+    return items().filter(item => (!moduleState.status || status(item) === moduleState.status) && followupDateMatches(item, moduleState.date, moduleState) && (!moduleState.selectedDate || item.due_date === moduleState.selectedDate) && (!moduleState.agentId || item.assigned_agent_id === moduleState.agentId) && (!moduleState.type || item.type === moduleState.type) && (!moduleState.taskGroup || matchesTaskGroup(item)) && (!moduleState.taskType || canonicalTaskType(item) === moduleState.taskType) && (!moduleState.overdueType || (status(item) === 'Overdue' && matchesOverdueTask(item))) && (!moduleState.leadStatus || item.lead_status === moduleState.leadStatus) && (!moduleState.priority || item.priority === moduleState.priority) && (!moduleState.clientType || item.client_type === moduleState.clientType) && (!moduleState.city || String(item.city || '').trim().toLowerCase() === String(moduleState.city).trim().toLowerCase()) && (!search || [item.customer, phoneSearchText(item), item.agent, item.type, item.notes, item.last_activity_description].some(part => String(part || '').toLowerCase().includes(search))));
   }
 
   function sortItems(itemsToSort) {
@@ -211,6 +284,70 @@
     });
   }
 
+  const twoDigitCallingCodes = new Set(['20', '27', '30', '31', '32', '33', '34', '36', '39', '40', '41', '43', '44', '45', '46', '47', '48', '49', '51', '52', '53', '54', '55', '56', '57', '58', '60', '61', '62', '63', '64', '65', '66', '81', '82', '84', '86', '90', '91', '92', '93', '94', '95', '98']);
+  function internationalCallingCode(digits) {
+    if (digits.startsWith('1') || digits.startsWith('7')) return digits.slice(0, 1);
+    if (twoDigitCallingCodes.has(digits.slice(0, 2))) return digits.slice(0, 2);
+    return digits.slice(0, Math.min(3, Math.max(1, digits.length - 4)));
+  }
+  function maskPhone(phone) {
+    const raw = String(phone || '').trim(); const digits = raw.replace(/\D/g, '');
+    if (!digits) return 'Not available';
+    const suffix = digits.slice(-4); const country = raw.startsWith('+') && digits.length > 4 ? `+${internationalCallingCode(digits)} ` : '';
+    return `${country}••• ••• ${suffix}`;
+  }
+
+  function phoneEntries(item = {}) {
+    let supplied = item.phone_numbers;
+    if (typeof supplied === 'string') {
+      try { supplied = JSON.parse(supplied); } catch { supplied = []; }
+    }
+    const candidates = Array.isArray(supplied) ? supplied : [];
+    const legacy = [
+      item.phone || item.customer_phone ? { number: item.phone || item.customer_phone, is_primary: true } : null,
+      item.whatsapp_number || item.customer_whatsapp_number ? { number: item.whatsapp_number || item.customer_whatsapp_number, is_whatsapp: true } : null
+    ].filter(Boolean);
+    const hasExplicitPrimary = candidates.some(value => typeof value === 'object' && value?.is_primary);
+    const seen = new Set();
+    return [...candidates, ...legacy].map((entry, index) => {
+      const source = typeof entry === 'string' ? { number: entry } : (entry || {});
+      const number = String(source.number || source.phone_number || source.normalized_number || source.normalized || source.e164 || source.phone || source.value || '').trim();
+      let key = number.replace(/\D/g, '') || number.toLowerCase();
+      if (/^0\d{8,10}$/.test(key)) key = `92${key.slice(1)}`;
+      if (!number || seen.has(key)) return null;
+      seen.add(key);
+      const isPrimary = Boolean(source.is_primary || source.primary || (!index && !hasExplicitPrimary));
+      const isWhatsapp = Boolean(source.is_whatsapp || source.whatsapp);
+      const label = String(source.label || source.type || (isPrimary ? 'Primary' : isWhatsapp ? 'WhatsApp' : '')).trim();
+      return { ...source, number, is_primary: isPrimary, is_whatsapp: isWhatsapp, label };
+    }).filter(Boolean).slice(0, 5);
+  }
+
+  function phoneSearchText(item) {
+    return phoneEntries(item).map(entry => entry.number).join(' ');
+  }
+
+  function followupContactMarkup(item) {
+    const numbers = phoneEntries(item);
+    const privacy = window.AureumContactPrivacy;
+    if (!numbers.length) return privacy?.render ? privacy.render('', { emptyLabel: 'Not available' }) : '<span data-followup-phone-mask>Not available</span>';
+    const phonePermissions = privacy?.permissions?.(item) || { canReveal: true, canCopy: true };
+    return `<div class="followup-phone-list">${numbers.map((entry, index) => {
+      const label = entry.label || (entry.is_primary ? 'Primary' : entry.is_whatsapp ? 'WhatsApp' : `Number ${index + 1}`);
+      if (privacy?.render) {
+        const privateMarkup = privacy.render(entry.number, {
+          label,
+          showLabel: true,
+          canReveal: phonePermissions.canReveal,
+          canCopy: phonePermissions.canCopy,
+          className: 'followup-phone-value'
+        });
+        return `<div class="followup-phone-cell" data-followup-phone-entry="${index}">${privateMarkup}</div>`;
+      }
+      return `<div class="followup-phone-cell" data-followup-phone-entry="${index}"><span class="followup-phone-value"><span>${esc(maskPhone(entry.number))}</span><small>${esc(label)}</small></span></div>`;
+    }).join('')}</div>`;
+  }
+
   function emptyState() {
     const moduleState = stateForModule();
     if (moduleState.overdueType) return `<div class="empty-state followup-context-empty"><strong>No overdue ${esc(moduleState.overdueType.toLowerCase())} tasks.</strong><br/>Try another overdue task or clear the filters.</div>`;
@@ -224,15 +361,12 @@
 
   function table(itemsToRender) {
     if (!itemsToRender.length) return emptyState();
-    return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table"><thead><tr><th>Name</th><th>Number</th><th>Recent Task</th><th>Last Activity Date</th><th>Status</th><th>Last Activity</th><th>Assigned Agent</th><th>Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const note = customerListNote(item); const recentTask = canonicalTaskType(item); const activity = item.last_activity_description || item.last_activity || note || 'No activity recorded'; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
+    return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table" aria-label="Follow-up schedule"><thead><tr><th scope="col">Name</th><th scope="col">Number</th><th scope="col">Recent Task</th><th scope="col">Last Activity Date</th><th scope="col">Status</th><th scope="col">Last Activity</th><th scope="col">Assigned Agent</th><th scope="col">Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const note = customerListNote(item); const recentTask = canonicalTaskType(item); const activity = item.last_activity_description || item.last_activity || note || 'No activity recorded'; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
       <td data-label="Name"><button class="followup-customer-button" data-followup-module-open="${esc(item.id)}"><b>${esc(item.customer)}</b></button>${customerTagChips(item)}</td>
-      <td class="crm-contact-cell" data-label="Number" data-followup-phone><div class="followup-phone-cell">${followupContactMarkup(item)}</div></td>
-      <td data-label="Recent Task"><div class="followup-task-cell"><strong>${esc(recentTask)}</strong><span>${esc(taskSubtype(item))}</span></div></td>
-      <td data-label="Last Activity Date">${window.AureumFollowUpNoteUI.activity(item, { dateTimeOnly: true })}</td>
-      <td data-label="Status">${statusBadge(item)}</td>
-      <td data-label="Last Activity"><span class="followup-last-activity" title="${esc(activity)}">${esc(activity)}</span></td>
-      <td data-label="Assigned Agent">${esc(item.agent)}</td>
-      <td data-label="Add New Task"><button type="button" class="btn btn-secondary btn-sm followup-add-task" data-followup-module-add-task="${esc(item.id)}" data-followup-id="${esc(item.id)}">+ Add New Task</button></td></tr>`; }).join('')}</tbody></table></div>`;
+      <td class="crm-contact-cell" data-label="Number" data-followup-phone>${followupContactMarkup(item)}</td>
+      <td data-label="Recent Task"><div class="followup-task-cell"><strong>${esc(recentTask)}</strong><span>${esc(visibleTaskSubtype(taskSubtype(item)))}</span></div></td>
+      <td data-label="Last Activity Date">${window.AureumFollowUpNoteUI.activity(item, { dateTimeOnly: true })}</td><td data-label="Status">${statusBadge(item)}</td><td data-label="Last Activity"><span class="followup-last-activity" title="${esc(activity)}">${esc(activity)}</span></td><td data-label="Assigned Agent">${esc(item.agent)}</td>
+      <td class="followup-task-action-cell" data-label="Add New Task"><button type="button" class="btn btn-secondary btn-sm followup-add-task" data-followup-module-add-task="${esc(item.id)}" data-followup-id="${esc(item.id)}" aria-label="Open task actions for ${esc(item.customer)}" title="Add task, review recent task, or open remarks"><span aria-hidden="true">+</span></button></td></tr>`; }).join('')}</tbody></table></div>`;
   }
 
   function calendar(itemsToRender) {
@@ -241,30 +375,47 @@
   }
 
   function renderFollowupsModule() {
-    const moduleState = stateForModule(); const all = items(); const visible = sortItems(filteredItems());
+    const moduleState = stateForModule(); const all = items(); const visible = all;
     const matchingTotal = Number(state.followups?.meta?.total ?? visible.length);
-    // Keep one compact workload summary. The table and drawer remain the
-    // source of truth; duplicate KPI grids repeated the same counts.
-    const summary = metrics.getFollowUpSummaryStats(visible);
-    const tomorrow = visible.filter(item => item.due_date === addCalendarDays(currentDate(), 1) && !['Completed', 'Cancelled'].includes(status(item))).length;
-    const agents = [...new Map(all.filter(item => item.assigned_agent_id).map(item => [item.assigned_agent_id, [item.assigned_agent_id, item.agent]])).values()];
-    const cityFacetValues = Array.isArray(state.followups?.meta?.filters?.cities) ? state.followups.meta.filters.cities : [];
+    const localSummary = metrics.getFollowUpSummaryStats(visible);
+    const serverSummary = state.followups?.meta?.summary;
+    const summary = serverSummary && typeof serverSummary === 'object'
+      ? { all: Number(serverSummary.all || 0), overdue: Number(serverSummary.overdue || 0), today: Number(serverSummary.today || 0), tomorrow: Number(serverSummary.tomorrow || 0) }
+      : { all: matchingTotal, overdue: localSummary.overdue, today: localSummary.today, tomorrow: visible.filter(item => item.due_date === addCalendarDays(currentDate(), 1) && !['Completed', 'Cancelled'].includes(status(item))).length };
+    const facets = state.followups?.meta?.facets || {};
+    const facetOptions = (name, fallback = []) => Array.isArray(facets[name]) && facets[name].length
+      ? facets[name].map(item => [String(item.value ?? ''), String(item.label ?? item.value ?? '')]).filter(([facetValue]) => facetValue)
+      : fallback;
+    const agents = facetOptions('agents', [...new Map(all.filter(item => item.assigned_agent_id).map(item => [item.assigned_agent_id, [item.assigned_agent_id, item.agent]])).values()]);
+    const cityFacetValues = facetOptions('cities').map(([facetValue]) => facetValue).concat(Array.isArray(state.followups?.meta?.filters?.cities) ? state.followups.meta.filters.cities : []);
     const cityValues = [...new Map([...cityFacetValues, ...all.map(item => item.city)].filter(Boolean).map(city => [String(city).toLowerCase(), String(city)])).values()].sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }));
     if (state.followups?.loading && !state.followups.items?.length) return pageHeader('Daily rhythm', 'Follow-ups', 'Loading your permitted follow-up schedule.');
     const error = state.followups?.error ? `<div class="empty-state"><strong>Unable to load follow-ups</strong><br/>${esc(state.followups.error)}<br/><button class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>` : '';
-    const clientTypeFilter = select('followup_client_type', [['', 'All clients'], ['local', 'Local'], ['international', 'International'], ['unknown', 'Unknown']], moduleState.clientType).replace('name="followup_client_type"', 'name="followup_client_type" aria-label="Filter by client type" data-followup-module-client-type');
+    const lastSuccessfulAt = Number(state.followups?.lastSuccessfulAt || 0);
+    const lastUpdated = lastSuccessfulAt
+      ? (window.AureumPreferences?.formatDateTime
+        ? window.AureumPreferences.formatDateTime(new Date(lastSuccessfulAt))
+        : new Date(lastSuccessfulAt).toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true }))
+      : 'an earlier refresh';
+    const staleBanner = state.followups?.error && all.length
+      ? `<div class="followup-stale-banner" role="alert"><div><strong>Could not refresh Follow-ups.</strong><span>Showing results last updated ${esc(lastUpdated)}.</span><small>${esc(state.followups.error)}</small></div><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
+      : '';
+    const clientTypeOptions = facetOptions('clientTypes', [['local', 'Local'], ['international', 'International'], ['unknown', 'Unknown']]);
+    const clientTypeFilter = select('followup_client_type', [['', 'All clients'], ...clientTypeOptions], moduleState.clientType).replace('name="followup_client_type"', 'name="followup_client_type" aria-label="Filter by client type" data-followup-module-client-type');
     const cityFilter = select('followup_city', [['', 'All cities'], ...cityValues.map(city => [city, city])], moduleState.city).replace('name="followup_city"', 'name="followup_city" aria-label="Filter by city" data-followup-module-city');
     const dateFilter = `<label class="date-filter-control"><span>Date filter</span>${select('followup_date_filter', constants.dateFilters, moduleState.date, '', false).replace('name="followup_date_filter"', 'name="followup_date_filter" data-followup-module-date')}</label>`;
     const agentFilter = role() !== 'SALES_AGENT' ? select('followup_agent', [['', 'All agents'], ...agents], moduleState.agentId).replace('name="followup_agent"', 'name="followup_agent" aria-label="Filter by agent" data-followup-module-agent') : '';
     const statusFilter = select('followup_status', [['', 'All statuses'], ...constants.statuses.map(item => [item, item])], moduleState.status).replace('name="followup_status"', 'name="followup_status" aria-label="Filter by follow-up status" data-followup-module-status-filter');
+    const priorityFilter = select('followup_priority', [['', 'All priorities'], ...facetOptions('priorities')], moduleState.priority).replace('name="followup_priority"', 'name="followup_priority" aria-label="Filter by priority" data-followup-module-priority');
+    const leadStatusFilter = select('followup_lead_status', [['', 'All lead statuses'], ...facetOptions('leadStatuses')], moduleState.leadStatus).replace('name="followup_lead_status"', 'name="followup_lead_status" aria-label="Filter by lead status" data-followup-module-lead-status');
     const taskButtons = ['Call', 'Meeting', 'Message'].map(label => `<button type="button" class="followup-task-filter ${moduleState.taskGroup === label ? 'is-active' : ''}" data-followup-module-task-group="${label}" aria-pressed="${moduleState.taskGroup === label}">${label}</button>`).join('');
     const pager = window.AureumPagination?.render(state.followups?.meta || { page: moduleState.pagination.page, pageSize: moduleState.pagination.pageSize, total: matchingTotal }, 'followups', { busy: Boolean(state.followups?.loading) }) || '';
     const heroDate = ['overdue', 'today', 'tomorrow'].includes(moduleState.date) ? moduleState.date : 'all';
     const heroScope = role() === 'SALES_AGENT' ? 'My follow-up report' : role() === 'SALES_MANAGER' ? 'Manager-level report' : 'Admin-level report';
     const heroStat = (key, label, helper, count, tone = '') => `<button type="button" class="followup-summary-stat ${tone} ${heroDate === key ? 'is-active' : ''}" data-followup-module-hero-date="${key}" aria-pressed="${heroDate === key}"><span>${label}</span><small>${helper}</small><strong>${esc(count)}</strong></button>`;
-    const summaryStrip = `<section class="card followup-command-summary" aria-label="Salesperson portal follow-up report"><div class="followup-command-head"><div><div class="followup-command-eyebrow">Salesperson portal report</div><h2>Follow-up command center</h2><p>Review overdue and upcoming work, then filter the report by client scope and city.</p></div><div class="followup-command-actions"><button type="button" class="btn btn-secondary btn-sm followup-command-clear" data-followup-module-clear>Clear filters</button><span class="followup-command-scope">${esc(heroScope)}</span></div></div><div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${heroStat('all', 'All follow-ups', 'Current view', matchingTotal)}${heroStat('overdue', 'Overdue', 'Needs recovery', summary.overdue, 'is-overdue')}${heroStat('today', 'Today', 'Due today', summary.today)}${heroStat('tomorrow', 'Tomorrow', 'Plan next', tomorrow)}</div></section>`;
-    const filterMarkup = `<div class="followup-filter-layout"><div class="followup-filter-row followup-filter-row-primary"><div class="search-box">${icons.search}<input data-followup-module-search value="${esc(moduleState.search)}" placeholder="Search customer, phone, or notes..." /></div>${dateFilter}${agentFilter}</div><div class="followup-filter-row followup-filter-row-tasks"><span class="followup-filter-label">Follow-up task</span>${taskButtons}</div><div class="followup-filter-row followup-filter-row-secondary">${statusFilter}${clientTypeFilter}${cityFilter}<button class="btn btn-secondary btn-sm" data-followup-module-clear>Clear</button></div></div>`;
-    return pageHeader('Daily rhythm', 'Follow-ups', role() === 'SALES_AGENT' ? 'Work the next conversation assigned to your advisor account.' : role() === 'SALES_MANAGER' ? "Coordinate the team's next conversations and recover overdue commitments." : 'Protect every customer conversation with a clear owner, due time, priority, and outcome.', `<button class="btn btn-secondary" data-followup-module-reload>Refresh</button><button class="btn btn-gold" data-followup-module-create>+ New Customer Follow-up</button>`) + summaryStrip + `<section class="card table-card followup-registry-card">${filterMarkup}${moduleState.date === 'custom' ? `<div class="followup-custom-date-bar"><label>Start date<input type="date" data-followup-module-custom-start value="${esc(moduleState.customStart)}" /></label><label>End date<input type="date" data-followup-module-custom-end value="${esc(moduleState.customEnd)}" /></label><button class="btn btn-gold btn-sm" data-followup-module-apply-custom>Apply range</button></div>` : ''}${state.followups?.loading && !all.length ? '<div class="empty-state">Refreshing the permitted follow-up schedule.</div>' : error && !all.length ? error : table(visible)}${pager}</section>`;
+    const summaryStrip = `<section class="card followup-command-summary" aria-label="Salesperson portal follow-up report"><div class="followup-command-head"><div><div class="followup-command-eyebrow">Salesperson portal report</div><h2>Follow-up command center</h2><p>Review overdue and upcoming work, then filter the report by client scope and city.</p></div><div class="followup-command-actions"><button type="button" class="btn btn-secondary btn-sm followup-command-clear" data-followup-module-clear>Clear filters</button><span class="followup-command-scope">${esc(heroScope)}</span></div></div><div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${heroStat('all', 'All follow-ups', 'Current view', summary.all)}${heroStat('overdue', 'Overdue', 'Needs recovery', summary.overdue, 'is-overdue')}${heroStat('today', 'Today', 'Due today', summary.today)}${heroStat('tomorrow', 'Tomorrow', 'Plan next', summary.tomorrow)}</div></section>`;
+    const filterMarkup = `<div class="followup-filter-layout"><div class="followup-filter-row followup-filter-row-primary"><div class="search-box">${icons.search}<input data-followup-module-search aria-label="Search follow-ups" value="${esc(moduleState.search)}" placeholder="Search customer, phone, or notes..." /></div>${dateFilter}${agentFilter}</div><div class="followup-filter-row followup-filter-row-tasks"><span class="followup-filter-label">Follow-up task</span>${taskButtons}</div><div class="followup-filter-row followup-filter-row-secondary">${statusFilter}${priorityFilter}${leadStatusFilter}${clientTypeFilter}${cityFilter}<button class="btn btn-secondary btn-sm" data-followup-module-clear>Clear</button></div></div>`;
+    return pageHeader('Daily rhythm', 'Follow-ups', role() === 'SALES_AGENT' ? 'Work the next conversation assigned to your advisor account.' : role() === 'SALES_MANAGER' ? "Coordinate the team's next conversations and recover overdue commitments." : 'Protect every customer conversation with a clear owner, due time, priority, and outcome.', `<button class="btn btn-secondary" data-followup-module-reload>Refresh</button><button class="btn btn-gold" data-followup-module-create>+ New Customer Follow-up</button>`) + summaryStrip + staleBanner + `<section class="card table-card followup-registry-card">${filterMarkup}${moduleState.date === 'custom' ? `<div class="followup-custom-date-bar"><label>Start date<input type="date" data-followup-module-custom-start value="${esc(moduleState.customStart)}" /></label><label>End date<input type="date" data-followup-module-custom-end value="${esc(moduleState.customEnd)}" /></label><button class="btn btn-gold btn-sm" data-followup-module-apply-custom>Apply range</button></div>` : ''}${state.followups?.loading && !all.length ? '<div class="empty-state">Refreshing the permitted follow-up schedule.</div>' : error && !all.length ? error : table(visible)}${pager}</section>`;
   }
 
   function nextAvailableSchedule() {
@@ -286,7 +437,7 @@
   function scheduleFields(item = {}, { showTemperature = true, simplifiedNext = true } = {}) {
     const future = dateUtils.toInstant(item.due_date, item.due_time) > Date.now();
     const next = nextAvailableSchedule();
-    const taskType = nextPendingTaskType(item);
+    const taskType = simplifiedNext ? 'Meeting' : nextPendingTaskType(item);
     const pendingLegacySubtype = legacyNextSubtype(item, taskType);
     const pendingSubtype = item.next_task_subtype || pendingLegacySubtype;
     const pendingChannel = item.next_task_channel || (taskType === 'Message' ? pendingLegacySubtype : '');
@@ -370,7 +521,7 @@
     const explicitSubtype = task ? (metadata.task_subtype ?? entry?.task_subtype ?? '') : '';
     const channel = task === 'Message' ? historyChannel(entry) : '';
     const rawSubtype = channel || String(explicitSubtype || '').trim();
-    const subtype = historyToken(rawSubtype) === historyToken(task) ? '' : rawSubtype;
+    const subtype = historyToken(rawSubtype) === historyToken(task) ? '' : visibleTaskSubtype(rawSubtype);
     const outcome = task ? String(metadata.task_outcome ?? entry?.task_outcome ?? (source === 'followup' ? 'Completed' : '')).trim() : '';
     const evidenceIds = Array.isArray(metadata.evidence_ids) ? metadata.evidence_ids : (Array.isArray(metadata.task_evidence_ids) ? metadata.task_evidence_ids : []);
     const rawEvidence = entry?.evidence || metadata.evidence || evidenceIds.map(id => ({ id }));
@@ -461,16 +612,42 @@
     return `<div class="drawer-section followup-history-section"><div class="drawer-section-label">Task history</div>${controls}<div class="followup-history-list">${cards}</div></div>`;
   }
 
+  function renderFollowupActionHub(item, { closed, addTaskUnavailable }) {
+    const customer = value(item, 'customer', 'customer_name');
+    const addDisabled = addTaskUnavailable ? ' disabled aria-disabled="true"' : '';
+    const recentHelp = closed
+      ? 'View the latest recorded customer activity and its preserved remarks.'
+      : 'Review or update the latest recorded customer activity and its remarks.';
+    const addTaskHelp = closed
+      ? 'This follow-up is closed. Start a new permitted follow-up from the customer record.'
+      : addTaskUnavailable
+        ? 'The latest task has a terminal result, so another task cannot be scheduled here.'
+        : 'Open the Task Centre at Next Pending Task and schedule the next contact.';
+    return `<section class="drawer-section followup-action-hub" data-followup-drawer-screen="hub"><div class="followup-action-hub-head"><span class="eyebrow">Quick actions</span><h3>Choose what to open</h3><p>Continue work for ${esc(customer)} without leaving the Follow-ups screen.</p></div><div class="followup-action-hub-grid" role="group" aria-label="Follow-up actions for ${esc(customer)}">
+      <button type="button" class="followup-action-hub-card is-add" data-followup-hub-action="add"${addDisabled}><span class="followup-action-hub-icon" aria-hidden="true">+</span><span><strong>Add Task</strong><small>${addTaskHelp}</small></span></button>
+      <button type="button" class="followup-action-hub-card is-recent" data-followup-hub-action="recent"><span class="followup-action-hub-icon" aria-hidden="true">↺</span><span><strong>Recent Task</strong><small>${recentHelp}</small></span></button>
+      <button type="button" class="followup-action-hub-card is-review" data-followup-hub-action="review"><span class="followup-action-hub-icon" aria-hidden="true">☰</span><span><strong>Review / Remarks</strong><small>Open the read-only task history and review remarks by activity category.</small></span></button>
+    </div></section>`;
+  }
+
   function renderFollowupDrawerModule() {
     if (state.drawer === 'create-followup') return renderCreateFollowupDrawerModule();
     const moduleState = stateForModule();
     const detail = state.followupDetail;
     if (!detail) return '<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-drawer-loading-title" tabindex="-1"><div class="drawer-header"><h2 id="followup-drawer-loading-title">Loading follow-up.</h2><button class="drawer-close" data-followup-module-close aria-label="Close">x</button></div></aside>';
-    if (moduleState.drawerHydrated === false) { moduleState.drawerHydrated = true; focusFollowupDrawer(); }
+    if (moduleState.drawerHydrated === false) {
+      moduleState.drawerHydrated = true;
+      const focusTarget = moduleState.drawerFocus || (moduleState.drawerView === 'hub' ? 'hub' : '');
+      moduleState.drawerFocus = '';
+      focusFollowupDrawer(focusTarget);
+    }
     if (detail.error) return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-drawer-error-title" tabindex="-1"><div class="drawer-header"><h2 id="followup-drawer-error-title">Unable to open follow-up</h2><button class="drawer-close" data-followup-module-close aria-label="Close">x</button></div><div class="drawer-section">${esc(detail.error)}</div></aside>`;
     const item = detail.data;
-    const drawerView = moduleState.drawerView === 'history' ? 'history' : 'task';
-    const closed = ['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at);
+    const drawerView = ['hub', 'history'].includes(moduleState.drawerView) ? moduleState.drawerView : 'task';
+    const terminalProfile = Boolean(window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags));
+    const persistedTerminalOutcome = canonicalTaskType(item) === 'Closed Won' || String(item.task_outcome || '').trim() === 'Not Interested';
+    const readOnly = ['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at || item.cancelled_by_closure || terminalProfile || persistedTerminalOutcome);
+    if (drawerView === 'task' && (readOnly || !['recent', 'next'].includes(moduleState.taskAnchor))) moduleState.taskAnchor = 'recent';
     const activityTime = value => { const date = value ? new Date(value) : null; return date && Number.isFinite(date.getTime()) ? (window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(date) : date.toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true })) : String(value || ''); };
     const historySections = renderUnifiedHistory(detail, activityTime, moduleState);
     const recentDescription = item.last_activity_description || item.last_activity || customerListNote(item) || 'No customer activity has been recorded yet.';
@@ -482,13 +659,19 @@
     const recentTaskFields = window.AureumFollowUpNoteUI.taskFields(recentTaskContext);
     const recentNoteEditor = window.AureumFollowUpNoteUI.noteEditor({ ...recentTaskContext, note: recentNote, recent: true });
     const recentTerminalHydrated = recentTaskType === 'Closed Won' || recentTaskContext.taskOutcome === 'Not Interested';
-    const activeTaskView = `<section class="drawer-section followup-task-centre" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Recent and next task</h3></div><p>Review the latest customer action, then plan the next contact in one workflow.</p></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent"><div class="followup-task-heading"><div><span class="eyebrow">Recent Task</span><h3 data-followup-task-heading>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'No activity date available')}</div><form id="followup-module-recent-form" class="followup-recent-save-form">${recentTaskFields}${recentNoteEditor}<input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="none" /><p class="form-hint">Update the selected recent task details and remarks. The original task date is not editable here.</p></form></section>
-        <section class="drawer-section followup-task-panel is-next" data-followup-next-panel ${recentTerminalHydrated ? 'hidden' : ''}><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3 data-followup-task-heading>${esc(nextPendingTaskHeading())}</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><form id="followup-module-reschedule-form">${scheduleFields(item)}</form></section></div><div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="button" data-followup-module-save-task-centre>Save</button></div></section>`;
-    const closedTaskView = `<section class="drawer-section followup-task-centre is-closed" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Closed task</h3></div><p>This follow-up is closed and preserved in History.</p></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent"><div class="followup-task-heading"><div><span class="eyebrow">Recent Task</span><h3>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'Recorded CRM activity')}</div><p class="followup-closed-task-note">${esc(recentNote || recentDescription)}</p></section></div><p class="form-hint">Use + New Customer Follow-up from an active customer record when another contact is permitted.</p><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Close</button><button class="btn btn-gold" type="button" data-followup-module-drawer-view="history">View History</button></div></section>`;
-    const taskView = closed ? closedTaskView : activeTaskView;
+    const addTaskUnavailable = readOnly || recentTerminalHydrated;
+    if (recentTerminalHydrated && moduleState.taskAnchor === 'next') moduleState.taskAnchor = 'recent';
+    const recentTargetClass = moduleState.taskAnchor === 'recent' ? ' is-targeted' : '';
+    const nextTargetClass = moduleState.taskAnchor === 'next' ? ' is-targeted' : '';
+    const activeTaskView = `<section class="drawer-section followup-task-centre" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Recent and next task</h3></div><p>Review the latest customer action, then plan the next contact in one workflow.</p></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent${recentTargetClass}"><div class="followup-task-heading" data-followup-task-section="recent" tabindex="-1"><div><span class="eyebrow">Recent Task</span><h3 data-followup-task-heading>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'No activity date available')}</div><form id="followup-module-recent-form" class="followup-recent-save-form">${recentTaskFields}${recentNoteEditor}<input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="none" /><p class="form-hint">Update the selected recent task details and remarks. The original task date is not editable here.</p></form></section>
+      <section class="drawer-section followup-task-panel is-next${nextTargetClass}" data-followup-next-panel ${recentTerminalHydrated ? 'hidden' : ''} data-followup-task-section="next" tabindex="-1"><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3 data-followup-task-heading>Arrange Meeting</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><form id="followup-module-reschedule-form">${scheduleFields(item)}</form></section></div><div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="button" data-followup-module-save-task-centre>Save</button></div>${renderDiscardPrompt()}</section>`;
+    const closedTaskView = `<section class="drawer-section followup-task-centre is-closed" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Closed task</h3></div><div><span class="badge badge-neutral">Read only</span><p>This follow-up is closed and preserved in History.</p></div></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent${recentTargetClass}"><div class="followup-task-heading" data-followup-task-section="recent" tabindex="-1"><div><span class="eyebrow">Recent Task</span><h3>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'Recorded CRM activity')}</div><p class="followup-closed-task-note">${esc(recentNote || recentDescription)}</p></section></div><p class="form-hint">Use + New Customer Follow-up from an active customer record when another contact is permitted.</p><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Close</button><button class="btn btn-gold" type="button" data-followup-module-drawer-view="history">View Review / Remarks</button></div></section>`;
+    const taskView = readOnly ? closedTaskView : activeTaskView;
     const historyView = `<div data-followup-drawer-screen="history">${historySections}</div>`;
-    return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-detail-drawer-title"><div class="drawer-header"><div><div class="eyebrow">Follow-up schedule</div><h2 id="followup-detail-drawer-title">${esc(value(item, 'customer', 'customer_name'))}</h2><p class="page-subtitle">${statusBadge(item)} | ${followupContactMarkup(item)}</p></div><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div>
-      <div class="followup-primary-tabs" role="tablist" aria-label="Task and history views"><button type="button" class="${drawerView === 'task' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'task'}" data-followup-module-drawer-view="task">Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'history'}" data-followup-module-drawer-view="history">History</button></div>${drawerView === 'task' ? taskView : historyView}</aside>`;
+    const actionHub = renderFollowupActionHub(item, { closed: readOnly, addTaskUnavailable });
+    const actionNavigation = `<div class="followup-primary-tabs is-three-column" role="group" aria-label="Follow-up actions"><button type="button" class="${drawerView === 'task' && moduleState.taskAnchor === 'next' ? 'active' : ''}" aria-pressed="${drawerView === 'task' && moduleState.taskAnchor === 'next'}" data-followup-hub-action="add" data-followup-module-drawer-view="task" ${addTaskUnavailable ? 'disabled aria-disabled="true"' : ''}>Add Task</button><button type="button" class="${drawerView === 'task' && moduleState.taskAnchor === 'recent' ? 'active' : ''}" aria-pressed="${drawerView === 'task' && moduleState.taskAnchor === 'recent'}" data-followup-hub-action="recent" data-followup-module-drawer-view="task">Recent Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" aria-pressed="${drawerView === 'history'}" data-followup-hub-action="review" data-followup-module-drawer-view="history">Review / Remarks</button></div>`;
+    return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-detail-drawer-title"><div class="drawer-header"><div><div class="eyebrow">Follow-up schedule</div><h2 id="followup-detail-drawer-title">${esc(value(item, 'customer', 'customer_name'))}</h2><p class="page-subtitle">${statusBadge(item)} | ${esc(maskPhone(value(item, 'phone', 'customer_phone')))}</p></div><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div>
+      ${drawerView === 'hub' ? actionHub : `${actionNavigation}${drawerView === 'task' ? taskView : historyView}`}</aside>`;
   }
 
   function customerOptions() {
@@ -497,14 +680,14 @@
     const permitted = role() === 'SALES_AGENT' ? source.filter(item => item.assigned_agent_id === state.authUser?.id) : source;
     const prefill = state.followupPrefill || {};
     const selected = prefill.customer_id && !permitted.some(item => item.id === prefill.customer_id) ? [{ id: prefill.customer_id, full_name: 'Selected customer', phone: '' }, ...permitted] : permitted;
-    return selected.map(customer => `<option value="${esc(customer.id)}" ${customer.id === prefill.customer_id ? 'selected' : ''}>${esc(value(customer, 'full_name', 'name'))} | ${esc(window.AureumContactPrivacy?.mask(customer.phone) || 'Number hidden')}</option>`).join('') || '<option value="">No permitted customers available</option>';
+    return selected.map(customer => `<option value="${esc(customer.id)}" ${customer.id === prefill.customer_id ? 'selected' : ''}>${esc(value(customer, 'full_name', 'name'))} | ${esc(window.AureumContactPrivacy?.mask(customer.phone) || maskPhone(customer.phone))}</option>`).join('') || '<option value="">No permitted customers available</option>';
   }
 
   function renderCreateFollowupDrawerModule() {
     const prefill = state.followupPrefill || {};
     const moduleState = stateForModule();
     const loading = moduleState.customerOptionsLoading && !moduleState.customerOptionsLoaded ? '<p class="form-hint">Loading permitted customers.</p>' : '';
-    return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-create-drawer-title"><div class="drawer-header"><h2 id="followup-create-drawer-title">New Customer Follow-up</h2><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div><form id="followup-module-create-form" class="drawer-section">${prefill.lead_id && !prefill.customer_id ? `<input type="hidden" name="lead_id" value="${esc(prefill.lead_id)}" />` : `<div class="form-field"><label>Customer<select name="customer_id" required><option value="">Choose a customer</option>${customerOptions()}</select></label></div>${loading}`}${scheduleFields({}, { showTemperature: false, simplifiedNext: false })}<div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><button class="btn btn-gold" type="submit">Schedule follow-up</button></form></aside>`;
+    return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-create-drawer-title"><div class="drawer-header"><h2 id="followup-create-drawer-title">New Customer Follow-up</h2><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div><form id="followup-module-create-form" class="drawer-section">${prefill.lead_id && !prefill.customer_id ? `<input type="hidden" name="lead_id" value="${esc(prefill.lead_id)}" />` : `<div class="form-field"><label>Customer<select name="customer_id" required><option value="">Choose a customer</option>${customerOptions()}</select></label></div>${loading}`}${scheduleFields({}, { showTemperature: false, simplifiedNext: false })}<div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><button class="btn btn-gold" type="submit">Schedule follow-up</button></form>${renderDiscardPrompt()}</aside>`;
   }
 
   async function ensureCustomerOptions() {
@@ -536,7 +719,6 @@
     else if (typeof render === 'function') render();
   }
 
-  const followupEditorSelector = '#followup-module-create-form, #followup-module-recent-form, #followup-module-reschedule-form';
   function canAutoRefreshFollowups() {
     if (!state.ready || state.screen !== 'follow-ups' || document.hidden || state.drawer) return false;
     if (window.__aureumFollowupSaveInProgress) return false;
@@ -550,16 +732,20 @@
     return true;
   }
 
-  function openSchedule(id, form = 'reschedule') {
+  function openSchedule(id, form = 'reschedule', { drawerView = 'task', focusTarget = '', taskAnchor = '' } = {}) {
     const moduleState = stateForModule();
+    const resolvedTaskAnchor = drawerView === 'task' ? (taskAnchor || 'recent') : taskAnchor;
     rememberFollowupDrawerOpener();
     moduleState.form = form;
     moduleState.drawerHydrated = false;
-    moduleState.drawerView = 'task';
+    moduleState.drawerView = drawerView;
+    moduleState.drawerFocus = focusTarget || resolvedTaskAnchor;
+    moduleState.taskAnchor = resolvedTaskAnchor;
     moduleState.historyTask = 'All';
     delete moduleState.historySubtype;
+    resetTaskCommandState();
     openFollowup(id);
-    focusFollowupDrawer();
+    focusFollowupDrawer(drawerView === 'hub' ? 'hub' : moduleState.drawerFocus);
   }
 
   async function saveWorkflow(form, endpoint, success, { method = 'POST', closeDrawer = true, scopedErrors = false } = {}) {
@@ -641,10 +827,12 @@
     const taskButton = type => form?.querySelector?.(`[data-followup-workflow-type="${type}"]`);
     const choiceButton = value => form?.querySelector?.(`[data-task-subtype="${value}"], [data-task-channel="${value}"]`);
     const resultButton = form?.querySelector?.('[data-followup-choice-field="task_outcome"]');
-    const simplifiedNext = mode === 'next' && form?.querySelector?.('[data-followup-task-fields]')?.dataset.followupSimplifiedNext === 'true';
-    const allowedTypes = mode === 'recent' ? ['Call', 'Meeting', 'Message', 'Closed Won'] : (simplifiedNext ? ['Meeting'] : ['Call', 'Meeting', 'Message']);
-    if (!allowedTypes.includes(taskType)) {
-      return { message: `Choose a ${mode === 'recent' ? 'Recent' : 'Next'} Task category before saving.`, focus: taskButton(mode === 'recent' ? 'Call' : 'Meeting') };
+    const simplifiedNext = mode === 'next' && Boolean(form?.querySelector?.('[data-followup-simplified-next="true"]'));
+    if (simplifiedNext && taskType !== 'Meeting') {
+      return { message: 'Choose an Arrange Meeting subtask before saving.', focus: choiceButton('Meet Client') };
+    }
+    if (!['Call', 'Meeting', 'Message', ...(mode === 'recent' ? ['Closed Won'] : [])].includes(taskType)) {
+      return { message: `Choose a ${mode === 'recent' ? 'Recent' : 'Next'} Task category before saving.`, focus: taskButton('Call') };
     }
     if (taskType === 'Call') {
       if (!['Answered', 'Not answered'].includes(subtype)) return { message: `Choose whether the ${mode === 'recent' ? 'recent' : 'next'} call is Answered or Not answered.`, focus: taskButton('Call') };
@@ -707,16 +895,25 @@
     button.textContent = 'Saving...';
     window.__aureumFollowupSaveInProgress = true;
     try {
-      const evidenceIds = [];
+      const moduleState = stateForModule();
+      const evidenceFingerprint = evidenceFileFingerprint(evidenceFile);
+      if (evidenceFingerprint !== moduleState.taskEvidenceFingerprint) {
+        moduleState.taskEvidenceFingerprint = evidenceFingerprint;
+        moduleState.taskEvidenceIds = [];
+      }
+      const evidenceIds = [...(moduleState.taskEvidenceIds || [])];
       if (evidenceFile) {
-        const upload = await apiFetch(`/api/follow-ups/${item.id}/evidence`, {
-          method: 'POST',
-          timeoutMs: 120000,
-          headers: { 'Content-Type': evidenceFile.type, 'X-Aureum-File-Name': encodeURIComponent(evidenceFile.name) },
-          body: evidenceFile
-        });
-        if (!upload?.data?.id) throw new Error('The meeting image could not be staged. Please try again.');
-        evidenceIds.push(upload.data.id);
+        if (!evidenceIds.length) {
+          const upload = await apiFetch(`/api/follow-ups/${item.id}/evidence`, {
+            method: 'POST',
+            timeoutMs: 120000,
+            headers: { 'Content-Type': evidenceFile.type, 'X-Aureum-File-Name': encodeURIComponent(evidenceFile.name) },
+            body: evidenceFile
+          });
+          if (!upload?.data?.id) throw new Error('The meeting image could not be staged. Please try again.');
+          evidenceIds.push(upload.data.id);
+          moduleState.taskEvidenceIds = [...evidenceIds];
+        }
       }
       const payload = {
         recent: {
@@ -739,6 +936,7 @@
           due_time: next.next_due_time
         },
         temperature: next.temperature || '',
+        ...(item.updated_at ? { expected_updated_at: item.updated_at } : {}),
         ...(nextTerminal ? { terminal_disposition: {
           task_type: 'Meeting',
           task_action: 'Arrange Meeting',
@@ -747,11 +945,21 @@
           notes: next.note || ''
         } } : {})
       };
-      await apiFetch(`/api/follow-ups/${item.id}/task-centre`, { method: 'PATCH', body: JSON.stringify(payload) });
+      const commandFingerprint = JSON.stringify(payload);
+      if (!moduleState.taskCommandKey || moduleState.taskCommandFingerprint !== commandFingerprint) {
+        moduleState.taskCommandKey = newTaskCommandKey(item.id);
+        moduleState.taskCommandFingerprint = commandFingerprint;
+      }
+      await apiFetch(`/api/follow-ups/${item.id}/task-centre`, {
+        method: 'PATCH',
+        headers: { 'Idempotency-Key': moduleState.taskCommandKey, ...(item.updated_at ? { 'If-Match': `"${item.updated_at}"` } : {}) },
+        body: JSON.stringify(payload)
+      });
       const drawerOpener = stateForModule().drawerOpener;
       state.drawer = null;
       state.followupPrefill = null;
       stateForModule().form = '';
+      resetTaskCommandState();
       if (state.customers) state.customers.loaded = false;
       if (state.leads) state.leads.loaded = false;
       showToast('Task Centre saved');
@@ -791,8 +999,59 @@
       void saveTaskCentre();
       return;
     }
+    const discardAction = target.closest('[data-followup-discard-action]');
+    if (discardAction) {
+      event.preventDefault?.();
+      const actionName = discardAction.dataset.followupDiscardAction;
+      if (actionName === 'continue') {
+        hideDiscardPrompt();
+        return;
+      }
+      if (actionName === 'discard') {
+        hideDiscardPrompt({ restoreFocus: false });
+        finalizeFollowupDrawerClose();
+        return;
+      }
+      if (actionName === 'save') {
+        hideDiscardPrompt({ restoreFocus: false });
+        const createForm = document.querySelector?.('#followup-module-create-form');
+        if (createForm) createForm.requestSubmit?.();
+        else void saveTaskCentre();
+        return;
+      }
+    }
+    const hubAction = target.closest('[data-followup-hub-action]');
+    if (hubAction) {
+      event.preventDefault?.();
+      const actionName = hubAction.dataset.followupHubAction;
+      if (actionName === 'review') {
+        if (moduleState.drawerView === 'task' && followupDrawerIsDirty()) {
+          setTaskCentreStatus('Save or cancel changes first.');
+          return;
+        }
+        moduleState.drawerView = 'history';
+        moduleState.form = '';
+        moduleState.taskAnchor = '';
+        render();
+        focusFollowupDrawer('history');
+        return;
+      }
+      if (actionName === 'add' || actionName === 'recent') {
+        const taskAnchor = actionName === 'add' ? 'next' : 'recent';
+        if (moduleState.drawerView === 'task') {
+          activateTaskAnchor(taskAnchor);
+          return;
+        }
+        moduleState.drawerView = 'task';
+        moduleState.form = 'reschedule';
+        moduleState.taskAnchor = taskAnchor;
+        render();
+        focusFollowupDrawer(moduleState.taskAnchor);
+        return;
+      }
+    }
     if (target.closest('[data-followup-module-close]')) {
-      closeFollowupDrawer(); return;
+      requestFollowupDrawerClose(target.closest('[data-followup-module-close]')); return;
     }
     if (target.closest('[data-followup-module-create]')) {
       rememberFollowupDrawerOpener();
@@ -804,7 +1063,7 @@
     const addTask = target.closest('[data-followup-module-add-task]');
     if (addTask) {
       event.preventDefault?.();
-      openSchedule(addTask.dataset.followupModuleAddTask || addTask.dataset.followupId, 'reschedule');
+      openSchedule(addTask.dataset.followupModuleAddTask || addTask.dataset.followupId, 'reschedule', { drawerView: 'hub', focusTarget: 'hub' });
       return;
     }
     const action = target.closest('[data-followup-module-action]');
@@ -820,13 +1079,15 @@
     const drawerView = target.closest('[data-followup-module-drawer-view]');
     if (drawerView) {
       const requestedView = drawerView.dataset.followupModuleDrawerView;
-      if (requestedView === 'history' && moduleState.drawerView !== 'history' && taskCentreIsDirty()) {
+      if (requestedView === 'history' && moduleState.drawerView !== 'history' && followupDrawerIsDirty()) {
         setTaskCentreStatus('Save or cancel changes first.');
         return;
       }
       moduleState.drawerView = requestedView;
       moduleState.form = moduleState.drawerView === 'history' ? '' : 'reschedule';
+      if (requestedView === 'hub') moduleState.taskAnchor = '';
       render();
+      focusFollowupDrawer(requestedView === 'history' ? 'history' : requestedView === 'hub' ? 'hub' : moduleState.taskAnchor);
       return;
     }
     const open = target.closest('[data-followup-module-open]');
@@ -865,16 +1126,20 @@
     if (event.key === 'Escape') {
       event.preventDefault?.();
       event.stopImmediatePropagation?.();
-      closeFollowupDrawer();
+      const prompt = document.querySelector?.('[data-followup-discard-prompt]');
+      if (prompt && !prompt.hidden) hideDiscardPrompt();
+      else requestFollowupDrawerClose(document.activeElement);
       return;
     }
     if (event.key !== 'Tab') return;
-    const focusable = [...dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')]
+    const discardPrompt = dialog.querySelector?.('[data-followup-discard-prompt]');
+    const focusRoot = discardPrompt && !discardPrompt.hidden ? discardPrompt : dialog;
+    const focusable = [...focusRoot.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')]
       .filter(element => !element.hidden && !element.closest?.('[hidden]'));
-    if (!focusable.length) { event.preventDefault?.(); dialog.focus?.(); return; }
+    if (!focusable.length) { event.preventDefault?.(); focusRoot.focus?.(); return; }
     const first = focusable[0]; const last = focusable[focusable.length - 1]; const active = document.activeElement;
-    if (event.shiftKey && (active === first || !dialog.contains?.(active))) { event.preventDefault?.(); last.focus?.(); }
-    else if (!event.shiftKey && (active === last || !dialog.contains?.(active))) { event.preventDefault?.(); first.focus?.(); }
+    if (event.shiftKey && (active === first || !focusRoot.contains?.(active))) { event.preventDefault?.(); last.focus?.(); }
+    else if (!event.shiftKey && (active === last || !focusRoot.contains?.(active))) { event.preventDefault?.(); first.focus?.(); }
   }, true);
   document.addEventListener('keydown', event => {
     if (event.target.matches('tr[data-followup-module-open]') && ['Enter', ' '].includes(event.key)) {
@@ -896,7 +1161,7 @@
   document.addEventListener('change', event => {
     const target = event.target; const moduleState = stateForModule();
     if (target.matches('[data-followup-module-status-filter]')) { moduleState.status = target.value; moduleState.pagination.page = 1; refreshList(); return; }
-    const filters = { date: 'date', agent: 'agentId', 'client-type': 'clientType', city: 'city' };
+    const filters = { date: 'date', agent: 'agentId', priority: 'priority', 'lead-status': 'leadStatus', 'client-type': 'clientType', city: 'city' };
     for (const [attribute, key] of Object.entries(filters)) {
       if (target.matches(`[data-followup-module-${attribute}]`)) { moduleState[key] = target.value; if (key === 'date' && target.value !== 'overdue') moduleState.overdueType = ''; moduleState.pagination.page = 1; refreshList(); break; }
     }

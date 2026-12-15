@@ -9,10 +9,12 @@ const { deriveAureumEmail } = require('../user-email');
 const { paginationMeta } = require('../pagination');
 const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
-const { analyzePhone, clientTypeForPhone, sameSupportingIdentity } = require('../phone-quality');
+const { analyzePhone, clientTypeForPhone, normalizePhoneEntries, sameSupportingIdentity } = require('../phone-quality');
 const { transitionCoachingAction } = require('../manager-coaching');
 const { canonicalTaskType, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
+const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempotencyKey, createFollowUpDomainError } = require('../followup-command-reliability');
 const messageFormat = require('../../frontend/shared/followup-message-format');
+const contactGeo = require('../../frontend/shared/contact-geo');
 
 function hashToken(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -23,6 +25,114 @@ function jsonArray(value) {
   if (value === undefined || value === null || value === '') return null;
   try { const parsed = JSON.parse(value); return Array.isArray(parsed) ? parsed : []; }
   catch { return []; }
+}
+
+function contactPhoneEntries(input = {}, fallback = {}) {
+  return normalizePhoneEntries({
+    phoneNumbers: input.phone_numbers ?? fallback.phone_numbers,
+    phone: input.phone ?? fallback.phone,
+    whatsappNumber: input.whatsapp_number ?? fallback.whatsapp_number
+  });
+}
+
+function withContactPhones(input = {}, fallback = {}) {
+  const explicitCollection = Object.prototype.hasOwnProperty.call(input, 'phone_numbers');
+  const phoneNumbers = contactPhoneEntries(input, fallback);
+  if (!phoneNumbers.length) return { ...input, phone_numbers: [] };
+  const primary = phoneNumbers.find(entry => entry.is_primary) || phoneNumbers[0];
+  const whatsapp = phoneNumbers.find(entry => entry.is_whatsapp);
+  return {
+    ...input,
+    phone: primary.number,
+    whatsapp_number: whatsapp?.number || (explicitCollection ? null : input.whatsapp_number || fallback.whatsapp_number || primary.number),
+    phone_numbers: phoneNumbers,
+    phone_country_code: primary.country_code,
+    phone_country_name: primary.country_name
+  };
+}
+
+function withContactGeo(input = {}, fallback = {}) {
+  const contact = withContactPhones(input, fallback);
+  const cityValue = input.city ?? fallback.city ?? '';
+  const city = contactGeo.normalizeCity(cityValue, { countryCode: contact.phone_country_code || input.country_code || fallback.country_code || 'PK' });
+  return { ...contact, city: city.canonical, city_key: city.key, city_province: city.province };
+}
+
+function storedPhoneEntries(value, ...legacyNumbers) {
+  const stored = valueArray(value).filter(entry => entry && typeof entry === 'object' && String(entry.number || '').trim());
+  if (stored.length) return stored;
+  const seen = new Set();
+  return legacyNumbers.flatMap((candidate, index) => {
+    const number = String(candidate || '').trim();
+    if (!number || seen.has(number)) return [];
+    seen.add(number);
+    const quality = analyzePhone(number);
+    return [{
+      number,
+      normalized_number: quality.normalizedPhone,
+      label: index ? 'WhatsApp' : 'Primary',
+      is_primary: index === 0,
+      is_whatsapp: index > 0,
+      country_code: quality.countryCode,
+      country_name: quality.countryName,
+      dial_code: quality.dialCode,
+      sort_order: index
+    }];
+  });
+}
+
+function contactFieldsForPatch(patch = {}, current = {}) {
+  const owns = key => Object.prototype.hasOwnProperty.call(patch, key);
+  const phoneChanged = ['phone_numbers', 'phone', 'whatsapp_number'].some(owns);
+  const cityChanged = owns('city');
+  if (!phoneChanged && !cityChanged) return null;
+
+  if (!phoneChanged) {
+    const city = contactGeo.normalizeCity(patch.city, { countryCode: current.phone_country_code || 'PK' });
+    return {
+      columns: { city: city.canonical },
+      metadata: { city: city.canonical, city_key: city.key, city_province: city.province }
+    };
+  }
+
+  const entries = owns('phone_numbers')
+    ? valueArray(patch.phone_numbers).map(entry => typeof entry === 'string' ? { number: entry } : { ...entry })
+    : storedPhoneEntries(current.phone_numbers, current.phone, current.whatsapp_number).map(entry => ({ ...entry }));
+
+  if (owns('phone')) {
+    const primaryIndex = Math.max(0, entries.findIndex(entry => entry.is_primary));
+    if (String(patch.phone || '').trim()) {
+      const next = { ...(entries[primaryIndex] || {}), number: patch.phone, label: entries[primaryIndex]?.label || 'Primary', is_primary: true };
+      if (entries.length) entries.splice(primaryIndex, 1, next); else entries.push(next);
+    } else if (entries.length) entries.splice(primaryIndex, 1);
+  }
+
+  if (owns('whatsapp_number')) {
+    entries.forEach(entry => { entry.is_whatsapp = false; });
+    const requested = String(patch.whatsapp_number || '').trim();
+    if (requested) {
+      const normalizedRequested = analyzePhone(requested).normalizedPhone;
+      const existing = entries.find(entry => analyzePhone(entry.number).normalizedPhone === normalizedRequested);
+      if (existing) existing.is_whatsapp = true;
+      else entries.push({ number: requested, label: 'WhatsApp', is_whatsapp: true });
+    }
+  }
+
+  const phoneNumbers = normalizePhoneEntries({ phoneNumbers: entries });
+  const primary = phoneNumbers.find(entry => entry.is_primary) || phoneNumbers[0] || null;
+  const whatsapp = phoneNumbers.find(entry => entry.is_whatsapp) || (owns('phone_numbers') ? null : primary);
+  const city = contactGeo.normalizeCity(owns('city') ? patch.city : current.city, { countryCode: primary?.country_code || current.phone_country_code || 'PK' });
+  return {
+    columns: { phone: primary?.number || null, whatsapp_number: whatsapp?.number || null, city: city.canonical },
+    metadata: {
+      phone_numbers: phoneNumbers,
+      phone_country_code: primary?.country_code || null,
+      phone_country_name: primary?.country_name || null,
+      city: city.canonical,
+      city_key: city.key,
+      city_province: city.province
+    }
+  };
 }
 
 // Meta lead IDs can exceed Number.MAX_SAFE_INTEGER. One sent as a JSON number
@@ -886,6 +996,13 @@ function createNeonRepository(sql) {
   function leadRecord(row) {
     const metadata = valueObject(row.metadata);
     metadata.tags = normalizeTags(metadata.tags);
+    metadata.phone_numbers = storedPhoneEntries(metadata.phone_numbers, row.phone, row.whatsapp_number);
+    const primaryPhone = metadata.phone_numbers.find(entry => entry.is_primary) || metadata.phone_numbers[0] || null;
+    const normalizedCity = contactGeo.normalizeCity(row.city || metadata.city || '', { countryCode: primaryPhone?.country_code || metadata.phone_country_code || 'PK' });
+    metadata.phone_country_code = metadata.phone_country_code || primaryPhone?.country_code || null;
+    metadata.phone_country_name = metadata.phone_country_name || primaryPhone?.country_name || null;
+    metadata.city_key = metadata.city_key || normalizedCity.key;
+    metadata.city_province = metadata.city_province || normalizedCity.province;
     const metaAttribution = metaAttributionRecord({ ...metadata, ...row, meta_attribution: metadata.meta_attribution });
     const leadOrigin = leadOriginRecord({ metadata, externalSource: row.external_source, metaAttribution });
     const hasRelationalAssignment = Object.prototype.hasOwnProperty.call(row, 'assigned_agent_id_legacy');
@@ -894,12 +1011,20 @@ function createNeonRepository(sql) {
     const assignmentEventType = row.assignment_event_type || metadata.assignment_event_type || null;
     const reassignmentPending = assignmentEventType === 'reassigned' && !row.assignment_acknowledged_at && Boolean(assignedAgentId);
     const needsAction = Boolean(row.assignment_requires_action) && !row.assignment_first_action_at && Boolean(assignedAgentId) && Boolean(row.assignment_matches_owner);
-    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, client_type: clientTypeForPhone(row.phone || row.whatsapp_number), city: row.city, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, assigned_team_name: row.assigned_team_name || metadata.assigned_team_name || '', created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, assignment_event_type: assignmentEventType, reassignment_pending: reassignmentPending, assignment_acknowledged_at: row.assignment_acknowledged_at || null, needs_action: needsAction, needs_action_since: needsAction ? (row.last_assignment_at || null) : null, first_action_at: row.assignment_first_action_at || null, assignment_source: row.assignment_source || null, last_assignment_at: row.last_assignment_at || null, previous_assigned_agent_id: row.previous_assigned_agent_id || null, previous_assigned_agent: row.previous_assigned_agent || null, assignment_changed_by_id: row.assignment_changed_by_id || null, assignment_changed_by: row.assignment_changed_by || null, reassignment_reason: row.reassignment_reason || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, client_type: clientTypeForPhone(row.phone || row.whatsapp_number), city: normalizedCity.canonical, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, assigned_team_name: row.assigned_team_name || metadata.assigned_team_name || '', created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, assignment_event_type: assignmentEventType, reassignment_pending: reassignmentPending, assignment_acknowledged_at: row.assignment_acknowledged_at || null, needs_action: needsAction, needs_action_since: needsAction ? (row.last_assignment_at || null) : null, first_action_at: row.assignment_first_action_at || null, assignment_source: row.assignment_source || null, last_assignment_at: row.last_assignment_at || null, previous_assigned_agent_id: row.previous_assigned_agent_id || null, previous_assigned_agent: row.previous_assigned_agent || null, assignment_changed_by_id: row.assignment_changed_by_id || null, assignment_changed_by: row.assignment_changed_by || null, reassignment_reason: row.reassignment_reason || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function customerRecord(row) {
     const metadata = valueObject(row.metadata);
     metadata.tags = normalizeTags(metadata.tags);
+    metadata.phone_numbers = storedPhoneEntries(metadata.phone_numbers, row.phone, row.whatsapp_number);
+    const primaryPhone = metadata.phone_numbers.find(entry => entry.is_primary) || metadata.phone_numbers[0] || null;
+    const normalizedCity = contactGeo.normalizeCity(metadata.city || '', { countryCode: primaryPhone?.country_code || metadata.phone_country_code || 'PK' });
+    metadata.phone_country_code = metadata.phone_country_code || primaryPhone?.country_code || null;
+    metadata.phone_country_name = metadata.phone_country_name || primaryPhone?.country_name || null;
+    metadata.city = normalizedCity.canonical;
+    metadata.city_key = metadata.city_key || normalizedCity.key;
+    metadata.city_province = metadata.city_province || normalizedCity.province;
     const leadMetadata = valueObject(row.lead_metadata);
     const metaAttribution = metaAttributionRecord({
       ...leadMetadata,
@@ -917,6 +1042,9 @@ function createNeonRepository(sql) {
 
   function followUpRecord(row) {
     const metadata = valueObject(row.metadata); const parts = localDateParts(row.due_at);
+    const phoneNumbers = storedPhoneEntries(row.relationship_phone_numbers || metadata.phone_numbers, row.customer_phone, row.customer_whatsapp_number, row.lead_phone, row.lead_whatsapp_number);
+    const primaryPhone = phoneNumbers.find(entry => entry.is_primary) || phoneNumbers[0] || null;
+    const followUpCity = contactGeo.normalizeCity(row.followup_city || metadata.city || '', { countryCode: primaryPhone?.country_code || row.relationship_country_code || 'PK' });
     const rawFollowUpType = row.follow_up_type || metadata.follow_up_type || '';
     const pendingType = canonicalTaskType(rawFollowUpType, rawFollowUpType || 'Follow-ups');
     const recentType = canonicalTaskType(metadata.task_type || rawFollowUpType, pendingType);
@@ -943,7 +1071,7 @@ function createNeonRepository(sql) {
     }
     // Backward-compatible alias for legacy metadata/status formatting.
     parts.due_time = parts.time;
-    return { ...metadata, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, followup_tags: Array.isArray(row.relationship_tags) ? row.relationship_tags.filter(statusTags.isValidTag) : metadata.followup_tags || (metadata.followup_tag ? [metadata.followup_tag] : []), workspace_id: row.workspace_id, cancelled_by_closure: row.cancelled_by_closure, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, customer_id: row.customer_id_legacy || metadata.customer_id || null, customer_name: row.customer_name || row.lead_name || metadata.customer_name || metadata.lead_name || null, lead_name: row.lead_name || metadata.lead_name || null, phone: row.customer_phone || row.lead_phone || metadata.phone || metadata.customer_phone || null, customer_phone: row.customer_phone || row.lead_phone || metadata.customer_phone || null, city: row.followup_city || metadata.city || '', client_type: row.client_type || metadata.client_type || 'unknown', lead_status: statusTags.normalize(row.lead_status || metadata.lead_status), follow_up_type: pendingType, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.time, priority: row.priority, lifecycle_status: row.status, status: displayStatus({ ...metadata, status: row.status, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.due_time }), last_activity_at: row.relationship_activity_at || metadata.last_activity_at || row.updated_at, last_activity_description: row.relationship_activity_description || metadata.last_activity_description || row.notes || '', last_activity_by: row.relationship_activity_by || metadata.last_activity_by || '', notes: row.notes, completed_at: row.completed_at, assigned_agent_id: row.assigned_agent_id_legacy || metadata.assigned_agent_id || null, assigned_agent: row.assigned_agent || metadata.assigned_agent || 'Unassigned', assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, followup_tags: Array.isArray(row.relationship_tags) ? row.relationship_tags.filter(statusTags.isValidTag) : metadata.followup_tags || (metadata.followup_tag ? [metadata.followup_tag] : []), workspace_id: row.workspace_id, cancelled_by_closure: row.cancelled_by_closure, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, customer_id: row.customer_id_legacy || metadata.customer_id || null, customer_name: row.customer_name || row.lead_name || metadata.customer_name || metadata.lead_name || null, lead_name: row.lead_name || metadata.lead_name || null, phone: primaryPhone?.number || row.customer_phone || row.lead_phone || metadata.phone || metadata.customer_phone || null, customer_phone: primaryPhone?.number || row.customer_phone || row.lead_phone || metadata.customer_phone || null, phone_numbers: phoneNumbers, phone_country_code: primaryPhone?.country_code || row.relationship_country_code || metadata.phone_country_code || null, phone_country_name: primaryPhone?.country_name || metadata.phone_country_name || null, city: followUpCity.canonical, city_key: followUpCity.key, city_province: followUpCity.province, client_type: row.client_type || metadata.client_type || 'unknown', lead_status: statusTags.normalize(row.lead_status || metadata.lead_status), follow_up_type: pendingType, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.time, priority: row.priority, lifecycle_status: row.status, status: displayStatus({ ...metadata, status: row.status, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.due_time }), last_activity_at: row.relationship_activity_at || metadata.last_activity_at || row.updated_at, last_activity_description: row.relationship_activity_description || metadata.last_activity_description || row.notes || '', last_activity_by: row.relationship_activity_by || metadata.last_activity_by || '', notes: row.notes, completed_at: row.completed_at, assigned_agent_id: row.assigned_agent_id_legacy || metadata.assigned_agent_id || null, assigned_agent: row.assigned_agent || metadata.assigned_agent || 'Unassigned', assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function taskRecord(row) {
@@ -1035,6 +1163,38 @@ function createNeonRepository(sql) {
     return clientTypeSqlFromPhone(phone);
   }
 
+  function storedPhoneSearchSql(leadIdExpression, parameter) {
+    const queryDigits = `regexp_replace(${parameter}, '[^0-9]', '', 'g')`;
+    const storedDigits = `regexp_replace(coalesce(phone.normalized_e164, phone.raw_number, ''), '[^0-9]', '', 'g')`;
+    return `EXISTS (
+      SELECT 1
+      FROM crm.lead_phone_numbers phone
+      WHERE phone.lead_id=${leadIdExpression}
+        AND phone.deleted_at IS NULL
+        AND (
+          lower(phone.raw_number) LIKE ${parameter}
+          OR lower(coalesce(phone.normalized_e164,'')) LIKE ${parameter}
+          OR (length(${queryDigits}) >= 3 AND ${storedDigits} LIKE '%' || ${queryDigits} || '%')
+        )
+    )`;
+  }
+
+  function storedPhoneMatchSql(leadIdExpression, parameter) {
+    const queryDigits = `regexp_replace(${parameter}, '[^0-9]', '', 'g')`;
+    const storedDigits = `regexp_replace(coalesce(phone.normalized_e164, phone.raw_number, ''), '[^0-9]', '', 'g')`;
+    return `EXISTS (
+      SELECT 1
+      FROM crm.lead_phone_numbers phone
+      WHERE phone.lead_id=${leadIdExpression}
+        AND phone.deleted_at IS NULL
+        AND nullif(${queryDigits}, '') IS NOT NULL
+        AND (
+          ${storedDigits} = ${queryDigits}
+          OR (length(${storedDigits}) >= 10 AND length(${queryDigits}) >= 10 AND right(${storedDigits}, 10) = right(${queryDigits}, 10))
+        )
+    )`;
+  }
+
   async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, pagination = null }) {
     const scoped = await scope(workspace, user, 'l', { allSalesManagerLeads }); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     const clientTypeExpression = clientTypeSqlExpression('l');
@@ -1071,7 +1231,7 @@ function createNeonRepository(sql) {
       const tokenConditions = searchTokens.map(token => {
         params.push(`%${token}%`);
         const p = '$' + params.length;
-        return `(${searchableFields.map(field => `${field} LIKE ${p}`).join(' OR ')} OR EXISTS (SELECT 1 FROM crm.lead_notes n WHERE n.lead_id=l.id AND n.deleted_at IS NULL AND lower(regexp_replace(n.note, '\\s+', ' ', 'g')) LIKE ${p}) OR EXISTS (SELECT 1 FROM crm.lead_activities a WHERE a.lead_id=l.id AND lower(regexp_replace(a.description, '\\s+', ' ', 'g')) LIKE ${p}) OR EXISTS (SELECT 1 FROM crm.audit_events a WHERE a.entity_id=l.id AND a.workspace_id=l.workspace_id AND lower(regexp_replace(a.after_data::text, '\\s+', ' ', 'g')) LIKE ${p}))`;
+        return `(${searchableFields.map(field => `${field} LIKE ${p}`).join(' OR ')} OR ${storedPhoneSearchSql('l.id', p)} OR EXISTS (SELECT 1 FROM crm.lead_notes n WHERE n.lead_id=l.id AND n.deleted_at IS NULL AND lower(regexp_replace(n.note, '\\s+', ' ', 'g')) LIKE ${p}) OR EXISTS (SELECT 1 FROM crm.lead_activities a WHERE a.lead_id=l.id AND lower(regexp_replace(a.description, '\\s+', ' ', 'g')) LIKE ${p}) OR EXISTS (SELECT 1 FROM crm.audit_events a WHERE a.entity_id=l.id AND a.workspace_id=l.workspace_id AND lower(regexp_replace(a.after_data::text, '\\s+', ' ', 'g')) LIKE ${p}))`;
       });
       if (tokenConditions.length) conditions.push(tokenConditions.join(' AND '));
     }
@@ -1097,7 +1257,7 @@ function createNeonRepository(sql) {
 
   async function findLeadDuplicate(workspace, { phone = '', email = '', externalLeadId = '' } = {}) {
     const conditions = ['l.workspace_id = $1', 'l.deleted_at IS NULL']; const params = [workspace]; const matches = [];
-    if (phone) { params.push(phone); const p = `$${params.length}`; matches.push(`(regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g') OR (length(regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g')) >= 10 AND length(regexp_replace(${p}, '[^0-9]', '', 'g')) >= 10 AND right(regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g'), 10) = right(regexp_replace(${p}, '[^0-9]', '', 'g'), 10)))`); }
+    if (phone) { params.push(phone); const p = `$${params.length}`; matches.push(`(regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g') OR (length(regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g')) >= 10 AND length(regexp_replace(${p}, '[^0-9]', '', 'g')) >= 10 AND right(regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g'), 10) = right(regexp_replace(${p}, '[^0-9]', '', 'g'), 10)) OR ${storedPhoneMatchSql('l.id', p)})`); }
     if (email) { params.push(String(email).toLowerCase()); matches.push(`lower(coalesce(l.email, '')) = $${params.length}`); }
     if (externalLeadId) { params.push(String(externalLeadId)); matches.push(`l.external_lead_id = $${params.length}`); }
     if (!matches.length) return null;
@@ -1111,7 +1271,7 @@ function createNeonRepository(sql) {
     const customerParams = [workspace];
     const customerMatches = [];
     const hasStrongIdentity = Boolean(String(phone || '').trim() || String(whatsapp || '').trim() || String(email || '').trim() || String(externalLeadId || '').trim() || String(formId || '').trim());
-    const addCustomerPhone = value => { if (value) { customerParams.push(value); const p = `$${customerParams.length}`; customerMatches.push(`regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g') OR regexp_replace(coalesce(c.whatsapp_number, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g')`); } };
+    const addCustomerPhone = value => { if (value) { customerParams.push(value); const p = `$${customerParams.length}`; customerMatches.push(`regexp_replace(coalesce(c.phone, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g') OR regexp_replace(coalesce(c.whatsapp_number, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g') OR ${storedPhoneMatchSql('c.lead_id', p)}`); } };
     addCustomerPhone(phone); addCustomerPhone(whatsapp);
     if (email) { customerParams.push(String(email).toLowerCase()); customerMatches.push(`lower(coalesce(c.email, '')) = $${customerParams.length}`); }
     if (fullName && !hasStrongIdentity) { customerParams.push(String(fullName).trim().toLowerCase()); customerMatches.push(`lower(trim(coalesce(c.full_name, ''))) = $${customerParams.length}`); }
@@ -1125,7 +1285,7 @@ function createNeonRepository(sql) {
     const leadConditions = ['l.workspace_id = $1', 'l.deleted_at IS NULL'];
     const leadParams = [workspace];
     const leadMatches = [];
-    const addLeadPhone = value => { if (value) { leadParams.push(value); const p = `$${leadParams.length}`; leadMatches.push(`regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g') OR regexp_replace(coalesce(l.whatsapp_number, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g')`); } };
+    const addLeadPhone = value => { if (value) { leadParams.push(value); const p = `$${leadParams.length}`; leadMatches.push(`regexp_replace(coalesce(l.phone, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g') OR regexp_replace(coalesce(l.whatsapp_number, ''), '[^0-9]', '', 'g') = regexp_replace(${p}, '[^0-9]', '', 'g') OR ${storedPhoneMatchSql('l.id', p)}`); } };
     addLeadPhone(phone); addLeadPhone(whatsapp);
     if (email) { leadParams.push(String(email).toLowerCase()); leadMatches.push(`lower(coalesce(l.email, '')) = $${leadParams.length}`); }
     if (fullName && !hasStrongIdentity) { leadParams.push(String(fullName).trim().toLowerCase()); leadMatches.push(`lower(trim(coalesce(l.full_name, ''))) = $${leadParams.length}`); }
@@ -1226,6 +1386,7 @@ function createNeonRepository(sql) {
   }
 
   async function createLead({ workspaceId: workspace, actor, lead }) {
+    lead = withContactGeo(lead);
     if (!statusTags.isValid(lead.status || 'New')) throw new Error('Invalid lead status.');
     await listLeadConfiguration(workspace, 'lead-statuses');
     const legacyId = lead.legacy_id || `lead_${crypto.randomUUID()}`; const actorId = await resolveUserId(workspace, actor.id); const agentId = await resolveUserId(workspace, lead.assigned_agent_id); const teamId = await resolveTeamId(workspace, lead.assigned_team_id || actor.team_id); const receivedAt = leadReceivedAt(lead);
@@ -1254,26 +1415,58 @@ function createNeonRepository(sql) {
     return result;
   }
 
+  async function transitionOpportunityWithContact(workspace, identifier, actor, status, reason, details, origin, contactPatch) {
+    const current = await getLead(workspace, identifier);
+    if (!current || !canViewOwnedRecord(actor, current)) throw new Error('Opportunity is outside your ownership scope.');
+    const leadId = await resolveLeadId(workspace, identifier);
+    const actorId = await resolveUserId(workspace, actor.id);
+    const normalizedDetails = { ...details, ...contactPatch.columns };
+    const transitioned = await repositoryTransaction(async tx => {
+      const rows = await tx.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)', [workspace, leadId, actorId, status, reason || 'Not Interested', JSON.stringify(normalizedDetails), origin]);
+      const phone = Object.prototype.hasOwnProperty.call(contactPatch.columns, 'phone') ? contactPatch.columns.phone : current.phone ?? null;
+      const whatsapp = Object.prototype.hasOwnProperty.call(contactPatch.columns, 'whatsapp_number') ? contactPatch.columns.whatsapp_number : current.whatsapp_number ?? null;
+      const city = Object.prototype.hasOwnProperty.call(contactPatch.columns, 'city') ? contactPatch.columns.city : current.city ?? null;
+      const metadata = JSON.stringify(contactPatch.metadata);
+      await tx.query('UPDATE crm.leads SET phone=$1,whatsapp_number=$2,city=$3,metadata=metadata || $4::jsonb,updated_at=now() WHERE workspace_id=$5 AND id=$6 AND deleted_at IS NULL', [phone, whatsapp, city, metadata, workspace, leadId]);
+      await tx.query('UPDATE crm.customers SET phone=$1,whatsapp_number=$2,metadata=metadata || $3::jsonb,updated_at=now() WHERE workspace_id=$4 AND lead_id=$5 AND deleted_at IS NULL', [phone, whatsapp, metadata, workspace, leadId]);
+      return Boolean(rows[0]?.transition_opportunity);
+    });
+    const result = await getLead(workspace, identifier);
+    if (transitioned && result?.status === 'Not Interested') await createOpportunityNotInterestedNotifications(workspace, leadId, result, actor);
+    return result;
+  }
+
   async function updateLead(workspace, identifier, actor, patch) {
     const before = await getLead(workspace,identifier);
     if (closureRequested(patch,before) || patch.status !== undefined) {
       // Persist form edits and the lifecycle command together.
-      const result=await transitionOpportunity(workspace,identifier,actor,closureRequested(patch,before) ? 'Not Interested' : patch.status,patch.closure_reason,patch);
+      const transitionContact = contactFieldsForPatch(patch, before || {});
+      const targetStatus = closureRequested(patch,before) ? 'Not Interested' : patch.status;
+      const result = transitionContact
+        ? await transitionOpportunityWithContact(workspace, identifier, actor, targetStatus, patch.closure_reason, patch, 'lead', transitionContact)
+        : await transitionOpportunity(workspace,identifier,actor,targetStatus,patch.closure_reason,patch);
       if (!before.lifecycle_version && !['Not Interested'].includes(result.status) && (patch.tags !== undefined || patch.next_follow_up_at !== undefined)) await syncLeadFollowUpTag(workspace,actor,result);
       await ensureTaggedLeadCustomer(workspace, identifier, actor, patch.tags !== undefined ? patch : null, result);
       await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_status_updated');
       return getLead(workspace, identifier);
     }
     const id = await resolveLeadId(workspace, identifier); if (!id) return null; const current = await getLead(workspace, identifier); const fields = []; const params = []; const assign = (column, value) => { params.push(value); fields.push(`${column} = $${params.length}`); };
-    for (const column of ['full_name', 'phone', 'whatsapp_number', 'email', 'city', 'area', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline', 'priority']) if (patch[column] !== undefined) assign(column, patch[column]);
+    const contactPatch = contactFieldsForPatch(patch, current);
+    for (const column of ['full_name', 'email', 'area', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline', 'priority']) if (patch[column] !== undefined) assign(column, patch[column]);
+    if (contactPatch) for (const [column, value] of Object.entries(contactPatch.columns)) assign(column, value);
     if (patch.financing_required !== undefined) assign('financing_required', Boolean(patch.financing_required));
     if (patch.status !== undefined) { const rows = await sql.query('SELECT id FROM crm.lead_statuses WHERE workspace_id = $1 AND name = $2 LIMIT 1', [workspace, patch.status]); assign('status_id', rows[0]?.id || null); }
     if (patch.lead_source !== undefined) { const configuration = await ensureWebhookLeadConfiguration(workspace, current.status || 'New', patch.lead_source); assign('source_id', configuration.sourceRows[0]?.id || null); }
     if (patch.next_follow_up_at !== undefined) assign('next_follow_up_at', timestampValue(patch.next_follow_up_at));
-    if (patch.tags !== undefined) { params.push(JSON.stringify(normalizeTags(patch.tags))); fields.push(`metadata=jsonb_set(metadata,'{tags}',$${params.length}::jsonb,true)`); }
-    if (fields.length) { params.push(id); await sql.query(`UPDATE crm.leads SET ${fields.join(', ')}, updated_at = now() WHERE id = $${params.length}`, params); }
-    await pipeline.recordActivity(workspace, actor, { leadId: id, type: patch.tags !== undefined ? 'Tags updated' : 'Lead updated', description: patch.tags !== undefined ? `Tags: ${normalizeTags(patch.tags).join(', ') || 'None'}` : 'Lead details updated.' }); await insertAudit(workspace, actor, 'lead_updated', 'lead', id, patch); await enqueueOutbox(workspace,'lead_updated','lead',id,patch); if (patch.status !== undefined) await sql.query('UPDATE crm.customers SET customer_status=$1,updated_at=now() WHERE workspace_id=$2 AND lead_id=$3 AND deleted_at IS NULL',[patch.status,workspace,id]);
-    if (patch.tags !== undefined) await sql.query("UPDATE crm.customers SET metadata=jsonb_set(metadata,'{tags}',$3::jsonb,true),updated_at=now() WHERE workspace_id=$1 AND lead_id=$2 AND deleted_at IS NULL",[workspace,id,JSON.stringify(normalizeTags(patch.tags))]);
+    const metadataPatch = { ...(contactPatch?.metadata || {}) };
+    if (patch.tags !== undefined) metadataPatch.tags = normalizeTags(patch.tags);
+    if (Object.keys(metadataPatch).length) { params.push(JSON.stringify(metadataPatch)); fields.push(`metadata=metadata || $${params.length}::jsonb`); }
+    if (fields.length || patch.tags !== undefined || contactPatch) await repositoryTransaction(async tx => {
+      if (fields.length) { params.push(id); await tx.query(`UPDATE crm.leads SET ${fields.join(', ')}, updated_at = now() WHERE id = $${params.length}`, params); }
+      if (patch.tags !== undefined) await tx.query("UPDATE crm.customers SET metadata=jsonb_set(metadata,'{tags}',$3::jsonb,true),updated_at=now() WHERE workspace_id=$1 AND lead_id=$2 AND deleted_at IS NULL",[workspace,id,JSON.stringify(normalizeTags(patch.tags))]);
+      if (contactPatch) await tx.query(`UPDATE crm.customers SET phone=$1,whatsapp_number=$2,metadata=metadata || $3::jsonb,updated_at=now() WHERE workspace_id=$4 AND lead_id=$5 AND deleted_at IS NULL`, [Object.prototype.hasOwnProperty.call(contactPatch.columns, 'phone') ? contactPatch.columns.phone : current.phone ?? null, Object.prototype.hasOwnProperty.call(contactPatch.columns, 'whatsapp_number') ? contactPatch.columns.whatsapp_number : current.whatsapp_number ?? null, JSON.stringify(contactPatch.metadata), workspace, id]);
+    });
+    await pipeline.recordActivity(workspace, actor, { leadId: id, type: patch.tags !== undefined ? 'Tags updated' : 'Lead updated', description: patch.tags !== undefined ? `Tags: ${normalizeTags(patch.tags).join(', ') || 'None'}` : 'Lead details updated.' }); await insertAudit(workspace, actor, 'lead_updated', 'lead', id, patch); await enqueueOutbox(workspace,'lead_updated','lead',id,patch);
     const updated = await getLead(workspace, identifier); if (patch.tags !== undefined) await ensureTaggedLeadCustomer(workspace, identifier, actor, patch, updated); if (patch.tags !== undefined || patch.next_follow_up_at !== undefined) await syncLeadFollowUpTag(workspace, actor, await getLead(workspace, identifier)); await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_updated'); return getLead(workspace, identifier);
   }
 
@@ -1351,6 +1544,27 @@ function createNeonRepository(sql) {
                 OR crm.normalize_phone_for_match(coalesce(l.phone, ''))=crm.normalize_phone_for_match(coalesce(duplicate.whatsapp_number, ''))
                 OR crm.normalize_phone_for_match(coalesce(l.whatsapp_number, ''))=crm.normalize_phone_for_match(coalesce(duplicate.phone, ''))
                 OR crm.normalize_phone_for_match(coalesce(l.whatsapp_number, ''))=crm.normalize_phone_for_match(coalesce(duplicate.whatsapp_number, ''))
+              )
+              AND (
+                lower(btrim(coalesce(l.full_name, '')))=lower(btrim(coalesce(duplicate.full_name, '')))
+                OR (
+                  nullif(lower(btrim(l.email)), '') IS NOT NULL
+                  AND nullif(lower(btrim(duplicate.email)), '') IS NOT NULL
+                  AND lower(btrim(l.email))=lower(btrim(duplicate.email))
+                )
+              )
+            )
+            OR (
+              EXISTS (
+                SELECT 1
+                FROM crm.lead_phone_numbers current_phone
+                JOIN crm.lead_phone_numbers duplicate_phone
+                  ON duplicate_phone.lead_id=duplicate.id
+                 AND duplicate_phone.deleted_at IS NULL
+                 AND nullif(crm.normalize_phone_for_match(coalesce(duplicate_phone.normalized_e164, duplicate_phone.raw_number)), '')
+                     = nullif(crm.normalize_phone_for_match(coalesce(current_phone.normalized_e164, current_phone.raw_number)), '')
+                WHERE current_phone.lead_id=l.id
+                  AND current_phone.deleted_at IS NULL
               )
               AND (
                 lower(btrim(coalesce(l.full_name, '')))=lower(btrim(coalesce(duplicate.full_name, '')))
@@ -1795,7 +2009,7 @@ function createNeonRepository(sql) {
       else { params.push(await resolveUserId(workspace, agentId)); conditions.push('c.assigned_agent_id = $' + params.length); }
     }
     addDateBounds(conditions, params, "COALESCE(l.received_at AT TIME ZONE 'Asia/Karachi', l.created_at AT TIME ZONE 'Asia/Karachi', c.created_at AT TIME ZONE 'Asia/Karachi')::date", dateFrom, dateTo);
-    if (search) { params.push(`%${String(search).toLowerCase()}%`); const p = '$' + params.length; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.email,'')) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR lower(coalesce(c.metadata->>'city','')) LIKE ${p} OR lower(coalesce(c.metadata->>'interested_in','')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p} OR EXISTS (SELECT 1 FROM crm.customer_notes n WHERE n.customer_id=c.id AND n.deleted_at IS NULL AND lower(n.note) LIKE ${p}) OR EXISTS (SELECT 1 FROM crm.customer_activities a WHERE a.customer_id=c.id AND lower(a.description) LIKE ${p}))`); }
+    if (search) { params.push(`%${String(search).toLowerCase()}%`); const p = '$' + params.length; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.email,'')) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR ${storedPhoneSearchSql('c.lead_id', p)} OR lower(coalesce(c.metadata->>'city','')) LIKE ${p} OR lower(coalesce(c.metadata->>'interested_in','')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p} OR EXISTS (SELECT 1 FROM crm.customer_notes n WHERE n.customer_id=c.id AND n.deleted_at IS NULL AND lower(n.note) LIKE ${p}) OR EXISTS (SELECT 1 FROM crm.customer_activities a WHERE a.customer_id=c.id AND lower(a.description) LIKE ${p}))`); }
     const where = conditions.join(' AND ');
     if (pagination) {
       const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${customerSelect} WHERE ${where}) scoped_customers`, params);
@@ -1812,11 +2026,40 @@ function createNeonRepository(sql) {
   async function getCustomer(workspace, identifier) { const id = await resolveCustomerId(workspace, identifier); if (!id) return null; const rows = await sql.query(`${customerSelect} WHERE c.id = $1 AND c.deleted_at IS NULL LIMIT 1`, [id]); return rows[0] ? customerRecord(rows[0]) : null; }
   async function updateCustomer(workspace, identifier, actor, patch) {
     const before=await getCustomer(workspace,identifier);
+    if (!before) return null;
     if (closureRequested(patch,before) || patch.customer_status !== undefined) {
-      await transitionOpportunity(workspace,before.lead_id,actor,closureRequested(patch,before) ? 'Not Interested' : patch.customer_status,patch.closure_reason,patch,'customer');
+      const transitionContact = contactFieldsForPatch(patch, before);
+      const targetStatus = closureRequested(patch,before) ? 'Not Interested' : patch.customer_status;
+      if (transitionContact) await transitionOpportunityWithContact(workspace, before.lead_id, actor, targetStatus, patch.closure_reason, patch, 'customer', transitionContact);
+      else await transitionOpportunity(workspace,before.lead_id,actor,targetStatus,patch.closure_reason,patch,'customer');
       await markLeadAssignmentActioned(workspace, before.lead_id, actor, 'customer_status_updated');
       return getCustomer(workspace,identifier);
-    } const id = await resolveCustomerId(workspace, identifier); if (!id) return null; const current = await getCustomer(workspace, identifier); const fields=[]; const params=[]; const assign=(column,value)=>{params.push(value);fields.push(`${column} = $${params.length}`)}; for(const column of ['full_name','phone','whatsapp_number','email']) if(patch[column]!==undefined)assign(column,patch[column]); if(patch.customer_status!==undefined)assign('customer_status',patch.customer_status); if(Object.keys(patch).some(key=>!['full_name','phone','whatsapp_number','email','customer_status'].includes(key))) { const metadata = Object.fromEntries(Object.entries(patch).filter(([key])=>['city','area','preferred_contact_method','interested_in','property_type','budget','preferred_location','purpose','buying_timeline','financing_required','lead_source','priority','tags'].includes(key))); if (patch.tags !== undefined) metadata.tags = normalizeTags(patch.tags); params.push(JSON.stringify(metadata));fields.push(`metadata=metadata || $${params.length}::jsonb`); } if(fields.length){params.push(id);await sql.query(`UPDATE crm.customers SET ${fields.join(',')},updated_at=now() WHERE id=$${params.length}`,params)} if (patch.customer_status !== undefined) await sql.query('UPDATE crm.leads SET status_id=(SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name=$2 LIMIT 1),updated_at=now() WHERE workspace_id=$1 AND id=(SELECT lead_id FROM crm.customers WHERE id=$3) AND deleted_at IS NULL',[workspace,patch.customer_status,id]); if (patch.tags !== undefined) await sql.query("UPDATE crm.leads SET metadata=jsonb_set(metadata,'{tags}',$3::jsonb,true),updated_at=now() WHERE workspace_id=$1 AND id=(SELECT lead_id FROM crm.customers WHERE id=$2) AND deleted_at IS NULL",[workspace,id,JSON.stringify(normalizeTags(patch.tags))]); await pipeline.recordActivity(workspace,actor,{customerId:id,type:patch.tags !== undefined ? 'Tags updated' : 'Customer updated',description:patch.tags !== undefined ? `Tags: ${normalizeTags(patch.tags).join(', ') || 'None'}` : 'Customer details updated.'}); await insertAudit(workspace,actor,'customer_updated','customer',id,patch); await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_updated'); return getCustomer(workspace,identifier); }
+    }
+    const id = await resolveCustomerId(workspace, identifier);
+    if (!id) return null;
+    const current = await getCustomer(workspace, identifier);
+    const fields=[]; const params=[];
+    const assign=(column,value)=>{params.push(value);fields.push(`${column} = $${params.length}`);};
+    const contactPatch = contactFieldsForPatch(patch, current);
+    for(const column of ['full_name','email']) if(patch[column]!==undefined) assign(column,patch[column]);
+    if (contactPatch) {
+      assign('phone', Object.prototype.hasOwnProperty.call(contactPatch.columns, 'phone') ? contactPatch.columns.phone : current.phone ?? null);
+      assign('whatsapp_number', Object.prototype.hasOwnProperty.call(contactPatch.columns, 'whatsapp_number') ? contactPatch.columns.whatsapp_number : current.whatsapp_number ?? null);
+    }
+    const metadata = Object.fromEntries(Object.entries(patch).filter(([key])=>['area','preferred_contact_method','interested_in','property_type','budget','preferred_location','purpose','buying_timeline','financing_required','lead_source','priority','tags'].includes(key)));
+    Object.assign(metadata, contactPatch?.metadata || {});
+    if (patch.tags !== undefined) metadata.tags = normalizeTags(patch.tags);
+    if (Object.keys(metadata).length) { params.push(JSON.stringify(metadata)); fields.push(`metadata=metadata || $${params.length}::jsonb`); }
+    if (fields.length || patch.tags !== undefined || contactPatch) await repositoryTransaction(async tx => {
+      if(fields.length){params.push(id);await tx.query(`UPDATE crm.customers SET ${fields.join(',')},updated_at=now() WHERE id=$${params.length}`,params);}
+      if (patch.tags !== undefined) await tx.query("UPDATE crm.leads SET metadata=jsonb_set(metadata,'{tags}',$3::jsonb,true),updated_at=now() WHERE workspace_id=$1 AND id=(SELECT lead_id FROM crm.customers WHERE id=$2) AND deleted_at IS NULL",[workspace,id,JSON.stringify(normalizeTags(patch.tags))]);
+      if (contactPatch) await tx.query(`UPDATE crm.leads SET phone=$1,whatsapp_number=$2,city=$3,metadata=metadata || $4::jsonb,updated_at=now() WHERE workspace_id=$5 AND id=(SELECT lead_id FROM crm.customers WHERE id=$6) AND deleted_at IS NULL`, [Object.prototype.hasOwnProperty.call(contactPatch.columns, 'phone') ? contactPatch.columns.phone : current.phone ?? null, Object.prototype.hasOwnProperty.call(contactPatch.columns, 'whatsapp_number') ? contactPatch.columns.whatsapp_number : current.whatsapp_number ?? null, Object.prototype.hasOwnProperty.call(contactPatch.columns, 'city') ? contactPatch.columns.city : current.city ?? null, JSON.stringify(contactPatch.metadata), workspace, id]);
+    });
+    await pipeline.recordActivity(workspace,actor,{customerId:id,type:patch.tags !== undefined ? 'Tags updated' : 'Customer updated',description:patch.tags !== undefined ? `Tags: ${normalizeTags(patch.tags).join(', ') || 'None'}` : 'Customer details updated.'});
+    await insertAudit(workspace,actor,'customer_updated','customer',id,patch);
+    await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_updated');
+    return getCustomer(workspace,identifier);
+  }
   async function deleteCustomer(workspace, identifier, actor) { const id = await resolveCustomerId(workspace, identifier); if (!id) return null; const rows = await sql.query('UPDATE crm.customers SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, legacy_id', [id]); if (!rows[0]) return null; await insertAudit(workspace, actor, 'customer_deleted', 'customer', id, { legacy_id: rows[0].legacy_id }); return { id: rows[0].legacy_id || rows[0].id }; }
   async function changeCustomerStatus(workspace, identifier, actor, status, reason) {
     if(!statusTags.isValid(status)) return null;
@@ -1890,11 +2133,13 @@ function createNeonRepository(sql) {
   // substitute for a missing relationship or owner.
   const followUpSelect = `SELECT f.*,l.id AS relationship_lead_id,c.id AS relationship_customer_id,
     coalesce(c.metadata->'tags',l.metadata->'tags') AS relationship_tags,
+    coalesce(c.metadata->'phone_numbers',l.metadata->'phone_numbers','[]'::jsonb) AS relationship_phone_numbers,
+    coalesce(nullif(c.metadata->>'phone_country_code',''),nullif(l.metadata->>'phone_country_code','')) AS relationship_country_code,
     coalesce(c.metadata->>'last_activity_at',l.metadata->>'last_activity_at') AS relationship_activity_at,
     coalesce(c.metadata->>'last_activity_description',l.metadata->>'last_activity_description') AS relationship_activity_description,
     coalesce(c.metadata->>'last_activity_by',l.metadata->>'last_activity_by') AS relationship_activity_by,
-      coalesce(l.legacy_id,l.id::text) AS lead_id_legacy,l.full_name AS lead_name,l.phone AS lead_phone,to_jsonb(l)->>'lead_temperature' AS lead_temperature,ls.name AS lead_status,
-    coalesce(c.legacy_id,c.id::text) AS customer_id_legacy,c.full_name AS customer_name,c.phone AS customer_phone,
+      coalesce(l.legacy_id,l.id::text) AS lead_id_legacy,l.full_name AS lead_name,l.phone AS lead_phone,l.whatsapp_number AS lead_whatsapp_number,to_jsonb(l)->>'lead_temperature' AS lead_temperature,ls.name AS lead_status,
+    coalesce(c.legacy_id,c.id::text) AS customer_id_legacy,c.full_name AS customer_name,c.phone AS customer_phone,c.whatsapp_number AS customer_whatsapp_number,
     coalesce(nullif(c.metadata->>'city',''), nullif(l.city,''), '') AS followup_city,
     ${clientTypeSqlFromPhone("regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '^=', '')")} AS client_type,
     coalesce(au.legacy_id,au.id::text) AS assigned_agent_id_legacy,au.full_name AS assigned_agent,
@@ -1911,6 +2156,15 @@ function createNeonRepository(sql) {
     JOIN crm.users au ON au.id=f.assigned_agent_id AND au.workspace_id=f.workspace_id AND au.deleted_at IS NULL
     LEFT JOIN crm.teams t ON t.id=f.assigned_team_id AND t.workspace_id=f.workspace_id
     LEFT JOIN crm.users cu ON cu.id=f.created_by AND cu.workspace_id=f.workspace_id`;
+
+  function followUpComputedStatusSql(alias = '') {
+    const column = name => alias ? `${alias}.${name}` : name;
+    return `CASE
+      WHEN ${column('status')} NOT IN ('Completed','Cancelled') AND ${column('completed_at')} IS NULL AND ${column('due_at')} <= now() THEN 'Overdue'
+      WHEN lower(coalesce(${column('metadata')}->>'outcome',''))='contacted' AND ${column('status')} IN ('Completed','Rescheduled','Contacted') THEN 'Contacted'
+      WHEN ${column('status')}='Overdue' THEN 'Pending'
+      ELSE coalesce(${column('status')},'Pending') END`;
+  }
 
   async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, customerId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', taskGroup = '', overdueTask = '', leadStatus = '', priority = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
     if (customStart && customEnd && customEnd < customStart) [customStart, customEnd] = [customEnd, customStart];
@@ -1939,6 +2193,8 @@ function createNeonRepository(sql) {
       conditions.push("coalesce(f.metadata->>'consolidated_into','') = ''");
     }
     if (!includeCompleted) conditions.push("f.status NOT IN ('Completed','Cancelled')");
+    const authorizedConditions = [...conditions];
+    const authorizedParams = [...params];
     if (agentId) { params.push(await resolveUserId(workspace, agentId)); conditions.push(`f.assigned_agent_id=$${params.length}`); }
     if (type) { params.push(type); conditions.push(`f.follow_up_type=$${params.length}`); }
     if (taskType) {
@@ -1962,7 +2218,10 @@ function createNeonRepository(sql) {
     if (priority) { params.push(priority); conditions.push(`f.priority=$${params.length}`); }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`(${clientTypeSqlFromPhone("regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '^=', '')")} = $${params.length})`); }
     if (city) { params.push(String(city).trim().toLowerCase()); conditions.push(`lower(btrim(coalesce(nullif(c.metadata->>'city',''), nullif(l.city,''), ''))) = $${params.length}`); }
-    if (search) { params.push(`%${String(search).toLowerCase()}%`); const p=`$${params.length}`; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR lower(coalesce(f.follow_up_type,'')) LIKE ${p} OR lower(coalesce(f.notes,'')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p})`); }
+    if (search) { params.push(`%${String(search).toLowerCase()}%`); const p=`$${params.length}`; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR ${storedPhoneSearchSql('l.id', p)} OR lower(coalesce(f.follow_up_type,'')) LIKE ${p} OR lower(coalesce(f.notes,'')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p})`); }
+    if (status) { params.push(status); conditions.push(`${followUpComputedStatusSql('f')}=$${params.length}`); }
+    const summaryConditions = [...conditions];
+    const summaryParams = [...params];
     const localDate = "(f.due_at AT TIME ZONE 'Asia/Karachi')::date"; const today = "(now() AT TIME ZONE 'Asia/Karachi')::date";
     if (selectedDate) { params.push(selectedDate); conditions.push(`${localDate}=$${params.length}::date`); }
     else if (dateFilter === 'today') conditions.push(`${localDate}=${today}`);
@@ -1970,7 +2229,7 @@ function createNeonRepository(sql) {
     else if (dateFilter === 'tomorrow') conditions.push(`${localDate}=${today}+1`);
     else if (dateFilter === 'week') conditions.push(`${localDate}>=${today} AND ${localDate}<${today}+7`);
     else if (dateFilter === 'month') conditions.push(`date_trunc('month', ${localDate})=date_trunc('month', ${today})`);
-    else if (dateFilter === 'overdue') conditions.push(`f.status NOT IN ('Completed','Cancelled') AND f.completed_at IS NULL AND f.due_at < now()`);
+    else if (dateFilter === 'overdue') conditions.push(`f.status NOT IN ('Completed','Cancelled') AND f.completed_at IS NULL AND f.due_at <= now()`);
     else if (dateFilter === 'custom') {
       if (customStart) { params.push(customStart); conditions.push(`${localDate}>=$${params.length}::date`); }
       if (customEnd) { params.push(customEnd); conditions.push(`${localDate}<=$${params.length}::date`); }
@@ -1987,25 +2246,25 @@ function createNeonRepository(sql) {
         conditions.push(`(lower(f.follow_up_type)=ANY($${params.length - 1}::text[]) OR lower(coalesce(f.metadata->>'task_type',''))=$${params.length})`);
       }
     }
-    if (status) {
-      if (status === 'Overdue') conditions.push(`f.status NOT IN ('Completed','Cancelled') AND f.completed_at IS NULL AND f.due_at < now()`);
-      else { params.push(status); conditions.push(`f.status=$${params.length}`); }
-    }
     const where = conditions.join(' AND ');
     const baseSelect = followUpSelect.replace('SELECT f.*,', 'SELECT f.*, c.id AS customer_db_id,');
     const open = "(status NOT IN ('Completed','Cancelled') AND completed_at IS NULL)";
-    const uniqueSql = `SELECT DISTINCT ON (customer_db_id) * FROM (${baseSelect} WHERE ${where}) scoped_followups
+    const uniqueSqlFor = scopedWhere => `SELECT DISTINCT ON (customer_db_id) * FROM (${baseSelect} WHERE ${scopedWhere}) scoped_followups
       ORDER BY customer_db_id, CASE WHEN ${open} THEN 0 ELSE 1 END,
       CASE WHEN ${open} THEN due_at END ASC NULLS LAST,
       CASE WHEN NOT ${open} THEN updated_at END DESC NULLS LAST, id DESC`;
+    const uniqueSql = uniqueSqlFor(where);
+    const authorizedUniqueSql = uniqueSqlFor(authorizedConditions.join(' AND '));
+    const summaryUniqueSql = uniqueSqlFor(summaryConditions.join(' AND '));
+    const computedStatusSql = followUpComputedStatusSql();
     const statusSortSql = `CASE
-      WHEN status NOT IN ('Completed','Cancelled') AND completed_at IS NULL AND due_at < now() THEN 0
-      WHEN status='Pending' THEN 1
-      WHEN lower(coalesce(metadata->>'outcome',''))='contacted' OR status='Contacted' THEN 2
-      WHEN status='Rescheduled' THEN 3
-      WHEN status='Missed' THEN 4
-      WHEN status='Completed' THEN 5
-      WHEN status='Cancelled' THEN 6
+      WHEN ${computedStatusSql}='Overdue' THEN 0
+      WHEN ${computedStatusSql}='Pending' THEN 1
+      WHEN ${computedStatusSql}='Contacted' THEN 2
+      WHEN ${computedStatusSql}='Rescheduled' THEN 3
+      WHEN ${computedStatusSql}='Missed' THEN 4
+      WHEN ${computedStatusSql}='Completed' THEN 5
+      WHEN ${computedStatusSql}='Cancelled' THEN 6
       ELSE 99 END`;
     const sortSql = {
       dueDate: 'due_at',
@@ -2018,8 +2277,34 @@ function createNeonRepository(sql) {
     if (pagination) {
       const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${uniqueSql}) unique_followups`, params);
       const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
-      const facetRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(followup_city),'') AS city FROM (${uniqueSql}) unique_followups ORDER BY city NULLS LAST`, params);
-      meta.filters = { cities: facetRows.map(row => row.city).filter(Boolean), clientTypes: ['local', 'international', 'unknown'] };
+      const summaryRows = await sql.query(`WITH filtered AS (${summaryUniqueSql})
+        SELECT COUNT(*)::bigint AS all_count,
+          COUNT(*) FILTER (WHERE ${computedStatusSql}='Overdue')::bigint AS overdue_count,
+          COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date)::bigint AS today_count,
+          COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date+1 AND ${computedStatusSql} NOT IN ('Completed','Cancelled'))::bigint AS tomorrow_count
+        FROM filtered`, summaryParams);
+      const taskGroupSql = `CASE
+        WHEN lower(coalesce(metadata->>'next_task_type',metadata->>'task_type',follow_up_type,'')) IN ('call','phone call') THEN 'Call'
+        WHEN lower(coalesce(metadata->>'next_task_type',metadata->>'task_type',follow_up_type,'')) IN ('message','whatsapp','sms','email','catalogue','catalogue sent') THEN 'Message'
+        WHEN lower(coalesce(metadata->>'next_task_type',metadata->>'task_type',follow_up_type,''))='closed won' THEN 'Closed Won'
+        ELSE 'Meeting' END`;
+      const facetRows = await sql.query(`WITH authorized AS (${authorizedUniqueSql})
+        SELECT
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',label,'count',count) ORDER BY label),'[]'::jsonb) FROM (SELECT assigned_agent_id_legacy AS value,coalesce(assigned_agent,'Unassigned') AS label,COUNT(*)::integer AS count FROM authorized WHERE assigned_agent_id_legacy IS NOT NULL GROUP BY assigned_agent_id_legacy,assigned_agent) f) AS agents,
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT NULLIF(BTRIM(followup_city),'') AS value,COUNT(*)::integer AS count FROM authorized WHERE NULLIF(BTRIM(followup_city),'') IS NOT NULL GROUP BY NULLIF(BTRIM(followup_city),'')) f) AS cities,
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',initcap(value),'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT coalesce(nullif(client_type,''),'unknown') AS value,COUNT(*)::integer AS count FROM authorized GROUP BY coalesce(nullif(client_type,''),'unknown')) f) AS client_types,
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT NULLIF(BTRIM(priority),'') AS value,COUNT(*)::integer AS count FROM authorized WHERE NULLIF(BTRIM(priority),'') IS NOT NULL GROUP BY NULLIF(BTRIM(priority),'')) f) AS priorities,
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT NULLIF(BTRIM(lead_status),'') AS value,COUNT(*)::integer AS count FROM authorized WHERE NULLIF(BTRIM(lead_status),'') IS NOT NULL GROUP BY NULLIF(BTRIM(lead_status),'')) f) AS lead_statuses,
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT ${computedStatusSql} AS value,COUNT(*)::integer AS count FROM authorized GROUP BY ${computedStatusSql}) f) AS statuses,
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT ${taskGroupSql} AS value,COUNT(*)::integer AS count FROM authorized GROUP BY ${taskGroupSql}) f) AS task_groups`, authorizedParams);
+      const summary = summaryRows[0] || {};
+      const facets = facetRows[0] || {};
+      meta.summary = { all: Number(summary.all_count || 0), overdue: Number(summary.overdue_count || 0), today: Number(summary.today_count || 0), tomorrow: Number(summary.tomorrow_count || 0) };
+      meta.facets = {
+        agents: jsonArray(facets.agents) || [], cities: jsonArray(facets.cities) || [], clientTypes: jsonArray(facets.client_types) || [],
+        priorities: jsonArray(facets.priorities) || [], leadStatuses: jsonArray(facets.lead_statuses) || [], statuses: jsonArray(facets.statuses) || [], taskGroups: jsonArray(facets.task_groups) || []
+      };
+      meta.filters = { cities: meta.facets.cities.map(item => item.value), clientTypes: meta.facets.clientTypes.map(item => item.value) };
       const limit=params.length+1; const offset=params.length+2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
       const rows = await sql.query(`SELECT * FROM (${uniqueSql}) unique_followups ORDER BY ${orderSql} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params,pagination.pageSize,pagination.offset]);
@@ -2078,7 +2363,16 @@ function createNeonRepository(sql) {
     const due = followUp?.due_date ? ` due ${followUp.due_date}${followUp.due_time ? ` at ${followUp.due_time}` : ''}` : '';
     const copy = eventKey === 'follow_up_overdue' ? `${customer} - ${type} is overdue.` : eventKey === 'follow_up_completed' ? `${customer} - ${type} was completed.` : `${customer} - ${type} scheduled${due}.`;
     const title = eventKey === 'follow_up_overdue' ? 'Follow-up overdue' : eventKey === 'follow_up_completed' ? 'Follow-up completed' : 'Follow-up scheduled';
-    const notification = await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key) VALUES ($1,$2,$3,$4,'follow_up',$5,$6) ON CONFLICT (user_id,dedupe_key) DO NOTHING RETURNING id`, [userId, eventKey, title, copy, followUpId, `${eventKey}:${followUpId}:${followUp?.due_date}:${followUp?.due_time}`]);
+    const notification = await sql.query(`INSERT INTO crm.notifications (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key)
+      VALUES ($1,$2,$3,$4,'follow_up',$5,$6)
+      ON CONFLICT (user_id,dedupe_key) DO UPDATE SET
+        event_key=EXCLUDED.event_key,title=EXCLUDED.title,message=EXCLUDED.message,
+        related_entity_type=EXCLUDED.related_entity_type,related_entity_id=EXCLUDED.related_entity_id,
+        is_read=false,read_at=NULL,created_at=now()
+      WHERE crm.notifications.is_read
+        OR crm.notifications.title IS DISTINCT FROM EXCLUDED.title
+        OR crm.notifications.message IS DISTINCT FROM EXCLUDED.message
+      RETURNING id`, [userId, eventKey, title, copy, followUpId, `${eventKey}:${followUpId}:${followUp?.due_date}:${followUp?.due_time}`]);
     if (notification[0]) {
       const devices = await listMobilePushTokens(workspace, userId);
       sendExpoPushMessages(devices.map(device => ({ to: device.token, title, body: copy, data: { route: '/(tabs)/follow-ups', notificationId: notification[0].id, entityId: followUpId } }))).catch(error => console.error('Mobile push delivery failed:', error.message));
@@ -2263,35 +2557,74 @@ function createNeonRepository(sql) {
     return getFollowUp(workspace,identifier);
   }
 
-  async function saveFollowUpTaskCentre(workspace, identifier, actor, input = {}) {
+  async function saveFollowUpTaskCentre(workspace, identifier, actor, input = {}, command = {}) {
     const id = await resolveFollowUpId(workspace, identifier);
     const actorId = await resolveUserId(workspace, actor?.id);
     if (!id || !actorId) return null;
 
-    const { recent, next, selectedNext, terminal, terminalStatus, terminalDisposition, temperature, evidenceIds } = taskCentreContext(input);
-    assertManagerRemarksAccess(recent, actor);
-    if (!terminal) assertManagerRemarksAccess(selectedNext, actor);
-    const recentInput = input.recent;
-    const nextInput = terminal ? {} : input.next;
-    const recentRawNote = recentInput.notes ?? recentInput.note ?? '';
-    const nextRawNote = nextInput.notes ?? nextInput.note ?? nextInput.next_task_notes ?? '';
-    if (!String(recentRawNote).trim() && recent.task_type !== 'Message') throw new Error('Recent Task notes are required.');
-    if (!terminal && !String(nextRawNote).trim() && selectedNext.task_type !== 'Message') throw new Error('Next Pending Task notes are required.');
-    const recentNote = messageFormat.normalizeTaskNote(recent, String(recentRawNote).slice(0, 2000));
-    const nextNote = terminal ? '' : messageFormat.normalizeTaskNote(selectedNext, String(nextRawNote).slice(0, 2000));
-    const dueDate = String(nextInput.due_date ?? nextInput.next_due_date ?? '').trim();
-    const dueTime = String(nextInput.due_time ?? nextInput.next_due_time ?? '').trim();
-    const schedule = terminal ? null : validateFollowUpSchedule(dueDate, dueTime);
+    let validated;
+    try {
+      const idempotencyKey = normalizeFollowUpIdempotencyKey(command.idempotencyKey, { required: false });
+      const requestHash = idempotencyKey ? hashFollowUpCommandRequest(input) : '';
+      const expectedUpdatedAt = String(command.expectedUpdatedAt || input.expected_updated_at || '').trim();
+      if (expectedUpdatedAt && Number.isNaN(Date.parse(expectedUpdatedAt))) throw new Error('expected_updated_at must be a valid timestamp.');
+      const context = taskCentreContext(input);
+      const { recent, selectedNext, terminal } = context;
+      assertManagerRemarksAccess(recent, actor);
+      if (!terminal) assertManagerRemarksAccess(selectedNext, actor);
+      const recentInput = input.recent;
+      const nextInput = terminal ? {} : input.next;
+      const recentRawNote = recentInput.notes ?? recentInput.note ?? '';
+      const nextRawNote = nextInput.notes ?? nextInput.note ?? nextInput.next_task_notes ?? '';
+      if (!String(recentRawNote).trim() && recent.task_type !== 'Message') throw new Error('Recent Task notes are required.');
+      if (!terminal && !String(nextRawNote).trim() && selectedNext.task_type !== 'Message') throw new Error('Next Pending Task notes are required.');
+      const recentNote = messageFormat.normalizeTaskNote(recent, String(recentRawNote).slice(0, 2000));
+      const nextNote = terminal ? '' : messageFormat.normalizeTaskNote(selectedNext, String(nextRawNote).slice(0, 2000));
+      const dueDate = String(nextInput.due_date ?? nextInput.next_due_date ?? '').trim();
+      const dueTime = String(nextInput.due_time ?? nextInput.next_due_time ?? '').trim();
+      const schedule = terminal ? null : validateFollowUpSchedule(dueDate, dueTime);
+      validated = { ...context, idempotencyKey, requestHash, expectedUpdatedAt, recentInput, nextInput, recentNote, nextNote, dueDate, dueTime, schedule };
+    } catch (error) {
+      if (error instanceof FollowUpDomainError) throw error;
+      throw createFollowUpDomainError('FOLLOW_UP_VALIDATION_FAILED', error.message || undefined, { cause: error });
+    }
+    const { recent, next, selectedNext, terminal, terminalStatus, terminalDisposition, temperature, evidenceIds, successfulContact, idempotencyKey, requestHash, expectedUpdatedAt, recentInput, nextInput, recentNote, nextNote, dueDate, dueTime, schedule } = validated;
 
     const saved = await repositoryTransaction(async tx => {
+      let receipt = null;
+      if (idempotencyKey) {
+        const insertedReceipts = await tx.query(`INSERT INTO crm.follow_up_command_receipts
+          (workspace_id,follow_up_id,actor_user_id,command_type,idempotency_key,request_hash)
+          VALUES ($1,$2,$3,'task_centre_save',$4,$5)
+          ON CONFLICT (workspace_id,actor_user_id,command_type,idempotency_key) DO NOTHING
+          RETURNING id,follow_up_id,request_hash,status,response_body`, [workspace, id, actorId, idempotencyKey, requestHash]);
+        receipt = insertedReceipts[0] || (await tx.query(`SELECT id,follow_up_id,request_hash,status,response_body
+          FROM crm.follow_up_command_receipts
+          WHERE workspace_id=$1 AND actor_user_id=$2 AND command_type='task_centre_save' AND idempotency_key=$3
+          FOR UPDATE`, [workspace, actorId, idempotencyKey]))[0];
+        if (!receipt) throw createFollowUpDomainError('FOLLOW_UP_INTERNAL_ERROR');
+        if (String(receipt.follow_up_id) !== String(id) || receipt.request_hash !== requestHash) {
+          throw createFollowUpDomainError('IDEMPOTENCY_KEY_REUSED');
+        }
+        if (receipt.status === 'completed') {
+          await tx.query(`UPDATE crm.follow_up_command_receipts
+            SET replay_count=replay_count+1,last_replayed_at=now() WHERE id=$1`, [receipt.id]);
+          return { ...(valueObject(receipt.response_body)), idempotentReplay: true, receiptId: receipt.id };
+        }
+      }
       const rows = await tx.query(`${followUpSelect} WHERE f.workspace_id=$1 AND f.id=$2 AND f.deleted_at IS NULL FOR UPDATE OF f`, [workspace, id]);
-      if (!rows[0]) return null;
+      if (!rows[0]) throw createFollowUpDomainError('FOLLOW_UP_NOT_FOUND');
       const current = followUpRecord(rows[0]);
       const relationshipLeadId = rows[0].relationship_lead_id || rows[0].lead_id;
       const relationshipCustomerId = rows[0].relationship_customer_id || rows[0].customer_id;
-      if (!canViewOwnedRecord(actor, current)) throw new Error('Follow-up is outside your ownership scope.');
-      if (current.cancelled_by_closure) throw new Error('Cancelled follow-up cannot be restored; create a new follow-up.');
-      if (['Completed', 'Cancelled'].includes(current.lifecycle_status || current.status) || Boolean(current.completed_at)) throw new Error('This follow-up is closed. Schedule a new follow-up from the customer profile.');
+      if (!canViewOwnedRecord(actor, current)) throw createFollowUpDomainError('FOLLOW_UP_SCOPE_DENIED');
+      if (current.cancelled_by_closure) throw createFollowUpDomainError('FOLLOW_UP_CLOSED', 'Cancelled follow-up cannot be restored; create a new follow-up.');
+      if (['Completed', 'Cancelled'].includes(current.lifecycle_status || current.status) || Boolean(current.completed_at)) throw createFollowUpDomainError('FOLLOW_UP_CLOSED', 'This follow-up is closed. Schedule a new follow-up from the customer profile.');
+      const storedUpdatedAtMs = new Date(rows[0].updated_at).getTime();
+      const expectedUpdatedAtMs = new Date(expectedUpdatedAt).getTime();
+      if (expectedUpdatedAt && (!Number.isFinite(storedUpdatedAtMs) || !Number.isFinite(expectedUpdatedAtMs) || storedUpdatedAtMs !== expectedUpdatedAtMs)) {
+        throw createFollowUpDomainError('FOLLOW_UP_CHANGED', undefined, { details: { current: { id: current.id, status: current.status, lifecycle_status: current.lifecycle_status, updated_at: current.updated_at, due_date: current.due_date, due_time: current.due_time } } });
+      }
 
       let stagedEvidence = [];
       if (evidenceIds.length) {
@@ -2299,14 +2632,16 @@ function createNeonRepository(sql) {
           WHERE workspace_id=$1 AND follow_up_id=$2 AND id=ANY($3::uuid[])
             AND uploaded_by=$4 AND state='staged' AND deleted_at IS NULL AND expires_at>now()
           FOR UPDATE`, [workspace, id, evidenceIds, actorId]);
-        if (stagedEvidence.length !== evidenceIds.length) throw new Error('Meeting evidence is missing, expired, already used, or outside your access scope.');
+        if (stagedEvidence.length !== evidenceIds.length) throw createFollowUpDomainError('FOLLOW_UP_VALIDATION_FAILED', 'Meeting evidence is missing, expired, already used, or outside your access scope.');
       }
 
       const recentMetadata = metadataForTask(recent);
       const terminalDispositionMetadata = terminalDisposition ? metadataForTask(terminalDisposition) : null;
       const terminalDispositionNote = terminalDisposition ? String(terminalDisposition.notes || '').slice(0, 2000) : '';
-      const combinedTaskMetadata = { ...recentMetadata, ...(terminal ? {} : next) };
+      const combinedTaskMetadata = { ...recentMetadata, ...(terminal ? {} : next), ...(receipt?.id ? { command_id: receipt.id } : {}) };
       let metadata = replaceTaskMetadata(valueObject(rows[0].metadata), recent);
+      delete metadata.outcome;
+      delete metadata.contacted_at;
       if (terminal) {
         metadata = replaceTaskMetadata(metadata, { next_task_type: 'Follow-ups' });
         for (const key of ['next_task_type', 'next_task_action', 'next_task_subtype', 'next_task_channel', 'next_task_outcome', 'next_task_notes']) delete metadata[key];
@@ -2328,14 +2663,20 @@ function createNeonRepository(sql) {
           createdAt: new Date().toISOString()
         }];
       }
+      const contactedAt = successfulContact ? new Date().toISOString() : null;
+      if (!terminal && successfulContact) {
+        metadata.outcome = 'Contacted';
+        metadata.contacted_at = contactedAt;
+      }
       const summary = { ...activitySummary(recent.task_type, recentNote, actor), ...combinedTaskMetadata };
-      const startsNew = statusTags.normalize(rows[0].lead_status) === 'New';
+      const startsNew = successfulContact && statusTags.normalize(rows[0].lead_status) === 'New';
       const relationshipTags = startsNew
         ? statusTags.withStatus(current.followup_tags || [], ['Contacted'])
         : current.followup_tags || [];
       const relationshipSummary = {
         ...summary,
         next_follow_up_at: terminal ? null : schedule.due_at,
+        ...(successfulContact ? { last_contacted_at: contactedAt } : {}),
         ...(terminal ? { terminal_status: terminalStatus } : {}),
         ...(!terminal ? { next_task_notes: nextNote } : {})
       };
@@ -2377,7 +2718,7 @@ function createNeonRepository(sql) {
             (workspace_id,lead_id,from_temperature,to_temperature,changed_by,source_follow_up_id)
             VALUES ($1,$2,$3,$4,$5,$6)`, [workspace, relationshipLeadId, rows[0].lead_temperature || null, temperature, actorId, id]);
         }
-        await tx.query("UPDATE crm.leads SET metadata=(metadata-'task_type'-'task_action'-'task_subtype'-'task_channel'-'task_outcome'-'evidence_ids'-'task_evidence_ids'-'next_task_type'-'next_task_action'-'next_task_subtype'-'next_task_channel'-'next_task_outcome'-'next_task_notes'-'terminal_status') || $1::jsonb,next_follow_up_at=$2,lead_temperature=coalesce($3,lead_temperature),updated_at=now() WHERE id=$4", [JSON.stringify(relationshipSummary), terminal ? null : schedule.due_at, temperature || null, relationshipLeadId]);
+        await tx.query("UPDATE crm.leads SET metadata=(metadata-'task_type'-'task_action'-'task_subtype'-'task_channel'-'task_outcome'-'evidence_ids'-'task_evidence_ids'-'next_task_type'-'next_task_action'-'next_task_subtype'-'next_task_channel'-'next_task_outcome'-'next_task_notes'-'terminal_status') || $1::jsonb,next_follow_up_at=$2,lead_temperature=coalesce($3,lead_temperature),last_contacted_at=coalesce($4::timestamptz,last_contacted_at),updated_at=now() WHERE id=$5", [JSON.stringify(relationshipSummary), terminal ? null : schedule.due_at, temperature || null, contactedAt, relationshipLeadId]);
       }
       if (relationshipCustomerId) {
         await tx.query('INSERT INTO crm.customer_activities (customer_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)', [relationshipCustomerId, actorId, recent.task_type, recentNote, JSON.stringify(combinedTaskMetadata)]);
@@ -2416,23 +2757,27 @@ function createNeonRepository(sql) {
         if (startsNew) {
           await tx.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)', [workspace, relationshipLeadId, actorId, 'Contacted', recentNote || 'Customer contacted', JSON.stringify({ tags: relationshipTags, next_follow_up_at: schedule.due_at }), 'lead']);
         }
-        await tx.query("UPDATE crm.notifications SET is_read=true WHERE related_entity_id=$1 AND event_key='follow_up_overdue'", [id]);
+        await tx.query("UPDATE crm.notifications SET is_read=true,read_at=coalesce(read_at,now()) WHERE related_entity_type='follow_up' AND related_entity_id=$1 AND event_key IN ('follow_up_due','follow_up_overdue')", [id]);
       }
       const terminalEvent = terminalStatus === 'Closed Won' ? 'opportunity_closed_won' : 'opportunity_not_interested';
-      await tx.query('INSERT INTO crm.audit_events (workspace_id,actor_user_id,action,entity_type,entity_id,after_data) VALUES ($1,$2,$3,$4,$5,$6::jsonb)', [workspace, actorId, terminal ? terminalEvent : 'follow_up_task_centre_saved', 'follow_up', id, JSON.stringify({ recent: { ...recentInput, notes: recentNote }, next: terminal ? null : { ...nextInput, notes: nextNote }, terminal_disposition: terminalDispositionMetadata, temperature: temperature || null, evidence_ids: evidenceIds })]);
-      await tx.query(`INSERT INTO crm.outbox_events (workspace_id,event_type,aggregate_type,aggregate_id,payload,idempotency_key) VALUES ($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT (idempotency_key) DO NOTHING`, [workspace, terminal ? terminalEvent : 'follow_up_task_centre_saved', 'follow_up', id, JSON.stringify({ terminal, terminal_status: terminalStatus, due_date: terminal ? null : dueDate, due_time: terminal ? null : dueTime }), `task-centre:${id}:${crypto.randomUUID()}`]);
-      return { terminal, terminalStatus, leadId: relationshipLeadId, legacyId: rows[0].legacy_id || id };
+      await tx.query('INSERT INTO crm.audit_events (workspace_id,actor_user_id,action,entity_type,entity_id,after_data) VALUES ($1,$2,$3,$4,$5,$6::jsonb)', [workspace, actorId, terminal ? terminalEvent : 'follow_up_task_centre_saved', 'follow_up', id, JSON.stringify({ command_id: receipt?.id || null, successful_contact: successfulContact, recent: { ...recentInput, notes: recentNote }, next: terminal ? null : { ...nextInput, notes: nextNote }, terminal_disposition: terminalDispositionMetadata, temperature: temperature || null, evidence_ids: evidenceIds })]);
+      await tx.query(`INSERT INTO crm.outbox_events (workspace_id,event_type,aggregate_type,aggregate_id,payload,idempotency_key) VALUES ($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT (idempotency_key) DO NOTHING`, [workspace, terminal ? terminalEvent : 'follow_up_task_centre_saved', 'follow_up', id, JSON.stringify({ command_id: receipt?.id || null, terminal, terminal_status: terminalStatus, due_date: terminal ? null : dueDate, due_time: terminal ? null : dueTime }), receipt?.id ? `task-centre:${id}:${receipt.id}` : `task-centre:${id}:${crypto.randomUUID()}`]);
+      const responseBody = { terminal, terminalStatus, leadId: relationshipLeadId, legacyId: rows[0].legacy_id || id, assignedAgentId: current.assigned_agent_id };
+      if (receipt?.id) {
+        await tx.query(`UPDATE crm.follow_up_command_receipts
+          SET status='completed',response_status=200,response_body=$2::jsonb,completed_at=now()
+          WHERE id=$1`, [receipt.id, JSON.stringify(responseBody)]);
+      }
+      return { ...responseBody, idempotentReplay: false, receiptId: receipt?.id || null };
     });
     if (!saved) return null;
     if (saved.terminal && saved.terminalStatus === 'Not Interested') {
-      try {
-        const lead = await getLead(workspace, saved.leadId);
-        if (lead?.status === 'Not Interested') await createOpportunityNotInterestedNotifications(workspace, saved.leadId, lead, actor);
-      } catch (error) {
-        console.warn('Unable to create Not Interested notification after Task Centre save:', error.message);
-      }
+      const lead = await getLead(workspace, saved.leadId);
+      if (lead?.status === 'Not Interested') await createOpportunityNotInterestedNotifications(workspace, saved.leadId, lead, actor);
     }
-    return getFollowUp(workspace, saved.legacyId);
+    const updated = await getFollowUp(workspace, saved.legacyId);
+    if (updated && !saved.terminal) await createFollowUpNotification(workspace, id, saved.assignedAgentId || updated.assigned_agent_id, 'follow_up_due', updated);
+    return updated ? { ...updated, idempotent_replay: Boolean(saved.idempotentReplay), command_id: saved.receiptId || null } : updated;
   }
 
   async function createFollowUpEvidence(workspace, identifier, actor, input = {}) {
@@ -2837,7 +3182,7 @@ function createNeonRepository(sql) {
         FROM crm.leads l
         WHERE l.workspace_id=$1 AND l.deleted_at IS NULL
           AND ($3::uuid IS NULL OR l.id <> $3::uuid)
-          AND (crm.normalize_phone_for_match(l.phone)=$2 OR crm.normalize_phone_for_match(l.whatsapp_number)=$2)
+          AND (crm.normalize_phone_for_match(l.phone)=$2 OR crm.normalize_phone_for_match(l.whatsapp_number)=$2 OR ${storedPhoneMatchSql('l.id', '$2')})
         ORDER BY (
           (nullif(lower(btrim($4::text)),'') IS NOT NULL AND lower(btrim(l.full_name))=lower(btrim($4::text)))
           OR (nullif(lower(btrim($5::text)),'') IS NOT NULL AND lower(btrim(l.email))=lower(btrim($5::text)))
@@ -2944,7 +3289,13 @@ function createNeonRepository(sql) {
     const externalLeadId = String(staging?.external_lead_id || '').trim();
     if (externalLeadId && String(lead?.external_lead_id || '').trim() === externalLeadId) return 'external_lead_id';
     const stagingPhone = String(staging?.phone || staging?.whatsapp_number || '').replace(/\D/g, '');
-    const leadPhones = [lead?.phone, lead?.whatsapp_number].map(value => String(value || '').replace(/\D/g, '')).filter(Boolean);
+    const leadPhones = [
+      lead?.phone,
+      lead?.whatsapp_number,
+      ...(Array.isArray(lead?.phone_numbers)
+        ? lead.phone_numbers.map(entry => entry?.normalized_number || entry?.normalized_e164 || entry?.raw_number || entry?.number)
+        : [])
+    ].map(value => String(value || '').replace(/\D/g, '')).filter(Boolean);
     if (stagingPhone && leadPhones.some(value => value === stagingPhone || value.slice(-10) === stagingPhone.slice(-10))) return 'phone';
     const email = String(staging?.email || '').trim().toLowerCase();
     if (email && email === String(lead?.email || '').trim().toLowerCase()) return 'email';

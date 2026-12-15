@@ -15,6 +15,7 @@ test('opportunity closure is atomic, scoped, idempotent and preserves history', 
   await db.exec(fs.readFileSync(path.join(__dirname,'../../../db/migrations/019_mobile_push_notifications.sql'),'utf8'));
   await db.exec(fs.readFileSync(path.join(__dirname,'../../../db/migrations/020_web_push_notifications.sql'),'utf8'));
   await db.exec(fs.readFileSync(path.join(__dirname,'../../../db/migrations/014_edit_saved_notes.sql'),'utf8'));
+  await db.exec(fs.readFileSync(path.join(__dirname,'../../../db/migrations/045_lead_multi_phone_storage.sql'),'utf8'));
   const sql = {query: async (text,params) => (await db.query(text,params)).rows};
   const repo = createNeonRepository(sql);
   const [w] = await sql.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Isolated closure test','closure') RETURNING id");
