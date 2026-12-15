@@ -1,0 +1,375 @@
+// HR portal module. Guards with the double-load sentinel then extends all
+// existing global hooks so the main app-shell remains unmodified.
+(function () {
+  'use strict';
+  if (typeof state === 'undefined' || window.__hrModule) return;
+  window.__hrModule = true;
+
+  // ---------------------------------------------------------------- helpers
+  const HR_SCREENS = ['hr-overview', 'hr-employees', 'hr-roster', 'hr-attendance', 'hr-corrections', 'hr-leave', 'hr-reports', 'hr-devices'];
+  const HR_PATHS = { 'hr-overview': '/hr', 'hr-employees': '/hr/employees', 'hr-roster': '/hr/roster', 'hr-attendance': '/hr/attendance', 'hr-corrections': '/hr/corrections', 'hr-leave': '/hr/leave', 'hr-reports': '/hr/reports', 'hr-devices': '/hr/devices' };
+  const HR_PATH_TO_SCREEN = Object.fromEntries(Object.entries(HR_PATHS).map(([s, p]) => [p, s]));
+
+  const e = value => window.AureumUI?.escape ? AureumUI.escape(String(value ?? '')) : String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const n = (value, def = 0) => { const v = Number(value); return Number.isFinite(v) ? v : def; };
+  const fmtDate = value => value ? String(value).slice(0, 10) : '—';
+  const fmtTime = value => value ? String(value).slice(11, 16) : '—';
+
+  function kpi(title, value, subtitle = '') {
+    return `<article class="kpi-card"><div class="kpi-title">${e(title)}</div><div class="kpi-value">${e(value ?? '—')}</div>${subtitle ? `<div class="kpi-sub">${e(subtitle)}</div>` : ''}</article>`;
+  }
+  function statusBadge(status) {
+    const map = { Present: 'completed', Late: 'follow', 'Half day': 'booking', Absent: 'overdue', 'Missing punch': 'hot', 'On duty': 'new', Leave: 'neutral', Holiday: 'neutral', Off: 'neutral', Upcoming: 'neutral', 'Not yet in': 'neutral', Active: 'completed', Inactive: 'overdue', Pending: 'hot', Disabled: 'neutral', Approved: 'completed', Rejected: 'overdue', Cancelled: 'neutral', Archived: 'neutral' };
+    return `<span class="badge badge-${map[status] || 'neutral'}">${e(status)}</span>`;
+  }
+  function emptyState(message) { return `<div class="empty-state"><strong>${e(message)}</strong></div>`; }
+  function loader() { return '<div class="empty-state"><strong>Loading…</strong></div>'; }
+  function errorState(message) { return `<div class="empty-state"><strong>${e(message)}</strong></div>`; }
+  function today() { return new Date().toISOString().slice(0, 10); }
+  function addDays(date, days) { return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10); }
+  function weekdayName(date) { return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(`${date}T00:00:00Z`).getUTCDay()]; }
+
+  // ---------------------------------------------------------------- state
+  const hrState = {
+    overview: { loading: false, error: null, data: null, date: today() },
+    employees: { loading: false, error: null, data: null },
+    shifts: { loading: false, error: null, data: null },
+    roster: { loading: false, error: null, data: null, from: addDays(today(), -today().getDay === 0 ? 0 : -(new Date().getUTCDay())), to: addDays(today(), 6) },
+    attendance: { loading: false, error: null, data: null, from: today(), to: today(), employeeId: '', status: '' },
+    corrections: { loading: false, error: null, data: null },
+    leave: { loading: false, error: null, data: null },
+    holidays: { loading: false, error: null, data: null },
+    devices: { loading: false, error: null, data: null },
+    reports: { loading: false, error: null, data: null, month: today().slice(0, 7) }
+  };
+  // safe week start
+  const dow = new Date().getUTCDay();
+  hrState.roster.from = addDays(today(), -dow);
+  hrState.roster.to = addDays(today(), 6 - dow);
+
+  // ---------------------------------------------------------------- API
+  async function hrFetch(path, options = {}) {
+    const response = await apiFetch(`/api/hr${path}`, options);
+    if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.error || `Request failed (${response.status})`); }
+    return response.json();
+  }
+
+  // ---------------------------------------------------------------- route
+  const _origRoutePaths = { ...routePaths };
+  Object.assign(routePaths, HR_PATHS);
+  const _origScreenForPath = { ...screenForPath };
+  Object.assign(screenForPath, HR_PATH_TO_SCREEN);
+
+  const _origRoutePermissions = { ...routePermissions };
+  HR_SCREENS.forEach(id => { routePermissions[id] = ['super_admin', 'hr']; });
+
+  // ---------------------------------------------------------------- canAccess
+  const _origCanAccess = window.canAccess;
+  window.canAccess = function (screen) {
+    if (HR_SCREENS.includes(screen)) return ['SUPER_ADMIN', 'HR'].includes(state.role);
+    return _origCanAccess ? _origCanAccess(screen) : false;
+  };
+
+  // ---------------------------------------------------------------- screenLabel
+  const HR_LABELS = { 'hr-overview': 'HR Overview', 'hr-employees': 'Employees', 'hr-roster': 'Roster', 'hr-attendance': 'Attendance', 'hr-corrections': 'Corrections', 'hr-leave': 'Leave', 'hr-reports': 'HR Reports', 'hr-devices': 'Devices' };
+  const _origScreenLabel = window.screenLabel;
+  window.screenLabel = function (id) { return HR_LABELS[id] || (_origScreenLabel ? _origScreenLabel(id) : id); };
+
+  // ---------------------------------------------------------------- navigate
+  const _origNavigate = window.navigate;
+  window.navigate = function (screen, ...args) {
+    if (HR_SCREENS.includes(screen)) {
+      state.screen = screen;
+      const path = HR_PATHS[screen] || '/hr';
+      window.history.pushState({}, '', path);
+      renderApp();
+      return;
+    }
+    if (_origNavigate) return _origNavigate(screen, ...args);
+  };
+
+  // ---------------------------------------------------------------- sidebar
+  const _origRenderSidebarNavigation = window.renderSidebarNavigation;
+  window.renderSidebarNavigation = function () {
+    const main = _origRenderSidebarNavigation ? _origRenderSidebarNavigation() : '';
+    if (!['SUPER_ADMIN', 'HR'].includes(state.role)) return main;
+    const ico = id => window.AureumUI?.icon ? AureumUI.icon(id) : '';
+    const item = (id, label, iconKey) => {
+      const active = state.screen === id ? 'active' : '';
+      return `<button class="nav-item ${active}" data-screen="${id}" aria-label="${e(label)}" title="${e(label)}">${ico(iconKey)}<span class="nav-label">${e(label)}</span></button>`;
+    };
+    const hrGroup = `<section class="nav-group" aria-label="HR Portal"><div class="nav-group-label">HR Portal</div><div class="nav-group-items">${item('hr-overview', 'HR Overview', 'home')}${item('hr-employees', 'Employees', 'users')}${item('hr-roster', 'Roster', 'calendar')}${item('hr-attendance', 'Attendance', 'chart')}${item('hr-corrections', 'Corrections', 'settings')}${item('hr-leave', 'Leave', 'calendar')}${item('hr-reports', 'HR Reports', 'chart')}${item('hr-devices', 'Devices', 'settings')}</div></section>`;
+    return main + hrGroup;
+  };
+
+  // ---------------------------------------------------------------- content
+  function renderHrOverview() {
+    const { loading, error, data, date } = hrState.overview;
+    const hdr = `<div class="page-header"><div><h1>HR Overview</h1><p class="page-subtitle">Today's attendance summary and device status</p></div><div class="header-actions"><input type="date" value="${e(date)}" data-hr-overview-date style="border:1px solid var(--line);padding:6px 12px;border-radius:6px;font:inherit" /></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Select a date to view the overview.');
+    const s = data.summary || {};
+    const present = n(s.present); const late = n(s.late); const absent = n(s.absent); const leave = n(s.leave);
+    const rows = data.rows || [];
+    return hdr + `<section class="grid grid-4">${kpi('Present', present, `${late} late`)}${kpi('Absent', absent, 'today')}${kpi('On Leave', leave, 'approved')}${kpi('Devices', (data.devices?.online || 0) + ' online', (data.devices?.pending || 0) + ' pending')}</section><section class="grid grid-2" style="margin-top:16px"><div class="card card-pad"><div class="section-title"><div><h3>Today's Punches</h3><p>${(data.recent_punches || []).length} recent</p></div></div>${(data.recent_punches || []).length ? `<div class="table-wrap"><table><thead><tr><th>Time</th><th>Employee</th><th>PIN</th></tr></thead><tbody>${(data.recent_punches || []).slice(0, 10).map(punch => `<tr><td>${e(punch.local_time || '')}</td><td>${e(punch.employee_name || punch.device_pin)}</td><td>${e(punch.device_pin)}</td></tr>`).join('')}</tbody></table></div>` : emptyState('No punches yet today.')}</div><div class="card card-pad"><div class="section-title"><div><h3>Attendance</h3><p>${rows.length} records</p></div><button class="section-link" data-screen="hr-attendance">View all</button></div>${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Employee</th><th>In</th><th>Out</th><th>Status</th></tr></thead><tbody>${rows.slice(0, 8).map(row => `<tr><td>${e(row.employee_name)}</td><td>${e(row.check_in_local || '—')}</td><td>${e(row.check_out_local || '—')}</td><td>${statusBadge(row.status)}</td></tr>`).join('')}</tbody></table></div>` : emptyState('No attendance records.')}</div></section>`;
+  }
+
+  function renderHrEmployees() {
+    const { loading, error, data } = hrState.employees;
+    const hdr = `<div class="page-header"><div><h1>Employees</h1><p class="page-subtitle">Manage employees, PINs and shift assignments</p></div><div class="header-actions"><button class="btn btn-gold" data-hr-action="add-employee">+ Add Employee</button></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Loading employees…');
+    const active = data.filter(item => item.status === 'Active').length;
+    return hdr + `<section class="grid grid-4">${kpi('Total', data.length, 'registered')}${kpi('Active', active, 'working')}${kpi('Inactive', data.length - active, 'off-roll')}${kpi('Unlinked', data.filter(item => !item.crm_user_key).length, 'no CRM user')}</section><section class="card table-card" style="margin-top:16px"><div class="table-wrap"><table><thead><tr><th>Code</th><th>Name</th><th>Department</th><th>Designation</th><th>Device PIN</th><th>Status</th><th></th></tr></thead><tbody>${data.length ? data.map(emp => `<tr><td>${e(emp.employee_code || '—')}</td><td>${e(emp.full_name)}</td><td>${e(emp.department || '—')}</td><td>${e(emp.designation || '—')}</td><td><code>${e(emp.device_pin || '—')}</code></td><td>${statusBadge(emp.status)}</td><td><button class="btn btn-secondary btn-sm" data-hr-action="edit-employee" data-id="${e(emp.id)}">Edit</button></td></tr>`).join('') : `<tr><td colspan="7">${emptyState('No employees yet.')}</td></tr>`}</tbody></table></div></section>${renderEmployeeDrawer()}`;
+  }
+
+  function renderEmployeeDrawer(emp = null) {
+    const title = emp ? 'Edit Employee' : 'Add Employee';
+    return `<div class="drawer-backdrop" id="hr-employee-drawer" hidden><aside class="drawer"><div class="drawer-header"><h3>${title}</h3><button data-hr-close-drawer aria-label="Close">✕</button></div><form data-hr-employee-form><div class="form-field"><label>Full name *</label><input name="full_name" value="${e(emp?.full_name || '')}" required /></div><div class="form-grid"><div class="form-field"><label>Employee code</label><input name="employee_code" value="${e(emp?.employee_code || '')}" /></div><div class="form-field"><label>Device PIN</label><input name="device_pin" value="${e(emp?.device_pin || '')}" pattern="[0-9A-Za-z]{1,24}" /></div></div><div class="form-grid"><div class="form-field"><label>Department</label><input name="department" value="${e(emp?.department || '')}" /></div><div class="form-field"><label>Designation</label><input name="designation" value="${e(emp?.designation || '')}" /></div></div><div class="form-field"><label>Phone</label><input name="phone" value="${e(emp?.phone || '')}" /></div><div class="form-field"><label>Status</label><select name="status"><option ${emp?.status !== 'Inactive' ? 'selected' : ''}>Active</option><option ${emp?.status === 'Inactive' ? 'selected' : ''}>Inactive</option></select></div><div class="form-field"><label>Joining date</label><input name="joined_on" type="date" value="${e(emp?.joined_on || '')}" /></div><input type="hidden" name="id" value="${e(emp?.id || '')}" /><div class="form-field" style="margin-top:16px"><button class="btn btn-gold" type="submit">Save employee</button></div></form></aside></div>`;
+  }
+
+  function renderHrRoster() {
+    const { loading, error, data, from, to } = hrState.roster;
+    const hdr = `<div class="page-header"><div><h1>Roster</h1><p class="page-subtitle">Weekly shift assignments per employee</p></div><div class="header-actions"><input type="date" value="${e(from)}" data-hr-roster-from /><span style="padding:0 6px">–</span><input type="date" value="${e(to)}" data-hr-roster-to /><button class="btn btn-secondary" data-hr-load-roster>Load</button></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Click Load to view the roster.');
+    const { employees = [], shifts = [], days: dayRows = [], leaves = [], holidays = [] } = data;
+    const dates = [];
+    for (let d = from; d <= to; d = addDays(d, 1)) dates.push(d);
+    const statusForDay = (empId, date) => dayRows.find(row => row.employee_id === empId && row.work_date === date);
+    const holidaySet = new Set((holidays || []).map(h => h.holiday_date));
+    return hdr + `<section class="card table-card" style="margin-top:16px"><div class="table-wrap"><table><thead><tr><th>Employee</th>${dates.map(date => `<th style="${holidaySet.has(date) ? 'background:var(--gold-soft,#fdf8ed)' : ''}">${weekdayName(date)}<br><small>${date.slice(5)}</small></th>`).join('')}</tr></thead><tbody>${employees.length ? employees.map(emp => `<tr><td>${e(emp.full_name)}<br><small style="color:var(--muted)">${e(emp.department || '')}</small></td>${dates.map(date => { const row = statusForDay(emp.id, date); return `<td style="text-align:center">${row ? statusBadge(row.status) : '—'}</td>`; }).join('')}</tr>`).join('') : `<tr><td colspan="${dates.length + 1}">${emptyState('No employees.')}</td></tr>`}</tbody></table></div></section>`;
+  }
+
+  function renderHrAttendance() {
+    const { loading, error, data, from, to, employeeId, status } = hrState.attendance;
+    const hdr = `<div class="page-header"><div><h1>Attendance</h1><p class="page-subtitle">Daily punch records and computed status</p></div><div class="header-actions"><input type="date" value="${e(from)}" data-hr-att-from /><span style="padding:0 6px">–</span><input type="date" value="${e(to)}" data-hr-att-to /><select data-hr-att-status><option value="">All statuses</option>${['Present','Late','Half day','Absent','Missing punch','On duty','Not yet in','Leave','Holiday','Off'].map(s => `<option ${status === s ? 'selected' : ''}>${s}</option>`).join('')}</select><button class="btn btn-secondary" data-hr-load-att>Load</button></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Click Load to view attendance.');
+    const rows = data.data || [];
+    const s = data.summary || {};
+    return hdr + `<section class="grid grid-4">${kpi('Present', n(s.present), `${n(s.late)} late`)}${kpi('Absent', n(s.absent))}${kpi('Missing punch', n(s.missing_punch))}${kpi('Late minutes', n(s.late_minutes))}</section><section class="card table-card" style="margin-top:16px"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Shift</th><th>Check-in</th><th>Check-out</th><th>Worked</th><th>Late min</th><th>Status</th><th></th></tr></thead><tbody>${rows.length ? rows.map(row => `<tr><td>${e(row.work_date)}</td><td>${e(row.employee_name)}</td><td>${e(row.shift_name || '—')}</td><td>${e(row.check_in_local || '—')}${row.corrected ? ' ✎' : ''}</td><td>${e(row.check_out_local || '—')}</td><td>${row.worked_minutes ? Math.round(row.worked_minutes / 6) / 10 + 'h' : '—'}</td><td>${row.late_minutes || '—'}</td><td>${statusBadge(row.status)}</td><td><button class="btn btn-secondary btn-sm" data-hr-action="add-correction" data-employee-id="${e(row.employee_id)}" data-date="${e(row.work_date)}">Correct</button></td></tr>`).join('') : `<tr><td colspan="9">${emptyState('No records for this range.')}</td></tr>`}</tbody></table></div></section>${renderCorrectionDrawer()}`;
+  }
+
+  function renderCorrectionDrawer(empId = '', date = '') {
+    return `<div class="drawer-backdrop" id="hr-correction-drawer" hidden><aside class="drawer"><div class="drawer-header"><h3>Add Attendance Correction</h3><button data-hr-close-drawer>✕</button></div><form data-hr-correction-form><input type="hidden" name="employee_id" value="${e(empId)}" /><input type="hidden" name="work_date" value="${e(date)}" /><div class="form-field"><label>Date *</label><input name="work_date_display" type="date" value="${e(date)}" /></div><div class="form-grid"><div class="form-field"><label>Check-in time</label><input name="check_in" type="time" /></div><div class="form-field"><label>Check-out time</label><input name="check_out" type="time" /></div></div><div class="form-field"><label>Reason *</label><textarea name="reason" rows="3" placeholder="Min 3 characters"></textarea></div><div class="form-field" style="margin-top:16px"><button class="btn btn-gold" type="submit">Save correction</button></div></form></aside></div>`;
+  }
+
+  function renderHrCorrections() {
+    const { loading, error, data } = hrState.corrections;
+    const hdr = `<div class="page-header"><div><h1>Corrections</h1><p class="page-subtitle">Manual attendance edits and their reasons</p></div><div class="header-actions"><button class="btn btn-gold" data-hr-action="add-correction" data-employee-id="" data-date="">+ Add Correction</button></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Loading…');
+    return hdr + `<section class="card table-card" style="margin-top:16px"><div class="table-wrap"><table><thead><tr><th>Date</th><th>Employee</th><th>Check-in</th><th>Check-out</th><th>Reason</th><th>By</th></tr></thead><tbody>${data.length ? data.map(row => `<tr><td>${e(row.work_date)}</td><td>${e(row.employee_name || '—')}</td><td>${e(row.check_in_local || '—')}</td><td>${e(row.check_out_local || '—')}</td><td>${e(row.reason)}</td><td>${e(row.created_by_name || '—')}</td></tr>`).join('') : `<tr><td colspan="6">${emptyState('No corrections yet.')}</td></tr>`}</tbody></table></div></section>${renderCorrectionDrawer()}`;
+  }
+
+  function renderHrLeave() {
+    const { loading, error, data } = hrState.leave;
+    const { data: holidays, loading: hloading } = hrState.holidays;
+    const hdr = `<div class="page-header"><div><h1>Leave & Holidays</h1><p class="page-subtitle">Leave requests and public holidays</p></div><div class="header-actions"><button class="btn btn-secondary" data-hr-action="add-holiday">+ Holiday</button><button class="btn btn-gold" data-hr-action="add-leave">+ Leave Request</button></div></div>`;
+    if (loading || hloading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    const leaveRows = data || [];
+    const holidayRows = holidays || [];
+    return hdr + `<section class="grid grid-2" style="margin-top:16px"><div class="card card-pad"><div class="section-title"><div><h3>Leave Requests</h3></div></div><div class="table-wrap"><table><thead><tr><th>Employee</th><th>Type</th><th>From</th><th>To</th><th>Days</th><th>Status</th><th></th></tr></thead><tbody>${leaveRows.length ? leaveRows.map(row => `<tr><td>${e(row.employee_name || '—')}</td><td>${e(row.leave_type)}</td><td>${e(row.start_date)}</td><td>${e(row.end_date)}</td><td>${e(row.days)}</td><td>${statusBadge(row.status)}</td><td>${row.status === 'Pending' ? `<button class="btn btn-gold btn-sm" data-hr-approve-leave="${e(row.id)}">Approve</button> <button class="btn btn-secondary btn-sm" data-hr-reject-leave="${e(row.id)}">Reject</button>` : ''}</td></tr>`).join('') : `<tr><td colspan="7">${emptyState('No leave requests.')}</td></tr>`}</tbody></table></div></div><div class="card card-pad"><div class="section-title"><div><h3>Holidays</h3></div></div><div class="table-wrap"><table><thead><tr><th>Date</th><th>Name</th><th></th></tr></thead><tbody>${holidayRows.length ? holidayRows.map(h => `<tr><td>${e(h.holiday_date)}</td><td>${e(h.name)}</td><td><button class="btn btn-secondary btn-sm" data-hr-delete-holiday="${e(h.id)}">Remove</button></td></tr>`).join('') : `<tr><td colspan="3">${emptyState('No holidays.')}</td></tr>`}</tbody></table></div></div></section>${renderLeaveDrawer()}${renderHolidayDrawer()}`;
+  }
+
+  function renderLeaveDrawer() {
+    return `<div class="drawer-backdrop" id="hr-leave-drawer" hidden><aside class="drawer"><div class="drawer-header"><h3>Add Leave Request</h3><button data-hr-close-drawer>✕</button></div><form data-hr-leave-form><div class="form-field"><label>Employee *</label><select name="employee_id" data-hr-employee-select><option value="">Select employee</option>${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></div><div class="form-field"><label>Leave type *</label><select name="leave_type"><option>Annual</option><option>Casual</option><option>Sick</option><option>Unpaid</option><option>Other</option></select></div><div class="form-grid"><div class="form-field"><label>From *</label><input name="start_date" type="date" required /></div><div class="form-field"><label>To *</label><input name="end_date" type="date" required /></div></div><div class="form-field"><label>Reason</label><textarea name="reason" rows="3"></textarea></div><div class="form-field" style="margin-top:16px"><button class="btn btn-gold" type="submit">Submit request</button></div></form></aside></div>`;
+  }
+
+  function renderHolidayDrawer() {
+    return `<div class="drawer-backdrop" id="hr-holiday-drawer" hidden><aside class="drawer"><div class="drawer-header"><h3>Add Holiday</h3><button data-hr-close-drawer>✕</button></div><form data-hr-holiday-form><div class="form-field"><label>Date *</label><input name="holiday_date" type="date" required /></div><div class="form-field"><label>Name *</label><input name="name" placeholder="e.g. Eid ul-Fitr" required /></div><div class="form-field" style="margin-top:16px"><button class="btn btn-gold" type="submit">Save holiday</button></div></form></aside></div>`;
+  }
+
+  function renderHrReports() {
+    const { loading, error, data, month } = hrState.reports;
+    const hdr = `<div class="page-header"><div><h1>HR Reports</h1><p class="page-subtitle">Monthly attendance summary per employee</p></div><div class="header-actions"><input type="month" value="${e(month)}" data-hr-report-month /><button class="btn btn-secondary" data-hr-load-report>Load</button><a class="btn btn-gold" href="/api/hr/reports/monthly?month=${e(month)}&format=csv" download>Export CSV</a></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Click Load to generate the report.');
+    const rows = data.data || [];
+    return hdr + `<section class="card table-card" style="margin-top:16px"><div class="table-wrap"><table><thead><tr><th>Code</th><th>Employee</th><th>Department</th><th>Scheduled</th><th>Present</th><th>Late</th><th>Half day</th><th>Absent</th><th>Leave</th><th>Worked h</th><th>OT h</th></tr></thead><tbody>${rows.length ? rows.map(row => `<tr><td>${e(row.employee_code || '—')}</td><td>${e(row.employee_name)}</td><td>${e(row.department || '—')}</td><td>${row.scheduled_days}</td><td>${row.present}</td><td>${row.late}</td><td>${row.half_day}</td><td>${row.absent}</td><td>${row.leave}</td><td>${row.worked_hours}</td><td>${row.overtime_hours}</td></tr>`).join('') : `<tr><td colspan="11">${emptyState('No data for this month.')}</td></tr>`}</tbody></table></div></section>`;
+  }
+
+  function renderHrDevices() {
+    const { loading, error, data } = hrState.devices;
+    const hdr = `<div class="page-header"><div><h1>Devices</h1><p class="page-subtitle">ZKTeco terminals and unmatched PINs</p></div><div class="header-actions"></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Loading…');
+    const { devices = [], unmatched = [] } = data;
+    return hdr + `<section class="grid grid-2" style="margin-top:16px"><div class="card card-pad"><div class="section-title"><div><h3>Registered Devices</h3></div></div><div class="table-wrap"><table><thead><tr><th>Serial</th><th>Name</th><th>Location</th><th>Status</th><th>Last seen</th><th></th></tr></thead><tbody>${devices.length ? devices.map(dev => `<tr><td><code>${e(dev.serial_number)}</code></td><td>${e(dev.name || '—')}</td><td>${e(dev.location || '—')}</td><td>${statusBadge(dev.status)}${dev.online ? ' <span class="badge badge-completed" title="Online">●</span>' : ''}</td><td>${dev.last_seen_at ? fmtDate(dev.last_seen_at) : '—'}</td><td>${dev.status === 'Pending' ? `<button class="btn btn-gold btn-sm" data-hr-approve-device="${e(dev.id)}">Approve</button>` : `<button class="btn btn-secondary btn-sm" data-hr-toggle-device="${e(dev.id)}" data-status="${e(dev.status)}">${dev.status === 'Active' ? 'Disable' : 'Enable'}</button>`}</td></tr>`).join('') : `<tr><td colspan="6">${emptyState('No devices registered yet.')}</td></tr>`}</tbody></table></div></div><div class="card card-pad"><div class="section-title"><div><h3>Unmatched PINs</h3><p>Punches from PINs not linked to an employee</p></div></div><div class="table-wrap"><table><thead><tr><th>PIN</th><th>Name (from device)</th><th>Punches (30d)</th><th>Last punch</th></tr></thead><tbody>${unmatched.length ? unmatched.map(row => `<tr><td><code>${e(row.device_pin)}</code></td><td>${e(row.name || '—')}</td><td>${row.punches_30d}</td><td>${row.last_punch_at ? fmtDate(row.last_punch_at) : '—'}</td></tr>`).join('') : `<tr><td colspan="4">${emptyState('No unmatched PINs.')}</td></tr>`}</tbody></table></div></div></section>`;
+  }
+
+  // ---------------------------------------------------------------- renderPortalContent
+  const _origRenderPortalContent = window.renderPortalContent;
+  window.renderPortalContent = function () {
+    switch (state.screen) {
+      case 'hr-overview': return renderHrOverview();
+      case 'hr-employees': return renderHrEmployees();
+      case 'hr-roster': return renderHrRoster();
+      case 'hr-attendance': return renderHrAttendance();
+      case 'hr-corrections': return renderHrCorrections();
+      case 'hr-leave': return renderHrLeave();
+      case 'hr-reports': return renderHrReports();
+      case 'hr-devices': return renderHrDevices();
+      default: return _origRenderPortalContent ? _origRenderPortalContent() : '';
+    }
+  };
+
+  // ---------------------------------------------------------------- data loading
+  function loadHrScreen(screen) {
+    if (screen === 'hr-overview') loadOverview();
+    if (screen === 'hr-employees') loadEmployees();
+    if (screen === 'hr-roster') { /* loaded on demand */ }
+    if (screen === 'hr-attendance') { /* loaded on demand */ }
+    if (screen === 'hr-corrections') loadCorrections();
+    if (screen === 'hr-leave') { loadLeave(); loadHolidays(); }
+    if (screen === 'hr-reports') { /* loaded on demand */ }
+    if (screen === 'hr-devices') loadDevices();
+    // ensure employees data for drawers
+    if (!hrState.employees.data && screen !== 'hr-employees') loadEmployeesQuiet();
+  }
+
+  function loadOverview() {
+    if (hrState.overview.loading) return;
+    hrState.overview.loading = true; hrState.overview.error = null;
+    renderApp();
+    hrFetch(`/overview?date=${hrState.overview.date}`).then(body => { hrState.overview.data = body.data; hrState.overview.loading = false; renderApp(); }).catch(err => { hrState.overview.loading = false; hrState.overview.error = err.message; renderApp(); });
+  }
+  function loadEmployees() {
+    if (hrState.employees.loading) return;
+    hrState.employees.loading = true; hrState.employees.error = null; renderApp();
+    hrFetch('/employees').then(body => { hrState.employees.data = body.data; hrState.employees.loading = false; renderApp(); }).catch(err => { hrState.employees.loading = false; hrState.employees.error = err.message; renderApp(); });
+  }
+  function loadEmployeesQuiet() {
+    if (hrState.employees.loading || hrState.employees.data) return;
+    hrState.employees.loading = true;
+    hrFetch('/employees').then(body => { hrState.employees.data = body.data; hrState.employees.loading = false; }).catch(() => { hrState.employees.loading = false; });
+  }
+  function loadRoster() {
+    if (hrState.roster.loading) return;
+    hrState.roster.loading = true; hrState.roster.error = null; renderApp();
+    hrFetch(`/roster?from=${hrState.roster.from}&to=${hrState.roster.to}`).then(body => { hrState.roster.data = body; hrState.roster.loading = false; renderApp(); }).catch(err => { hrState.roster.loading = false; hrState.roster.error = err.message; renderApp(); });
+  }
+  function loadAttendance() {
+    if (hrState.attendance.loading) return;
+    hrState.attendance.loading = true; hrState.attendance.error = null; renderApp();
+    const qs = `?from=${hrState.attendance.from}&to=${hrState.attendance.to}${hrState.attendance.status ? `&status=${encodeURIComponent(hrState.attendance.status)}` : ''}`;
+    hrFetch(`/attendance${qs}`).then(body => { hrState.attendance.data = body; hrState.attendance.loading = false; renderApp(); }).catch(err => { hrState.attendance.loading = false; hrState.attendance.error = err.message; renderApp(); });
+  }
+  function loadCorrections() {
+    if (hrState.corrections.loading) return;
+    hrState.corrections.loading = true; hrState.corrections.error = null; renderApp();
+    hrFetch('/corrections').then(body => { hrState.corrections.data = body.data; hrState.corrections.loading = false; renderApp(); }).catch(err => { hrState.corrections.loading = false; hrState.corrections.error = err.message; renderApp(); });
+  }
+  function loadLeave() {
+    if (hrState.leave.loading) return;
+    hrState.leave.loading = true; hrState.leave.error = null; renderApp();
+    hrFetch('/leaves').then(body => { hrState.leave.data = body.data; hrState.leave.loading = false; renderApp(); }).catch(err => { hrState.leave.loading = false; hrState.leave.error = err.message; renderApp(); });
+  }
+  function loadHolidays() {
+    if (hrState.holidays.loading) return;
+    hrState.holidays.loading = true; hrState.holidays.error = null;
+    hrFetch('/holidays').then(body => { hrState.holidays.data = body.data; hrState.holidays.loading = false; renderApp(); }).catch(err => { hrState.holidays.loading = false; hrState.holidays.error = err.message; renderApp(); });
+  }
+  function loadDevices() {
+    if (hrState.devices.loading) return;
+    hrState.devices.loading = true; hrState.devices.error = null; renderApp();
+    Promise.all([hrFetch('/devices'), hrFetch('/unmatched-pins')]).then(([devBody, pinBody]) => { hrState.devices.data = { devices: devBody.data, unmatched: pinBody.data }; hrState.devices.loading = false; renderApp(); }).catch(err => { hrState.devices.loading = false; hrState.devices.error = err.message; renderApp(); });
+  }
+  function loadReport() {
+    if (hrState.reports.loading) return;
+    hrState.reports.loading = true; hrState.reports.error = null; renderApp();
+    hrFetch(`/reports/monthly?month=${hrState.reports.month}`).then(body => { hrState.reports.data = body; hrState.reports.loading = false; renderApp(); }).catch(err => { hrState.reports.loading = false; hrState.reports.error = err.message; renderApp(); });
+  }
+
+  // ---------------------------------------------------------------- render hook
+  const _origRender = window.render;
+  window.render = function (...args) {
+    if (_origRender) _origRender(...args);
+    if (HR_SCREENS.includes(state.screen)) {
+      loadHrScreen(state.screen);
+    }
+  };
+
+  // ---------------------------------------------------------------- event delegation
+  document.addEventListener('click', function (evt) {
+    const target = evt.target.closest('[data-hr-action],[data-hr-approve-leave],[data-hr-reject-leave],[data-hr-delete-holiday],[data-hr-approve-device],[data-hr-toggle-device],[data-hr-load-roster],[data-hr-load-att],[data-hr-load-report],[data-hr-close-drawer]');
+    if (!target) return;
+
+    if (target.dataset.hrCloseDrawer !== undefined) {
+      document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); return;
+    }
+    if (target.dataset.hrLoadRoster !== undefined) { hrState.roster.from = document.querySelector('[data-hr-roster-from]')?.value || hrState.roster.from; hrState.roster.to = document.querySelector('[data-hr-roster-to]')?.value || hrState.roster.to; hrState.roster.loading = false; hrState.roster.data = null; loadRoster(); return; }
+    if (target.dataset.hrLoadAtt !== undefined) { hrState.attendance.from = document.querySelector('[data-hr-att-from]')?.value || hrState.attendance.from; hrState.attendance.to = document.querySelector('[data-hr-att-to]')?.value || hrState.attendance.to; hrState.attendance.status = document.querySelector('[data-hr-att-status]')?.value || ''; hrState.attendance.loading = false; hrState.attendance.data = null; loadAttendance(); return; }
+    if (target.dataset.hrLoadReport !== undefined) { hrState.reports.month = document.querySelector('[data-hr-report-month]')?.value || hrState.reports.month; hrState.reports.loading = false; hrState.reports.data = null; loadReport(); return; }
+
+    if (target.dataset.hrAction === 'add-employee') { const drawer = document.getElementById('hr-employee-drawer'); if (drawer) drawer.hidden = false; return; }
+    if (target.dataset.hrAction === 'edit-employee') { const drawer = document.getElementById('hr-employee-drawer'); if (drawer) drawer.hidden = false; return; }
+    if (target.dataset.hrAction === 'add-correction') {
+      hrState.correctionEmployeeId = target.dataset.employeeId || '';
+      hrState.correctionDate = target.dataset.date || '';
+      const drawer = document.getElementById('hr-correction-drawer'); if (drawer) drawer.hidden = false; return;
+    }
+    if (target.dataset.hrAction === 'add-leave') { const drawer = document.getElementById('hr-leave-drawer'); if (drawer) drawer.hidden = false; return; }
+    if (target.dataset.hrAction === 'add-holiday') { const drawer = document.getElementById('hr-holiday-drawer'); if (drawer) drawer.hidden = false; return; }
+
+    if (target.dataset.hrApproveLeave) { hrFetch(`/leaves/${target.dataset.hrApproveLeave}`, { method: 'PATCH', body: JSON.stringify({ status: 'Approved' }) }).then(() => { hrState.leave.data = null; loadLeave(); }).catch(err => showToast(err.message, 'error')); return; }
+    if (target.dataset.hrRejectLeave) { hrFetch(`/leaves/${target.dataset.hrRejectLeave}`, { method: 'PATCH', body: JSON.stringify({ status: 'Rejected' }) }).then(() => { hrState.leave.data = null; loadLeave(); }).catch(err => showToast(err.message, 'error')); return; }
+    if (target.dataset.hrDeleteHoliday) { hrFetch(`/holidays/${target.dataset.hrDeleteHoliday}`, { method: 'DELETE' }).then(() => { hrState.holidays.data = null; loadHolidays(); }).catch(err => showToast(err.message, 'error')); return; }
+    if (target.dataset.hrApproveDevice) { hrFetch(`/devices/${target.dataset.hrApproveDevice}`, { method: 'PATCH', body: JSON.stringify({ status: 'Active' }) }).then(() => { hrState.devices.loading = false; hrState.devices.data = null; loadDevices(); }).catch(err => showToast(err.message, 'error')); return; }
+    if (target.dataset.hrToggleDevice) { const newStatus = target.dataset.status === 'Active' ? 'Disabled' : 'Active'; hrFetch(`/devices/${target.dataset.hrToggleDevice}`, { method: 'PATCH', body: JSON.stringify({ status: newStatus }) }).then(() => { hrState.devices.loading = false; hrState.devices.data = null; loadDevices(); }).catch(err => showToast(err.message, 'error')); return; }
+  }, true);
+
+  document.addEventListener('change', function (evt) {
+    if (evt.target.matches('[data-hr-overview-date]')) { hrState.overview.date = evt.target.value; hrState.overview.data = null; hrState.overview.loading = false; loadOverview(); }
+    if (evt.target.matches('[data-hr-att-status]')) { hrState.attendance.status = evt.target.value; }
+  }, true);
+
+  document.addEventListener('submit', function (evt) {
+    const form = evt.target;
+
+    if (form.dataset.hrEmployeeForm !== undefined) {
+      evt.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      const id = data.id; delete data.id;
+      if (data.weekly_off_days) data.weekly_off_days = [0];
+      const promise = id ? hrFetch(`/employees/${id}`, { method: 'PATCH', body: JSON.stringify(data) }) : hrFetch('/employees', { method: 'POST', body: JSON.stringify(data) });
+      promise.then(() => { hrState.employees.data = null; loadEmployees(); document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); showToast('Employee saved.'); }).catch(err => showToast(err.message, 'error')); return;
+    }
+
+    if (form.dataset.hrCorrectionForm !== undefined) {
+      evt.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      const payload = { employee_id: data.employee_id || hrState.correctionEmployeeId, work_date: data.work_date_display, check_in: data.check_in || null, check_out: data.check_out || null, reason: data.reason };
+      hrFetch('/corrections', { method: 'POST', body: JSON.stringify(payload) }).then(() => { hrState.corrections.data = null; loadCorrections(); if (hrState.attendance.data) { hrState.attendance.data = null; loadAttendance(); } document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); showToast('Correction saved.'); }).catch(err => showToast(err.message, 'error')); return;
+    }
+
+    if (form.dataset.hrLeaveForm !== undefined) {
+      evt.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      hrFetch('/leaves', { method: 'POST', body: JSON.stringify(data) }).then(() => { hrState.leave.data = null; loadLeave(); document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); showToast('Leave request submitted.'); }).catch(err => showToast(err.message, 'error')); return;
+    }
+
+    if (form.dataset.hrHolidayForm !== undefined) {
+      evt.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      hrFetch('/holidays', { method: 'POST', body: JSON.stringify(data) }).then(() => { hrState.holidays.data = null; loadHolidays(); document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); showToast('Holiday saved.'); }).catch(err => showToast(err.message, 'error')); return;
+    }
+  }, true);
+
+  // Boot: if the URL is an HR path, navigate to the right screen.
+  (function () {
+    const screen = HR_PATH_TO_SCREEN[window.location.pathname];
+    if (screen && state.screen !== screen) {
+      state.screen = screen;
+    }
+  })();
+})();

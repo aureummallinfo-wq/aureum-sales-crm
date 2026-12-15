@@ -64,7 +64,16 @@ const REQUIRED_OBJECTS = [
   ['043_followup_task_centre_v2.sql', 'column', 'leads', 'lead_temperature'],
   ['043_followup_task_centre_v2.sql', 'column', 'leads', 'lead_temperature_rank'],
   ['043_followup_task_centre_v2.sql', 'table', 'crm.lead_temperature_history'],
-  ['043_followup_task_centre_v2.sql', 'table', 'crm.follow_up_evidence']
+  ['043_followup_task_centre_v2.sql', 'table', 'crm.follow_up_evidence'],
+  ['045_hr_attendance.sql', 'table', 'crm.hr_shifts'],
+  ['045_hr_attendance.sql', 'table', 'crm.hr_employees'],
+  ['045_hr_attendance.sql', 'table', 'crm.hr_roster'],
+  ['045_hr_attendance.sql', 'table', 'crm.hr_devices'],
+  ['045_hr_attendance.sql', 'table', 'crm.hr_punches'],
+  ['045_hr_attendance.sql', 'table', 'crm.hr_device_users'],
+  ['045_hr_attendance.sql', 'table', 'crm.hr_corrections'],
+  ['045_hr_attendance.sql', 'table', 'crm.hr_leaves'],
+  ['045_hr_attendance.sql', 'table', 'crm.hr_holidays']
 ];
 const REQUIRED_INVARIANTS = [
   {
