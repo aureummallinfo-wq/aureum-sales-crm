@@ -16,6 +16,9 @@ const LEAVE_TYPES = Object.freeze(['Annual', 'Casual', 'Sick', 'Unpaid', 'Other'
 const LEAVE_STATUSES = Object.freeze(['Pending', 'Approved', 'Rejected', 'Cancelled']);
 const DEVICE_STATUSES = Object.freeze(['Pending', 'Active', 'Disabled']);
 const ATTENDANCE_STATUSES = Object.freeze(['Present', 'Late', 'Half day', 'Absent', 'Missing punch', 'On duty', 'Not yet in', 'Leave', 'Holiday', 'Off', 'Upcoming']);
+const OVERTIME_STATUSES = Object.freeze(['pending', 'approved', 'rejected']);
+const SWAP_STATUSES = Object.freeze(['pending', 'approved', 'rejected']);
+const PAYROLL_STATUSES = Object.freeze(['draft', 'finalized']);
 const DEFAULT_OFFSET = '+05:00'; // Asia/Karachi, no daylight saving
 const MAX_RANGE_DAYS = 62;
 const MINUTE = 60000;
@@ -118,7 +121,8 @@ const serial = value => {
 const SCHEMAS = {
   employees: {
     full_name: required('Full name'), employee_code: text(40), device_pin: pin, crm_user_key: id('CRM user'), department: text(120), designation: text(120),
-    phone, shift_id: id('Shift'), weekly_off_days: weekdays, joined_on: date('Joining date', { optional: true }), status: oneOf('Status', ['Active', 'Inactive'])
+    phone, shift_id: id('Shift'), weekly_off_days: weekdays, joined_on: date('Joining date', { optional: true }), status: oneOf('Status', ['Active', 'Inactive']),
+    basic_salary: value => { if (value === undefined) return undefined; const n = Number(value); if (!Number.isFinite(n) || n < 0) throw new ValidationError('Basic salary must be a non-negative number.'); return n; }
   },
   shifts: {
     name: required('Shift name', 80), start_time: time('Start time'), end_time: time('End time'), grace_minutes: integer('Grace minutes', 0, 240),
@@ -129,16 +133,51 @@ const SCHEMAS = {
     status: oneOf('Status', LEAVE_STATUSES), reason: text(1000)
   },
   holidays: { holiday_date: date('Date'), name: required('Holiday name', 120) },
-  devices: { serial_number: serial, name: text(120), location: text(200), status: oneOf('Status', DEVICE_STATUSES), timezone_offset: offset }
+  devices: { serial_number: serial, name: text(120), location: text(200), status: oneOf('Status', DEVICE_STATUSES), timezone_offset: offset },
+  overtime: {
+    employee_id: id('Employee'), work_date: date('Date'), overtime_minutes: integer('Overtime minutes', 1, 1440),
+    rate_multiplier: value => { const n = Number(value ?? 1.5); if (!Number.isFinite(n) || n < 1 || n > 5) throw new ValidationError('Rate multiplier must be between 1 and 5.'); return n; },
+    status: oneOf('Status', OVERTIME_STATUSES), note: text(500)
+  },
+  leave_quotas: {
+    employee_id: id('Employee'), year: integer('Year', 2020, 2099), leave_type: oneOf('Leave type', LEAVE_TYPES),
+    quota_days: value => { const n = Number(value ?? 0); if (!Number.isFinite(n) || n < 0 || n > 365) throw new ValidationError('Quota days must be 0-365.'); return n; },
+    carried_days: value => { const n = Number(value ?? 0); if (!Number.isFinite(n) || n < 0 || n > 365) throw new ValidationError('Carried days must be 0-365.'); return n; }
+  },
+  shift_swaps: {
+    requester_id: id('Requester employee'), swap_with_id: id('Swap-with employee'), swap_date: date('Swap date'),
+    requester_shift_id: id('Requester shift'), swap_with_shift_id: id('Swap-with shift'),
+    status: oneOf('Status', SWAP_STATUSES), note: text(500)
+  },
+  payroll_periods: {
+    period_month: integer('Month', 1, 12), period_year: integer('Year', 2020, 2099),
+    status: oneOf('Status', PAYROLL_STATUSES)
+  },
+  payslips: {
+    employee_id: id('Employee'),
+    basic_salary: value => { const n = Number(value ?? 0); if (!Number.isFinite(n) || n < 0) throw new ValidationError('Basic salary must be a non-negative number.'); return n; },
+    late_deduction: value => { const n = Number(value ?? 0); if (!Number.isFinite(n) || n < 0) throw new ValidationError('Late deduction must be a non-negative number.'); return n; },
+    absent_deduction: value => { const n = Number(value ?? 0); if (!Number.isFinite(n) || n < 0) throw new ValidationError('Absent deduction must be a non-negative number.'); return n; },
+    overtime_amount: value => { const n = Number(value ?? 0); if (!Number.isFinite(n) || n < 0) throw new ValidationError('Overtime amount must be a non-negative number.'); return n; },
+    leave_encashment: value => { const n = Number(value ?? 0); if (!Number.isFinite(n) || n < 0) throw new ValidationError('Leave encashment must be a non-negative number.'); return n; },
+    tax_deduction: value => { const n = Number(value ?? 0); if (!Number.isFinite(n) || n < 0) throw new ValidationError('Tax deduction must be a non-negative number.'); return n; },
+    other_deductions: value => { const n = Number(value ?? 0); if (!Number.isFinite(n) || n < 0) throw new ValidationError('Other deductions must be a non-negative number.'); return n; },
+    note: text(1000)
+  }
 };
 const DEFAULTS = {
   employees: { weekly_off_days: [0], status: 'Active' },
   shifts: { grace_minutes: 15, break_minutes: 60, color: '#c9a227', status: 'Active' },
   leaves: { leave_type: 'Casual', status: 'Pending' },
   holidays: {},
-  devices: { status: 'Active', timezone_offset: DEFAULT_OFFSET }
+  devices: { status: 'Active', timezone_offset: DEFAULT_OFFSET },
+  overtime: { rate_multiplier: 1.5, status: 'pending' },
+  leave_quotas: { quota_days: 0, carried_days: 0 },
+  shift_swaps: { status: 'pending' },
+  payroll_periods: { status: 'draft' },
+  payslips: { basic_salary: 0, late_deduction: 0, absent_deduction: 0, overtime_amount: 0, leave_encashment: 0, tax_deduction: 0, other_deductions: 0 }
 };
-const REQUIRED_ON_CREATE = { shifts: ['start_time', 'end_time'], leaves: ['employee_id', 'start_date', 'end_date'], holidays: ['holiday_date'] };
+const REQUIRED_ON_CREATE = { shifts: ['start_time', 'end_time'], leaves: ['employee_id', 'start_date', 'end_date'], holidays: ['holiday_date'], overtime: ['employee_id', 'work_date', 'overtime_minutes'], leave_quotas: ['employee_id', 'year', 'leave_type', 'quota_days'], shift_swaps: ['requester_id', 'swap_with_id', 'swap_date'], payroll_periods: ['period_month', 'period_year'] };
 
 function clean(kind, input, { partial = false } = {}) {
   const output = {};
@@ -314,8 +353,8 @@ function parseOperlogUsers(body) {
 }
 
 // ---------------------------------------------------------------- stores
-const KINDS = ['employees', 'shifts', 'roster', 'devices', 'punches', 'corrections', 'leaves', 'holidays', 'device_users'];
-const RANGE_COLUMN = { roster: 'work_date', punches: 'local_date', corrections: 'work_date', holidays: 'holiday_date' };
+const KINDS = ['employees', 'shifts', 'roster', 'devices', 'punches', 'corrections', 'leaves', 'holidays', 'device_users', 'overtime', 'leave_quotas', 'shift_swaps', 'payroll_periods', 'payslips'];
+const RANGE_COLUMN = { roster: 'work_date', punches: 'local_date', corrections: 'work_date', holidays: 'holiday_date', overtime: 'work_date', shift_swaps: 'swap_date' };
 const conflict = message => { const error = new Error(message); error.status = 409; return error; };
 const CONFLICT_MESSAGES = {
   employees: 'Another employee already uses this device PIN or employee code.', shifts: 'A shift with this name already exists.',
@@ -327,7 +366,10 @@ function createMemoryHrStore({ seedDemo = false } = {}) {
   const data = Object.fromEntries(KINDS.map(kind => [kind, []]));
   const uniqueKeys = {
     employees: [row => row.device_pin ? `pin:${row.device_pin}` : null, row => row.employee_code ? `code:${row.employee_code.toLowerCase()}` : null],
-    shifts: [row => `name:${row.name.toLowerCase()}`], devices: [row => `sn:${row.serial_number}`], holidays: [row => `d:${row.holiday_date}`]
+    shifts: [row => `name:${row.name.toLowerCase()}`], devices: [row => `sn:${row.serial_number}`], holidays: [row => `d:${row.holiday_date}`],
+    overtime: [row => `${row.employee_id}:${row.work_date}`],
+    leave_quotas: [row => `${row.employee_id}:${row.year}:${row.leave_type}`],
+    payroll_periods: [row => `${row.period_year}:${String(row.period_month).padStart(2, '0')}`]
   };
   function assertUnique(kind, row, ignoreId) {
     for (const key of uniqueKeys[kind] || []) {
@@ -415,10 +457,15 @@ const TABLES = {
   corrections: { table: 'crm.hr_corrections', dates: ['work_date'], order: 'created_at DESC' },
   leaves: { table: 'crm.hr_leaves', dates: ['start_date', 'end_date'], order: 'crm.hr_leaves.start_date DESC' },
   holidays: { table: 'crm.hr_holidays', dates: ['holiday_date'], order: 'crm.hr_holidays.holiday_date' },
-  device_users: { table: 'crm.hr_device_users', order: 'device_pin' }
+  device_users: { table: 'crm.hr_device_users', order: 'device_pin' },
+  overtime: { table: 'crm.hr_overtime', dates: ['work_date'], order: 'crm.hr_overtime.work_date DESC' },
+  leave_quotas: { table: 'crm.hr_leave_quotas', order: 'year DESC, leave_type' },
+  shift_swaps: { table: 'crm.hr_shift_swaps', dates: ['swap_date'], order: 'crm.hr_shift_swaps.swap_date DESC' },
+  payroll_periods: { table: 'crm.hr_payroll_periods', order: 'period_year DESC, period_month DESC' },
+  payslips: { table: 'crm.hr_payslips', order: 'created_at' }
 };
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const UUID_COLUMNS = new Set(['id', 'employee_id', 'shift_id', 'device_id']);
+const UUID_COLUMNS = new Set(['id', 'employee_id', 'shift_id', 'device_id', 'requester_id', 'swap_with_id', 'requester_shift_id', 'swap_with_shift_id', 'period_id', 'reviewed_by', 'finalized_by']);
 
 function createSqlHrStore(sql) {
   const uuid = value => UUID_PATTERN.test(String(value || '')) ? String(value) : null;
@@ -586,7 +633,7 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
     const [resource, rowId, extra] = segments;
     const params = url.searchParams;
     try {
-      if (extra !== undefined) { json(res, 404, { error: 'Not found' }); return true; }
+      if (extra !== undefined && resource !== 'payroll') { json(res, 404, { error: 'Not found' }); return true; }
       if (!resource || resource === 'overview') {
         if (req.method !== 'GET') { json(res, 405, { error: 'Method not allowed' }); return true; }
         json(res, 200, { data: await overview(workspace, params) }); return true;
@@ -690,6 +737,189 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
         });
         json(res, 200, { data: [...pins.values()].sort((a, b) => String(a.device_pin).localeCompare(String(b.device_pin), undefined, { numeric: true })) });
         return true;
+      }
+      // ---- overtime ----
+      if (resource === 'overtime') {
+        if (req.method === 'GET' && !rowId) {
+          const { from, to } = dateRange(params, { defaultDays: 31, today: today() });
+          const [rows, employees] = await Promise.all([store.list(workspace, 'overtime', { from, to }), store.list(workspace, 'employees')]);
+          const names = new Map(employees.map(item => [item.id, item.full_name]));
+          json(res, 200, { data: rows.map(row => ({ ...row, employee_name: names.get(row.employee_id) || 'Removed employee' })) }); return true;
+        }
+        if (req.method === 'POST' && !rowId) {
+          const body = await readBody(req);
+          const input = clean('overtime', body);
+          if (!await store.get(workspace, 'employees', input.employee_id)) { json(res, 404, { error: 'Employee not found' }); return true; }
+          if (input.work_date > today()) throw new ValidationError('Overtime date cannot be in the future.');
+          const created = await store.create(workspace, 'overtime', input, userKey(user));
+          json(res, 201, { data: created }); return true;
+        }
+        if (req.method === 'PATCH' && rowId) {
+          const body = await readBody(req);
+          const existing = await store.get(workspace, 'overtime', rowId);
+          if (!existing) { json(res, 404, { error: 'Record not found' }); return true; }
+          const patch = clean('overtime', body, { partial: true });
+          if (patch.status && patch.status !== existing.status) Object.assign(patch, { reviewed_by: userKey(user), reviewed_at: new Date(now()).toISOString() });
+          const updated = await store.update(workspace, 'overtime', rowId, patch);
+          json(res, 200, { data: updated }); return true;
+        }
+        if (req.method === 'DELETE' && rowId) {
+          if (!await store.remove(workspace, 'overtime', rowId)) { json(res, 404, { error: 'Record not found' }); return true; }
+          json(res, 200, { ok: true }); return true;
+        }
+        json(res, 405, { error: 'Method not allowed' }); return true;
+      }
+      // ---- leave quotas ----
+      if (resource === 'leave-quotas') {
+        if (req.method === 'GET' && !rowId) {
+          const empId = params.get('employee_id');
+          const year = params.get('year') ? Number(params.get('year')) : null;
+          const eq = {};
+          if (empId) eq.employee_id = empId;
+          if (year) eq.year = year;
+          const [rows, employees] = await Promise.all([store.list(workspace, 'leave_quotas', { eq }), store.list(workspace, 'employees')]);
+          const names = new Map(employees.map(item => [item.id, item.full_name]));
+          const enriched = rows.map(row => ({ ...row, employee_name: names.get(row.employee_id) || 'Removed employee', available_days: (Number(row.quota_days) + Number(row.carried_days) - Number(row.used_days)).toFixed(1) }));
+          json(res, 200, { data: enriched }); return true;
+        }
+        if (req.method === 'POST' && !rowId) {
+          const input = clean('leave_quotas', await readBody(req));
+          if (!await store.get(workspace, 'employees', input.employee_id)) { json(res, 404, { error: 'Employee not found' }); return true; }
+          try { json(res, 201, { data: await store.create(workspace, 'leave_quotas', input, userKey(user)) }); } catch (error) { if (error.status === 409) throw new ValidationError('A quota for this employee, year and leave type already exists.'); throw error; }
+          return true;
+        }
+        if (req.method === 'PATCH' && rowId) {
+          const patch = clean('leave_quotas', await readBody(req), { partial: true });
+          const updated = await store.update(workspace, 'leave_quotas', rowId, patch);
+          if (!updated) { json(res, 404, { error: 'Record not found' }); return true; }
+          json(res, 200, { data: { ...updated, available_days: (Number(updated.quota_days) + Number(updated.carried_days) - Number(updated.used_days)).toFixed(1) } }); return true;
+        }
+        json(res, 405, { error: 'Method not allowed' }); return true;
+      }
+      // ---- shift swaps ----
+      if (resource === 'shift-swaps') {
+        if (req.method === 'GET' && !rowId) {
+          const { from, to } = dateRange(params, { defaultDays: 31, today: today() });
+          const [rows, employees] = await Promise.all([store.list(workspace, 'shift_swaps', { from, to }), store.list(workspace, 'employees')]);
+          const names = new Map(employees.map(item => [item.id, item.full_name]));
+          json(res, 200, { data: rows.map(row => ({ ...row, requester_name: names.get(row.requester_id) || 'Removed employee', swap_with_name: names.get(row.swap_with_id) || 'Removed employee' })) }); return true;
+        }
+        if (req.method === 'POST' && !rowId) {
+          const input = clean('shift_swaps', await readBody(req));
+          const [req1, req2] = await Promise.all([store.get(workspace, 'employees', input.requester_id), store.get(workspace, 'employees', input.swap_with_id)]);
+          if (!req1) { json(res, 404, { error: 'Requester employee not found' }); return true; }
+          if (!req2) { json(res, 404, { error: 'Swap-with employee not found' }); return true; }
+          if (input.requester_id === input.swap_with_id) throw new ValidationError('An employee cannot swap a shift with themselves.');
+          json(res, 201, { data: await store.create(workspace, 'shift_swaps', input, userKey(user)) }); return true;
+        }
+        if (req.method === 'PATCH' && rowId) {
+          const body = await readBody(req);
+          const existing = await store.get(workspace, 'shift_swaps', rowId);
+          if (!existing) { json(res, 404, { error: 'Record not found' }); return true; }
+          const patch = clean('shift_swaps', body, { partial: true });
+          if (patch.status && patch.status !== existing.status) {
+            Object.assign(patch, { reviewed_by: userKey(user), reviewed_at: new Date(now()).toISOString() });
+            if (patch.status === 'approved') {
+              // Apply swap to roster
+              const [requesterShift, swapWithShift] = await Promise.all([
+                existing.requester_shift_id ? store.get(workspace, 'shifts', existing.requester_shift_id) : Promise.resolve(null),
+                existing.swap_with_shift_id ? store.get(workspace, 'shifts', existing.swap_with_shift_id) : Promise.resolve(null)
+              ]);
+              await store.setRoster(workspace, [
+                { employee_id: existing.requester_id, work_date: existing.swap_date, assignment: existing.swap_with_shift_id || 'off', note: 'Shift swap' },
+                { employee_id: existing.swap_with_id, work_date: existing.swap_date, assignment: existing.requester_shift_id || 'off', note: 'Shift swap' }
+              ], userKey(user));
+              void requesterShift; void swapWithShift;
+            }
+          }
+          const updated = await store.update(workspace, 'shift_swaps', rowId, patch);
+          json(res, 200, { data: updated }); return true;
+        }
+        json(res, 405, { error: 'Method not allowed' }); return true;
+      }
+      // ---- payroll ----
+      if (resource === 'payroll') {
+        // GET /api/hr/payroll — list periods
+        if (req.method === 'GET' && !rowId && extra === undefined) {
+          const rows = await store.list(workspace, 'payroll_periods');
+          json(res, 200, { data: rows }); return true;
+        }
+        // POST /api/hr/payroll — create period
+        if (req.method === 'POST' && !rowId && extra === undefined) {
+          const input = clean('payroll_periods', await readBody(req));
+          try { json(res, 201, { data: await store.create(workspace, 'payroll_periods', input, userKey(user)) }); } catch (error) { if (error.status === 409) throw new ValidationError('A payroll period for this month already exists.'); throw error; }
+          return true;
+        }
+        // GET /api/hr/payroll/:id — period + slips
+        if (req.method === 'GET' && rowId && extra === undefined) {
+          const period = await store.get(workspace, 'payroll_periods', rowId);
+          if (!period) { json(res, 404, { error: 'Payroll period not found' }); return true; }
+          const [slips, employees] = await Promise.all([store.list(workspace, 'payslips', { eq: { period_id: rowId } }), store.list(workspace, 'employees')]);
+          const names = new Map(employees.map(item => [item.id, item.full_name]));
+          const enrichedSlips = slips.map(slip => ({ ...slip, employee_name: names.get(slip.employee_id) || 'Removed employee' }));
+          json(res, 200, { data: { ...period, slips: enrichedSlips } }); return true;
+        }
+        // PATCH /api/hr/payroll/:id — finalize or update period
+        if (req.method === 'PATCH' && rowId && extra === undefined) {
+          const period = await store.get(workspace, 'payroll_periods', rowId);
+          if (!period) { json(res, 404, { error: 'Payroll period not found' }); return true; }
+          if (period.status === 'finalized') throw new ValidationError('A finalized payroll period cannot be changed.');
+          const body = await readBody(req);
+          const patch = clean('payroll_periods', body, { partial: true });
+          if (patch.status === 'finalized') Object.assign(patch, { finalized_by: userKey(user), finalized_at: new Date(now()).toISOString() });
+          const updated = await store.update(workspace, 'payroll_periods', rowId, patch);
+          json(res, 200, { data: updated }); return true;
+        }
+        // POST /api/hr/payroll/:id/compute — generate/refresh slips
+        if (req.method === 'POST' && rowId && extra === 'compute') {
+          const period = await store.get(workspace, 'payroll_periods', rowId);
+          if (!period) { json(res, 404, { error: 'Payroll period not found' }); return true; }
+          if (period.status === 'finalized') throw new ValidationError('Cannot recompute a finalized payroll period.');
+          const monthStr = `${period.period_year}-${String(period.period_month).padStart(2, '0')}`;
+          const from = `${monthStr}-01`;
+          const nextMonth = period.period_month === 12 ? `${period.period_year + 1}-01` : `${period.period_year}-${String(period.period_month + 1).padStart(2, '0')}`;
+          const to = addDays(`${nextMonth}-01`, -1);
+          const capTo = to > today() ? today() : to;
+          const { rows } = await attendance(workspace, from, capTo);
+          const employees = await store.list(workspace, 'employees');
+          const totalDays = daysBetween(from, to).length;
+          const results = [];
+          for (const employee of employees.filter(item => item.status === 'Active')) {
+            const own = rows.filter(row => row.employee_id === employee.id);
+            const s = summarize(own);
+            const basicSalary = Number(employee.basic_salary) || 0;
+            const dailyRate = basicSalary > 0 ? basicSalary / totalDays : 0;
+            const workedDays = s.present + s.late + s.half_day * 0.5;
+            const absentDays = s.absent + s.missing_punch;
+            const lateDeduction = basicSalary > 0 ? Math.round((s.late_minutes / (8 * 60)) * dailyRate * 100) / 100 : 0;
+            const absentDeduction = Math.round(absentDays * dailyRate * 100) / 100;
+            const approvedOvertime = await store.list(workspace, 'overtime', { from, to, eq: { employee_id: employee.id, status: 'approved' } });
+            const overtimeAmount = approvedOvertime.reduce((sum, row) => sum + (basicSalary / (totalDays * 8 * 60)) * row.overtime_minutes * (row.rate_multiplier || 1.5), 0);
+            const grossSalary = basicSalary - absentDeduction - lateDeduction + overtimeAmount;
+            const netSalary = Math.max(0, grossSalary);
+            const existing = (await store.list(workspace, 'payslips', { eq: { period_id: rowId, employee_id: employee.id } }))[0];
+            const slipData = {
+              period_id: rowId, employee_id: employee.id, basic_salary: basicSalary, worked_days: parseFloat(workedDays.toFixed(1)), absent_days: parseFloat(absentDays.toFixed(1)),
+              late_deduction: parseFloat(lateDeduction.toFixed(2)), absent_deduction: parseFloat(absentDeduction.toFixed(2)), overtime_amount: parseFloat(overtimeAmount.toFixed(2)),
+              leave_encashment: 0, gross_salary: parseFloat(grossSalary.toFixed(2)), tax_deduction: 0, other_deductions: 0, net_salary: parseFloat(netSalary.toFixed(2))
+            };
+            if (existing) { results.push(await store.update(workspace, 'payslips', existing.id, slipData)); }
+            else { results.push(await store.create(workspace, 'payslips', slipData, userKey(user))); }
+          }
+          json(res, 200, { ok: true, count: results.length, period_id: rowId }); return true;
+        }
+        // PATCH /api/hr/payroll/:periodId/slips/:slipId — edit one slip manually
+        if (req.method === 'PATCH' && rowId && extra && extra !== 'compute') {
+          const slipId = extra;
+          const slip = await store.get(workspace, 'payslips', slipId);
+          if (!slip || slip.period_id !== rowId) { json(res, 404, { error: 'Payslip not found' }); return true; }
+          const patch = clean('payslips', await readBody(req), { partial: true });
+          const grossSalary = (patch.basic_salary ?? slip.basic_salary) - (patch.absent_deduction ?? slip.absent_deduction) - (patch.late_deduction ?? slip.late_deduction) + (patch.overtime_amount ?? slip.overtime_amount) + (patch.leave_encashment ?? slip.leave_encashment);
+          const netSalary = Math.max(0, grossSalary - (patch.tax_deduction ?? slip.tax_deduction) - (patch.other_deductions ?? slip.other_deductions));
+          const updated = await store.update(workspace, 'payslips', slipId, { ...patch, gross_salary: parseFloat(grossSalary.toFixed(2)), net_salary: parseFloat(netSalary.toFixed(2)) });
+          json(res, 200, { data: updated }); return true;
+        }
+        json(res, 405, { error: 'Method not allowed' }); return true;
       }
       const CRUD = { employees: 'employees', shifts: 'shifts', leaves: 'leaves', holidays: 'holidays', devices: 'devices' };
       const kind = CRUD[resource];
@@ -796,7 +1026,7 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
 }
 
 module.exports = {
-  HR_ROLES, LEAVE_TYPES, LEAVE_STATUSES, DEVICE_STATUSES, ATTENDANCE_STATUSES,
+  HR_ROLES, LEAVE_TYPES, LEAVE_STATUSES, DEVICE_STATUSES, ATTENDANCE_STATUSES, OVERTIME_STATUSES, SWAP_STATUSES, PAYROLL_STATUSES,
   isHrPath, isIclockPath, localDate, localToMs, addDays, parseAttlog, parseOperlogUsers, computeAttendance, summarize,
   createMemoryHrStore, createSqlHrStore, createHrApi
 };

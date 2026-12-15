@@ -73,7 +73,12 @@ const REQUIRED_OBJECTS = [
   ['045_hr_attendance.sql', 'table', 'crm.hr_device_users'],
   ['045_hr_attendance.sql', 'table', 'crm.hr_corrections'],
   ['045_hr_attendance.sql', 'table', 'crm.hr_leaves'],
-  ['045_hr_attendance.sql', 'table', 'crm.hr_holidays']
+  ['045_hr_attendance.sql', 'table', 'crm.hr_holidays'],
+  ['046_hr_payroll.sql', 'table', 'crm.hr_leave_quotas'],
+  ['046_hr_payroll.sql', 'table', 'crm.hr_overtime'],
+  ['046_hr_payroll.sql', 'table', 'crm.hr_shift_swaps'],
+  ['046_hr_payroll.sql', 'table', 'crm.hr_payroll_periods'],
+  ['046_hr_payroll.sql', 'table', 'crm.hr_payslips']
 ];
 const REQUIRED_INVARIANTS = [
   {

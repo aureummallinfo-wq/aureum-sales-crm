@@ -6,8 +6,8 @@
   window.__hrModule = true;
 
   // ---------------------------------------------------------------- helpers
-  const HR_SCREENS = ['hr-overview', 'hr-employees', 'hr-roster', 'hr-attendance', 'hr-corrections', 'hr-leave', 'hr-reports', 'hr-devices'];
-  const HR_PATHS = { 'hr-overview': '/hr', 'hr-employees': '/hr/employees', 'hr-roster': '/hr/roster', 'hr-attendance': '/hr/attendance', 'hr-corrections': '/hr/corrections', 'hr-leave': '/hr/leave', 'hr-reports': '/hr/reports', 'hr-devices': '/hr/devices' };
+  const HR_SCREENS = ['hr-overview', 'hr-employees', 'hr-roster', 'hr-attendance', 'hr-corrections', 'hr-leave', 'hr-reports', 'hr-devices', 'hr-overtime', 'hr-leave-quotas', 'hr-shift-swaps', 'hr-payroll'];
+  const HR_PATHS = { 'hr-overview': '/hr', 'hr-employees': '/hr/employees', 'hr-roster': '/hr/roster', 'hr-attendance': '/hr/attendance', 'hr-corrections': '/hr/corrections', 'hr-leave': '/hr/leave', 'hr-reports': '/hr/reports', 'hr-devices': '/hr/devices', 'hr-overtime': '/hr/overtime', 'hr-leave-quotas': '/hr/leave-quotas', 'hr-shift-swaps': '/hr/shift-swaps', 'hr-payroll': '/hr/payroll' };
   const HR_PATH_TO_SCREEN = Object.fromEntries(Object.entries(HR_PATHS).map(([s, p]) => [p, s]));
 
   const e = value => window.AureumUI?.escape ? AureumUI.escape(String(value ?? '')) : String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -40,7 +40,11 @@
     leave: { loading: false, error: null, data: null },
     holidays: { loading: false, error: null, data: null },
     devices: { loading: false, error: null, data: null },
-    reports: { loading: false, error: null, data: null, month: today().slice(0, 7) }
+    reports: { loading: false, error: null, data: null, month: today().slice(0, 7) },
+    overtime: { loading: false, error: null, data: null, from: addDays(today(), -30), to: today() },
+    leaveQuotas: { loading: false, error: null, data: null, year: new Date().getUTCFullYear() },
+    shiftSwaps: { loading: false, error: null, data: null, from: addDays(today(), -30), to: today() },
+    payroll: { loading: false, error: null, data: null, detail: null, detailLoading: false }
   };
   // safe week start
   const dow = new Date().getUTCDay();
@@ -71,7 +75,7 @@
   };
 
   // ---------------------------------------------------------------- screenLabel
-  const HR_LABELS = { 'hr-overview': 'HR Overview', 'hr-employees': 'Employees', 'hr-roster': 'Roster', 'hr-attendance': 'Attendance', 'hr-corrections': 'Corrections', 'hr-leave': 'Leave', 'hr-reports': 'HR Reports', 'hr-devices': 'Devices' };
+  const HR_LABELS = { 'hr-overview': 'HR Overview', 'hr-employees': 'Employees', 'hr-roster': 'Roster', 'hr-attendance': 'Attendance', 'hr-corrections': 'Corrections', 'hr-leave': 'Leave', 'hr-reports': 'HR Reports', 'hr-devices': 'Devices', 'hr-overtime': 'Overtime', 'hr-leave-quotas': 'Leave Quotas', 'hr-shift-swaps': 'Shift Swaps', 'hr-payroll': 'Payroll' };
   const _origScreenLabel = window.screenLabel;
   window.screenLabel = function (id) { return HR_LABELS[id] || (_origScreenLabel ? _origScreenLabel(id) : id); };
 
@@ -98,7 +102,7 @@
       const active = state.screen === id ? 'active' : '';
       return `<button class="nav-item ${active}" data-screen="${id}" aria-label="${e(label)}" title="${e(label)}">${ico(iconKey)}<span class="nav-label">${e(label)}</span></button>`;
     };
-    const hrGroup = `<section class="nav-group" aria-label="HR Portal"><div class="nav-group-label">HR Portal</div><div class="nav-group-items">${item('hr-overview', 'HR Overview', 'home')}${item('hr-employees', 'Employees', 'users')}${item('hr-roster', 'Roster', 'calendar')}${item('hr-attendance', 'Attendance', 'chart')}${item('hr-corrections', 'Corrections', 'settings')}${item('hr-leave', 'Leave', 'calendar')}${item('hr-reports', 'HR Reports', 'chart')}${item('hr-devices', 'Devices', 'settings')}</div></section>`;
+    const hrGroup = `<section class="nav-group" aria-label="HR Portal"><div class="nav-group-label">HR Portal</div><div class="nav-group-items">${item('hr-overview', 'HR Overview', 'home')}${item('hr-employees', 'Employees', 'users')}${item('hr-roster', 'Roster', 'calendar')}${item('hr-attendance', 'Attendance', 'chart')}${item('hr-corrections', 'Corrections', 'settings')}${item('hr-overtime', 'Overtime', 'chart')}${item('hr-shift-swaps', 'Shift Swaps', 'users')}${item('hr-leave', 'Leave', 'calendar')}${item('hr-leave-quotas', 'Leave Quotas', 'calendar')}${item('hr-payroll', 'Payroll', 'chart')}${item('hr-reports', 'HR Reports', 'chart')}${item('hr-devices', 'Devices', 'settings')}</div></section>`;
     return main + hrGroup;
   };
 
@@ -219,6 +223,10 @@
       case 'hr-leave': return renderHrLeave();
       case 'hr-reports': return renderHrReports();
       case 'hr-devices': return renderHrDevices();
+      case 'hr-overtime': return renderHrOvertime();
+      case 'hr-leave-quotas': return renderHrLeaveQuotas();
+      case 'hr-shift-swaps': return renderHrShiftSwaps();
+      case 'hr-payroll': return renderHrPayroll();
       default: return _origRenderPortalContent ? _origRenderPortalContent() : '';
     }
   };
@@ -233,6 +241,10 @@
     if (screen === 'hr-leave') { loadLeave(); loadHolidays(); }
     if (screen === 'hr-reports') { /* loaded on demand */ }
     if (screen === 'hr-devices') loadDevices();
+    if (screen === 'hr-overtime') { /* loaded on demand */ }
+    if (screen === 'hr-leave-quotas') { /* loaded on demand */ }
+    if (screen === 'hr-shift-swaps') { /* loaded on demand */ }
+    if (screen === 'hr-payroll') loadPayrollPeriods();
     // ensure employees data for drawers
     if (!hrState.employees.data && screen !== 'hr-employees') loadEmployeesQuiet();
   }
@@ -290,6 +302,119 @@
     hrFetch(`/reports/monthly?month=${hrState.reports.month}`).then(body => { hrState.reports.data = body; hrState.reports.loading = false; renderApp(); }).catch(err => { hrState.reports.loading = false; hrState.reports.error = err.message; renderApp(); });
   }
 
+  // ---------------------------------------------------------------- overtime
+  function renderHrOvertime() {
+    const { loading, error, data, from, to } = hrState.overtime;
+    const controls = `<div class="filter-row"><label>From<input type="date" value="${e(from)}" data-hr-ot-from></label><label>To<input type="date" value="${e(to)}" data-hr-ot-to></label><button data-hr-load-ot>Refresh</button><button data-hr-action="add-overtime" class="btn-primary">+ Add Overtime</button></div>`;
+    if (loading) return controls + loader();
+    if (error) return controls + errorState(error);
+    if (!data) return controls + emptyState('Click Refresh to load overtime records.');
+    if (!data.length) return controls + emptyState('No overtime records for this period.');
+    const rows = data.map(row => `<tr><td>${e(row.employee_name)}</td><td>${fmtDate(row.work_date)}</td><td>${row.overtime_minutes} min</td><td>${row.rate_multiplier}x</td><td>${statusBadge(row.status)}</td><td>${row.note ? e(row.note) : '—'}</td><td class="actions">${row.status === 'pending' ? `<button data-hr-approve-ot="${e(row.id)}">Approve</button> <button data-hr-reject-ot="${e(row.id)}">Reject</button>` : ''}</td></tr>`).join('');
+    return controls + `<table class="data-table"><thead><tr><th>Employee</th><th>Date</th><th>Duration</th><th>Rate</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="drawer-backdrop" id="hr-overtime-drawer" hidden>
+        <div class="drawer"><button data-hr-close-drawer>×</button><h3>Add Overtime</h3>
+        <form data-hr-overtime-form>
+          <label>Employee<select name="employee_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></label>
+          <label>Date<input type="date" name="work_date" value="${today()}" max="${today()}"></label>
+          <label>Minutes<input type="number" name="overtime_minutes" min="1" max="1440" value="60"></label>
+          <label>Rate multiplier<input type="number" name="rate_multiplier" min="1" max="5" step="0.5" value="1.5"></label>
+          <label>Note<input type="text" name="note"></label>
+          <button type="submit">Save</button>
+        </form></div></div>`;
+  }
+  function loadOvertime() {
+    hrState.overtime.loading = true; hrState.overtime.error = null; renderApp();
+    hrFetch(`/overtime?from=${hrState.overtime.from}&to=${hrState.overtime.to}`).then(body => { hrState.overtime.data = body.data; hrState.overtime.loading = false; renderApp(); }).catch(err => { hrState.overtime.loading = false; hrState.overtime.error = err.message; renderApp(); });
+  }
+
+  // ---------------------------------------------------------------- leave quotas
+  function renderHrLeaveQuotas() {
+    const { loading, error, data, year } = hrState.leaveQuotas;
+    const controls = `<div class="filter-row"><label>Year<input type="number" value="${year}" min="2020" max="2099" data-hr-quota-year></label><button data-hr-load-quotas>Refresh</button><button data-hr-action="add-quota" class="btn-primary">+ Add Quota</button></div>`;
+    if (loading) return controls + loader();
+    if (error) return controls + errorState(error);
+    if (!data) return controls + emptyState('Click Refresh to load leave quotas.');
+    if (!data.length) return controls + emptyState('No leave quotas for this year. Add quotas per employee.');
+    const rows = data.map(row => `<tr><td>${e(row.employee_name)}</td><td>${e(row.leave_type)}</td><td>${row.year}</td><td>${row.quota_days}</td><td>${row.carried_days}</td><td>${row.used_days}</td><td><strong>${row.available_days}</strong></td><td class="actions"><button data-hr-edit-quota="${e(row.id)}" data-quota='${JSON.stringify({ id: row.id, quota_days: row.quota_days, carried_days: row.carried_days })}>Edit</button></td></tr>`).join('');
+    return controls + `<table class="data-table"><thead><tr><th>Employee</th><th>Type</th><th>Year</th><th>Quota</th><th>Carried</th><th>Used</th><th>Available</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="drawer-backdrop" id="hr-quota-drawer" hidden>
+        <div class="drawer"><button data-hr-close-drawer>×</button><h3 id="hr-quota-drawer-title">Add Leave Quota</h3>
+        <form data-hr-quota-form>
+          <input type="hidden" name="id">
+          <label>Employee<select name="employee_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></label>
+          <label>Leave type<select name="leave_type"><option>Annual</option><option>Casual</option><option>Sick</option><option>Unpaid</option><option>Other</option></select></label>
+          <label>Year<input type="number" name="year" value="${year}" min="2020" max="2099"></label>
+          <label>Quota days<input type="number" name="quota_days" min="0" max="365" step="0.5" value="0"></label>
+          <label>Carried over<input type="number" name="carried_days" min="0" max="365" step="0.5" value="0"></label>
+          <button type="submit">Save</button>
+        </form></div></div>`;
+  }
+  function loadLeaveQuotas() {
+    hrState.leaveQuotas.loading = true; hrState.leaveQuotas.error = null; renderApp();
+    hrFetch(`/leave-quotas?year=${hrState.leaveQuotas.year}`).then(body => { hrState.leaveQuotas.data = body.data; hrState.leaveQuotas.loading = false; renderApp(); }).catch(err => { hrState.leaveQuotas.loading = false; hrState.leaveQuotas.error = err.message; renderApp(); });
+  }
+
+  // ---------------------------------------------------------------- shift swaps
+  function renderHrShiftSwaps() {
+    const { loading, error, data, from, to } = hrState.shiftSwaps;
+    const controls = `<div class="filter-row"><label>From<input type="date" value="${e(from)}" data-hr-swap-from></label><label>To<input type="date" value="${e(to)}" data-hr-swap-to></label><button data-hr-load-swaps>Refresh</button><button data-hr-action="add-swap" class="btn-primary">+ Request Swap</button></div>`;
+    if (loading) return controls + loader();
+    if (error) return controls + errorState(error);
+    if (!data) return controls + emptyState('Click Refresh to load shift swap requests.');
+    if (!data.length) return controls + emptyState('No shift swap requests for this period.');
+    const rows = data.map(row => `<tr><td>${e(row.requester_name)}</td><td>↔</td><td>${e(row.swap_with_name)}</td><td>${fmtDate(row.swap_date)}</td><td>${statusBadge(row.status)}</td><td>${row.note ? e(row.note) : '—'}</td><td class="actions">${row.status === 'pending' ? `<button data-hr-approve-swap="${e(row.id)}">Approve</button> <button data-hr-reject-swap="${e(row.id)}">Reject</button>` : ''}</td></tr>`).join('');
+    return controls + `<table class="data-table"><thead><tr><th>Requester</th><th></th><th>Swap With</th><th>Date</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="drawer-backdrop" id="hr-swap-drawer" hidden>
+        <div class="drawer"><button data-hr-close-drawer>×</button><h3>Request Shift Swap</h3>
+        <form data-hr-swap-form>
+          <label>Requester<select name="requester_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></label>
+          <label>Swap with<select name="swap_with_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></label>
+          <label>Date<input type="date" name="swap_date" value="${today()}"></label>
+          <label>Note<input type="text" name="note"></label>
+          <button type="submit">Save</button>
+        </form></div></div>`;
+  }
+  function loadShiftSwaps() {
+    hrState.shiftSwaps.loading = true; hrState.shiftSwaps.error = null; renderApp();
+    hrFetch(`/shift-swaps?from=${hrState.shiftSwaps.from}&to=${hrState.shiftSwaps.to}`).then(body => { hrState.shiftSwaps.data = body.data; hrState.shiftSwaps.loading = false; renderApp(); }).catch(err => { hrState.shiftSwaps.loading = false; hrState.shiftSwaps.error = err.message; renderApp(); });
+  }
+
+  // ---------------------------------------------------------------- payroll
+  function renderHrPayroll() {
+    const { loading, error, data, detail, detailLoading } = hrState.payroll;
+    if (detail) {
+      const slips = detail.slips || [];
+      const total = slips.reduce((sum, s) => sum + Number(s.net_salary), 0);
+      const rows = slips.map(s => `<tr><td>${e(s.employee_name)}</td><td>${Number(s.basic_salary).toLocaleString()}</td><td>${s.worked_days}</td><td>${s.absent_days}</td><td>${Number(s.late_deduction).toLocaleString()}</td><td>${Number(s.absent_deduction).toLocaleString()}</td><td>${Number(s.overtime_amount).toLocaleString()}</td><td>${Number(s.leave_encashment).toLocaleString()}</td><td>${Number(s.tax_deduction).toLocaleString()}</td><td><strong>${Number(s.net_salary).toLocaleString()}</strong></td></tr>`).join('');
+      return `<button data-hr-payroll-back>← Back to periods</button>
+        <h2>${detail.period_year}-${String(detail.period_month).padStart(2, '0')} ${statusBadge(detail.status)}</h2>
+        ${detail.status === 'draft' ? `<button data-hr-compute-payroll="${e(detail.id)}" class="btn-primary">Compute / Refresh</button> <button data-hr-finalize-payroll="${e(detail.id)}">Finalize</button>` : ''}
+        ${detailLoading ? loader() : (slips.length ? `<table class="data-table"><thead><tr><th>Employee</th><th>Basic</th><th>Worked</th><th>Absent</th><th>Late ded.</th><th>Absent ded.</th><th>OT</th><th>Leave enc.</th><th>Tax</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table><p>Total net: <strong>${total.toLocaleString()}</strong></p>` : emptyState('No payslips yet. Click Compute to generate.'))}`;
+    }
+    if (loading) return loader();
+    if (error) return errorState(error);
+    const periods = data || [];
+    const monthInput = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}`;
+    return `<div class="filter-row"><button data-hr-action="add-period" class="btn-primary">+ New Payroll Period</button></div>
+      ${!periods.length ? emptyState('No payroll periods yet. Create one to get started.') : `<table class="data-table"><thead><tr><th>Period</th><th>Status</th><th>Finalized</th><th></th></tr></thead><tbody>${periods.map(p => `<tr><td>${p.period_year}-${String(p.period_month).padStart(2, '0')}</td><td>${statusBadge(p.status)}</td><td>${p.finalized_at ? fmtDate(p.finalized_at) : '—'}</td><td><button data-hr-open-period="${e(p.id)}">Open</button></td></tr>`).join('')}</tbody></table>`}
+      <div class="drawer-backdrop" id="hr-period-drawer" hidden>
+        <div class="drawer"><button data-hr-close-drawer>×</button><h3>New Payroll Period</h3>
+        <form data-hr-period-form>
+          <label>Month<input type="month" name="period_month_year" value="${monthInput}"></label>
+          <button type="submit">Create</button>
+        </form></div></div>`;
+  }
+  function loadPayrollPeriods() {
+    if (hrState.payroll.loading) return;
+    hrState.payroll.loading = true; hrState.payroll.error = null; renderApp();
+    hrFetch('/payroll').then(body => { hrState.payroll.data = body.data; hrState.payroll.loading = false; renderApp(); }).catch(err => { hrState.payroll.loading = false; hrState.payroll.error = err.message; renderApp(); });
+  }
+  function loadPayrollDetail(periodId) {
+    hrState.payroll.detailLoading = true; renderApp();
+    hrFetch(`/payroll/${periodId}`).then(body => { hrState.payroll.detail = body.data; hrState.payroll.detailLoading = false; renderApp(); }).catch(err => { hrState.payroll.detailLoading = false; hrState.payroll.error = err.message; renderApp(); });
+  }
+
   // ---------------------------------------------------------------- render hook
   const _origRender = window.render;
   window.render = function (...args) {
@@ -301,7 +426,7 @@
 
   // ---------------------------------------------------------------- event delegation
   document.addEventListener('click', function (evt) {
-    const target = evt.target.closest('[data-hr-action],[data-hr-approve-leave],[data-hr-reject-leave],[data-hr-delete-holiday],[data-hr-approve-device],[data-hr-toggle-device],[data-hr-load-roster],[data-hr-load-att],[data-hr-load-report],[data-hr-close-drawer]');
+    const target = evt.target.closest('[data-hr-action],[data-hr-approve-leave],[data-hr-reject-leave],[data-hr-delete-holiday],[data-hr-approve-device],[data-hr-toggle-device],[data-hr-load-roster],[data-hr-load-att],[data-hr-load-report],[data-hr-close-drawer],[data-hr-load-ot],[data-hr-load-quotas],[data-hr-load-swaps],[data-hr-approve-ot],[data-hr-reject-ot],[data-hr-approve-swap],[data-hr-reject-swap],[data-hr-open-period],[data-hr-payroll-back],[data-hr-compute-payroll],[data-hr-finalize-payroll],[data-hr-edit-quota]');
     if (!target) return;
 
     if (target.dataset.hrCloseDrawer !== undefined) {
@@ -310,6 +435,22 @@
     if (target.dataset.hrLoadRoster !== undefined) { hrState.roster.from = document.querySelector('[data-hr-roster-from]')?.value || hrState.roster.from; hrState.roster.to = document.querySelector('[data-hr-roster-to]')?.value || hrState.roster.to; hrState.roster.loading = false; hrState.roster.data = null; loadRoster(); return; }
     if (target.dataset.hrLoadAtt !== undefined) { hrState.attendance.from = document.querySelector('[data-hr-att-from]')?.value || hrState.attendance.from; hrState.attendance.to = document.querySelector('[data-hr-att-to]')?.value || hrState.attendance.to; hrState.attendance.status = document.querySelector('[data-hr-att-status]')?.value || ''; hrState.attendance.loading = false; hrState.attendance.data = null; loadAttendance(); return; }
     if (target.dataset.hrLoadReport !== undefined) { hrState.reports.month = document.querySelector('[data-hr-report-month]')?.value || hrState.reports.month; hrState.reports.loading = false; hrState.reports.data = null; loadReport(); return; }
+
+    if (target.dataset.hrLoadOt !== undefined) { hrState.overtime.from = document.querySelector('[data-hr-ot-from]')?.value || hrState.overtime.from; hrState.overtime.to = document.querySelector('[data-hr-ot-to]')?.value || hrState.overtime.to; hrState.overtime.data = null; loadOvertime(); return; }
+    if (target.dataset.hrLoadQuotas !== undefined) { const y = document.querySelector('[data-hr-quota-year]')?.value; if (y) hrState.leaveQuotas.year = Number(y); hrState.leaveQuotas.data = null; loadLeaveQuotas(); return; }
+    if (target.dataset.hrLoadSwaps !== undefined) { hrState.shiftSwaps.from = document.querySelector('[data-hr-swap-from]')?.value || hrState.shiftSwaps.from; hrState.shiftSwaps.to = document.querySelector('[data-hr-swap-to]')?.value || hrState.shiftSwaps.to; hrState.shiftSwaps.data = null; loadShiftSwaps(); return; }
+
+    if (target.dataset.hrApproveOt) { hrFetch(`/overtime/${target.dataset.hrApproveOt}`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) }).then(() => { hrState.overtime.data = null; loadOvertime(); }).catch(err => showToast(err.message, 'error')); return; }
+    if (target.dataset.hrRejectOt) { hrFetch(`/overtime/${target.dataset.hrRejectOt}`, { method: 'PATCH', body: JSON.stringify({ status: 'rejected' }) }).then(() => { hrState.overtime.data = null; loadOvertime(); }).catch(err => showToast(err.message, 'error')); return; }
+    if (target.dataset.hrApproveSwap) { hrFetch(`/shift-swaps/${target.dataset.hrApproveSwap}`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) }).then(() => { hrState.shiftSwaps.data = null; loadShiftSwaps(); }).catch(err => showToast(err.message, 'error')); return; }
+    if (target.dataset.hrRejectSwap) { hrFetch(`/shift-swaps/${target.dataset.hrRejectSwap}`, { method: 'PATCH', body: JSON.stringify({ status: 'rejected' }) }).then(() => { hrState.shiftSwaps.data = null; loadShiftSwaps(); }).catch(err => showToast(err.message, 'error')); return; }
+
+    if (target.dataset.hrOpenPeriod) { loadPayrollDetail(target.dataset.hrOpenPeriod); return; }
+    if (target.dataset.hrPayrollBack !== undefined) { hrState.payroll.detail = null; renderApp(); return; }
+    if (target.dataset.hrComputePayroll) { hrFetch(`/payroll/${target.dataset.hrComputePayroll}/compute`, { method: 'POST' }).then(() => loadPayrollDetail(target.dataset.hrComputePayroll)).catch(err => showToast(err.message, 'error')); return; }
+    if (target.dataset.hrFinalizePayroll) { if (!confirm('Finalize this payroll period? This cannot be undone.')) return; hrFetch(`/payroll/${target.dataset.hrFinalizePayroll}`, { method: 'PATCH', body: JSON.stringify({ status: 'finalized' }) }).then(() => loadPayrollDetail(target.dataset.hrFinalizePayroll)).catch(err => showToast(err.message, 'error')); return; }
+
+    if (target.dataset.hrEditQuota) { const drawer = document.getElementById('hr-quota-drawer'); if (drawer) { try { const q = JSON.parse(target.dataset.quota || '{}'); document.querySelector('[data-hr-quota-form] [name="id"]').value = q.id || ''; document.querySelector('[data-hr-quota-form] [name="quota_days"]').value = q.quota_days || 0; document.querySelector('[data-hr-quota-form] [name="carried_days"]').value = q.carried_days || 0; document.getElementById('hr-quota-drawer-title').textContent = 'Edit Leave Quota'; } catch (_) {} drawer.hidden = false; } return; }
 
     if (target.dataset.hrAction === 'add-employee') { const drawer = document.getElementById('hr-employee-drawer'); if (drawer) drawer.hidden = false; return; }
     if (target.dataset.hrAction === 'edit-employee') { const drawer = document.getElementById('hr-employee-drawer'); if (drawer) drawer.hidden = false; return; }
@@ -320,6 +461,10 @@
     }
     if (target.dataset.hrAction === 'add-leave') { const drawer = document.getElementById('hr-leave-drawer'); if (drawer) drawer.hidden = false; return; }
     if (target.dataset.hrAction === 'add-holiday') { const drawer = document.getElementById('hr-holiday-drawer'); if (drawer) drawer.hidden = false; return; }
+    if (target.dataset.hrAction === 'add-overtime') { const drawer = document.getElementById('hr-overtime-drawer'); if (drawer) drawer.hidden = false; return; }
+    if (target.dataset.hrAction === 'add-quota') { const drawer = document.getElementById('hr-quota-drawer'); if (drawer) { document.querySelector('[data-hr-quota-form] [name="id"]').value = ''; document.getElementById('hr-quota-drawer-title').textContent = 'Add Leave Quota'; drawer.hidden = false; } return; }
+    if (target.dataset.hrAction === 'add-swap') { const drawer = document.getElementById('hr-swap-drawer'); if (drawer) drawer.hidden = false; return; }
+    if (target.dataset.hrAction === 'add-period') { const drawer = document.getElementById('hr-period-drawer'); if (drawer) drawer.hidden = false; return; }
 
     if (target.dataset.hrApproveLeave) { hrFetch(`/leaves/${target.dataset.hrApproveLeave}`, { method: 'PATCH', body: JSON.stringify({ status: 'Approved' }) }).then(() => { hrState.leave.data = null; loadLeave(); }).catch(err => showToast(err.message, 'error')); return; }
     if (target.dataset.hrRejectLeave) { hrFetch(`/leaves/${target.dataset.hrRejectLeave}`, { method: 'PATCH', body: JSON.stringify({ status: 'Rejected' }) }).then(() => { hrState.leave.data = null; loadLeave(); }).catch(err => showToast(err.message, 'error')); return; }
@@ -362,6 +507,38 @@
       evt.preventDefault();
       const data = Object.fromEntries(new FormData(form));
       hrFetch('/holidays', { method: 'POST', body: JSON.stringify(data) }).then(() => { hrState.holidays.data = null; loadHolidays(); document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); showToast('Holiday saved.'); }).catch(err => showToast(err.message, 'error')); return;
+    }
+
+    if (form.dataset.hrOvertimeForm !== undefined) {
+      evt.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      data.overtime_minutes = Number(data.overtime_minutes);
+      data.rate_multiplier = Number(data.rate_multiplier);
+      hrFetch('/overtime', { method: 'POST', body: JSON.stringify(data) }).then(() => { hrState.overtime.data = null; loadOvertime(); document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); showToast('Overtime saved.'); }).catch(err => showToast(err.message, 'error')); return;
+    }
+
+    if (form.dataset.hrQuotaForm !== undefined) {
+      evt.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      const id = data.id; delete data.id;
+      data.quota_days = Number(data.quota_days);
+      data.carried_days = Number(data.carried_days);
+      data.year = Number(data.year);
+      const promise = id ? hrFetch(`/leave-quotas/${id}`, { method: 'PATCH', body: JSON.stringify(data) }) : hrFetch('/leave-quotas', { method: 'POST', body: JSON.stringify(data) });
+      promise.then(() => { hrState.leaveQuotas.data = null; loadLeaveQuotas(); document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); showToast('Leave quota saved.'); }).catch(err => showToast(err.message, 'error')); return;
+    }
+
+    if (form.dataset.hrSwapForm !== undefined) {
+      evt.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      hrFetch('/shift-swaps', { method: 'POST', body: JSON.stringify(data) }).then(() => { hrState.shiftSwaps.data = null; loadShiftSwaps(); document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); showToast('Shift swap request saved.'); }).catch(err => showToast(err.message, 'error')); return;
+    }
+
+    if (form.dataset.hrPeriodForm !== undefined) {
+      evt.preventDefault();
+      const data = Object.fromEntries(new FormData(form));
+      const [year, month] = (data.period_month_year || '').split('-');
+      hrFetch('/payroll', { method: 'POST', body: JSON.stringify({ period_year: Number(year), period_month: Number(month) }) }).then(() => { hrState.payroll.data = null; loadPayrollPeriods(); document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); showToast('Payroll period created.'); }).catch(err => showToast(err.message, 'error')); return;
     }
   }, true);
 
