@@ -36,6 +36,15 @@
     return /^Created automatically from the Follow-up status tag\.?$/i.test(note) ? '' : note;
   };
   const statusBadge = item => status(item) === 'Contacted' ? '<span class="badge followup-contacted-badge">Contacted</span>' : badge(status(item));
+  const followupContactMarkup = item => {
+    const privacy = window.AureumContactPrivacy;
+    if (!privacy) return '<span class="contact-private contact-private-empty">Number hidden</span>';
+    const customer = value(item, 'customer', 'customer_name');
+    return privacy.render(value(item, 'phone', 'customer_phone'), {
+      ...privacy.permissions(item),
+      label: customer && customer !== '-' ? `phone number for ${customer}` : 'phone number'
+    });
+  };
   const taskDefinitions = () => constants.taskTypes || [];
   const taskDefinition = rawValue => {
     const normalized = String(rawValue || '').trim().toLowerCase();
@@ -46,6 +55,7 @@
   const taskSubtype = item => item?.task_subtype || (canonicalTaskType(item) === 'Message' && ['WhatsApp', 'SMS', 'Email', 'Catalogue', 'Catalogue sent'].includes(String(item?.type || item?.follow_up_type || '')) ? String(item.type || item.follow_up_type).replace(' sent', '') : '');
   const taskChannel = item => item?.task_channel || (canonicalTaskType(item) === 'Message' ? taskSubtype(item) : '');
   const nextPendingTaskType = item => taskDefinition(item?.next_task_type || item?.follow_up_type || item?.type).label;
+  const nextPendingTaskHeading = () => 'Arrange Meeting';
   const legacyNextSubtype = (item, taskType) => {
     const candidates = [item?.next_task_type, item?.follow_up_type, item?.type].map(value => String(value || '').trim().toLowerCase()).filter(Boolean);
     if (taskType === 'Meeting') {
@@ -201,19 +211,6 @@
     });
   }
 
-  const twoDigitCallingCodes = new Set(['20', '27', '30', '31', '32', '33', '34', '36', '39', '40', '41', '43', '44', '45', '46', '47', '48', '49', '51', '52', '53', '54', '55', '56', '57', '58', '60', '61', '62', '63', '64', '65', '66', '81', '82', '84', '86', '90', '91', '92', '93', '94', '95', '98']);
-  function internationalCallingCode(digits) {
-    if (digits.startsWith('1') || digits.startsWith('7')) return digits.slice(0, 1);
-    if (twoDigitCallingCodes.has(digits.slice(0, 2))) return digits.slice(0, 2);
-    return digits.slice(0, Math.min(3, Math.max(1, digits.length - 4)));
-  }
-  function maskPhone(phone) {
-    const raw = String(phone || '').trim(); const digits = raw.replace(/\D/g, '');
-    if (!digits) return 'Not available';
-    const suffix = digits.slice(-4); const country = raw.startsWith('+') && digits.length > 4 ? `+${internationalCallingCode(digits)} ` : '';
-    return `${country}••• ••• ${suffix}`;
-  }
-
   function emptyState() {
     const moduleState = stateForModule();
     if (moduleState.overdueType) return `<div class="empty-state followup-context-empty"><strong>No overdue ${esc(moduleState.overdueType.toLowerCase())} tasks.</strong><br/>Try another overdue task or clear the filters.</div>`;
@@ -228,11 +225,14 @@
   function table(itemsToRender) {
     if (!itemsToRender.length) return emptyState();
     return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table"><thead><tr><th>Name</th><th>Number</th><th>Recent Task</th><th>Last Activity Date</th><th>Status</th><th>Last Activity</th><th>Assigned Agent</th><th>Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const note = customerListNote(item); const recentTask = canonicalTaskType(item); const activity = item.last_activity_description || item.last_activity || note || 'No activity recorded'; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
-      <td><button class="followup-customer-button" data-followup-module-open="${esc(item.id)}"><b>${esc(item.customer)}</b></button>${customerTagChips(item)}</td>
-      <td data-followup-phone><div class="followup-phone-cell"><span data-followup-phone-mask>${esc(maskPhone(item.phone))}</span><button type="button" class="followup-phone-info" title="${esc(item.phone)}" aria-label="Full number ${esc(item.phone)}">i</button><button type="button" class="followup-phone-copy" data-followup-module-copy-phone data-phone="${esc(item.phone)}" aria-label="Copy number for ${esc(item.customer)}">Copy</button></div></td>
-      <td><div class="followup-task-cell"><strong>${esc(recentTask)}</strong><span>${esc(taskSubtype(item))}</span></div></td>
-      <td>${window.AureumFollowUpNoteUI.activity(item, { dateTimeOnly: true })}</td><td>${statusBadge(item)}</td><td><span class="followup-last-activity" title="${esc(activity)}">${esc(activity)}</span></td><td>${esc(item.agent)}</td>
-      <td><button type="button" class="btn btn-secondary btn-sm followup-add-task" data-followup-module-add-task="${esc(item.id)}" data-followup-id="${esc(item.id)}">+ Add New Task</button></td></tr>`; }).join('')}</tbody></table></div>`;
+      <td data-label="Name"><button class="followup-customer-button" data-followup-module-open="${esc(item.id)}"><b>${esc(item.customer)}</b></button>${customerTagChips(item)}</td>
+      <td class="crm-contact-cell" data-label="Number" data-followup-phone><div class="followup-phone-cell">${followupContactMarkup(item)}</div></td>
+      <td data-label="Recent Task"><div class="followup-task-cell"><strong>${esc(recentTask)}</strong><span>${esc(taskSubtype(item))}</span></div></td>
+      <td data-label="Last Activity Date">${window.AureumFollowUpNoteUI.activity(item, { dateTimeOnly: true })}</td>
+      <td data-label="Status">${statusBadge(item)}</td>
+      <td data-label="Last Activity"><span class="followup-last-activity" title="${esc(activity)}">${esc(activity)}</span></td>
+      <td data-label="Assigned Agent">${esc(item.agent)}</td>
+      <td data-label="Add New Task"><button type="button" class="btn btn-secondary btn-sm followup-add-task" data-followup-module-add-task="${esc(item.id)}" data-followup-id="${esc(item.id)}">+ Add New Task</button></td></tr>`; }).join('')}</tbody></table></div>`;
   }
 
   function calendar(itemsToRender) {
@@ -283,7 +283,7 @@
     return Object.entries(prefixes).find(([, prefix]) => text === prefix || text.startsWith(`${prefix}\n`))?.[0] || '';
   };
 
-  function scheduleFields(item = {}, { showTemperature = true } = {}) {
+  function scheduleFields(item = {}, { showTemperature = true, simplifiedNext = true } = {}) {
     const future = dateUtils.toInstant(item.due_date, item.due_time) > Date.now();
     const next = nextAvailableSchedule();
     const taskType = nextPendingTaskType(item);
@@ -302,7 +302,8 @@
       taskChannel: pendingChannel,
       taskOutcome: item.next_task_outcome || (taskType === 'Message' ? inferMessageOutcome(pendingChannel || pendingSubtype, pendingNote) : ''),
       note: pendingNote,
-      showTemperature
+      showTemperature,
+      simplifiedNext
     });
   }
 
@@ -482,11 +483,11 @@
     const recentNoteEditor = window.AureumFollowUpNoteUI.noteEditor({ ...recentTaskContext, note: recentNote, recent: true });
     const recentTerminalHydrated = recentTaskType === 'Closed Won' || recentTaskContext.taskOutcome === 'Not Interested';
     const activeTaskView = `<section class="drawer-section followup-task-centre" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Recent and next task</h3></div><p>Review the latest customer action, then plan the next contact in one workflow.</p></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent"><div class="followup-task-heading"><div><span class="eyebrow">Recent Task</span><h3 data-followup-task-heading>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'No activity date available')}</div><form id="followup-module-recent-form" class="followup-recent-save-form">${recentTaskFields}${recentNoteEditor}<input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="none" /><p class="form-hint">Update the selected recent task details and remarks. The original task date is not editable here.</p></form></section>
-      <section class="drawer-section followup-task-panel is-next" data-followup-next-panel ${recentTerminalHydrated ? 'hidden' : ''}><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3 data-followup-task-heading>${esc(nextPendingTaskType(item))}</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><p class="form-hint">Choose the next task, add remarks, then set the required next date and Pakistan time. Not Interested closes the opportunity immediately.</p><form id="followup-module-reschedule-form">${scheduleFields(item)}</form></section></div><div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="button" data-followup-module-save-task-centre>Save</button></div></section>`;
+      <section class="drawer-section followup-task-panel is-next" data-followup-next-panel ${recentTerminalHydrated ? 'hidden' : ''}><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3 data-followup-task-heading>${esc(nextPendingTaskHeading())}</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><p class="form-hint">Choose Meet Client, Follow-up, or Closed Lost. Then set the date, Pakistan time, and temperature. Closed Lost ends the opportunity without scheduling another contact.</p><form id="followup-module-reschedule-form">${scheduleFields(item)}</form></section></div><div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="button" data-followup-module-save-task-centre>Save</button></div></section>`;
     const closedTaskView = `<section class="drawer-section followup-task-centre is-closed" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Closed task</h3></div><p>This follow-up is closed and preserved in History.</p></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent"><div class="followup-task-heading"><div><span class="eyebrow">Recent Task</span><h3>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'Recorded CRM activity')}</div><p class="followup-closed-task-note">${esc(recentNote || recentDescription)}</p></section></div><p class="form-hint">Use + New Customer Follow-up from an active customer record when another contact is permitted.</p><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Close</button><button class="btn btn-gold" type="button" data-followup-module-drawer-view="history">View History</button></div></section>`;
     const taskView = closed ? closedTaskView : activeTaskView;
     const historyView = `<div data-followup-drawer-screen="history">${historySections}</div>`;
-    return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-detail-drawer-title"><div class="drawer-header"><div><div class="eyebrow">Follow-up schedule</div><h2 id="followup-detail-drawer-title">${esc(value(item, 'customer', 'customer_name'))}</h2><p class="page-subtitle">${statusBadge(item)} | ${esc(value(item, 'phone', 'customer_phone'))}</p></div><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div>
+    return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-detail-drawer-title"><div class="drawer-header"><div><div class="eyebrow">Follow-up schedule</div><h2 id="followup-detail-drawer-title">${esc(value(item, 'customer', 'customer_name'))}</h2><p class="page-subtitle">${statusBadge(item)} | ${followupContactMarkup(item)}</p></div><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div>
       <div class="followup-primary-tabs" role="tablist" aria-label="Task and history views"><button type="button" class="${drawerView === 'task' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'task'}" data-followup-module-drawer-view="task">Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" role="tab" aria-selected="${drawerView === 'history'}" data-followup-module-drawer-view="history">History</button></div>${drawerView === 'task' ? taskView : historyView}</aside>`;
   }
 
@@ -496,14 +497,14 @@
     const permitted = role() === 'SALES_AGENT' ? source.filter(item => item.assigned_agent_id === state.authUser?.id) : source;
     const prefill = state.followupPrefill || {};
     const selected = prefill.customer_id && !permitted.some(item => item.id === prefill.customer_id) ? [{ id: prefill.customer_id, full_name: 'Selected customer', phone: '' }, ...permitted] : permitted;
-    return selected.map(customer => `<option value="${esc(customer.id)}" ${customer.id === prefill.customer_id ? 'selected' : ''}>${esc(value(customer, 'full_name', 'name'))} | ${esc(customer.phone)}</option>`).join('') || '<option value="">No permitted customers available</option>';
+    return selected.map(customer => `<option value="${esc(customer.id)}" ${customer.id === prefill.customer_id ? 'selected' : ''}>${esc(value(customer, 'full_name', 'name'))} | ${esc(window.AureumContactPrivacy?.mask(customer.phone) || 'Number hidden')}</option>`).join('') || '<option value="">No permitted customers available</option>';
   }
 
   function renderCreateFollowupDrawerModule() {
     const prefill = state.followupPrefill || {};
     const moduleState = stateForModule();
     const loading = moduleState.customerOptionsLoading && !moduleState.customerOptionsLoaded ? '<p class="form-hint">Loading permitted customers.</p>' : '';
-    return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-create-drawer-title"><div class="drawer-header"><h2 id="followup-create-drawer-title">New Customer Follow-up</h2><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div><form id="followup-module-create-form" class="drawer-section">${prefill.lead_id && !prefill.customer_id ? `<input type="hidden" name="lead_id" value="${esc(prefill.lead_id)}" />` : `<div class="form-field"><label>Customer<select name="customer_id" required><option value="">Choose a customer</option>${customerOptions()}</select></label></div>${loading}`}${scheduleFields({}, { showTemperature: false })}<div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><button class="btn btn-gold" type="submit">Schedule follow-up</button></form></aside>`;
+    return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-create-drawer-title"><div class="drawer-header"><h2 id="followup-create-drawer-title">New Customer Follow-up</h2><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div><form id="followup-module-create-form" class="drawer-section">${prefill.lead_id && !prefill.customer_id ? `<input type="hidden" name="lead_id" value="${esc(prefill.lead_id)}" />` : `<div class="form-field"><label>Customer<select name="customer_id" required><option value="">Choose a customer</option>${customerOptions()}</select></label></div>${loading}`}${scheduleFields({}, { showTemperature: false, simplifiedNext: false })}<div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><button class="btn btn-gold" type="submit">Schedule follow-up</button></form></aside>`;
   }
 
   async function ensureCustomerOptions() {
@@ -640,8 +641,10 @@
     const taskButton = type => form?.querySelector?.(`[data-followup-workflow-type="${type}"]`);
     const choiceButton = value => form?.querySelector?.(`[data-task-subtype="${value}"], [data-task-channel="${value}"]`);
     const resultButton = form?.querySelector?.('[data-followup-choice-field="task_outcome"]');
-    if (!['Call', 'Meeting', 'Message', ...(mode === 'recent' ? ['Closed Won'] : [])].includes(taskType)) {
-      return { message: `Choose a ${mode === 'recent' ? 'Recent' : 'Next'} Task category before saving.`, focus: taskButton('Call') };
+    const simplifiedNext = mode === 'next' && form?.querySelector?.('[data-followup-task-fields]')?.dataset.followupSimplifiedNext === 'true';
+    const allowedTypes = mode === 'recent' ? ['Call', 'Meeting', 'Message', 'Closed Won'] : (simplifiedNext ? ['Meeting'] : ['Call', 'Meeting', 'Message']);
+    if (!allowedTypes.includes(taskType)) {
+      return { message: `Choose a ${mode === 'recent' ? 'Recent' : 'Next'} Task category before saving.`, focus: taskButton(mode === 'recent' ? 'Call' : 'Meeting') };
     }
     if (taskType === 'Call') {
       if (!['Answered', 'Not answered'].includes(subtype)) return { message: `Choose whether the ${mode === 'recent' ? 'recent' : 'next'} call is Answered or Not answered.`, focus: taskButton('Call') };
@@ -804,16 +807,6 @@
       openSchedule(addTask.dataset.followupModuleAddTask || addTask.dataset.followupId, 'reschedule');
       return;
     }
-    const copyPhone = target.closest('[data-followup-module-copy-phone]');
-    if (copyPhone) {
-      event.preventDefault?.();
-      const phone = copyPhone.dataset.phone || '';
-      const clipboard = window.navigator?.clipboard;
-      if (clipboard?.writeText) clipboard.writeText(phone).then(() => showToast('Number copied')).catch(() => showToast('Unable to copy number'));
-      else showToast('Copy is unavailable in this browser');
-      return;
-    }
-    if (target.closest('.followup-phone-info')) return;
     const action = target.closest('[data-followup-module-action]');
     if (action) {
       event.preventDefault();

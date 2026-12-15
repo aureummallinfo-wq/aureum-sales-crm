@@ -1,0 +1,793 @@
+/* Responsive data grids shared by the CRM's primary operational screens. */
+
+.app-shell .page:has(.customer-registry-card),
+.app-shell .page:has(.lead-registry-card),
+.app-shell .page:has(.followup-registry-card),
+.app-shell .page:has(.meta-intake-card),
+.app-shell .page:has(.report-table-card),
+.app-shell .page:has(.users-table-card),
+.app-shell .page:has(.dashboard-table-card) {
+  width: 100%;
+  max-width: none;
+  padding-right: clamp(14px, 2vw, 30px);
+  padding-left: clamp(14px, 2vw, 30px);
+}
+
+.app-shell :is(.customer-table-wrap, .lead-table-wrap, .followup-table-wrap, .meta-table-scroll) {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  overflow-y: visible;
+  container-type: inline-size;
+}
+
+.app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+}
+
+/* Override the later, more-specific legacy Follow-up table rule. */
+.app-shell .followup-table-wrap .followup-approved-table {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+}
+
+.app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) :is(th, td) {
+  min-width: 0;
+  max-width: none;
+  padding: 10px clamp(6px, .65vw, 12px);
+  overflow-wrap: anywhere;
+  vertical-align: top;
+  white-space: normal;
+}
+
+.app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) th {
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+.app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) td {
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) td > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) :is(.person, .person > div, .crm-contact-cell, .contact-private, .contact-private-list, .contact-private-display, .contact-private-actions) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) :is(.contact-private, .contact-private-display, .contact-private-actions) {
+  flex-wrap: wrap;
+}
+
+.app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) .badge {
+  max-width: 100%;
+  height: auto;
+  min-height: 23px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  line-height: 1.25;
+  text-align: left;
+  white-space: normal;
+}
+
+.app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) :is(.table-action, .followup-add-task) {
+  max-width: 100%;
+  line-height: 1.3;
+  white-space: normal;
+}
+
+.app-shell .customer-data-table th:nth-child(1) { width: 11%; }
+.app-shell .customer-data-table th:nth-child(2) { width: 12%; }
+.app-shell .customer-data-table th:nth-child(3) { width: 13%; }
+.app-shell .customer-data-table th:nth-child(4) { width: 6%; }
+.app-shell .customer-data-table th:nth-child(5) { width: 9%; }
+.app-shell .customer-data-table th:nth-child(6) { width: 7%; }
+.app-shell .customer-data-table th:nth-child(7) { width: 9%; }
+.app-shell .customer-data-table th:nth-child(8) { width: 10%; }
+.app-shell .customer-data-table th:nth-child(9) { width: 11%; }
+.app-shell .customer-data-table th:nth-child(10) { width: 7%; }
+.app-shell .customer-data-table th:nth-child(11) { width: 5%; }
+
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(1) { width: 3%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(2) { width: 13%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(3) { width: 12%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(4) { width: 11%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(5) { width: 9%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(6) { width: 8%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(7) { width: 11%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(8) { width: 9%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(9) { width: 17%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(10) { width: 7%; }
+
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(1) { width: 18%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(2) { width: 16%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(3) { width: 15%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(4) { width: 13%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(5) { width: 11%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(6) { width: 20%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(7) { width: 7%; }
+
+.app-shell .lead-data-table td.lead-status-cell,
+.app-shell .lead-data-table td.lead-actions-cell,
+.app-shell .lead-source-stack {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app-shell .followup-approved-table th:nth-child(1) { width: 13%; }
+.app-shell .followup-approved-table th:nth-child(2) { width: 16%; }
+.app-shell .followup-approved-table th:nth-child(3) { width: 14%; }
+.app-shell .followup-approved-table th:nth-child(4) { width: 12%; }
+.app-shell .followup-approved-table th:nth-child(5) { width: 10%; }
+.app-shell .followup-approved-table th:nth-child(6) { width: 16%; }
+.app-shell .followup-approved-table th:nth-child(7) { width: 10%; }
+.app-shell .followup-approved-table th:nth-child(8) { width: 9%; }
+
+.app-shell .followup-approved-table :is(.followup-phone-cell, .followup-task-cell) {
+  min-width: 0;
+}
+
+.app-shell .followup-approved-table .followup-phone-cell {
+  flex-wrap: wrap;
+}
+
+.app-shell .followup-approved-table .followup-last-activity {
+  width: 100%;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.app-shell .meta-intake-table th:nth-child(1) { width: 3%; }
+.app-shell .meta-intake-table th:nth-child(2) { width: 6%; }
+.app-shell .meta-intake-table th:nth-child(3) { width: 7%; }
+.app-shell .meta-intake-table th:nth-child(4) { width: 11%; }
+.app-shell .meta-intake-table th:nth-child(5) { width: 6%; }
+.app-shell .meta-intake-table th:nth-child(6) { width: 9%; }
+.app-shell .meta-intake-table th:nth-child(7) { width: 6%; }
+.app-shell .meta-intake-table th:nth-child(8) { width: 6%; }
+.app-shell .meta-intake-table th:nth-child(9) { width: 6%; }
+.app-shell .meta-intake-table th:nth-child(10) { width: 9%; }
+.app-shell .meta-intake-table th:nth-child(11) { width: 7%; }
+.app-shell .meta-intake-table th:nth-child(12) { width: 9%; }
+.app-shell .meta-intake-table th:nth-child(13) { width: 8%; }
+.app-shell .meta-intake-table th:nth-child(14) { width: 7%; }
+
+.app-shell .meta-intake-table :is(.meta-select-column, .meta-contact-column, .meta-attribution-column, .meta-crm-owner-column, .meta-crm-status-column) {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Reports, Users, Access Control, and report drawer detail tables. */
+.app-shell :is(.report-table-wrap, .users-table-wrap, .report-detail-table, .report-hourly-table-wrap, .dashboard-table-wrap) {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: clip;
+  overflow-y: visible;
+  container-type: inline-size;
+}
+
+.app-shell .dashboard-table-wrap {
+  margin-right: 0;
+  margin-left: 0;
+}
+
+.app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+}
+
+.app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) :is(th, td) {
+  min-width: 0;
+  max-width: none;
+  padding: 10px clamp(6px, .65vw, 12px);
+  overflow-wrap: anywhere;
+  vertical-align: top;
+  white-space: normal;
+}
+
+.app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) th {
+  font-size: 10px;
+  line-height: 1.3;
+}
+
+.app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) td {
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) td > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) :is(.person, .person > div, .contact-private, .contact-private-list, .contact-private-display, .contact-private-actions, .user-private-phone, .dashboard-private-phone) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) :is(.contact-private, .contact-private-display, .contact-private-actions) {
+  flex-wrap: wrap;
+}
+
+.app-shell .report-goal-table .report-sticky-agent,
+.app-shell .report-goal-table thead th:first-child {
+  position: static;
+  left: auto;
+  min-width: 0;
+  box-shadow: none;
+}
+
+.app-shell .report-goal-table th:nth-child(1) { width: 20%; }
+.app-shell .report-goal-table th:nth-child(2) { width: 8%; }
+.app-shell .report-goal-table th:nth-child(3) { width: 11%; }
+.app-shell .report-goal-table th:nth-child(4) { width: 10%; }
+.app-shell .report-goal-table th:nth-child(5) { width: 11%; }
+.app-shell .report-goal-table th:nth-child(6) { width: 8%; }
+.app-shell .report-goal-table th:nth-child(7) { width: 11%; }
+.app-shell .report-goal-table th:nth-child(8) { width: 13%; }
+.app-shell .report-goal-table th:nth-child(9) { width: 8%; }
+
+.app-shell .users-table-wrap > table:has(th:nth-child(8)) th:nth-child(1) { width: 23%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(8)) th:nth-child(2) { width: 11%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(8)) th:nth-child(3) { width: 12%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(8)) th:nth-child(4) { width: 10%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(8)) th:nth-child(5) { width: 11%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(8)) th:nth-child(6) { width: 15%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(8)) th:nth-child(7) { width: 11%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(8)) th:nth-child(8) { width: 7%; }
+
+.app-shell .users-table-wrap > table:has(th:nth-child(5)):not(:has(th:nth-child(6))) th:nth-child(1) { width: 25%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(5)):not(:has(th:nth-child(6))) th:nth-child(2) { width: 15%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(5)):not(:has(th:nth-child(6))) th:nth-child(3) { width: 33%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(5)):not(:has(th:nth-child(6))) th:nth-child(4) { width: 17%; }
+.app-shell .users-table-wrap > table:has(th:nth-child(5)):not(:has(th:nth-child(6))) th:nth-child(5) { width: 10%; }
+
+.app-shell .report-detail-table > table th:first-child { width: 22%; }
+.app-shell .report-detail-table > table th:nth-child(2) { width: 17%; }
+
+.app-shell .dashboard-data-table .person {
+  min-width: 0;
+}
+
+.app-shell .dashboard-data-table th:nth-child(1) { width: 23%; }
+.app-shell .dashboard-data-table th:nth-child(2) { width: 13%; }
+.app-shell .dashboard-data-table th:nth-child(3) { width: 19%; }
+.app-shell .dashboard-data-table th:nth-child(4) { width: 16%; }
+.app-shell .dashboard-data-table th:nth-child(5) { width: 12%; }
+.app-shell .dashboard-data-table th:nth-child(6) { width: 17%; }
+
+.app-shell :is(.dashboard-followup-card, .dashboard-followup-list, .dashboard-followup-row, .dashboard-followup-row > *) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.app-shell .dashboard-followup-main span {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* Hourly reports use distinct layouts instead of sharing conflicting minimums. */
+.app-shell .report-hourly-table-wrap {
+  overflow-x: clip;
+  overflow-y: auto;
+}
+
+.app-shell .report-hourly-table--summary {
+  width: 100%;
+  min-width: 0;
+  table-layout: fixed;
+}
+
+.app-shell .report-hourly-table--summary :is(th, td) {
+  position: static;
+  left: auto;
+  width: auto;
+  min-width: 0;
+  padding: 10px clamp(6px, .65vw, 12px);
+  overflow-wrap: anywhere;
+  text-align: center;
+  white-space: normal;
+}
+
+.app-shell .report-hourly-table--summary :is(th, td):first-child {
+  width: 18%;
+  box-shadow: none;
+  text-align: left;
+}
+
+.app-shell .report-hourly-table--summary th:nth-child(n+2) {
+  width: 13.66%;
+}
+
+.app-shell .report-hourly-table--matrix {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  table-layout: auto;
+}
+
+.app-shell .report-hourly-table--matrix thead {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.app-shell .report-hourly-table--matrix :is(tbody, tfoot) {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+}
+
+.app-shell .report-hourly-table--matrix :is(tbody, tfoot) tr {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
+  gap: 0;
+  overflow: visible;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--paper);
+  box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
+}
+
+.app-shell .report-hourly-table--matrix :is(tbody, tfoot) :is(th, td) {
+  position: static;
+  display: block;
+  left: auto;
+  width: auto;
+  min-width: 0;
+  max-width: none;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--line);
+  box-shadow: none;
+  text-align: left;
+  white-space: normal;
+}
+
+.app-shell .report-hourly-table--matrix :is(tbody, tfoot) :is(th, td)::before {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  content: attr(data-label);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: .07em;
+  line-height: 1.25;
+  text-transform: uppercase;
+}
+
+.app-shell .report-hourly-table--matrix .report-hourly-agent {
+  grid-column: span 2;
+  min-width: 0;
+}
+
+.app-shell .report-hourly-table--matrix .person-name {
+  max-width: 100%;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.app-shell .report-hourly-table--matrix .report-hour-cell span {
+  min-width: 0;
+}
+
+@container (max-width: 1080px) {
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) {
+    display: block;
+    table-layout: auto;
+  }
+
+  .app-shell .followup-table-wrap .followup-approved-table {
+    table-layout: auto;
+  }
+
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    overflow: visible;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--paper);
+    box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
+  }
+
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody td {
+    position: static;
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+    white-space: normal;
+  }
+
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody td::before {
+    display: block;
+    margin-bottom: 5px;
+    color: var(--muted);
+    content: attr(data-label);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .07em;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody td[colspan] {
+    grid-column: 1 / -1;
+  }
+
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody td[colspan]::before {
+    display: none;
+  }
+}
+
+@container (max-width: 1240px) {
+  .app-shell .meta-intake-table {
+    display: block;
+    table-layout: auto;
+  }
+
+  .app-shell .meta-intake-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .app-shell .meta-intake-table tbody {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .app-shell .meta-intake-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    overflow: visible;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--paper);
+    box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
+  }
+
+  .app-shell .meta-intake-table tbody td {
+    position: static;
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+    white-space: normal;
+  }
+
+  .app-shell .meta-intake-table tbody td::before {
+    display: block;
+    margin-bottom: 5px;
+    color: var(--muted);
+    content: attr(data-label);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .07em;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+}
+
+@container (max-width: 960px) {
+  .app-shell :is(.report-goal-table, .users-table-wrap > table) {
+    display: block;
+    table-layout: auto;
+  }
+
+  .app-shell :is(.report-goal-table, .users-table-wrap > table) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .app-shell :is(.report-goal-table, .users-table-wrap > table) tbody {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .app-shell :is(.report-goal-table, .users-table-wrap > table) tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    overflow: visible;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--paper);
+    box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
+  }
+
+  .app-shell :is(.report-goal-table, .users-table-wrap > table) tbody td {
+    position: static;
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+    white-space: normal;
+  }
+
+  .app-shell :is(.report-goal-table, .users-table-wrap > table) tbody td::before {
+    display: block;
+    margin-bottom: 5px;
+    color: var(--muted);
+    content: attr(data-label);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .07em;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+}
+
+@container (max-width: 820px) {
+  .app-shell .report-detail-table > table {
+    display: block;
+    table-layout: auto;
+  }
+
+  .app-shell .report-detail-table > table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .app-shell .report-detail-table > table tbody {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .app-shell .report-detail-table > table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    overflow: visible;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--paper);
+    box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
+  }
+
+  .app-shell .report-detail-table > table tbody td {
+    position: static;
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+    white-space: normal;
+  }
+
+  .app-shell .report-detail-table > table tbody td::before {
+    display: block;
+    margin-bottom: 5px;
+    color: var(--muted);
+    content: attr(data-label);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .07em;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+}
+
+@container (max-width: 760px) {
+  .app-shell .dashboard-data-table {
+    display: block;
+    table-layout: auto;
+  }
+
+  .app-shell .dashboard-data-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .app-shell .dashboard-data-table tbody {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .app-shell .dashboard-data-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    overflow: visible;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--paper);
+    box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
+  }
+
+  .app-shell .dashboard-data-table tbody td {
+    position: static;
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+    white-space: normal;
+  }
+
+  .app-shell .dashboard-data-table tbody td::before {
+    display: block;
+    margin-bottom: 5px;
+    color: var(--muted);
+    content: attr(data-label);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .07em;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+}
+
+@container (max-width: 720px) {
+  .app-shell .report-hourly-table--summary {
+    display: block;
+    table-layout: auto;
+  }
+
+  .app-shell .report-hourly-table--summary thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .app-shell .report-hourly-table--summary :is(tbody, tfoot) {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .app-shell .report-hourly-table--summary :is(tbody, tfoot) tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    overflow: visible;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--paper);
+    box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
+  }
+
+  .app-shell .report-hourly-table--summary :is(tbody, tfoot) :is(th, td) {
+    position: static;
+    display: block;
+    left: auto;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+    text-align: left;
+    white-space: normal;
+  }
+
+  .app-shell .report-hourly-table--summary :is(tbody, tfoot) :is(th, td)::before {
+    display: block;
+    margin-bottom: 5px;
+    color: var(--muted);
+    content: attr(data-label);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .07em;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+}
+
+@media (max-width: 560px) {
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) tbody {
+    padding: 9px;
+  }
+
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) tbody td {
+    grid-column: auto;
+  }
+
+  .app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) tbody {
+    padding: 9px;
+  }
+
+  .app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-shell .report-hourly-table--summary :is(tbody, tfoot) tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-shell .dashboard-followup-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .app-shell .dashboard-followup-time {
+    grid-column: 1 / -1;
+  }
+}

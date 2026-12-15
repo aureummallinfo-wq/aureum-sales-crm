@@ -4,6 +4,14 @@
   const esc = value => window.AureumUI?.escape ? window.AureumUI.escape(String(value ?? '')) : String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
   const safeDate = value => value ? (window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(value) : new Date(value).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', hour12: true })) : '-';
   const display = value => value === null || value === undefined || String(value).trim() === '' ? '-' : esc(value);
+  const metaContactMarkup = item => {
+    const privacy = window.AureumContactPrivacy;
+    if (!privacy) return '<span class="contact-private contact-private-empty">Number hidden</span>';
+    return privacy.renderList([
+      { label: 'Phone', value: item?.phone, normalizedValue: item?.phone ? item?.normalized_phone : '' },
+      { label: 'WhatsApp', value: item?.whatsapp_number, normalizedValue: !item?.phone ? item?.normalized_phone : '' }
+    ], { ...privacy.permissions(item), emptyLabel: 'Phone missing' });
+  };
   const rawValue = (item, ...keys) => {
     const raw = item?.raw_payload && typeof item.raw_payload === 'object' ? item.raw_payload : {};
     for (const key of keys) {
@@ -111,20 +119,20 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
       const selectable = canBulkSelect(item);
       const rowState = selected.has(String(id)) ? ' class="is-selected" aria-selected="true"' : '';
       return `<tr data-meta-staging-open="${esc(id)}"${rowState}>
-        <td class="meta-select-column"><input type="checkbox" data-meta-intake-select="${esc(id)}" aria-label="Select ${esc(item.full_name || 'Meta lead')}" ${selected.has(String(id)) ? 'checked' : ''} ${selectable ? '' : 'disabled'} /></td>
-        <td><span class="meta-id" title="${esc(item.external_lead_id || id)}">${esc(String(item.external_lead_id || id).slice(-10))}</span></td>
-        <td>${safeDate(item.submitted_at || item.created_at)}</td>
-        <td class="meta-contact-column"><b>${display(item.full_name || 'Unnamed lead')}</b><div class="person-meta">${display(item.phone || item.whatsapp_number || 'Phone missing')}</div><div class="person-meta">${display(item.email || 'Email missing')}</div>${qualityBadges(item)}</td>
-        <td><span class="source-badge source-meta">${esc(sourceLabel(item))}</span></td>
-        <td><b>${display(interestLabel(item))}</b><div class="person-meta">${display(rawValue(item, 'property_type', 'residential_property_type', 'commercial_property_type'))}</div></td>
-        <td>${display(rawValue(item, 'purpose', 'residential_investment_purpose', 'commercial_investment_purpose'))}</td>
-        <td>${display(budgetLabel(item))}</td>
-        <td>${display(paymentLabel(item))}</td>
-        <td class="meta-attribution-column">${attributionLabel(item)}</td>
-        <td class="meta-crm-owner-column">${crmOwnerMarkup(item)}</td>
-        <td class="meta-crm-status-column">${crmStatusMarkup(item)}</td>
-        <td>${metaStatus(item.review_status)}<div class="meta-table-substatus">${deliveryStatus}</div></td>
-        <td><button class="table-action" data-meta-staging-open-button="${esc(id)}">View details</button></td>
+        <td class="meta-select-column" data-label="Select"><input type="checkbox" data-meta-intake-select="${esc(id)}" aria-label="Select ${esc(item.full_name || 'Meta lead')}" ${selected.has(String(id)) ? 'checked' : ''} ${selectable ? '' : 'disabled'} /></td>
+        <td data-label="Lead ID"><span class="meta-id" title="${esc(item.external_lead_id || id)}">${esc(String(item.external_lead_id || id).slice(-10))}</span></td>
+        <td data-label="Received">${safeDate(item.submitted_at || item.created_at)}</td>
+        <td class="meta-contact-column crm-contact-cell" data-label="Lead / Contact"><b>${display(item.full_name || 'Unnamed lead')}</b><div class="person-meta">${metaContactMarkup(item)}</div><div class="person-meta">${display(item.email || 'Email missing')}</div>${qualityBadges(item)}</td>
+        <td data-label="Source"><span class="source-badge source-meta">${esc(sourceLabel(item))}</span></td>
+        <td data-label="Interested property"><b>${display(interestLabel(item))}</b><div class="person-meta">${display(rawValue(item, 'property_type', 'residential_property_type', 'commercial_property_type'))}</div></td>
+        <td data-label="Purpose">${display(rawValue(item, 'purpose', 'residential_investment_purpose', 'commercial_investment_purpose'))}</td>
+        <td data-label="Budget">${display(budgetLabel(item))}</td>
+        <td data-label="Payment">${display(paymentLabel(item))}</td>
+        <td class="meta-attribution-column" data-label="Attribution">${attributionLabel(item)}</td>
+        <td class="meta-crm-owner-column" data-label="CRM owner">${crmOwnerMarkup(item)}</td>
+        <td class="meta-crm-status-column" data-label="CRM status / tags">${crmStatusMarkup(item)}</td>
+        <td data-label="Review status">${metaStatus(item.review_status)}<div class="meta-table-substatus">${deliveryStatus}</div></td>
+        <td data-label="Action"><button class="table-action" data-meta-staging-open-button="${esc(id)}">View details</button></td>
       </tr>`;
     }).join('')}</tbody></table></div>`;
   }
@@ -199,6 +207,13 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
   }
 
   function detailValue(label, value) { return `<div class="detail-field"><div class="detail-label">${esc(label)}</div><div class="detail-value">${display(value)}</div></div>`; }
+  function contactDetailValue(label, value, item, normalizedValue = '') {
+    const privacy = window.AureumContactPrivacy;
+    const markup = privacy
+      ? privacy.render(value, { ...privacy.permissions(item), label, normalizedValue })
+      : '<span class="contact-private contact-private-empty">Number hidden</span>';
+    return `<div class="detail-field"><div class="detail-label">${esc(label)}</div><div class="detail-value">${markup}</div></div>`;
+  }
   function detailGrid(fields) { return `<div class="meta-detail-grid">${fields.join('')}</div>`; }
   function editField(label, name, value, type = 'text') { return `<div class="form-field"><label for="meta-edit-${esc(name)}">${esc(label)}</label><input id="meta-edit-${esc(name)}" name="${esc(name)}" type="${esc(type)}" value="${esc(value ?? '')}" /></div>`; }
   function editGrid(fields) { return `<div class="form-grid meta-edit-grid">${fields.join('')}</div>`; }
@@ -211,6 +226,9 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
     const item = state.metaInbox.selected;
     if (!item) return `<div class="drawer-backdrop meta-intake-backdrop" data-close-drawer></div><aside class="drawer meta-intake-drawer"><div class="drawer-header"><div><div class="eyebrow">Meta intake</div><h2>Loading lead…</h2></div><button class="drawer-close" data-close-drawer aria-label="Close details">${icons.close}</button></div><div class="empty-state">Loading the staged Meta lead.</div></aside>`;
     const p = item.raw_payload || {};
+    const displayPayload = window.AureumContactPrivacy?.redactPayload
+      ? window.AureumContactPrivacy.redactPayload(p)
+      : { contact_data: '[hidden because privacy controls are unavailable]' };
     const field = (...keys) => rawValue(item, ...keys);
     const feedback = item.feedback_status && item.feedback_status !== 'Not queued' ? metaStatus(item.feedback_status) : '<span class="badge badge-neutral">Not queued</span>';
     const duplicateMatchName = item.duplicate_match_name || item.duplicate_match_staging_name || '';
@@ -222,12 +240,12 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
       <div class="drawer-header"><div><div class="eyebrow">Meta lead review</div><h2>${display(item.full_name || 'Unnamed lead')}</h2><p class="page-subtitle">${metaStatus(item.review_status)} <span class="drawer-separator">·</span> ${esc(sourceLabel(item))}</p></div><button class="drawer-close" data-close-drawer aria-label="Close details">${icons.close}</button></div>
       <form id="meta-staging-review-form">
         ${metaSection('Lead & contact', `<span class="source-badge source-meta">${esc(sourceLabel(item))}</span>`, `${detailGrid([detailValue('Internal CRM ID', item.id), detailValue('Meta Lead ID', item.external_lead_id)])}${editGrid([editField('Full name', 'full_name', item.full_name), editField('Phone number', 'phone', item.phone), editField('WhatsApp number', 'whatsapp_number', item.whatsapp_number), editField('Email', 'email', item.email, 'email'), editField('City', 'city', item.city), editField('Country', 'country', field('country')), editField('Area / address', 'area', item.area), editField('Active contact', 'active_contact', field('active_contact', 'any_active_contact')), editField('Consent', 'consent_status', field('consent_status') || 'Not captured')])}`, true)}
-        ${metaSection('Data quality', qualityBadges(item) || '<span class="badge badge-success">No issue detected</span>', `${detailGrid([detailValue('Original phone', item.phone || item.whatsapp_number), detailValue('Normalized phone', item.normalized_phone), detailValue('Phone validation', phoneQualityLabel(item.phone_validation_status)), detailValue('Validation reason', item.phone_validation_reason), detailValue('Duplicate status', item.duplicate_status), detailValue('Review decision', item.duplicate_review_status), detailValue('Matching record', duplicateMatchName || duplicateMatchId), detailValue('Duplicate reason', item.duplicate_reason)])}${duplicateDecision}`, item.duplicate_status !== 'Unique' || ['too_long', 'incomplete', 'invalid_format'].includes(item.phone_validation_status), 'meta-quality-section')}
+        ${metaSection('Data quality', qualityBadges(item) || '<span class="badge badge-success">No issue detected</span>', `${detailGrid([contactDetailValue('Original phone', item.phone || item.whatsapp_number, item), contactDetailValue('Normalized phone', item.normalized_phone, item, item.normalized_phone), detailValue('Phone validation', phoneQualityLabel(item.phone_validation_status)), detailValue('Validation reason', item.phone_validation_reason), detailValue('Duplicate status', item.duplicate_status), detailValue('Review decision', item.duplicate_review_status), detailValue('Matching record', duplicateMatchName || duplicateMatchId), detailValue('Duplicate reason', item.duplicate_reason)])}${duplicateDecision}`, item.duplicate_status !== 'Unique' || ['too_long', 'incomplete', 'invalid_format'].includes(item.phone_validation_status), 'meta-quality-section')}
         ${metaSection('Customer qualification', '<span class="detail-hint">Correct missing or incorrectly mapped Meta answers before sending</span>', editGrid([editField('Interested in', 'interested_in', field('interested_in', 'interest_category', 'interest', 'what_are_you_interested_in?', 'what_are_you_interested_in?_')), editField('Property type', 'property_type', field('property_type', 'residential_property_type', 'commercial_property_type')), editField('Commercial property type', 'commercial_property_type', field('commercial_property_type')), editField('Residential budget', 'residential_budget', field('residential_budget', 'budget_residential')), editField('Commercial budget', 'commercial_budget', field('commercial_budget', 'budget_commercial')), editField('Purpose of investment', 'purpose', field('purpose', 'residential_investment_purpose', 'purpose_of_investment')), editField('Commercial purpose', 'commercial_investment_purpose', field('commercial_investment_purpose', 'purpose_commercial')), editField('Investment type', 'investment_type', field('investment_type', 'select_your_investment_')), editField('Down payment', 'down_payment', field('down_payment', 'how_much_down_payment_you_can_pay', 'how_much_down_payment_you_can_manage?')), editField('Preferred contact', 'preferred_contact_method', field('preferred_contact_method', 'best_contact_method')), editField('Payment preference', 'payment_preference', field('payment_preference', 'payment_method')), editField('Purchase timeline', 'buying_timeline', field('buying_timeline', 'purchase_timeline')), editField('Site visit interest', 'site_visit_interest', field('site_visit_interest'))]))}
         ${metaSection('Meta attribution', '<span class="detail-hint">Correct attribution when Zapier or Meta sends incomplete labels</span>', editGrid([editField('Source medium', 'source_medium', field('source_medium') || (sourceLabel(item).includes('Lead Ads') ? 'Paid' : 'Organic')), editField('Campaign name', 'campaign_name', field('campaign_name')), editField('Campaign ID', 'campaign_id', field('campaign_id')), editField('Ad set name', 'adset_name', field('adset_name')), editField('Ad set ID', 'adset_id', field('adset_id')), editField('Ad name', 'ad_name', field('ad_name')), editField('Ad ID', 'ad_id', field('ad_id')), editField('Form name', 'form_name', field('form_name')), editField('Form ID', 'form_id', field('form_id')), editField('Page ID', 'page_id', field('page_id')), editField('Platform', 'platform', field('platform') || 'Meta')]))}
         ${metaSection('CRM processing', feedback, detailGrid([detailValue('Review status', item.review_status), detailValue('CRM delivery', item.crm_lead_id ? 'Sent to CRM' : 'Not sent'), detailValue('Assigned sales agent', item.crm_lead_id ? (item.crm_assigned_agent || 'Unassigned') : 'Not assigned'), detailValue('Assigned team', item.crm_assigned_team || 'Not assigned'), detailValue('CRM status', item.crm_lead_id ? (item.crm_status || 'Not set') : 'Not in CRM'), detailValue('CRM priority', item.crm_priority || 'Not set'), detailValue('CRM tags', item.crm_lead_id ? crmTagsText(item) : 'Not in CRM'), detailValue('CRM lead ID', item.crm_lead_legacy_id || item.crm_lead_id), detailValue('Ingested via', field('ingested_via') || 'n8n webhook'), detailValue('Reviewed by', item.reviewer_name), detailValue('Reviewed at', item.reviewed_at ? safeDate(item.reviewed_at) : '-'), detailValue('Received at', safeDate(item.submitted_at || item.created_at)), detailValue('Last updated', safeDate(item.updated_at))]), false, 'meta-processing-section')}
         ${metaSection('Review decision', '<span class="detail-hint">Internal notes are never sent to Meta</span>', `<div class="form-grid"><div class="form-field"><label>Review status</label><select name="review_status">${statusOptions.map(value => `<option ${item.review_status === value ? 'selected' : ''}>${value}</option>`).join('')}</select></div><div class="form-field"><label>Outcome for Meta</label><select name="outcome"><option value="">Choose outcome</option>${['New','Contacted','Qualified','Hot','Follow-up','Closed Won','Not Interested'].map(value => `<option ${item.outcome === value ? 'selected' : ''}>${value}</option>`).join('')}</select></div><div class="form-field full"><label>Review notes</label><textarea name="review_notes" rows="4" placeholder="What did the team learn from this lead?">${esc(item.review_notes || '')}</textarea></div></div>`, false)}
-        ${metaSection('Original Meta payload', '<span class="detail-hint">Raw data received from Meta/Zapier</span>', `<pre class="meta-payload-pre">${esc(JSON.stringify(p, null, 2))}</pre>`, false, 'meta-payload-section')}
+        ${metaSection('Original Meta payload', '<span class="detail-hint">Raw data received from Meta/Zapier; contact numbers are masked in this view</span>', `<pre class="meta-payload-pre">${esc(JSON.stringify(displayPayload, null, 2))}</pre>`, false, 'meta-payload-section')}
         <div class="drawer-section meta-intake-actions"><button class="btn btn-secondary" type="submit">Save review</button>${item.review_status === 'Sent to CRM' ? '<span class="badge badge-success">CRM record created</span>' : item.review_status === 'Reviewed' && String(item.outcome || '').trim() ? (hasBlockingPhoneIssue(item) ? '<span class="detail-hint">Correct the phone number before sending.</span>' : !duplicateDecisionResolved(item) ? '<span class="detail-hint">Confirm whether this is a duplicate before sending.</span>' : `<button class="btn btn-gold" type="button" data-meta-send-crm="${esc(item.id)}">Approve & send to CRM</button>`) : '<span class="detail-hint">Save a Reviewed status and outcome before sending.</span>'}</div>
       </form>
     </aside>`;

@@ -38,22 +38,33 @@
     { id: 'email', icon: '&#9993;', label: 'Email', description: 'Send or record an email', taskType: 'Message', action: 'Message', subtype: 'Email', channel: 'Email', outcomes: ['Sent', 'Opened', 'Customer replied', 'No reply', 'Bounced'] },
     { id: 'catalogue', icon: '&#128196;', label: 'Catalogue', description: 'Share project or unit details', taskType: 'Message', action: 'Message', subtype: 'Catalogue', channel: 'Catalogue', outcomes: ['Sent/shared', 'Customer requested details', 'Customer replied', 'Not delivered'] }
   ];
-  const workflowGroups = (mode = 'recent') => {
+  const workflowGroups = (mode = 'recent', { simplifiedNext = false } = {}) => {
     const recent = mode !== 'next';
+    const meetingGroup = {
+      key: 'Meeting', label: 'Meeting', icon: '&#128101;', sectionLabel: recent ? 'Meeting task' : 'Arrange Meeting subtask',
+      choices: recent ? [
+        { id: 'company', icon: '&#127970;', label: 'Company', description: 'Meeting at the Aureum office or company', taskType: 'Meeting', action: 'Meeting', subtype: 'Company', outcomes: ['Done', 'Attempt'] },
+        { id: 'outside', icon: '&#128205;', label: 'Outside', description: 'Meeting outside the company', taskType: 'Meeting', action: 'Meeting', subtype: 'Outside', outcomes: ['Done', 'Attempt'], evidenceRequired: true },
+        { id: 'video-meeting', icon: '&#127909;', label: 'Video Meeting', description: 'Online customer video meeting', taskType: 'Meeting', action: 'Meeting', subtype: 'Video Meeting', outcomes: ['Done', 'Attempt'], evidenceRequired: true }
+      ] : [
+        { id: 'meet-client', icon: '&#128205;', label: 'Meet Client', description: 'Arrange the next client meeting', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Meet Client', outcomes: [] },
+        { id: 'follow-up', icon: '&#8635;', label: 'Follow-up', description: 'Continue the meeting conversation', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Follow-up', outcomes: [] },
+        { id: 'not-interested-client', icon: '&#10005;', label: 'Closed Lost / Not Interested Client', description: 'Close immediately as Not Interested', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Not Interested Client', outcomes: ['Not Interested'], terminal: true }
+      ]
+    };
+    if (!recent && simplifiedNext) {
+      return [{
+        ...meetingGroup,
+        label: 'Arrange Meeting',
+        sectionLabel: 'Choose meeting sub-task',
+        choices: meetingGroup.choices.map(choice => choice.terminal
+          ? { ...choice, label: 'Closed Lost', description: 'Close this opportunity with no future date or time', hideOutcomes: true }
+          : choice)
+      }];
+    }
     const groups = [
       { key: 'Call', label: 'Call', icon: '&#9742;', choices: callChoices(recent) },
-      {
-        key: 'Meeting', label: 'Meeting', icon: '&#128101;', sectionLabel: recent ? 'Meeting task' : 'Arrange Meeting subtask',
-        choices: recent ? [
-          { id: 'company', icon: '&#127970;', label: 'Company', description: 'Meeting at the Aureum office or company', taskType: 'Meeting', action: 'Meeting', subtype: 'Company', outcomes: ['Done', 'Attempt'] },
-          { id: 'outside', icon: '&#128205;', label: 'Outside', description: 'Meeting outside the company', taskType: 'Meeting', action: 'Meeting', subtype: 'Outside', outcomes: ['Done', 'Attempt'], evidenceRequired: true },
-          { id: 'video-meeting', icon: '&#127909;', label: 'Video Meeting', description: 'Online customer video meeting', taskType: 'Meeting', action: 'Meeting', subtype: 'Video Meeting', outcomes: ['Done', 'Attempt'], evidenceRequired: true }
-        ] : [
-          { id: 'meet-client', icon: '&#128205;', label: 'Meet Client', description: 'Arrange the next client meeting', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Meet Client', outcomes: [] },
-          { id: 'follow-up', icon: '&#8635;', label: 'Follow-up', description: 'Continue the meeting conversation', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Follow-up', outcomes: [] },
-          { id: 'not-interested-client', icon: '&#10005;', label: 'Closed Lost / Not Interested Client', description: 'Close immediately as Not Interested', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Not Interested Client', outcomes: ['Not Interested'], terminal: true }
-        ]
-      },
+      meetingGroup,
       { key: 'Message', label: 'Message', icon: '&#9993;', choices: messageChoices() }
     ];
     if (recent) groups.push({
@@ -83,8 +94,8 @@
     const normalized = String(rawValue || '').trim().toLowerCase();
     return values.find(value => String(value).toLowerCase() === normalized) || '';
   };
-  function groupForMode(mode, key) {
-    const groups = workflowGroups(mode);
+  function groupForMode(mode, key, { simplifiedNext = false } = {}) {
+    const groups = workflowGroups(mode, { simplifiedNext });
     return groups.find(group => group.key === key) || groups[0];
   }
   function neutralChoice(group, mode) {
@@ -97,8 +108,8 @@
   function choiceFor(group, choiceId, mode = 'recent') {
     return group.choices.find(choice => choice.id === choiceId) || neutralChoice(group, mode);
   }
-  function workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode = 'recent' } = {}) {
-    const groups = workflowGroups(mode);
+  function workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode = 'recent', simplifiedNext = false } = {}) {
+    const groups = workflowGroups(mode, { simplifiedNext });
     const canonical = taskDefinition(taskType).label;
     let group = groups.find(item => item.key === canonical) || groups.find(item => item.key === 'Meeting') || groups[0];
     let choice = neutralChoice(group, mode);
@@ -150,7 +161,7 @@
       return `<button type="button" class="followup-choice-card ${selected ? 'is-selected' : ''} ${choice.terminal ? 'is-terminal' : ''}" role="radio" tabindex="${tabbable ? '0' : '-1'}" aria-checked="${selected}" aria-pressed="${selected}" data-followup-choice-id="${escape(choice.id)}" data-task-type="${escape(choice.taskType)}" data-task-action="${escape(choice.action || '')}" data-task-subtype="${escape(choice.subtype || '')}" data-task-channel="${escape(choice.channel || '')}"><span class="followup-choice-icon" aria-hidden="true">${choice.icon}</span><strong>${escape(choice.label)}</strong><small>${escape(choice.description)}</small></button>`;
     }).join('');
     const results = group.choices.map(choice => {
-      if (!(choice.outcomes || []).length) return '';
+      if (choice.hideOutcomes || !(choice.outcomes || []).length) return '';
       const active = selectedGroup && choice.id === selection.choice.id;
       return `<div class="followup-workflow-fields" data-followup-result-set="${escape(choice.id)}" ${active ? '' : 'hidden'}><span class="followup-section-label">${escape(choice.label)} result</span><div class="followup-choice-chips" role="radiogroup" aria-label="${escape(choice.label)} result">${choice.outcomes.map((outcome, index) => { const selected = active && outcome === selection.outcome; const tabbable = active && (selected || (!selection.outcome && index === 0)); return `<button type="button" class="followup-choice-chip ${selected ? 'is-selected' : ''} ${outcome === 'Not Interested' ? 'is-terminal' : ''}" role="radio" tabindex="${tabbable ? '0' : '-1'}" aria-checked="${selected}" aria-pressed="${selected}" data-followup-choice-field="task_outcome" data-followup-choice-value="${escape(outcome)}">${escape(outcome)}</button>`; }).join('')}</div></div>`;
     }).join('');
@@ -161,11 +172,12 @@
     const required = Boolean(selection.choice.evidenceRequired);
     return `<div class="followup-evidence-field" data-followup-evidence-field ${required ? '' : 'hidden'}><div class="followup-evidence-head"><span class="followup-section-label">Meeting evidence <strong>Required</strong></span><small>Attach one JPG, PNG, or WebP image (maximum 5 MB).</small></div><label class="followup-evidence-drop"><input name="task_evidence" type="file" accept="image/jpeg,image/png,image/webp" data-followup-evidence-input ${required ? 'required' : ''} /><span>Choose meeting image</span></label><div class="followup-evidence-preview" data-followup-evidence-preview hidden><img alt="Selected meeting evidence preview" data-followup-evidence-image /><span data-followup-evidence-name></span><button type="button" class="table-action" data-followup-evidence-remove>Remove</button></div></div>`;
   }
-  function taskFields({ taskType = 'Meeting', taskAction = '', taskSubtype = '', taskChannel = '', taskOutcome = '', mode = 'recent' } = {}) {
-    const selection = workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode });
-    const groups = workflowGroups(mode);
-    return `<div class="followup-task-fields followup-workflow-fields" data-followup-task-fields data-followup-mode="${escape(mode)}">${hiddenTaskInputs(selection)}
-      <div class="followup-workflow-tabs ${groups.length === 4 ? 'is-four-column' : 'is-three-column'}" role="radiogroup" aria-label="Activity type">${groups.map(group => { const selected = group.key === selection.group.key; return `<button type="button" class="followup-workflow-tab ${selected ? 'is-selected' : ''}" role="radio" tabindex="${selected ? '0' : '-1'}" aria-checked="${selected}" aria-pressed="${selected}" data-followup-workflow-type="${escape(group.key)}"><span aria-hidden="true">${group.icon}</span><strong>${escape(group.label)}</strong></button>`; }).join('')}</div>
+  function taskFields({ taskType = 'Meeting', taskAction = '', taskSubtype = '', taskChannel = '', taskOutcome = '', mode = 'recent', simplifiedNext = false } = {}) {
+    const selection = workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode, simplifiedNext });
+    const groups = workflowGroups(mode, { simplifiedNext });
+    const taskTabs = simplifiedNext ? '' : `<div class="followup-workflow-tabs ${groups.length === 4 ? 'is-four-column' : 'is-three-column'}" role="radiogroup" aria-label="Activity type">${groups.map(group => { const selected = group.key === selection.group.key; return `<button type="button" class="followup-workflow-tab ${selected ? 'is-selected' : ''}" role="radio" tabindex="${selected ? '0' : '-1'}" aria-checked="${selected}" aria-pressed="${selected}" data-followup-workflow-type="${escape(group.key)}"><span aria-hidden="true">${group.icon}</span><strong>${escape(group.label)}</strong></button>`; }).join('')}</div>`;
+    return `<div class="followup-task-fields followup-workflow-fields" data-followup-task-fields data-followup-mode="${escape(mode)}" data-followup-simplified-next="${simplifiedNext}">${hiddenTaskInputs(selection)}
+      ${taskTabs}
       ${groups.map(group => workflowPanel(group, selection)).join('')}
       ${evidenceField(selection)}
     </div>`;
@@ -192,7 +204,9 @@
       task_channel: form?.querySelector('[data-followup-task-channel]')?.value || '',
       task_outcome: form?.querySelector('[data-followup-task-outcome]')?.value || ''
     };
-    const selection = workflowSelection(context.task_type, '', context.task_subtype, context.task_channel, context.task_outcome, { mode: form?.querySelector('[data-followup-task-fields]')?.dataset.followupMode || 'recent' });
+    const root = form?.querySelector('[data-followup-task-fields]');
+    if (root?.dataset.followupSimplifiedNext === 'true' && form?.querySelector('[data-followup-generated-next-note]')) return String(rawNote || '').trim();
+    const selection = workflowSelection(context.task_type, '', context.task_subtype, context.task_channel, context.task_outcome, { mode: root?.dataset.followupMode || 'recent' });
     return formatSelectionNote(selection, rawNote);
   }
   function setScheduleFields(form, date, time) {
@@ -217,17 +231,21 @@
   function noteFields() {
     return `<div class="form-field"><label>Note<textarea name="note" rows="4" maxlength="2000" required placeholder="Add a useful detail about this customer."></textarea></label></div>${noteTemplateMarkup()}<input type="hidden" name="customer_contacted" value="false" /><input type="hidden" name="next_followup_days" value="none" />`;
   }
-  function scheduleFields({ dueDate = '', dueTime = '10:00', minDate = '', temperature = '', taskType = 'Meeting', taskAction = '', taskSubtype = '', taskChannel = '', taskOutcome = '', note = '', showTemperature = true } = {}) {
-    const selection = workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode: 'next' });
+  function scheduleFields({ dueDate = '', dueTime = '10:00', minDate = '', temperature = '', taskType = 'Meeting', taskAction = '', taskSubtype = '', taskChannel = '', taskOutcome = '', note = '', showTemperature = true, simplifiedNext = false } = {}) {
+    const selection = workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode: 'next', simplifiedNext });
     const baseRemark = selectionRemark(selection);
     const initialNote = note || (baseRemark ? `${baseRemark}\nSales Remarks:` : 'Sales Remarks:');
     const temperatures = followUpConstants().temperatures || ['Very Hot', 'Hot', 'Moderate', 'Cold', 'Very Cold'];
     const temperatureToken = String(temperature || '').trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').toLowerCase();
     const selectedTemperature = temperatures.find(value => value.toLowerCase() === temperatureToken) || '';
     const terminal = Boolean(selection.choice.terminal);
-    return `${taskFields({ taskType, taskAction, taskSubtype, taskChannel, taskOutcome, mode: 'next' })}${noteEditor({ taskType, taskAction, taskSubtype, taskChannel, taskOutcome, note: initialNote, autoRemark: initialNote, mode: 'next' })}
+    const noteField = simplifiedNext
+      ? `<input type="hidden" name="note" value="${escape(baseRemark)}" data-followup-generated-next-note />`
+      : noteEditor({ taskType, taskAction, taskSubtype, taskChannel, taskOutcome, note: initialNote, autoRemark: initialNote, mode: 'next' });
+    const quickSchedule = simplifiedNext ? '' : '<div class="followup-quick-schedule" aria-label="Quick follow-up time"><button type="button" class="table-action" data-followup-quick="30">In 30 minutes</button><button type="button" class="table-action" data-followup-quick="60">In 1 hour</button><button type="button" class="table-action" data-followup-quick="today">Later today</button><button type="button" class="table-action" data-followup-quick="tomorrow">Tomorrow</button></div>';
+    return `${taskFields({ taskType, taskAction, taskSubtype, taskChannel, taskOutcome, mode: 'next', simplifiedNext })}${noteField}
       <input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="custom" />
-      <div data-followup-next-schedule ${terminal ? 'hidden' : ''}><div class="followup-quick-schedule" aria-label="Quick follow-up time"><button type="button" class="table-action" data-followup-quick="30">In 30 minutes</button><button type="button" class="table-action" data-followup-quick="60">In 1 hour</button><button type="button" class="table-action" data-followup-quick="today">Later today</button><button type="button" class="table-action" data-followup-quick="tomorrow">Tomorrow</button></div>
+      <div data-followup-next-schedule ${terminal ? 'hidden' : ''}>${quickSchedule}
       <div class="form-grid"><div class="form-field"><label>Next contact date<input name="next_due_date" type="date" value="${escape(dueDate)}" min="${escape(minDate)}" ${terminal ? 'disabled' : 'required'} /></label></div><div class="form-field"><label>Time (Pakistan)<input name="next_due_time" type="time" value="${escape(dueTime)}" ${terminal ? 'disabled' : 'required'} /></label></div></div></div>
       ${showTemperature ? `<div class="form-field followup-temperature-field"><span class="followup-status-tag-label">Lead temperature</span><input type="hidden" name="temperature" value="${escape(selectedTemperature)}" data-followup-temperature-input /><div class="followup-choice-chips" role="radiogroup" aria-label="Lead temperature, highest priority first">${temperatures.map((value, index) => `<button type="button" class="followup-choice-chip temperature-${escape(value.toLowerCase().replace(/\s+/g, '-'))} ${selectedTemperature === value ? 'is-selected' : ''}" role="radio" tabindex="${selectedTemperature === value || (!selectedTemperature && index === 0) ? '0' : '-1'}" aria-checked="${selectedTemperature === value}" aria-pressed="${selectedTemperature === value}" data-followup-temperature="${escape(value)}">${escape(value)}</button>`).join('')}</div><small class="form-hint">Highest priority first. Choose one temperature; it does not change the lead lifecycle status.</small></div>` : ''}`;
   }
@@ -240,6 +258,11 @@
     }
   };
   function applyBaseRemark(form, choice, outcome) {
+    const generated = form?.querySelector('[data-followup-generated-next-note]');
+    if (generated) {
+      generated.value = selectionRemark({ choice, outcome });
+      return;
+    }
     const textarea = form?.querySelector('textarea[name="note"]');
     if (!textarea) return;
     const automatic = formatSelectionNote({ choice, outcome }, textarea.value);
@@ -289,7 +312,8 @@
     const root = form?.querySelector('[data-followup-task-fields]');
     if (!root) return;
     const mode = root.dataset.followupMode || 'recent';
-    const group = groupForMode(mode, groupKey);
+    const simplifiedNext = root.dataset.followupSimplifiedNext === 'true';
+    const group = groupForMode(mode, groupKey, { simplifiedNext });
     const choice = choiceFor(group, choiceId, mode);
     const deterministicOutcome = choice.terminal && (choice.outcomes || []).length === 1 ? choice.outcomes[0] : '';
     const outcome = exactChoice(choice.outcomes || [], requestedOutcome) || deterministicOutcome;
@@ -320,7 +344,7 @@
     };
     Object.entries(values).forEach(([selector, value]) => { const field = root.querySelector(selector); if (field) field.value = value; });
     const heading = form.closest?.('.followup-task-panel')?.querySelector('[data-followup-task-heading]');
-    if (heading) heading.textContent = choice.taskType;
+    if (heading) heading.textContent = mode === 'next' && choice.action === 'Arrange Meeting' ? 'Arrange Meeting' : choice.taskType;
     syncEvidence(form, choice, mode);
     syncSchedule(form, choice, mode);
     if (applyRemark) applyBaseRemark(form, choice, outcome);

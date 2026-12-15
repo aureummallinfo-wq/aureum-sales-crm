@@ -2969,3 +2969,81 @@ html[data-theme="dark"] .app-shell .report-drawer-coaching article { background:
   .report-drawer-custom-date { grid-template-columns: 1fr; }
 }
 
+/* Shared contact privacy controls. The full value remains hidden until the
+   user explicitly reveals it; copy never changes the visible state. */
+.contact-private-list {
+  display: inline-grid;
+  gap: 5px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.contact-private {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-width: 100%;
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 1.35;
+  vertical-align: middle;
+}
+.contact-private-kind {
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+.contact-private-display {
+  min-width: 92px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.contact-private-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.contact-private-action {
+  min-width: 42px;
+  min-height: 30px;
+  padding: 4px 7px;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--paper);
+  font: inherit;
+  font-size: 9px;
+  font-weight: 750;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.contact-private-reveal { min-width: 30px; width: 30px; padding-right: 4px; padding-left: 4px; border-radius: 999px; }
+.contact-private-action:hover { border-color: var(--gold); color: var(--gold); }
+.contact-private-action:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.contact-private-empty { color: var(--muted); }
+.contact-private-status {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1000;
+  max-width: min(340px, calc(100vw - 32px));
+  padding: 10px 14px;
+  color: var(--paper);
+  border-radius: 9px;
+  background: var(--ink);
+  box-shadow: var(--shadow);
+  font-size: 11px;
+}
+.contact-private-status:empty { display: none; }
+.dashboard-private-phone { margin: 5px 0 0 42px; }
+.user-private-phone { display: block; margin-top: 4px; }
+
+@media (max-width: 760px) {
+  .contact-private-action { min-width: 46px; min-height: 44px; }
+  .contact-private-reveal { min-width: 44px; width: 44px; }
+  .contact-private-status { right: 16px; bottom: 16px; }
+}
+

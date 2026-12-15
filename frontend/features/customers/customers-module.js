@@ -38,6 +38,14 @@
   const initials = customer => field(customer, 'initials', String(customerName(customer)).split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase());
   const currentCustomer = () => state.customerDetail?.data || null;
   const statusBadge = status => typeof badge === 'function' ? badge(status) : `<span class="badge badge-neutral">${escape(status)}</span>`;
+  const customerContactMarkup = customer => {
+    const privacy = window.AureumContactPrivacy;
+    if (!privacy) return '<span class="contact-private contact-private-empty">Number hidden</span>';
+    return privacy.renderList([
+      { label: 'Phone', value: customer?.phone },
+      { label: 'WhatsApp', value: customer?.whatsapp_number }
+    ], { ...privacy.permissions(customer), emptyLabel: 'Not available' });
+  };
   const selectOptions = (items, selected = '', placeholder = '') => {
     if (selected === '—') selected = '';
     const choices = selected && !items.some(item => String(item) === String(selected)) ? [...items, selected] : items;
@@ -154,7 +162,19 @@
 
   function tableRows(items) {
     if (!items.length) return `<tr><td colspan="11"><div class="customer-empty-inline"><strong>No clients found.</strong><span>Try clearing a filter or searching another client.</span><button class="btn btn-secondary btn-sm" data-customer-module-reset>Reset filters</button></div></td></tr>`;
-    return items.map(customer => `<tr data-customer-module-row="${escape(customer.id)}" tabindex="0" aria-label="Open ${escape(customerName(customer))} profile"><td><button class="customer-name-button" data-customer-module-open="${escape(customer.id)}">${person(escape(customerName(customer)), escape(initials(customer)))}</button></td><td>${escape(field(customer, 'phone'))}<div class="person-meta">${escape(field(customer, 'whatsapp_number'))}</div></td><td>${escape(field(customer, 'email'))}</td><td>${escape(field(customer, 'city'))}</td><td>${escape(customerInterest(customer))}</td><td><b>${escape(field(customer, 'budget'))}</b></td><td>${escape(customerAgent(customer))}</td><td>${statusBadge(customerStatus(customer))}<div class="customer-tags">${tags(customer)}</div></td><td>${window.AureumFollowUpNoteUI.activity(customer)}</td><td>${escape(field(customer, 'next'))}</td><td>${actionMenu(customer)}</td></tr>`).join('');
+    return items.map(customer => `<tr data-customer-module-row="${escape(customer.id)}" tabindex="0" aria-label="Open ${escape(customerName(customer))} profile">
+      <td data-label="Client name"><button class="customer-name-button" data-customer-module-open="${escape(customer.id)}">${person(escape(customerName(customer)), escape(initials(customer)))}</button></td>
+      <td class="crm-contact-cell" data-label="Phone / WhatsApp">${customerContactMarkup(customer)}</td>
+      <td data-label="Email">${escape(field(customer, 'email'))}</td>
+      <td data-label="City">${escape(field(customer, 'city'))}</td>
+      <td data-label="Interested in">${escape(customerInterest(customer))}</td>
+      <td data-label="Budget"><b>${escape(field(customer, 'budget'))}</b></td>
+      <td data-label="Assigned agent">${escape(customerAgent(customer))}</td>
+      <td data-label="Status / tags">${statusBadge(customerStatus(customer))}<div class="customer-tags">${tags(customer)}</div></td>
+      <td data-label="Last activity">${window.AureumFollowUpNoteUI.activity(customer)}</td>
+      <td data-label="Next follow-up">${escape(field(customer, 'next'))}</td>
+      <td data-label="Actions">${actionMenu(customer)}</td>
+    </tr>`).join('');
   }
 
   function renderCustomerLoading() { return pageHeader('Client relationships', 'Clients', 'Loading the permitted client registry…') + '<div class="customer-loading-grid"><div class="customer-skeleton"></div><div class="customer-skeleton customer-skeleton-tall"></div></div>'; }
@@ -182,6 +202,7 @@
   }
 
   function detailItem(label, value) { const normalized = ['Last contacted', 'Next follow-up', 'Created date'].includes(label) ? formatCustomerAttributionDate(value) : value; return `<div><div class="detail-label">${escape(label)}</div><div class="detail-value">${escape(normalized ?? '-')}</div></div>`; }
+  function contactDetailItem(customer) { return `<div><div class="detail-label">Phone / WhatsApp</div><div class="detail-value">${customerContactMarkup(customer)}</div></div>`; }
   function editValue(customer, key) { return escape(customer?.[key] ?? ''); }
   function renderCustomerEditForm(customer) {
     const selectedTags = normalizeTags(customer.tags || customer.tag);
@@ -204,7 +225,7 @@
     const notes = detail.notes || [];
     const followUps = detail.followUps || detail.follow_ups || [];
     const statusEditor = ['SUPER_ADMIN', 'SALES_MANAGER'].includes(state.role) ? `<form id="customer-module-status-form" class="customer-status-editor"><label for="customer-module-status">Change customer status</label><div><select id="customer-module-status" name="status">${selectOptions(statuses, customerStatus(customer))}</select><input name="closure_reason" maxlength="1000" aria-label="Closure reason" placeholder="Closure reason (default: Not Interested)" /><button class="btn btn-gold btn-sm" type="submit">Save status</button></div></form>` : '';
-    const overview = `<div class="drawer-section"><div class="drawer-section-label">Contact information</div><div class="detail-grid">${detailItem('Full name', customerName(customer))}${detailItem('Phone number', customer.phone)}${detailItem('WhatsApp number', customer.whatsapp_number)}${detailItem('Email', customer.email)}${detailItem('City / area', `${field(customer, 'city')} · ${field(customer, 'area')}`)}${detailItem('Preferred contact', customer.preferred_contact_method || 'Phone')}</div></div><div class="drawer-section"><div class="drawer-section-label">Interest information</div><div class="detail-grid">${detailItem('Interested in', customerInterest(customer))}${detailItem('Property type', customer.property_type)}${detailItem('Budget', customer.budget)}${detailItem('Preferred location', customer.preferred_location)}${detailItem('Purpose', customer.purpose)}${detailItem('Buying timeline', customer.buying_timeline)}</div></div>${customerMetaAttributionView(customer)}<div class="drawer-section"><div class="drawer-section-label">CRM information</div><div class="detail-grid">${detailItem('Customer status', customerStatus(customer))}${customer.closure_reason ? detailItem('Closure reason',customer.closure_reason) : ''}${detailItem('Lead source', customerSource(customer))}${detailItem('Assigned agent', customerAgent(customer))}${detailItem('Last contacted', customer.last_contacted_at)}${detailItem('Last activity', customer.last_activity_description || customer.last_activity || 'No activity yet')}${detailItem('Next follow-up', customer.next_follow_up_at)}${detailItem('Created date', customer.created_at)} </div><div class="customer-drawer-tags">${tags(customer)}</div>${statusEditor}</div>`;
+    const overview = `<div class="drawer-section"><div class="drawer-section-label">Contact information</div><div class="detail-grid">${detailItem('Full name', customerName(customer))}${contactDetailItem(customer)}${detailItem('Email', customer.email)}${detailItem('City / area', `${field(customer, 'city')} · ${field(customer, 'area')}`)}${detailItem('Preferred contact', customer.preferred_contact_method || 'Phone')}</div></div><div class="drawer-section"><div class="drawer-section-label">Interest information</div><div class="detail-grid">${detailItem('Interested in', customerInterest(customer))}${detailItem('Property type', customer.property_type)}${detailItem('Budget', customer.budget)}${detailItem('Preferred location', customer.preferred_location)}${detailItem('Purpose', customer.purpose)}${detailItem('Buying timeline', customer.buying_timeline)}</div></div>${customerMetaAttributionView(customer)}<div class="drawer-section"><div class="drawer-section-label">CRM information</div><div class="detail-grid">${detailItem('Customer status', customerStatus(customer))}${customer.closure_reason ? detailItem('Closure reason',customer.closure_reason) : ''}${detailItem('Lead source', customerSource(customer))}${detailItem('Assigned agent', customerAgent(customer))}${detailItem('Last contacted', customer.last_contacted_at)}${detailItem('Last activity', customer.last_activity_description || customer.last_activity || 'No activity yet')}${detailItem('Next follow-up', customer.next_follow_up_at)}${detailItem('Created date', customer.created_at)} </div><div class="customer-drawer-tags">${tags(customer)}</div>${statusEditor}</div>`;
     const notesView = `<div class="drawer-section"><form id="customer-module-note-form">${window.AureumFollowUpNoteUI.fields({closed:customerStatus(customer) === 'Not Interested'})}<button class="btn btn-gold btn-sm" type="submit">Save note</button></form></div><div class="customer-note-list">${noteList(notes)}</div>`;
     const followupsView = `<div class="drawer-section"><div class="customer-placeholder"><strong>Follow-up history</strong><p>Review completed and upcoming touchpoints, or schedule the next customer commitment.</p><button class="btn btn-gold btn-sm" data-customer-module-action="follow-up" data-customer-id="${escape(customer.id)}">Create follow-up</button></div></div><div class="customer-followup-list">${followUpList(followUps)}</div>`;
     const body = state.customerModule.editing ? renderCustomerEditForm(customer) : tab === 'timeline' ? `<div class="drawer-section customer-activity-timeline">${activityList(timeline)}</div>` : tab === 'notes' ? notesView : tab === 'follow-ups' ? followupsView : overview;

@@ -70,6 +70,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
     }
   });
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'frontend/features/customers/constants/customer-options.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'frontend/shared/contact-phone-privacy.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'frontend/shared/followup-message-format.js'), 'utf8'), context);
   for (const file of [
     'constants/followup-options.js', 'utils/followup-overdue-utils.js',
@@ -81,12 +82,16 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
   const taskForm = (id, values, valid = true, evidenceFile = null) => {
     const evidenceInput = { files: evidenceFile ? [evidenceFile] : [], focus() { this.focused = true; } };
     const fields = {
-      '[data-followup-task-fields]': { dataset: { followupMode: id === 'followup-module-recent-form' ? 'recent' : 'next' } },
+      '[data-followup-task-fields]': { dataset: {
+        followupMode: id === 'followup-module-recent-form' ? 'recent' : 'next',
+        followupSimplifiedNext: id === 'followup-module-reschedule-form' ? 'true' : 'false'
+      } },
       '[data-followup-task-type]': { value: values.task_type || '' },
       '[data-followup-task-action]': { value: values.task_action || values.task_type || '' },
       '[data-followup-task-subtype]': { value: values.task_subtype || '' },
       '[data-followup-task-channel]': { value: values.task_channel || '' },
       '[data-followup-task-outcome]': { value: values.task_outcome || '' },
+      '[data-followup-generated-next-note]': id === 'followup-module-reschedule-form' ? { value: values.note || '' } : null,
       '[data-followup-evidence-input]': evidenceInput
     };
     return {
@@ -290,15 +295,14 @@ test('approved follow-up table exposes the final columns, masked number actions 
 
   const phoneCell = html.match(/<td\b[^>]*data-followup-phone[^>]*>[\s\S]*?<\/td>/)?.[0];
   assert.ok(phoneCell, 'Number cell must expose a stable accessibility contract');
-  assert.match(phoneCell, /data-followup-phone-mask/);
-  assert.match(phoneCell, /class="[^"]*followup-phone-info/);
-  assert.match(phoneCell, /data-followup-module-copy-phone/);
-  assert.match(phoneCell, /data-phone="0300-1234567"/);
-  const maskedText = phoneCell.match(/data-followup-phone-mask[^>]*>([^<]+)</)?.[1];
+  assert.match(phoneCell, /data-contact-phone-private/);
+  assert.match(phoneCell, /class="[^"]*contact-private-reveal/);
+  assert.match(phoneCell, /data-contact-phone-copy/);
+  assert.match(phoneCell, /data-contact-phone="03001234567"/);
+  assert.doesNotMatch(phoneCell, /title="0300-1234567"|aria-label="[^"]*0300-1234567/);
+  const maskedText = phoneCell.match(/data-contact-phone-display[^>]*>([^<]+)</)?.[1];
   assert.ok(maskedText && maskedText !== '0300-1234567', 'full phone must not be visible in the table');
   assert.match(html, /data-followup-module-add-task="alpha"/);
-  await app.clickCopy('0300-1234567');
-  assert.deepEqual(app.copied, ['0300-1234567']);
 
   app.state.followupDetail = { data: reminder('Alpha Customer', '2026-10-21') };
   app.clickAddTask('alpha');
@@ -311,8 +315,8 @@ test('international number masks preserve the complete E.164 calling code', () =
     { ...reminder('Pakistan Customer', '2026-10-20'), phone: '+923001234567' }
   ]);
   const html = app.render();
-  assert.match(html, /data-followup-phone-mask>\+971/);
-  assert.match(html, /data-followup-phone-mask>\+92/);
+  assert.match(html, /data-contact-phone-display>\+971/);
+  assert.match(html, /data-contact-phone-display>\+92/);
 });
 
 test('date filters use the final labels and canonical task taxonomy without the retired overdue selector', () => {
@@ -453,10 +457,10 @@ test('follow-up drawer keeps Recent Task above Next Pending Task in one continuo
   assert.doesNotMatch(html, /Message history/);
   assert.doesNotMatch(html, /Notes &(?:amp;)? remarks/);
   assert.match(html, /id="followup-module-reschedule-form"/);
-  for (const label of ['Call', 'Meeting', 'Message', 'Closed Won', 'Meet Client', 'Follow-up', 'Closed Lost \/ Not Interested Client']) assert.match(html, new RegExp(`>${label}<`));
+  for (const label of ['Call', 'Meeting', 'Message', 'Closed Won', 'Meet Client', 'Follow-up', 'Closed Lost']) assert.match(html, new RegExp(`>${label}<`));
   assert.match(html, /name="follow_up_type" value="Meeting" data-followup-legacy-follow-up-type/);
   for (const channel of ['WhatsApp', 'SMS', 'Email', 'Catalogue']) assert.match(html, new RegExp(channel));
-  assert.match(html, /Sales Remarks:/);
+  assert.match(recentTaskMarkup, /data-followup-note-label>Remarks<\/span>/);
   assert.doesNotMatch(html, /Manager priority note/);
   assert.doesNotMatch(html, /Follow-up activity/);
   assert.doesNotMatch(html, /name="manager_remarks"|Manager remarks\s*<span[^>]*>Optional/i, 'Follow-up tasks must not expose manager remarks');
@@ -507,7 +511,7 @@ test('closed follow-ups are read-only and never expose a Task Centre Save that t
   assert.doesNotMatch(html, /Saving opens the next permitted contact/);
 });
 
-test('Recent and Next task forms use plug-and-play sections instead of task dropdowns', () => {
+test('Recent stays detailed while Next is the simplified Arrange Meeting workflow', () => {
   const app = screen();
   app.state.followupDetail = {
     data: {
@@ -532,60 +536,73 @@ test('Recent and Next task forms use plug-and-play sections instead of task drop
   assert.ok(recentForm, 'Recent Task must remain editable at the top of the Task drawer');
   assert.ok(nextForm, 'Next Pending Task must remain directly below Recent Task');
   assert.equal((recentForm.match(/<textarea\b/g) || []).length, 1, 'Recent Task has exactly one Remarks box');
-  assert.equal((nextForm.match(/<textarea\b/g) || []).length, 1, 'Next Task has exactly one Remarks box');
+  assert.equal((nextForm.match(/<textarea\b/g) || []).length, 0, 'Next Task must not expose a separate Remarks box');
   assert.doesNotMatch(`${recentForm}${nextForm}`, /Saved message format|data-followup-message-prefix|followup-message-format/);
   assert.ok(html.indexOf(recentForm) < html.indexOf(nextForm), 'the two forms must not be split into separate sub-screens');
   const workflowText = markup => markup.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
+  assert.match(recentForm, /class="[^"]*followup-workflow-tabs/, 'Recent Task needs section-style activity tabs');
+  assert.match(recentForm, /role="radiogroup"/, 'Recent Task choices need an accessible group');
+  assert.match(recentForm, /role="radio"/, 'Recent Task choices need accessible selectable cards or chips');
+  for (const activity of ['Call', 'Meeting', 'Message']) {
+    assert.match(recentForm, new RegExp(`data-followup-workflow-type="${activity}"`), `Recent Task needs a ${activity} section`);
+  }
   for (const [label, form] of [['Recent Task', recentForm], ['Next Pending Task', nextForm]]) {
-    assert.match(form, /class="[^"]*followup-workflow-tabs/, `${label} needs section-style activity tabs`);
-    assert.match(form, /role="radiogroup"/, `${label} choices need an accessible group`);
-    assert.match(form, /role="radio"/, `${label} choices need accessible selectable cards or chips`);
-    for (const activity of ['Call', 'Meeting', 'Message']) {
-      assert.match(form, new RegExp(`data-followup-workflow-type="${activity}"`), `${label} needs a ${activity} section`);
-    }
     for (const field of ['task_type', 'task_action', 'task_subtype', 'task_channel', 'task_outcome']) {
       assert.doesNotMatch(form, new RegExp(`<select\\b[^>]*name="${field}"`), `${label} must not expose ${field} as a dropdown`);
       assert.match(form, new RegExp(`<input(?=[^>]*\\btype="hidden")(?=[^>]*\\bname="${field}")[^>]*>`), `${label} must keep ${field} in the submitted payload`);
     }
-    assert.match(form, /data-followup-choice-field=/, `${label} needs section/card choice hooks`);
-    assert.match(form, /data-followup-choice-value=/, `${label} needs explicit choice values`);
     assert.match(form, /aria-checked="(?:true|false)"/, `${label} must expose selected choice state`);
-    assert.doesNotMatch(form, /data-followup-message-templates/, `${label} must not repeat message channels in a second template row`);
-    assert.doesNotMatch(form, /data-followup-note-template=/, `${label} message cards must be the only channel controls`);
+    assert.doesNotMatch(form, /data-followup-message-templates|data-followup-note-template=/);
   }
+  assert.match(recentForm, /data-followup-choice-field=/);
+  assert.match(recentForm, /data-followup-choice-value=/);
   assert.match(recentForm, /data-followup-workflow-type="Closed Won"/);
-  assert.doesNotMatch(nextForm, /data-followup-workflow-type="Closed Won"/);
-  assert.match(nextForm, /data-followup-auto-remark=/, 'Next Task must replace stale generated text when its selected result changes');
+  assert.doesNotMatch(nextForm, /followup-workflow-tabs|data-followup-workflow-type=/, 'fixed Arrange Meeting needs no redundant top-level tab');
+  assert.doesNotMatch(nextForm, /data-followup-choice-field=|data-followup-choice-value=/, 'Next Task must not expose a second result selector');
+  assert.match(nextForm, /data-followup-generated-next-note/, 'Next Task must generate its canonical remark without a separate editor');
 
-  // These labels capture the guided flow shown in the approved drawer: a
-  // salesperson chooses a visible action/result instead of interpreting a
-  // generic select menu.
   for (const label of ['Answered', 'Not answered', 'Interested', 'Asked to call later']) {
     assert.match(workflowText(recentForm), new RegExp(`\\b${label}\\b`, 'i'));
   }
-  for (const label of ['Meet Client', 'Follow-up', 'Closed Lost \/ Not Interested Client', 'WhatsApp', 'SMS', 'Email']) {
+  for (const label of ['Meet Client', 'Follow-up', 'Closed Lost']) {
     assert.match(workflowText(nextForm), new RegExp(`\\b${label}\\b`, 'i'));
   }
   const meetingPanel = nextForm.match(/<section class="followup-workflow-panel" data-followup-workflow-panel="Meeting"[\s\S]*?<\/section>/)?.[0] || '';
-  assert.ok(meetingPanel, 'Meeting needs its own plug-and-play panel');
-  for (const [id, label, subtype] of [['meet-client', 'Meet Client', 'Meet Client'], ['follow-up', 'Follow-up', 'Follow-up'], ['not-interested-client', 'Closed Lost / Not Interested Client', 'Not Interested Client']]) {
+  assert.ok(meetingPanel, 'Arrange Meeting needs its own plug-and-play panel');
+  for (const [id, label, subtype] of [['meet-client', 'Meet Client', 'Meet Client'], ['follow-up', 'Follow-up', 'Follow-up'], ['not-interested-client', 'Closed Lost', 'Not Interested Client']]) {
     assert.equal((meetingPanel.match(new RegExp(`data-followup-choice-id="${id}"`, 'g')) || []).length, 1, `${label} must appear once`);
     assert.match(meetingPanel, new RegExp(`data-followup-choice-id="${id}"[^>]*data-task-type="Meeting"[^>]*data-task-action="Arrange Meeting"[^>]*data-task-subtype="${subtype}"`));
   }
-  assert.match(nextForm, /data-followup-choice-value="Not Interested"/);
+  assert.equal((meetingPanel.match(/data-followup-choice-id=/g) || []).length, 3, 'Next Task exposes exactly three subtask cards');
+  assert.doesNotMatch(nextForm, />Not Interested<|Closed Lost \/ Not Interested Client/);
   assert.match(nextForm, /name="temperature"/);
   assert.doesNotMatch(nextForm, /name="followup_tag"|name="followup_tags"/);
   const outside = app.window.AureumFollowUpNoteUI.taskFields({ taskType: 'Meeting', taskSubtype: 'Outside', taskOutcome: 'Done', mode: 'recent' });
   assert.match(outside, /data-followup-evidence-field(?![^>]*hidden)/);
   assert.match(outside, /name="task_evidence"[^>]*accept="image\/jpeg,image\/png,image\/webp"[^>]*required/);
-  assert.match(nextForm, /data-followup-quick="30"/);
-  assert.match(nextForm, /data-followup-quick="60"/);
-  assert.match(nextForm, /data-followup-quick="today"/);
-  assert.match(nextForm, /data-followup-quick="tomorrow"/);
+  assert.doesNotMatch(nextForm, /data-followup-quick=/);
+  assert.equal((nextForm.match(/name="next_due_date"/g) || []).length, 1, 'Next Task has one date field');
+  assert.equal((nextForm.match(/name="next_due_time"/g) || []).length, 1, 'Next Task has one Pakistan time field');
+  assert.equal((nextForm.match(/name="temperature"/g) || []).length, 1, 'Next Task has one temperature selector');
+  assert.deepEqual([...nextForm.matchAll(/data-followup-temperature="([^"]+)"/g)].map(match => match[1]), ['Very Hot', 'Hot', 'Moderate', 'Cold', 'Very Cold']);
+
+  const closedLost = app.window.AureumFollowUpNoteUI.scheduleFields({
+    taskType: 'Meeting', taskAction: 'Arrange Meeting', taskSubtype: 'Not Interested Client', taskOutcome: 'Not Interested',
+    dueDate: '2026-10-21', dueTime: '11:00', temperature: 'Cold', simplifiedNext: true
+  });
+  assert.match(closedLost, /name="task_type" value="Meeting"/);
+  assert.match(closedLost, /name="task_action" value="Arrange Meeting"/);
+  assert.match(closedLost, /name="task_subtype" value="Not Interested Client"/);
+  assert.match(closedLost, /name="task_outcome" value="Not Interested"/);
+  assert.match(closedLost, /data-followup-next-schedule hidden/);
+  assert.match(closedLost, /name="next_due_date"[^>]*disabled/);
+  assert.match(closedLost, /name="next_due_time"[^>]*disabled/);
+  assert.doesNotMatch(closedLost, /data-followup-choice-value="Not Interested"|<textarea\b|data-followup-quick=/);
+  assert.match(closedLost, /name="temperature" value="Cold"/);
 });
 
-test('Message is a one-click plug-and-play section with the uploaded HTML wording', () => {
+test('legacy pending Message data falls back to a neutral simplified Arrange Meeting choice', () => {
   const app = screen();
   const item = {
     ...reminder('message-workflow', '2026-10-20'),
@@ -601,24 +618,15 @@ test('Message is a one-click plug-and-play section with the uploaded HTML wordin
 
   const html = app.drawer();
   const nextForm = html.match(/<form\b[^>]*id="followup-module-reschedule-form"[^>]*>[\s\S]*?<\/form>/)?.[0] || '';
-  const messagePanel = nextForm.match(/<section class="followup-workflow-panel" data-followup-workflow-panel="Message"[\s\S]*?<\/section>/)?.[0] || '';
-  assert.ok(messagePanel, 'Message needs its own visible plug-and-play panel');
-  for (const [id, label, channel] of [
-    ['whatsapp', 'WhatsApp', 'WhatsApp'],
-    ['sms', 'SMS', 'SMS'],
-    ['email', 'Email', 'Email'],
-    ['catalogue', 'Catalogue', 'Catalogue']
-  ]) {
-    assert.equal((messagePanel.match(new RegExp(`data-followup-choice-id="${id}"`, 'g')) || []).length, 1, `${label} must appear once`);
-    assert.match(messagePanel, new RegExp(`data-followup-choice-id="${id}"[^>]*data-task-type="Message"[^>]*data-task-channel="${channel}"`));
-    assert.match(messagePanel, new RegExp(`>${label}<`));
-  }
-  assert.doesNotMatch(nextForm, /data-followup-message-templates|data-followup-note-template=/);
-  assert.doesNotMatch(nextForm, /Saved message format|data-followup-message-prefix|followup-message-format/);
-  assert.equal((nextForm.match(/<textarea\b/g) || []).length, 1, 'Next Task has one Remarks editor');
-  assert.match(nextForm, /data-followup-note-label>Remarks<\/span>/);
-  assert.match(nextForm, /data-followup-note-mode="remarks"/);
-  assert.doesNotMatch(nextForm, /WhatsApp message sent\.\nSale Remarks:/);
+  assert.match(nextForm, /name="task_type" value="Meeting"/);
+  assert.match(nextForm, /name="task_action" value="Arrange Meeting"/);
+  assert.match(nextForm, /name="task_subtype" value=""/);
+  assert.match(nextForm, /name="task_channel" value=""/);
+  assert.match(nextForm, /name="task_outcome" value=""/);
+  assert.equal((nextForm.match(/data-followup-choice-id=/g) || []).length, 3);
+  assert.doesNotMatch(nextForm, /data-followup-workflow-panel="Message"|>WhatsApp<|>SMS<|>Email<|>Catalogue</);
+  assert.doesNotMatch(nextForm, /data-followup-message-templates|data-followup-note-template=|Saved message format|<textarea\b|data-followup-quick=/);
+  assert.match(nextForm, /data-followup-generated-next-note/);
 });
 
 test('message formatter preserves salesperson remarks while regenerating every channel prefix', () => {
@@ -637,7 +645,7 @@ test('message formatter preserves salesperson remarks while regenerating every c
   }
 });
 
-test('one Task Centre Save submits independent normalized Recent and Next messages in one request', async () => {
+test('one Task Centre Save submits a detailed Recent message and simplified Next meeting in one request', async () => {
   const app = screen();
   app.state.followupDetail = { data: { ...reminder('single-save-message', '2026-10-20'), customer_id: 'customer' }, notes: [], activity: [], followUps: [] };
   app.state.drawer = 'followup';
@@ -646,8 +654,8 @@ test('one Task Centre Save submits independent normalized Recent and Next messag
     note: 'Payment plan shared with the customer.'
   };
   const next = {
-    task_type: 'Message', task_action: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Delivered',
-    note: 'Send the installment reminder.', next_due_date: '2026-10-20', next_due_time: '15:00',
+    task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Follow-up', task_channel: '', task_outcome: '',
+    note: 'Meeting follow-up was scheduled.', next_due_date: '2026-10-20', next_due_time: '15:00',
     temperature: 'Hot'
   };
   app.configureTaskCentre(recent, next);
@@ -663,8 +671,8 @@ test('one Task Centre Save submits independent normalized Recent and Next messag
     notes: 'WhatsApp message was sent to the customer via WhatsApp.\nSales Remarks: Payment plan shared with the customer.', evidence_ids: []
   });
   assert.deepEqual(payload.next, {
-    task_type: 'Message', task_action: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Delivered',
-    notes: 'SMS was delivered to the customer.\nSales Remarks: Send the installment reminder.',
+    task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Follow-up', task_channel: '', task_outcome: '',
+    notes: 'Meeting follow-up was scheduled.',
     due_date: '2026-10-20', due_time: '15:00'
   });
   assert.equal(payload.temperature, 'Hot');
@@ -726,7 +734,7 @@ test('Task Centre Save blocks a duplicate request while the first atomic save is
   app.state.followupDetail = { data: { ...reminder('single-save-dedupe', '2026-10-20'), customer_id: 'customer' }, notes: [], activity: [], followUps: [] };
   app.state.drawer = 'followup';
   const recent = { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', note: 'Customer answered.' };
-  const next = { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later', note: 'Call tomorrow.', next_due_date: '2026-10-20', next_due_time: '15:00', followup_tag: 'Follow-up' };
+  const next = { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client', task_outcome: '', note: 'Meeting with the client was arranged.', next_due_date: '2026-10-20', next_due_time: '15:00', followup_tag: 'Follow-up' };
   const button = app.configureTaskCentre(recent, next);
   app.deferRequests();
   app.clickTaskCentreSave();
@@ -822,14 +830,14 @@ test('table shows only Recent Task while the drawer keeps Next Pending Task inde
   const next = html.match(/<section class="drawer-section followup-task-panel is-next"[^>]*>[\s\S]*?<\/section>/)?.[0] || '';
   assert.match(recent, /<h3 data-followup-task-heading>Call<\/h3>/);
   assert.match(recent, /name="task_type" value="Call"/);
-  assert.match(next, /<h3 data-followup-task-heading>Meeting<\/h3>/);
+  assert.match(next, /<h3 data-followup-task-heading>Arrange Meeting<\/h3>/);
   assert.match(next, /name="task_type" value="Meeting"/);
   assert.match(next, /name="task_action" value="Arrange Meeting"/);
   assert.match(next, /name="task_subtype" value="Meet Client"/);
   assert.doesNotMatch(next, /name="task_channel" value="WhatsApp"/);
 });
 
-test('a pending SMS keeps its channel and result when the Recent Task is Call', () => {
+test('a legacy pending SMS requires a fresh simplified meeting subtask selection', () => {
   const app = screen();
   const item = {
     ...reminder('independent-message-channel', '2026-10-20'),
@@ -845,10 +853,13 @@ test('a pending SMS keeps its channel and result when the Recent Task is Call', 
   const recent = html.match(/<form\b[^>]*id="followup-module-recent-form"[^>]*>[\s\S]*?<\/form>/)?.[0] || '';
   const next = html.match(/<form\b[^>]*id="followup-module-reschedule-form"[^>]*>[\s\S]*?<\/form>/)?.[0] || '';
   assert.match(recent, /name="task_type" value="Call"/);
-  assert.match(next, /name="task_type" value="Message"/);
-  assert.match(next, /name="task_channel" value="SMS"/);
-  assert.match(next, /name="task_outcome" value="Delivered"/);
-  assert.match(next, /data-followup-result-set="sms" >/);
+  assert.match(next, /name="task_type" value="Meeting"/);
+  assert.match(next, /name="task_action" value="Arrange Meeting"/);
+  assert.match(next, /name="task_subtype" value=""/);
+  assert.match(next, /name="task_channel" value=""/);
+  assert.match(next, /name="task_outcome" value=""/);
+  assert.equal((next.match(/data-followup-choice-id=/g) || []).length, 3);
+  assert.doesNotMatch(next, /data-followup-result-set=|>SMS<|value="Delivered"/);
 });
 
 test('selected workflow tabs use the shared accessible action treatment', () => {
@@ -895,7 +906,7 @@ test('dormant Follow-up fallback cannot reintroduce editable History notes', () 
   assert.doesNotMatch(source, /data-followup-note|followup-note-form|Add note|Save note|\/api\/follow-ups\/\$\{[^}]+\}\/notes/);
 });
 
-test('inactive task sections and unselected channel results remain hidden', () => {
+test('Recent progressive disclosure stays intact while Next exposes only meeting subtasks', () => {
   const css = fs.readFileSync(path.join(ROOT, 'frontend/aureum-design-system.css'), 'utf8');
   const hiddenRule = css.match(/\.followup-workflow-panel\[hidden\][\s\S]*?\{[^}]+\}/)?.[0] || '';
   assert.match(hiddenRule, /\.followup-workflow-fields\[data-followup-result-set\]\[hidden\]/);
@@ -920,22 +931,23 @@ test('inactive task sections and unselected channel results remain hidden', () =
   const html = app.drawer();
   const recentForm = html.match(/<form\b[^>]*id="followup-module-recent-form"[^>]*>[\s\S]*?<\/form>/)?.[0] || '';
   const nextForm = html.match(/<form\b[^>]*id="followup-module-reschedule-form"[^>]*>[\s\S]*?<\/form>/)?.[0] || '';
-  assert.match(nextForm, /data-followup-workflow-panel="Message"(?![^>]*\bhidden\b)/);
+  assert.match(recentForm, /data-followup-workflow-panel="Message"(?![^>]*\bhidden\b)/);
   for (const panel of ['Call', 'Meeting']) {
-    assert.match(nextForm, new RegExp(`data-followup-workflow-panel="${panel}"[^>]*\\bhidden\\b`));
+    assert.match(recentForm, new RegExp(`data-followup-workflow-panel="${panel}"[^>]*\\bhidden\\b`));
   }
-  assert.match(nextForm, /data-followup-result-set="sms"(?![^>]*\bhidden\b)/);
-  assert.match(nextForm, /data-followup-result-set="not-interested-client" hidden[\s\S]*data-followup-choice-value="Not Interested"/);
-  assert.match(nextForm, /data-followup-note-mode="remarks"[^>]*>SMS was delivered to the customer\.\nSales Remarks: Saved next reminder\.<\/textarea>/);
+  assert.match(recentForm, /data-followup-result-set="sms"(?![^>]*\bhidden\b)/);
   for (const channel of ['whatsapp', 'email', 'catalogue']) {
-    assert.match(nextForm, new RegExp(`data-followup-result-set="${channel}"[^>]*\\bhidden\\b`));
+    assert.match(recentForm, new RegExp(`data-followup-result-set="${channel}"[^>]*\\bhidden\\b`));
   }
   assert.ok(recentForm.indexOf('data-followup-result-set="sms"') < recentForm.indexOf('data-followup-note-label>Remarks'));
   assert.ok(recentForm.indexOf('data-followup-note-label>Remarks') > -1);
   assert.doesNotMatch(recentForm, /Save changes|Save Next Task|data-followup-module-save-task-centre/);
-  assert.ok(nextForm.indexOf('data-followup-result-set="sms"') < nextForm.indexOf('data-followup-note-label>Remarks'));
-  assert.ok(nextForm.indexOf('data-followup-note-label>Remarks') < nextForm.indexOf('name="next_due_date"'));
+  assert.match(nextForm, /data-followup-workflow-panel="Meeting"(?![^>]*\bhidden\b)/);
+  assert.doesNotMatch(nextForm, /data-followup-workflow-panel="(?:Call|Message)"|data-followup-result-set=|data-followup-note-label>Remarks|<textarea\b|data-followup-quick=/);
+  assert.equal((nextForm.match(/data-followup-choice-id=/g) || []).length, 3);
   assert.ok(nextForm.indexOf('name="next_due_date"') > -1);
+  assert.ok(nextForm.indexOf('name="next_due_date"') < nextForm.indexOf('name="next_due_time"'));
+  assert.ok(nextForm.indexOf('name="next_due_time"') < nextForm.indexOf('name="temperature"'));
   const temperatures = [...nextForm.matchAll(/data-followup-temperature="([^"]+)"/g)].map(match => match[1]);
   assert.deepEqual(temperatures, ['Very Hot', 'Hot', 'Moderate', 'Cold', 'Very Cold']);
   assert.doesNotMatch(nextForm, /name="followup_tag"|name="followup_tags"|>Qualified<|>Visit Scheduled</);
@@ -957,6 +969,14 @@ test('follow-up drawer assets share a fresh progressive-disclosure cache version
     const escaped = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(index, new RegExp(`${escaped}\\?[^"']*${token}`), `${asset} must force clients to load the progressive drawer`);
   }
+  const simplifiedNextToken = 'next-task-simple=20261215-1';
+  for (const asset of [
+    'features/follow-ups/utils/followup-note-ui.js',
+    'features/follow-ups/followups-module.js'
+  ]) {
+    const escaped = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(index, new RegExp(`${escaped}\\?[^"']*${simplifiedNextToken}`), `${asset} must force clients to load the simplified Next Task`);
+  }
 });
 
 test('New Customer Follow-up selects a permitted customer and saves a validated task without a misleading temperature control', async () => {
@@ -975,17 +995,21 @@ test('New Customer Follow-up selects a permitted customer and saves a validated 
   assert.match(form, /<option value="">Choose a customer<\/option>/);
   assert.match(form, /value="new-customer"\s*>New Customer/);
   assert.doesNotMatch(form, /value="other-customer"/);
+  assert.match(form, /data-followup-simplified-next="false"/);
+  for (const activity of ['Call', 'Meeting', 'Message']) assert.match(form, new RegExp(`data-followup-workflow-type="${activity}"`));
+  assert.equal((form.match(/<textarea\b/g) || []).length, 1, 'create flow keeps its Remarks editor');
+  for (const quick of ['30', '60', 'today', 'tomorrow']) assert.match(form, new RegExp(`data-followup-quick="${quick}"`));
   for (const field of ['customer_id', 'note', 'next_due_date', 'next_due_time']) assert.ok(form.includes(`name="${field}"`), field);
   assert.doesNotMatch(form, /name="temperature"|data-followup-temperature=/, 'create flow must not offer a value that its notes endpoint cannot persist');
   assert.doesNotMatch(form, /name="followup_tag"|name="followup_tags"/);
   assert.match(form, /name="next_due_date" type="date" value="2026-10-19"/);
   assert.match(form, /name="next_due_time" type="time" value="18:00"/);
   assert.match(form, /type="submit">Schedule follow-up/);
-  const payload = { customer_id: 'new-customer', note: 'Customer requested a call tomorrow.', customer_contacted: 'true', next_followup_days: 'custom', next_due_date: '2026-10-20', next_due_time: '14:30', task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client', task_channel: '', task_outcome: '', type: 'Meeting', follow_up_type: 'Meeting' };
+  const payload = { customer_id: 'new-customer', note: 'Customer requested a call tomorrow.', customer_contacted: 'true', next_followup_days: 'custom', next_due_date: '2026-10-20', next_due_time: '14:30', task_type: 'Call', task_action: 'Call', task_subtype: 'Answered', task_channel: '', task_outcome: 'Asked to call later', type: 'Call', follow_up_type: 'Call' };
   await app.submit('followup-module-create-form', payload);
   assert.equal(app.requests[0].endpoint, '/api/customers/new-customer/notes');
   assert.equal(app.requests[0].method, 'POST');
-  assert.deepEqual(JSON.parse(app.requests[0].body), { ...payload, note: 'Meeting with the client was arranged.\nSales Remarks: Customer requested a call tomorrow.' });
+  assert.deepEqual(JSON.parse(app.requests[0].body), { ...payload, note: 'Customer asked to be contacted later.\nSales Remarks: Customer requested a call tomorrow.' });
   assert.equal(app.state.drawer, null);
 });
 
@@ -1032,7 +1056,7 @@ test('terminal task hydration and saves preserve temperature and the selected Ne
   terminal.state.followupDetail = { data: { ...reminder('next-terminal', '2026-10-20') } };
   terminal.configureTaskCentre(
     { task_type: 'Call', task_action: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', note: 'Customer answered.' },
-    { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Not Interested Client', task_outcome: 'Not Interested', note: 'Customer requested no further contact.', next_due_date: '', next_due_time: '', temperature: 'Cold' }
+    { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Not Interested Client', task_outcome: 'Not Interested', note: 'Not Interested Client meeting: Customer confirmed they are not interested at this time.', next_due_date: '', next_due_time: '', temperature: 'Cold' }
   );
   terminal.clickTaskCentreSave();
   await terminal.flushTaskCentreSave();
@@ -1040,7 +1064,7 @@ test('terminal task hydration and saves preserve temperature and the selected Ne
   assert.equal(terminalPayload.next, null);
   assert.deepEqual(terminalPayload.terminal_disposition, {
     task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Not Interested Client', task_outcome: 'Not Interested',
-    notes: 'Not Interested Client meeting: Customer confirmed they are not interested at this time.\nSales Remarks: Customer requested no further contact.'
+    notes: 'Not Interested Client meeting: Customer confirmed they are not interested at this time.'
   });
   assert.equal(terminalPayload.temperature, 'Cold');
 
@@ -1115,7 +1139,7 @@ test('Task Centre failures and dirty tab guards preserve draft fields without a 
   const app = screen();
   const file = { name: 'meeting.png', type: 'image/png', size: 2048 };
   const recent = { task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Outside', task_outcome: 'Done', note: 'Keep recent remarks.' };
-  const next = { task_type: 'Call', task_action: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later', note: 'Keep next remarks.', next_due_date: '2026-10-21', next_due_time: '11:00', temperature: 'Hot' };
+  const next = { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client', task_outcome: '', note: 'Meeting with the client was arranged.', next_due_date: '2026-10-21', next_due_time: '11:00', temperature: 'Hot' };
   app.state.followupDetail = { data: { ...reminder('draft-preservation', '2026-10-20') } };
   app.state.drawer = 'followup';
   app.configureTaskCentre(recent, next, { evidenceFile: file });
@@ -1161,7 +1185,7 @@ test('single Task Centre Save and History notes use their intended workflow endp
   app.state.followupDetail = { data: { ...reminder('followup', '2026-10-18'), customer_id: 'customer' } };
   app.state.drawer = 'followup';
   const recent = { note: 'Customer confirmed the latest requirement.', task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested' };
-  const next = { note: 'Customer agreed to a call.', task_type: 'Call', task_action: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later', next_due_date: '2026-10-20', next_due_time: '14:30', temperature: 'Cold' };
+  const next = { note: 'Meeting with the client was arranged.', task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client', task_outcome: '', next_due_date: '2026-10-20', next_due_time: '14:30', temperature: 'Cold' };
   const button = app.configureTaskCentre(recent, next);
   app.clickTaskCentreSave();
   await app.flushTaskCentreSave();
@@ -1170,7 +1194,7 @@ test('single Task Centre Save and History notes use their intended workflow endp
   assert.equal(app.requests[0].method, 'PATCH');
   assert.deepEqual(JSON.parse(app.requests[0].body), {
     recent: { task_type: 'Call', task_action: 'Call', task_subtype: 'Answered', task_channel: '', task_outcome: 'Interested', notes: 'Customer answered the call and is interested in the property.\nSales Remarks: Customer confirmed the latest requirement.', evidence_ids: [] },
-    next: { task_type: 'Call', task_action: 'Call', task_subtype: 'Answered', task_channel: '', task_outcome: 'Asked to call later', notes: 'Customer asked to be contacted later.\nSales Remarks: Customer agreed to a call.', due_date: '2026-10-20', due_time: '14:30' },
+    next: { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client', task_channel: '', task_outcome: '', notes: 'Meeting with the client was arranged.', due_date: '2026-10-20', due_time: '14:30' },
     temperature: 'Cold'
   });
   assert.equal(app.state.drawer, null);
@@ -1185,18 +1209,18 @@ test('single Task Centre Save sends canonical next-task metadata without legacy 
   app.state.followupDetail = { data: { ...reminder('followup', '2026-10-18'), customer_id: 'customer' } };
   app.state.drawer = 'followup';
   const task = {
-    note: 'Customer requested the catalogue.',
+    note: 'Meeting follow-up was scheduled.',
     customer_contacted: 'true',
     next_followup_days: 'custom',
     next_due_date: '2026-10-20',
     next_due_time: '14:30',
     type: 'WhatsApp',
     follow_up_type: 'WhatsApp',
-    task_type: 'Message',
-    task_action: 'Message',
-    task_subtype: 'WhatsApp',
-    task_channel: 'WhatsApp',
-    task_outcome: 'Customer replied'
+    task_type: 'Meeting',
+    task_action: 'Arrange Meeting',
+    task_subtype: 'Follow-up',
+    task_channel: '',
+    task_outcome: ''
   };
   app.configureTaskCentre(
     { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', note: 'Customer answered.' },
@@ -1206,8 +1230,8 @@ test('single Task Centre Save sends canonical next-task metadata without legacy 
   await app.flushTaskCentreSave();
   const payload = JSON.parse(app.requests[0].body);
   assert.deepEqual(payload.next, {
-    task_type: 'Message', task_action: 'Message', task_subtype: 'WhatsApp', task_channel: 'WhatsApp', task_outcome: 'Customer replied',
-    notes: 'Customer replied on WhatsApp.\nSales Remarks: Customer requested the catalogue.',
+    task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Follow-up', task_channel: '', task_outcome: '',
+    notes: 'Meeting follow-up was scheduled.',
     due_date: '2026-10-20', due_time: '14:30'
   });
   assert.equal(payload.next.type, undefined);

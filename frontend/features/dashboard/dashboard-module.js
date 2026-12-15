@@ -37,6 +37,11 @@ function dashboardWelcomeName(role = dashboardRole()) {
 }
 function dashboardChartColors() { return window.aureumDashboardChartColors || { gold: '#C6A15B', softGold: '#E2C67A', deepBrown: '#2A2118', softBeige: '#EFE4D2', success: '#2F6B4F', warning: '#C88A2D', error: '#B94A48', muted: '#7A7167' }; }
 function dashboardEscape(value) { return window.AureumUI?.escape ? AureumUI.escape(String(value ?? '')) : String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char])); }
+function dashboardPrivatePhone(item, leadName) {
+  const privacy = window.AureumContactPrivacy;
+  if (!privacy) return '<span class="contact-private contact-private-empty">Number hidden</span>';
+  return privacy.render(item?.phone, { ...privacy.permissions(item), label: `phone number for ${leadName}`, normalizedValue: item?.normalized_phone });
+}
 function dashboardSafeString(value, fallback = 'N/A') { if (value === null || value === undefined) return fallback; const text = String(value).trim(); return text || fallback; }
 function dashboardNumber(value, fallback = 0) { const number = Number(value); return Number.isFinite(number) ? number : fallback; }
 function dashboardSafeArray(value) { return Array.isArray(value) ? value : []; }
@@ -282,7 +287,23 @@ function dashboardAgentChart(items) { items = dashboardSafeArray(items); if (!it
 
 function dashboardConversionChart(items) { items = dashboardSafeArray(items); const max = Math.max(...items.map(item => dashboardNumber(item.count)), 1); return `<div class="dashboard-conversion-list">${items.map(item => { const stage = dashboardSafeString(item?.stage, 'Unknown'); const count = dashboardNumber(item?.count); const percentage = dashboardNumber(item?.percentage).toFixed(0); const countLabel = dashboardCountLabel(count, 'lead'); const text = dashboardTooltipText(stage, [countLabel, `${percentage}% of total pipeline`]); return `<div class="dashboard-conversion-row dashboard-tooltip-anchor" tabindex="0" aria-label="${dashboardEscape(text)}"><span>${dashboardEscape(stage)}</span><div><i style="width:${Math.max(2, dashboardPercent(count, max))}%"></i></div><b>${dashboardFormatNumber(count)}</b>${dashboardTooltip(stage, [countLabel, `${percentage}% of total pipeline`])}</div>`; }).join('')}</div>`; }
 
-function dashboardRecentLeads(items) { items = dashboardSafeArray(items); if (!items.length) return '<div class="dashboard-empty">No recent leads found.</div>'; return `<div class="table-wrap dashboard-table-wrap"><table class="dashboard-data-table"><thead><tr><th>Lead Name</th><th>Source</th><th>Interested In</th><th>Assigned Agent</th><th>Status</th><th>Created Date</th></tr></thead><tbody>${items.slice(0, 6).map(item => { const leadName = dashboardLeadName(item); const status = dashboardRecordStatus(item); const leadId = dashboardSafeString(dashboardValue(item, ['id', 'leadId', 'lead_id'], ''), ''); return `<tr><td><button class="profile-link-button" data-lead-open="${dashboardEscape(leadId)}" aria-label="Open ${dashboardEscape(leadName)} lead profile">${person(dashboardEscape(leadName), dashboardEscape(dashboardInitials(leadName)), dashboardEscape(dashboardSafeString(item?.phone, 'No phone')))}</button></td><td>${dashboardEscape(dashboardSafeString(item?.source))}</td><td>${dashboardEscape(dashboardSafeString(item?.interestedIn))}</td><td>${dashboardEscape(dashboardAgentName(item))}</td><td>${badge(status)}</td><td>${dashboardEscape(dashboardSafeString(item?.createdAt, 'No date'))}</td></tr>`; }).join('')}</tbody></table></div>`; }
+function dashboardRecentLeads(items) {
+  items = dashboardSafeArray(items);
+  if (!items.length) return '<div class="dashboard-empty">No recent leads found.</div>';
+  return `<div class="table-wrap dashboard-table-wrap"><table class="dashboard-data-table"><thead><tr><th>Lead Name</th><th>Source</th><th>Interested In</th><th>Assigned Agent</th><th>Status</th><th>Created Date</th></tr></thead><tbody>${items.slice(0, 6).map(item => {
+    const leadName = dashboardLeadName(item);
+    const status = dashboardRecordStatus(item);
+    const leadId = dashboardSafeString(dashboardValue(item, ['id', 'leadId', 'lead_id'], ''), '');
+    return `<tr>
+      <td data-label="Lead Name"><button class="profile-link-button" data-lead-open="${dashboardEscape(leadId)}" aria-label="Open ${dashboardEscape(leadName)} lead profile">${person(dashboardEscape(leadName), dashboardEscape(dashboardInitials(leadName)))}</button><div class="dashboard-private-phone">${dashboardPrivatePhone(item, leadName)}</div></td>
+      <td data-label="Source">${dashboardEscape(dashboardSafeString(item?.source))}</td>
+      <td data-label="Interested In">${dashboardEscape(dashboardSafeString(item?.interestedIn))}</td>
+      <td data-label="Assigned Agent">${dashboardEscape(dashboardAgentName(item))}</td>
+      <td data-label="Status">${badge(status)}</td>
+      <td data-label="Created Date">${dashboardEscape(dashboardSafeString(item?.createdAt, 'No date'))}</td>
+    </tr>`;
+  }).join('')}</tbody></table></div>`;
+}
 
 function dashboardFollowUpDateLabel(value) {
   const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);

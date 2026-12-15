@@ -36,6 +36,14 @@
   const canCreateLead = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'].includes(state.role);
   const isManager = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role);
   const statusBadge = status => typeof badge === 'function' ? badge(status) : `<span class="badge badge-neutral">${escape(status)}</span>`;
+  const leadContactMarkup = lead => {
+    const privacy = window.AureumContactPrivacy;
+    if (!privacy) return '<span class="contact-private contact-private-empty">Number hidden</span>';
+    return privacy.renderList([
+      { label: 'Phone', value: lead?.phone, normalizedValue: lead?.normalized_phone },
+      { label: 'WhatsApp', value: lead?.whatsapp_number }
+    ], { ...privacy.permissions(lead), emptyLabel: 'Not available' });
+  };
   const selectOptions = (items, selected = '', placeholder = '') => `${placeholder ? `<option value="">${escape(placeholder)}</option>` : ''}${items.map(item => `<option value="${escape(item)}" ${String(item) === String(selected) ? 'selected' : ''}>${escape(item)}</option>`).join('')}`;
   const normalizeTags = value => { const seen = new Set(); return (Array.isArray(value) ? value : value ? String(value).split(/[|;]/) : []).map(tag => String(tag || '').trim()).filter(Boolean).filter(tag => { const key = tag.toLowerCase(); if (seen.has(key)) return false; seen.add(key); return true; }); };
   const isTerminalLead = lead => window.AureumCRMStatusTags?.isTerminal ? window.AureumCRMStatusTags.isTerminal(lead?.status, lead?.tags) : ['not interested', 'invalid'].some(value => [lead?.status, ...(Array.isArray(lead?.tags) ? lead.tags : [])].some(item => String(item || '').trim().toLowerCase() === value));
@@ -347,7 +355,6 @@
     if (!items.length) return `<tr><td colspan="${my ? 7 : 10}"><div class="lead-empty-inline"><strong>No leads match these filters.</strong><span>Try clearing a filter or search another customer.</span><button class="btn btn-secondary btn-sm" data-leads-reset>Reset filters</button></div></td></tr>`;
     const selected = selectedLeadIds();
     return items.map(lead => {
-      const contact = `${valueOf(lead, 'phone')}${lead.whatsapp_number ? ` · ${escape(lead.whatsapp_number)}` : ''}`;
       const name = escape(valueOf(lead, 'full_name', 'Unnamed lead'));
       const id = escape(lead.id);
       const tags = formatTags(lead);
@@ -356,13 +363,34 @@
       const owner = escape(ownerLabel(lead));
       const sourceDetails = [valueOf(lead, 'lead_source', valueOf(lead, 'source')), sourceForm(lead)].filter(value => value && value !== '—').join(' · ');
       const source = `<div class="lead-source-stack">${leadOriginBadge(lead)}${sourceDetails ? `<small class="person-meta">${escape(sourceDetails)}</small>` : ''}</div>`;
-      const selection = !my && canManage() ? `<td><input type="checkbox" data-lead-select="${id}" aria-label="Select ${name}" ${selected.has(String(lead.id)) ? 'checked' : ''} /></td>` : '';
+      const selection = !my && canManage() ? `<td data-label="Select"><input type="checkbox" data-lead-select="${id}" aria-label="Select ${name}" ${selected.has(String(lead.id)) ? 'checked' : ''} /></td>` : '';
       const rowClasses = [selected.has(String(lead.id)) ? 'is-selected' : '', lead.needs_action ? 'needs-action' : ''].filter(Boolean).join(' ');
       const rowState = `${rowClasses ? ` class="${rowClasses}"` : ''}${selected.has(String(lead.id)) ? ' aria-selected="true"' : ''}`;
       const actionBadge = lead.needs_action ? `<div class="lead-needs-action-badge">${lead.reassignment_pending ? 'Reassigned — Needs Action' : 'New — No Activity'}</div>` : lead.reassignment_pending ? `<div class="lead-reassignment-badge">${my ? 'Reassigned to you' : 'Reassigned'}</div>` : '';
       const previousOwner = lead.reassignment_pending ? `<small class="person-meta">Previously: ${escape(lead.previous_assigned_agent || 'another advisor')}</small>` : '';
       const status = `${actionBadge}${previousOwner}<div>${statusBadge(valueOf(lead, 'status'))}</div><small class="person-meta">${priority}</small><div class="lead-tags">${tags}</div>`;
-      return my ? `<tr data-lead-module-row="${id}"${rowState} tabindex="0" aria-label="Open ${name} details"><td><button class="lead-name-button" data-leads-open="${id}">${person(name, initials(lead), escape(lead.email || ''))}</button></td><td>${escape(contact)}</td><td>${escape(valueOf(lead, 'interested_in'))}</td><td>${escape(location)}</td><td><b>${escape(valueOf(lead, 'budget'))}</b></td><td class="lead-status-cell">${status}</td><td class="lead-actions-cell">${leadActionMenu(lead)}</td></tr>` : `<tr data-lead-module-row="${id}"${rowState} tabindex="0" aria-label="Open ${name} details">${selection}<td><button class="lead-name-button" data-leads-open="${id}">${person(name, initials(lead), escape(lead.email || ''))}</button></td><td>${escape(contact)}</td><td>${escape(valueOf(lead, 'interested_in'))}</td><td>${escape(location)}</td><td><b>${escape(valueOf(lead, 'budget'))}</b></td><td>${source}</td><td>${owner}</td><td class="lead-status-cell">${status}</td><td class="lead-actions-cell">${leadActionMenu(lead)}</td></tr>`;
+      return my
+        ? `<tr data-lead-module-row="${id}"${rowState} tabindex="0" aria-label="Open ${name} details">
+            <td data-label="Lead"><button class="lead-name-button" data-leads-open="${id}">${person(name, initials(lead), escape(lead.email || ''))}</button></td>
+            <td class="crm-contact-cell" data-label="Phone / WhatsApp">${leadContactMarkup(lead)}</td>
+            <td data-label="Interested in">${escape(valueOf(lead, 'interested_in'))}</td>
+            <td data-label="Location">${escape(location)}</td>
+            <td data-label="Budget"><b>${escape(valueOf(lead, 'budget'))}</b></td>
+            <td class="lead-status-cell" data-label="Status / priority">${status}</td>
+            <td class="lead-actions-cell" data-label="Actions">${leadActionMenu(lead)}</td>
+          </tr>`
+        : `<tr data-lead-module-row="${id}"${rowState} tabindex="0" aria-label="Open ${name} details">
+            ${selection}
+            <td data-label="Lead"><button class="lead-name-button" data-leads-open="${id}">${person(name, initials(lead), escape(lead.email || ''))}</button></td>
+            <td class="crm-contact-cell" data-label="Phone / WhatsApp">${leadContactMarkup(lead)}</td>
+            <td data-label="Interested in">${escape(valueOf(lead, 'interested_in'))}</td>
+            <td data-label="Location">${escape(location)}</td>
+            <td data-label="Budget"><b>${escape(valueOf(lead, 'budget'))}</b></td>
+            <td data-label="Source / form">${source}</td>
+            <td data-label="Owner">${owner}</td>
+            <td class="lead-status-cell" data-label="Status / priority">${status}</td>
+            <td class="lead-actions-cell" data-label="Actions">${leadActionMenu(lead)}</td>
+          </tr>`;
     }).join('');
   }
 
@@ -430,6 +458,7 @@
   }
 
   function detailItem(label, value) { const normalized = ['Next follow-up', 'Last contacted'].includes(label) ? formatLeadAttributionDate(value) : value; return `<div><div class="detail-label">${escape(label)}</div><div class="detail-value">${escape(valueOf({ value: normalized }, 'value'))}</div></div>`; }
+  function contactDetailItem(lead) { return `<div><div class="detail-label">Phone / WhatsApp</div><div class="detail-value">${leadContactMarkup(lead)}</div></div>`; }
 
   function renderCreateCustomerForm(lead) {
     const schedule = Boolean(state.leadModule.creatingCustomer?.schedule);
@@ -466,7 +495,7 @@
     const statusForm = `<form id="lead-module-status-form" class="drawer-inline-form"><label>Status</label><div class="drawer-form-row"><select name="status">${selectOptions(allStatuses, lead.status)}</select><select name="priority">${selectOptions(priorities, lead.priority || 'Medium')}</select><button class="btn btn-gold btn-sm" type="submit">Save</button></div><input name="closure_reason" maxlength="1000" aria-label="Closure reason" placeholder="Closure reason (default: Not Interested)" /><p class="form-hint">Not Interested closes this opportunity and cancels its pending follow-ups. Choose an active status to reactivate; cancelled follow-ups stay cancelled.</p></form>`;
     const assignment = canManage() ? `<form id="lead-module-assign-form" class="drawer-inline-form"><label>Assigned agent</label><div class="drawer-form-row"><select name="assigned_agent_id">${agentOptions(lead.assigned_agent_id, false)}${lead.assigned_agent_id ? '' : '<option value="" selected>Keep current assignment</option>'}</select><button class="btn btn-secondary btn-sm" type="submit">Assign</button></div></form>` : '';
     const customerAction = isTerminalLead(lead) ? '<span class="form-hint">No customer profile for a closed lead</span>' : `<button class="btn btn-secondary btn-sm" data-leads-action="customer" data-lead-id="${escape(lead.id)}">${linkedCustomerId(lead) ? 'Customer profile' : 'Create customer'}</button>`;
-    const overview = `<div class="drawer-section"><div class="detail-grid">${detailItem('Lead origin', leadOriginLabel(lead))}${detailItem('Phone / WhatsApp', `${valueOf(lead, 'phone')} · ${valueOf(lead, 'whatsapp_number')}`)}${detailItem('Email', valueOf(lead, 'email'))}${detailItem('City / area', `${valueOf(lead, 'city')} · ${valueOf(lead, 'area')}`)}${detailItem('Interested in', valueOf(lead, 'interested_in'))}${detailItem('Budget', valueOf(lead, 'budget'))}${detailItem('Property type', valueOf(lead, 'property_type'))}${detailItem('Purpose', valueOf(lead, 'purpose'))}${detailItem('Buying timeline', valueOf(lead, 'buying_timeline'))}${detailItem('Next follow-up', valueOf(lead, 'next_follow_up_at'))}${detailItem('Last contacted', valueOf(lead, 'last_contacted_at'))}</div></div>${metaAttributionView(lead)}<div class="drawer-section"><div class="lead-drawer-tags">${formatTags(lead)}</div>${statusForm}${assignment}</div><div class="drawer-section"><div class="drawer-action-row"><button class="btn btn-gold btn-sm" data-leads-action="edit" data-lead-id="${escape(lead.id)}">Edit lead</button><button class="btn btn-secondary btn-sm" data-leads-action="call" data-lead-id="${escape(lead.id)}">Call</button><button class="btn btn-secondary btn-sm" data-leads-action="whatsapp" data-lead-id="${escape(lead.id)}">WhatsApp</button>${customerAction}<button class="btn btn-secondary btn-sm" data-leads-action="follow-up" data-lead-id="${escape(lead.id)}">Schedule follow-up</button></div></div>`;
+    const overview = `<div class="drawer-section"><div class="detail-grid">${detailItem('Lead origin', leadOriginLabel(lead))}${contactDetailItem(lead)}${detailItem('Email', valueOf(lead, 'email'))}${detailItem('City / area', `${valueOf(lead, 'city')} · ${valueOf(lead, 'area')}`)}${detailItem('Interested in', valueOf(lead, 'interested_in'))}${detailItem('Budget', valueOf(lead, 'budget'))}${detailItem('Property type', valueOf(lead, 'property_type'))}${detailItem('Purpose', valueOf(lead, 'purpose'))}${detailItem('Buying timeline', valueOf(lead, 'buying_timeline'))}${detailItem('Next follow-up', valueOf(lead, 'next_follow_up_at'))}${detailItem('Last contacted', valueOf(lead, 'last_contacted_at'))}</div></div>${metaAttributionView(lead)}<div class="drawer-section"><div class="lead-drawer-tags">${formatTags(lead)}</div>${statusForm}${assignment}</div><div class="drawer-section"><div class="drawer-action-row"><button class="btn btn-gold btn-sm" data-leads-action="edit" data-lead-id="${escape(lead.id)}">Edit lead</button><button class="btn btn-secondary btn-sm" data-leads-action="call" data-lead-id="${escape(lead.id)}">Call</button><button class="btn btn-secondary btn-sm" data-leads-action="whatsapp" data-lead-id="${escape(lead.id)}">WhatsApp</button>${customerAction}<button class="btn btn-secondary btn-sm" data-leads-action="follow-up" data-lead-id="${escape(lead.id)}">Schedule follow-up</button></div></div>`;
     const notesView = `<div class="drawer-section"><form id="lead-module-note-form">${window.AureumFollowUpNoteUI.fields({closed:lead.status === 'Not Interested'})}<button class="btn btn-gold btn-sm" type="submit">Save note</button></form></div><div class="lead-notes-list">${state.leadDetail?.notesError ? partialError('Notes') : notes.length ? notes.map(note => window.AureumSavedNotes.card(note,'leads',lead.id)).join('') : '<div class="empty-state">No notes yet. Add the first useful context for this relationship.</div>'}</div>`;
     const activityView = `<div class="lead-activity-timeline">${state.leadDetail?.activityError ? partialError('Activity') : activity.length ? activity.map(item => `<div class="timeline-item"><div class="timeline-dot"></div><div><div class="timeline-title">${escape(item.activity_type || 'Activity')}</div><div class="timeline-copy">${escape(item.description || '')}</div>${item.metadata?.note_edited_at ? `<small>Edited by ${escape(item.metadata.note_edited_by)} · ${escape(window.AureumSavedNotes.time(item.metadata.note_edited_at))}</small>` : ''}<div class="timeline-time">${escape(window.AureumSavedNotes.time(item.created_at))}</div></div></div>`).join('') : '<div class="empty-state">No activity recorded yet.</div>'}</div>`;
     const creatingCustomer = state.leadModule.creatingCustomer?.id === lead.id;
