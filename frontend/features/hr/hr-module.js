@@ -305,23 +305,25 @@
   // ---------------------------------------------------------------- overtime
   function renderHrOvertime() {
     const { loading, error, data, from, to } = hrState.overtime;
-    const controls = `<div class="filter-row"><label>From<input type="date" value="${e(from)}" data-hr-ot-from></label><label>To<input type="date" value="${e(to)}" data-hr-ot-to></label><button data-hr-load-ot>Refresh</button><button data-hr-action="add-overtime" class="btn-primary">+ Add Overtime</button></div>`;
-    if (loading) return controls + loader();
-    if (error) return controls + errorState(error);
-    if (!data) return controls + emptyState('Click Refresh to load overtime records.');
-    if (!data.length) return controls + emptyState('No overtime records for this period.');
-    const rows = data.map(row => `<tr><td>${e(row.employee_name)}</td><td>${fmtDate(row.work_date)}</td><td>${row.overtime_minutes} min</td><td>${row.rate_multiplier}x</td><td>${statusBadge(row.status)}</td><td>${row.note ? e(row.note) : '—'}</td><td class="actions">${row.status === 'pending' ? `<button data-hr-approve-ot="${e(row.id)}">Approve</button> <button data-hr-reject-ot="${e(row.id)}">Reject</button>` : ''}</td></tr>`).join('');
-    return controls + `<table class="data-table"><thead><tr><th>Employee</th><th>Date</th><th>Duration</th><th>Rate</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    const hdr = `<div class="page-header"><div><h1>Overtime</h1><p class="page-subtitle">Track and approve employee overtime hours</p></div><div class="header-actions"><input type="date" value="${e(from)}" data-hr-ot-from /><span style="padding:0 6px">–</span><input type="date" value="${e(to)}" data-hr-ot-to /><button class="btn btn-secondary" data-hr-load-ot>Load</button><button class="btn btn-gold" data-hr-action="add-overtime">+ Add Overtime</button></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Click Load to view overtime records.');
+    if (!data.length) return hdr + emptyState('No overtime records for this period.');
+    const pending = data.filter(r => r.status === 'pending').length;
+    const approved = data.filter(r => r.status === 'approved').length;
+    const totalMin = data.filter(r => r.status === 'approved').reduce((s, r) => s + Number(r.overtime_minutes), 0);
+    const rows = data.map(row => `<tr><td>${e(row.employee_name)}</td><td>${fmtDate(row.work_date)}</td><td>${row.overtime_minutes} min</td><td>${row.rate_multiplier}x</td><td>${statusBadge(row.status)}</td><td>${row.note ? e(row.note) : '—'}</td><td>${row.status === 'pending' ? `<button class="btn btn-gold btn-sm" data-hr-approve-ot="${e(row.id)}">Approve</button> <button class="btn btn-secondary btn-sm" data-hr-reject-ot="${e(row.id)}">Reject</button>` : ''}</td></tr>`).join('');
+    return hdr + `<section class="grid grid-4">${kpi('Total', data.length, 'records')}${kpi('Pending', pending, 'awaiting approval')}${kpi('Approved', approved, 'this period')}${kpi('Approved hours', Math.round(totalMin / 6) / 10 + 'h', 'total')}</section><section class="card table-card" style="margin-top:16px"><div class="table-wrap"><table><thead><tr><th>Employee</th><th>Date</th><th>Duration</th><th>Rate</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>
       <div class="drawer-backdrop" id="hr-overtime-drawer" hidden>
-        <div class="drawer"><button data-hr-close-drawer>×</button><h3>Add Overtime</h3>
+        <aside class="drawer"><div class="drawer-header"><h3>Add Overtime</h3><button data-hr-close-drawer aria-label="Close">✕</button></div>
         <form data-hr-overtime-form>
-          <label>Employee<select name="employee_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></label>
-          <label>Date<input type="date" name="work_date" value="${today()}" max="${today()}"></label>
-          <label>Minutes<input type="number" name="overtime_minutes" min="1" max="1440" value="60"></label>
-          <label>Rate multiplier<input type="number" name="rate_multiplier" min="1" max="5" step="0.5" value="1.5"></label>
-          <label>Note<input type="text" name="note"></label>
-          <button type="submit">Save</button>
-        </form></div></div>`;
+          <div class="form-field"><label>Employee</label><select name="employee_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></div>
+          <div class="form-field"><label>Date</label><input type="date" name="work_date" value="${today()}" max="${today()}" /></div>
+          <div class="form-grid"><div class="form-field"><label>Minutes</label><input type="number" name="overtime_minutes" min="1" max="1440" value="60" /></div><div class="form-field"><label>Rate multiplier</label><input type="number" name="rate_multiplier" min="1" max="5" step="0.5" value="1.5" /></div></div>
+          <div class="form-field"><label>Note</label><input type="text" name="note" /></div>
+          <div class="form-field" style="margin-top:16px"><button class="btn btn-gold" type="submit">Save overtime</button></div>
+        </form></aside></div>`;
   }
   function loadOvertime() {
     hrState.overtime.loading = true; hrState.overtime.error = null; renderApp();
@@ -331,24 +333,29 @@
   // ---------------------------------------------------------------- leave quotas
   function renderHrLeaveQuotas() {
     const { loading, error, data, year } = hrState.leaveQuotas;
-    const controls = `<div class="filter-row"><label>Year<input type="number" value="${year}" min="2020" max="2099" data-hr-quota-year></label><button data-hr-load-quotas>Refresh</button><button data-hr-action="add-quota" class="btn-primary">+ Add Quota</button></div>`;
-    if (loading) return controls + loader();
-    if (error) return controls + errorState(error);
-    if (!data) return controls + emptyState('Click Refresh to load leave quotas.');
-    if (!data.length) return controls + emptyState('No leave quotas for this year. Add quotas per employee.');
-    const rows = data.map(row => `<tr><td>${e(row.employee_name)}</td><td>${e(row.leave_type)}</td><td>${row.year}</td><td>${row.quota_days}</td><td>${row.carried_days}</td><td>${row.used_days}</td><td><strong>${row.available_days}</strong></td><td class="actions"><button data-hr-edit-quota="${e(row.id)}" data-quota='${JSON.stringify({ id: row.id, quota_days: row.quota_days, carried_days: row.carried_days })}>Edit</button></td></tr>`).join('');
-    return controls + `<table class="data-table"><thead><tr><th>Employee</th><th>Type</th><th>Year</th><th>Quota</th><th>Carried</th><th>Used</th><th>Available</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    const hdr = `<div class="page-header"><div><h1>Leave Quotas</h1><p class="page-subtitle">Annual leave entitlements and carry-forward balances</p></div><div class="header-actions"><input type="number" value="${year}" min="2020" max="2099" style="width:90px;border:1px solid var(--line);padding:6px 12px;border-radius:6px;font:inherit" data-hr-quota-year /><button class="btn btn-secondary" data-hr-load-quotas>Load</button><button class="btn btn-gold" data-hr-action="add-quota">+ Add Quota</button></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Click Load to view leave quotas.');
+    if (!data.length) return hdr + emptyState('No leave quotas for this year. Add quotas per employee.');
+    const totalQuota = data.reduce((s, r) => s + Number(r.quota_days) + Number(r.carried_days), 0);
+    const totalUsed = data.reduce((s, r) => s + Number(r.used_days), 0);
+    const totalAvail = data.reduce((s, r) => s + Number(r.available_days), 0);
+    const rows = data.map(row => {
+      const q = JSON.stringify({ id: row.id, quota_days: row.quota_days, carried_days: row.carried_days });
+      return `<tr><td>${e(row.employee_name)}</td><td>${e(row.leave_type)}</td><td>${row.year}</td><td>${row.quota_days}</td><td>${row.carried_days}</td><td>${row.used_days}</td><td><strong>${row.available_days}</strong></td><td><button class="btn btn-secondary btn-sm" data-hr-edit-quota="${e(row.id)}" data-quota="${e(q)}">Edit</button></td></tr>`;
+    }).join('');
+    return hdr + `<section class="grid grid-4">${kpi('Total quota', totalQuota, 'days allocated')}${kpi('Used', totalUsed, 'days taken')}${kpi('Available', totalAvail, 'days remaining')}${kpi('Employees', new Set(data.map(r => r.employee_id)).size, 'with quotas')}</section><section class="card table-card" style="margin-top:16px"><div class="table-wrap"><table><thead><tr><th>Employee</th><th>Type</th><th>Year</th><th>Quota</th><th>Carried</th><th>Used</th><th>Available</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>
       <div class="drawer-backdrop" id="hr-quota-drawer" hidden>
-        <div class="drawer"><button data-hr-close-drawer>×</button><h3 id="hr-quota-drawer-title">Add Leave Quota</h3>
+        <aside class="drawer"><div class="drawer-header"><h3 id="hr-quota-drawer-title">Add Leave Quota</h3><button data-hr-close-drawer aria-label="Close">✕</button></div>
         <form data-hr-quota-form>
-          <input type="hidden" name="id">
-          <label>Employee<select name="employee_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></label>
-          <label>Leave type<select name="leave_type"><option>Annual</option><option>Casual</option><option>Sick</option><option>Unpaid</option><option>Other</option></select></label>
-          <label>Year<input type="number" name="year" value="${year}" min="2020" max="2099"></label>
-          <label>Quota days<input type="number" name="quota_days" min="0" max="365" step="0.5" value="0"></label>
-          <label>Carried over<input type="number" name="carried_days" min="0" max="365" step="0.5" value="0"></label>
-          <button type="submit">Save</button>
-        </form></div></div>`;
+          <input type="hidden" name="id" />
+          <div class="form-field"><label>Employee</label><select name="employee_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></div>
+          <div class="form-field"><label>Leave type</label><select name="leave_type"><option>Annual</option><option>Casual</option><option>Sick</option><option>Unpaid</option><option>Other</option></select></div>
+          <div class="form-grid"><div class="form-field"><label>Year</label><input type="number" name="year" value="${year}" min="2020" max="2099" /></div><div class="form-field"><label>Quota days</label><input type="number" name="quota_days" min="0" max="365" step="0.5" value="0" /></div></div>
+          <div class="form-field"><label>Carried over</label><input type="number" name="carried_days" min="0" max="365" step="0.5" value="0" /></div>
+          <div class="form-field" style="margin-top:16px"><button class="btn btn-gold" type="submit">Save quota</button></div>
+        </form></aside></div>`;
   }
   function loadLeaveQuotas() {
     hrState.leaveQuotas.loading = true; hrState.leaveQuotas.error = null; renderApp();
@@ -358,22 +365,24 @@
   // ---------------------------------------------------------------- shift swaps
   function renderHrShiftSwaps() {
     const { loading, error, data, from, to } = hrState.shiftSwaps;
-    const controls = `<div class="filter-row"><label>From<input type="date" value="${e(from)}" data-hr-swap-from></label><label>To<input type="date" value="${e(to)}" data-hr-swap-to></label><button data-hr-load-swaps>Refresh</button><button data-hr-action="add-swap" class="btn-primary">+ Request Swap</button></div>`;
-    if (loading) return controls + loader();
-    if (error) return controls + errorState(error);
-    if (!data) return controls + emptyState('Click Refresh to load shift swap requests.');
-    if (!data.length) return controls + emptyState('No shift swap requests for this period.');
-    const rows = data.map(row => `<tr><td>${e(row.requester_name)}</td><td>↔</td><td>${e(row.swap_with_name)}</td><td>${fmtDate(row.swap_date)}</td><td>${statusBadge(row.status)}</td><td>${row.note ? e(row.note) : '—'}</td><td class="actions">${row.status === 'pending' ? `<button data-hr-approve-swap="${e(row.id)}">Approve</button> <button data-hr-reject-swap="${e(row.id)}">Reject</button>` : ''}</td></tr>`).join('');
-    return controls + `<table class="data-table"><thead><tr><th>Requester</th><th></th><th>Swap With</th><th>Date</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table>
+    const hdr = `<div class="page-header"><div><h1>Shift Swaps</h1><p class="page-subtitle">Employee shift exchange requests and approvals</p></div><div class="header-actions"><input type="date" value="${e(from)}" data-hr-swap-from /><span style="padding:0 6px">–</span><input type="date" value="${e(to)}" data-hr-swap-to /><button class="btn btn-secondary" data-hr-load-swaps>Load</button><button class="btn btn-gold" data-hr-action="add-swap">+ Request Swap</button></div></div>`;
+    if (loading) return hdr + loader();
+    if (error) return hdr + errorState(error);
+    if (!data) return hdr + emptyState('Click Load to view shift swap requests.');
+    if (!data.length) return hdr + emptyState('No shift swap requests for this period.');
+    const pending = data.filter(r => r.status === 'pending').length;
+    const approved = data.filter(r => r.status === 'approved').length;
+    const rows = data.map(row => `<tr><td>${e(row.requester_name)}</td><td style="text-align:center;color:var(--muted)">↔</td><td>${e(row.swap_with_name)}</td><td>${fmtDate(row.swap_date)}</td><td>${statusBadge(row.status)}</td><td>${row.note ? e(row.note) : '—'}</td><td>${row.status === 'pending' ? `<button class="btn btn-gold btn-sm" data-hr-approve-swap="${e(row.id)}">Approve</button> <button class="btn btn-secondary btn-sm" data-hr-reject-swap="${e(row.id)}">Reject</button>` : ''}</td></tr>`).join('');
+    return hdr + `<section class="grid grid-4">${kpi('Total', data.length, 'requests')}${kpi('Pending', pending, 'awaiting review')}${kpi('Approved', approved, 'this period')}${kpi('Rejected', data.length - pending - approved, 'this period')}</section><section class="card table-card" style="margin-top:16px"><div class="table-wrap"><table><thead><tr><th>Requester</th><th></th><th>Swap With</th><th>Date</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></section>
       <div class="drawer-backdrop" id="hr-swap-drawer" hidden>
-        <div class="drawer"><button data-hr-close-drawer>×</button><h3>Request Shift Swap</h3>
+        <aside class="drawer"><div class="drawer-header"><h3>Request Shift Swap</h3><button data-hr-close-drawer aria-label="Close">✕</button></div>
         <form data-hr-swap-form>
-          <label>Requester<select name="requester_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></label>
-          <label>Swap with<select name="swap_with_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></label>
-          <label>Date<input type="date" name="swap_date" value="${today()}"></label>
-          <label>Note<input type="text" name="note"></label>
-          <button type="submit">Save</button>
-        </form></div></div>`;
+          <div class="form-field"><label>Requester</label><select name="requester_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></div>
+          <div class="form-field"><label>Swap with</label><select name="swap_with_id">${(hrState.employees.data || []).map(emp => `<option value="${e(emp.id)}">${e(emp.full_name)}</option>`).join('')}</select></div>
+          <div class="form-field"><label>Date</label><input type="date" name="swap_date" value="${today()}" /></div>
+          <div class="form-field"><label>Note</label><input type="text" name="note" /></div>
+          <div class="form-field" style="margin-top:16px"><button class="btn btn-gold" type="submit">Submit request</button></div>
+        </form></aside></div>`;
   }
   function loadShiftSwaps() {
     hrState.shiftSwaps.loading = true; hrState.shiftSwaps.error = null; renderApp();
@@ -386,24 +395,28 @@
     if (detail) {
       const slips = detail.slips || [];
       const total = slips.reduce((sum, s) => sum + Number(s.net_salary), 0);
+      const totalGross = slips.reduce((sum, s) => sum + Number(s.gross_salary || s.basic_salary), 0);
+      const totalDed = slips.reduce((sum, s) => sum + Number(s.absent_deduction) + Number(s.late_deduction) + Number(s.tax_deduction), 0);
       const rows = slips.map(s => `<tr><td>${e(s.employee_name)}</td><td>${Number(s.basic_salary).toLocaleString()}</td><td>${s.worked_days}</td><td>${s.absent_days}</td><td>${Number(s.late_deduction).toLocaleString()}</td><td>${Number(s.absent_deduction).toLocaleString()}</td><td>${Number(s.overtime_amount).toLocaleString()}</td><td>${Number(s.leave_encashment).toLocaleString()}</td><td>${Number(s.tax_deduction).toLocaleString()}</td><td><strong>${Number(s.net_salary).toLocaleString()}</strong></td></tr>`).join('');
-      return `<button data-hr-payroll-back>← Back to periods</button>
-        <h2>${detail.period_year}-${String(detail.period_month).padStart(2, '0')} ${statusBadge(detail.status)}</h2>
-        ${detail.status === 'draft' ? `<button data-hr-compute-payroll="${e(detail.id)}" class="btn-primary">Compute / Refresh</button> <button data-hr-finalize-payroll="${e(detail.id)}">Finalize</button>` : ''}
-        ${detailLoading ? loader() : (slips.length ? `<table class="data-table"><thead><tr><th>Employee</th><th>Basic</th><th>Worked</th><th>Absent</th><th>Late ded.</th><th>Absent ded.</th><th>OT</th><th>Leave enc.</th><th>Tax</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table><p>Total net: <strong>${total.toLocaleString()}</strong></p>` : emptyState('No payslips yet. Click Compute to generate.'))}`;
+      const periodLabel = `${detail.period_year}-${String(detail.period_month).padStart(2, '0')}`;
+      return `<div class="page-header"><div><h1>Payroll — ${periodLabel}</h1><p class="page-subtitle">${statusBadge(detail.status)}${detail.finalized_at ? `  Finalized ${fmtDate(detail.finalized_at)}` : ''}</p></div><div class="header-actions"><button class="btn btn-secondary" data-hr-payroll-back>← All Periods</button>${detail.status === 'draft' ? `<button class="btn btn-secondary" data-hr-compute-payroll="${e(detail.id)}">Compute / Refresh</button><button class="btn btn-gold" data-hr-finalize-payroll="${e(detail.id)}">Finalize</button>` : ''}</div></div>
+        ${detailLoading ? loader() : (slips.length ? `<section class="grid grid-4">${kpi('Employees', slips.length, 'payslips')}${kpi('Gross', totalGross.toLocaleString(), 'PKR total')}${kpi('Deductions', totalDed.toLocaleString(), 'PKR total')}${kpi('Net payroll', total.toLocaleString(), 'PKR total')}</section><section class="card table-card" style="margin-top:16px"><div class="table-wrap"><table><thead><tr><th>Employee</th><th>Basic</th><th>Worked</th><th>Absent</th><th>Late ded.</th><th>Absent ded.</th><th>OT</th><th>Leave enc.</th><th>Tax</th><th>Net</th></tr></thead><tbody>${rows}</tbody></table></div></section>` : emptyState('No payslips yet. Click Compute to generate.'))}`;
     }
     if (loading) return loader();
     if (error) return errorState(error);
     const periods = data || [];
     const monthInput = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}`;
-    return `<div class="filter-row"><button data-hr-action="add-period" class="btn-primary">+ New Payroll Period</button></div>
-      ${!periods.length ? emptyState('No payroll periods yet. Create one to get started.') : `<table class="data-table"><thead><tr><th>Period</th><th>Status</th><th>Finalized</th><th></th></tr></thead><tbody>${periods.map(p => `<tr><td>${p.period_year}-${String(p.period_month).padStart(2, '0')}</td><td>${statusBadge(p.status)}</td><td>${p.finalized_at ? fmtDate(p.finalized_at) : '—'}</td><td><button data-hr-open-period="${e(p.id)}">Open</button></td></tr>`).join('')}</tbody></table>`}
+    const drafts = periods.filter(p => p.status === 'draft').length;
+    const finalized = periods.filter(p => p.status === 'finalized').length;
+    return `<div class="page-header"><div><h1>Payroll</h1><p class="page-subtitle">Monthly salary computation and payslip management</p></div><div class="header-actions"><button class="btn btn-gold" data-hr-action="add-period">+ New Period</button></div></div>
+      ${periods.length ? `<section class="grid grid-4">${kpi('Periods', periods.length, 'total')}${kpi('Draft', drafts, 'in progress')}${kpi('Finalized', finalized, 'completed')}${kpi('Latest', periods[0] ? `${periods[0].period_year}-${String(periods[0].period_month).padStart(2,'0')}` : '—', '')}</section>` : ''}
+      <section class="card table-card" style="margin-top:16px">${!periods.length ? emptyState('No payroll periods yet. Create one to get started.') : `<div class="table-wrap"><table><thead><tr><th>Period</th><th>Status</th><th>Finalized</th><th></th></tr></thead><tbody>${periods.map(p => `<tr><td>${p.period_year}-${String(p.period_month).padStart(2, '0')}</td><td>${statusBadge(p.status)}</td><td>${p.finalized_at ? fmtDate(p.finalized_at) : '—'}</td><td><button class="btn btn-secondary btn-sm" data-hr-open-period="${e(p.id)}">Open</button></td></tr>`).join('')}</tbody></table></div>`}</section>
       <div class="drawer-backdrop" id="hr-period-drawer" hidden>
-        <div class="drawer"><button data-hr-close-drawer>×</button><h3>New Payroll Period</h3>
+        <aside class="drawer"><div class="drawer-header"><h3>New Payroll Period</h3><button data-hr-close-drawer aria-label="Close">✕</button></div>
         <form data-hr-period-form>
-          <label>Month<input type="month" name="period_month_year" value="${monthInput}"></label>
-          <button type="submit">Create</button>
-        </form></div></div>`;
+          <div class="form-field"><label>Month</label><input type="month" name="period_month_year" value="${monthInput}" /></div>
+          <div class="form-field" style="margin-top:16px"><button class="btn btn-gold" type="submit">Create period</button></div>
+        </form></aside></div>`;
   }
   function loadPayrollPeriods() {
     if (hrState.payroll.loading) return;
