@@ -561,6 +561,7 @@ test('Recent stays detailed while Next is the simplified Arrange Meeting workflo
   assert.doesNotMatch(nextForm, /followup-workflow-tabs|data-followup-workflow-type=/, 'fixed Arrange Meeting needs no redundant top-level tab');
   assert.doesNotMatch(nextForm, /data-followup-choice-field=|data-followup-choice-value=/, 'Next Task must not expose a second result selector');
   assert.match(nextForm, /data-followup-generated-next-note/, 'Next Task must generate its canonical remark without a separate editor');
+  assert.doesNotMatch(html, /Choose Meet Client, Follow-up, or Closed Lost/, 'Next Task must not display redundant instructional copy');
 
   for (const label of ['Answered', 'Not answered', 'Interested', 'Asked to call later']) {
     assert.match(workflowText(recentForm), new RegExp(`\\b${label}\\b`, 'i'));
@@ -977,6 +978,7 @@ test('follow-up drawer assets share a fresh progressive-disclosure cache version
     const escaped = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     assert.match(index, new RegExp(`${escaped}\\?[^"']*${simplifiedNextToken}`), `${asset} must force clients to load the simplified Next Task`);
   }
+  assert.match(index, /features\/follow-ups\/followups-module\.js\?[^"']*next-task-copy=20261215-1/, 'the redundant Next Task copy removal must bypass cached modules');
 });
 
 test('New Customer Follow-up selects a permitted customer and saves a validated task without a misleading temperature control', async () => {
