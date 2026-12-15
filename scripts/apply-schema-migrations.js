@@ -64,7 +64,13 @@ const REQUIRED_OBJECTS = [
   ['043_followup_task_centre_v2.sql', 'column', 'leads', 'lead_temperature'],
   ['043_followup_task_centre_v2.sql', 'column', 'leads', 'lead_temperature_rank'],
   ['043_followup_task_centre_v2.sql', 'table', 'crm.lead_temperature_history'],
-  ['043_followup_task_centre_v2.sql', 'table', 'crm.follow_up_evidence']
+  ['043_followup_task_centre_v2.sql', 'table', 'crm.follow_up_evidence'],
+  ['044_affiliate_portal.sql', 'table', 'crm.affiliates'],
+  ['044_affiliate_portal.sql', 'table', 'crm.affiliate_members'],
+  ['044_affiliate_portal.sql', 'table', 'crm.affiliate_deals'],
+  ['044_affiliate_portal.sql', 'table', 'crm.affiliate_leads'],
+  ['044_affiliate_portal.sql', 'table', 'crm.affiliate_visits'],
+  ['044_affiliate_portal.sql', 'table', 'crm.affiliate_documents']
 ];
 const REQUIRED_INVARIANTS = [
   {

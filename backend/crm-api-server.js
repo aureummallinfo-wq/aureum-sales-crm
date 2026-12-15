@@ -9,6 +9,7 @@ const { canViewOwnedRecord, validateEmail, validatePhone, validateIsoDate, safeT
 const { syncCrmSnapshot } = require('./db/neon-state-sync');
 const { createNeonRepository } = require('./db/neon-repository');
 const { createRelationalApi } = require('./db/relational-api');
+const { createAffiliateApi, createMemoryAffiliateStore, createSqlAffiliateStore, isAffiliateRole, affiliateMayCall } = require('./affiliate-portal');
 const { spreadsheetToCsv } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
@@ -1769,6 +1770,18 @@ async function handle(req, res) {
     return;
   }
 
+  // Partner (affiliate) accounts only ever reach their own portal API.
+  const portalUser = currentUser(req);
+  if (portalUser && isAffiliateRole(portalUser.role) && !affiliateMayCall(url.pathname, req.method)) {
+    json(res, 403, { error: 'Access denied — insufficient permission' });
+    return;
+  }
+  const affiliateApi = affiliateApiFor();
+  if (affiliateApi && await affiliateApi.handle(req, res, url, portalUser, NEON_WORKSPACE_ID || 'local')) {
+    req.__aureumRelationalHandled = true;
+    return;
+  }
+
   const operationalUser = currentUser(req);
   if (operationalUser && !canAccessOperationalRequest(operationalUser, url.pathname, req.method)) {
     json(res, 403, { error: 'Access denied — insufficient permission' });
@@ -1951,7 +1964,7 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/users') {
     const user = requireRole(req, res, ['super_admin', 'sales_manager']);
-    if (user) { const query = String(url.searchParams.get('search') || '').toLowerCase(); const role = url.searchParams.get('role') || ''; const status = url.searchParams.get('status') || ''; const inviteStatus = url.searchParams.get('inviteStatus') || ''; const activityStatus = url.searchParams.get('activityStatus') || ''; const teamId = url.searchParams.get('teamId') || ''; const dateFrom = url.searchParams.get('dateFrom') || ''; const dateTo = url.searchParams.get('dateTo') || ''; const scoped = users.filter(target => userScopedTo(user, target)); const filtered = scoped.filter(target => (!query || [target.full_name, target.email, target.phone].some(value => String(value || '').toLowerCase().includes(query))) && (!role || target.role === role) && (!status || USER_STATUS_LABELS[target.status] === status || target.status === status.toLowerCase()) && (!inviteStatus || target.invite_status === inviteStatus) && (!activityStatus || userActivityStatus(target) === activityStatus) && (!teamId || target.team_id === teamId) && filterDateInRange(target.created_at, dateFrom, dateTo)); json(res, 200, { data: filtered.map(target => userManagementView(user, target)), teams: userManagementTeams(user), meta: { total: filtered.length, page: 1, pageSize: filtered.length || 25, totalPages: 1 }, timezone: CRM_TIMEZONE }); }
+    if (user) { const query = String(url.searchParams.get('search') || '').toLowerCase(); const role = url.searchParams.get('role') || ''; const status = url.searchParams.get('status') || ''; const inviteStatus = url.searchParams.get('inviteStatus') || ''; const activityStatus = url.searchParams.get('activityStatus') || ''; const teamId = url.searchParams.get('teamId') || ''; const dateFrom = url.searchParams.get('dateFrom') || ''; const dateTo = url.searchParams.get('dateTo') || ''; const scoped = users.filter(target => !isAffiliateRole(target.role) && userScopedTo(user, target)); const filtered = scoped.filter(target => (!query || [target.full_name, target.email, target.phone].some(value => String(value || '').toLowerCase().includes(query))) && (!role || target.role === role) && (!status || USER_STATUS_LABELS[target.status] === status || target.status === status.toLowerCase()) && (!inviteStatus || target.invite_status === inviteStatus) && (!activityStatus || userActivityStatus(target) === activityStatus) && (!teamId || target.team_id === teamId) && filterDateInRange(target.created_at, dateFrom, dateTo)); json(res, 200, { data: filtered.map(target => userManagementView(user, target)), teams: userManagementTeams(user), meta: { total: filtered.length, page: 1, pageSize: filtered.length || 25, totalPages: 1 }, timezone: CRM_TIMEZONE }); }
     return;
   }
 
@@ -2994,6 +3007,27 @@ async function handle(req, res) {
   json(res, 404, { error: 'API route not found' });
 }
 
+let AFFILIATE_API = null;
+let MEMORY_AFFILIATE_API = null;
+function createAffiliateLogin(actor, input) {
+  if (NEON_REPOSITORY && NEON_WORKSPACE_ID) {
+    return NEON_REPOSITORY.findUserByIdentifier(NEON_WORKSPACE_ID, input.email).then(existing => {
+      if (existing) { const error = new Error('Email already exists'); error.status = 409; throw error; }
+      return NEON_REPOSITORY.createUser(NEON_WORKSPACE_ID, actor, { full_name: input.full_name, email: input.email, phone: input.phone, password_hash: passwordHash(input.password), role: input.role, status: 'active', must_change_password: true, screen_access: [] });
+    });
+  }
+  if (users.some(item => item.email === input.email)) { const error = new Error('Email already exists'); error.status = 409; return Promise.reject(error); }
+  const created = { id: `usr_aff_${crypto.randomUUID().slice(0, 8)}`, full_name: input.full_name, email: input.email, phone: input.phone || '', password_hash: passwordHash(input.password), role: input.role, team_id: null, status: 'active', must_change_password: true, created_by: actor.id, created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+  users.push(created);
+  persistState();
+  return Promise.resolve(created);
+}
+function affiliateApiFor() {
+  if (NEON_REPOSITORY) return AFFILIATE_API;
+  if (!MEMORY_AFFILIATE_API) MEMORY_AFFILIATE_API = createAffiliateApi({ store: createMemoryAffiliateStore({ users, passwordHash, seedDemo: NODE_ENV !== 'test' }), json, readBody, createLogin: createAffiliateLogin, passwordPolicySatisfied });
+  return MEMORY_AFFILIATE_API;
+}
+
 async function initializeDatabase() {
   if (databaseConnectionError) throw databaseConnectionError;
   if (!NEON_SQL) {
@@ -3006,6 +3040,7 @@ async function initializeDatabase() {
     ADD COLUMN IF NOT EXISTS locked_until timestamptz`);
   NEON_WORKSPACE_ID = await NEON_REPOSITORY.workspaceId(NEON_WORKSPACE_LEGACY_ID);
   if (!NEON_WORKSPACE_ID) throw new Error('Aureum CRM workspace is missing; run the database migration before starting the API.');
+  AFFILIATE_API = createAffiliateApi({ store: createSqlAffiliateStore(NEON_SQL), json, readBody, createLogin: createAffiliateLogin, passwordPolicySatisfied });
   RELATIONAL_API = createRelationalApi({ repository: NEON_REPOSITORY, workspaceId: NEON_WORKSPACE_ID, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword, temporaryPasswordExpiry, leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, crmTimezone: CRM_TIMEZONE, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET });
   // The normalized crm schema is authoritative whenever a database is configured.
   // Do not hydrate the legacy compatibility snapshot here: doing so can load
@@ -3030,6 +3065,7 @@ function ensureDatabaseReady() {
     neonSchemaPromise = null;
     NEON_WORKSPACE_ID = null;
     RELATIONAL_API = null;
+    AFFILIATE_API = null;
     databaseRetryAt = Date.now() + DATABASE_RETRY_DELAY_MS;
     console.error('CRM database initialization failed:', { code: error.code || error.name, message: String(error.message || '').replace(/postgres(?:ql)?:\/\/[^\s)'"]+/gi, '[redacted database URL]').slice(0, 300) });
     throw error;
