@@ -12,6 +12,7 @@ const {
   reportDateBounds,
   snapshotIdentity,
   sortAgentRows,
+  workingActivitySnapshot,
   validateReportFilters
 } = require('../report-domain');
 
@@ -235,9 +236,12 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const leadSource = filters.leadSource === 'all' ? '' : filters.leadSource;
     const clientType = filters.clientType === 'all' ? '' : filters.clientType;
     const city = filters.city === 'all' ? '' : filters.city;
-    const [users, rawLeads, rawCustomers, rawFollowUps] = await Promise.all([
+    const [users, rawLeads, activityDimensionLeads, rawCustomers, rawFollowUps] = await Promise.all([
       repository.listUsers(workspaceId, reportUser),
       repository.listLeads({ workspaceId, user: reportUser, status: leadStatus, source: leadSource, agentId: requestedAgent, clientType, city }),
+      requestedAgent
+        ? repository.listLeads({ workspaceId, user: reportUser, status: leadStatus, source: leadSource, clientType, city })
+        : Promise.resolve(null),
       repository.listCustomers({ workspaceId, user: reportUser }),
       repository.listFollowUps({ workspaceId, user: reportUser })
     ]);
@@ -248,7 +252,10 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const eligibleLeads = rawLeads.filter(lead => agentIds.has(String(lead.assigned_agent_id)));
     const leads = eligibleLeads.filter(lead => inDateRange(lead.received_at || lead.created_at || lead.updated_at, { start: bounds.startDate, end: bounds.endDate }));
     const leadIds = new Set(leads.map(lead => String(lead.id)));
-    const activityLeadIds = new Set(eligibleLeads.map(lead => String(lead.id)));
+    // Activity credit belongs to the actor who performed the event.  Keep the
+    // lead dimension filters, but do not discard an agent's historical work
+    // merely because the lead is now assigned to somebody else.
+    const activityLeadIds = new Set((activityDimensionLeads || rawLeads).map(lead => String(lead.id)));
     const customers = rawCustomers.filter(customer => agentIds.has(String(customer.assigned_agent_id)) && (!customer.lead_id || leadIds.has(String(customer.lead_id))));
     const followUps = rawFollowUps.filter(item => agentIds.has(String(item.assigned_agent_id))
       && (!item.lead_id || leadIds.has(String(item.lead_id)))
@@ -260,9 +267,13 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       ? await repository.reportActivities(workspaceId, { startDate: bounds.startDate, endDate: bounds.endDate, timezone: crmTimezone, agentIds: scopedAgents.map(agent => agent.id) })
       : [];
     const activities = rawActivities.filter(activity => activityLeadIds.has(String(activity.lead_id)) && agentIds.has(String(activity.agent_id)));
+    const hasActivityDimensionFilters = [filters.leadStatus, filters.leadSource, filters.clientType, filters.city].some(value => value !== 'all');
+    const workingActivities = rawActivities.filter(activity => agentIds.has(String(activity.agent_id))
+      && (!hasActivityDimensionFilters || activityLeadIds.has(String(activity.lead_id))));
     const cohortActivities = activities.filter(activity => leadIds.has(String(activity.lead_id)));
     const cohortMetrics = activityMetrics(cohortActivities, leads);
     const periodMetrics = activityMetrics(activities, eligibleLeads);
+    const workingActivity = workingActivitySnapshot(workingActivities, { timezone: crmTimezone });
     const followUpHealth = Object.fromEntries(['Pending', 'Contacted', 'Completed', 'Overdue', 'Missed', 'Rescheduled', 'Cancelled'].map(status => [status, followUps.filter(item => item.status === status).length]));
     const leadOverview = {
       total: leads.length,
@@ -350,7 +361,23 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       scope: { role: user.role, scopeType: hasCompanyReportScope(user) ? 'company' : user.role === 'sales_manager' ? 'team' : 'assigned', teamIds, agentIds: scopedAgents.map(agent => agent.id), label: hasCompanyReportScope(user) ? 'Company report' : user.team_name || user.team_id || 'Assigned report' },
       summary,
       agents,
-      activity: { total: periodMetrics.total, byType: periodMetrics.byType, byHour: hourlyActivity(activities) },
+      activity: {
+        total: periodMetrics.total,
+        byType: periodMetrics.byType,
+        byHour: workingActivity.rows,
+        workingTotal: workingActivity.workingTotal,
+      inputSourceEventTotal: workingActivity.inputSourceEventTotal,
+      uniqueSourceEventTotal: workingActivity.uniqueSourceEventTotal,
+        rawSourceEventTotal: workingActivity.rawSourceEventTotal,
+        mappedSourceEventTotal: workingActivity.mappedSourceEventTotal,
+        outsideWorkingHoursTotal: workingActivity.outsideWorkingHoursTotal,
+        unmappedTotal: workingActivity.unmappedTotal,
+        excludedSystemEventTotal: workingActivity.excludedSystemEventTotal,
+        invalidTimestampTotal: workingActivity.invalidTimestampTotal,
+      exactDuplicateIdTotal: workingActivity.exactDuplicateIdTotal,
+        duplicateSourceEventTotal: workingActivity.duplicateSourceEventTotal,
+        workingWindow: workingActivity.workingWindow
+      },
       followUpHealth,
       leadOverview,
       nextContactPerformance,
@@ -1240,12 +1267,32 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res, 'reports')) return true;
       const body = await readBody(req);
       try {
-        const report = await salesActivityReport(user, { ...Object.fromEntries(url.searchParams.entries()), ...body });
-        const csv = [
-          'Agent,Assigned,Contacted,ART %,Overdue,Closed Won,Not Interested,Last Activity',
-          ...report.agents.map(row => [row.agentName, row.assignedLeads, row.contactedLeads, `${row.responseSlaRatePercent}%`, row.overdueFollowUps, row.closedWonCount, row.notInterestedCount, row.lastActivityAt || ''].map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(','))
-        ].join('\n');
-        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="aureum-sales-activity-report.csv"', 'X-Report-Snapshot-Id': report.snapshotId });
+        const activityExport = body.reportSection === 'activity';
+        const combinedInput = { ...Object.fromEntries(url.searchParams.entries()), ...body };
+        const reportInput = activityExport
+          ? Object.fromEntries(['dateRange', 'teamId', 'agentId', 'startDate', 'endDate'].filter(key => combinedInput[key] != null).map(key => [key, combinedInput[key]]))
+          : combinedInput;
+        const report = await salesActivityReport(user, reportInput);
+        const csvCell = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+        let csv;
+        let fileName;
+        if (activityExport) {
+          const totals = (report.activity.byHour || []).reduce((sum, row) => ({ call: sum.call + Number(row.call || 0), meeting: sum.meeting + Number(row.meeting || 0), message: sum.message + Number(row.message || 0), visit: sum.visit + Number(row.visit || 0), followUps: sum.followUps + Number(row.followUps || 0), total: sum.total + Number(row.total || 0) }), { call: 0, meeting: 0, message: 0, visit: 0, followUps: 0, total: 0 });
+          const hourLabel = hour => `${Number(hour) % 12 || 12} ${Number(hour) < 12 ? 'AM' : 'PM'}`;
+          csv = [
+            'Hour,Calls,Meetings,Messages,Visits,Follow-ups,Total',
+            ...(report.activity.byHour || []).map(row => [hourLabel(row.hour), row.call || 0, row.meeting || 0, row.message || 0, row.visit || 0, row.followUps || 0, row.total || 0].map(csvCell).join(',')),
+            ['Working-day total', totals.call, totals.meeting, totals.message, totals.visit, totals.followUps, totals.total].map(csvCell).join(',')
+          ].join('\n');
+          fileName = 'aureum-activity-report.csv';
+        } else {
+          csv = [
+            'Agent,Assigned,Contacted,ART %,Overdue,Closed Won,Not Interested,Last Activity',
+            ...report.agents.map(row => [row.agentName, row.assignedLeads, row.contactedLeads, `${row.responseSlaRatePercent}%`, row.overdueFollowUps, row.closedWonCount, row.notInterestedCount, row.lastActivityAt || ''].map(csvCell).join(','))
+          ].join('\n');
+          fileName = 'aureum-kpi-report.csv';
+        }
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${fileName}"`, 'X-Report-Snapshot-Id': report.snapshotId });
         res.end(csv);
         return true;
       } catch (error) {

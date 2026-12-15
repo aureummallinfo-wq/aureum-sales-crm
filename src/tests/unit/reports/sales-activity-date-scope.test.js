@@ -1,6 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const Module = require('node:module');
+
+const originalLoad = Module._load;
+Module._load = function loadWithWebPushStub(request, parent, isMain) {
+  if (request === 'web-push') return { setVapidDetails() {}, async sendNotification() {} };
+  return originalLoad.call(this, request, parent, isMain);
+};
 const { createRelationalApi } = require('../../../../backend/db/relational-api');
+Module._load = originalLoad;
 
 const manager = { id: 'manager-1', role: 'sales_manager', team_id: 'team-a', workspace_id: 'workspace-1' };
 const agent = { id: 'agent-1', role: 'sales_agent', team_id: 'team-a', team_name: 'Team A', full_name: 'Areeb Agent', status: 'active' };

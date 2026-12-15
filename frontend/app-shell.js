@@ -30,10 +30,31 @@ const retiredScreensByRole = Object.freeze({
   SALES_MANAGER: Object.freeze(['my-leads', 'tasks']),
   PROJECT_MANAGER: Object.freeze(['my-leads', 'tasks'])
 });
-const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', reports: '/reports', agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
+const REPORT_NAV_SECTIONS = Object.freeze([
+  { key: 'activity', label: 'Activity Report', path: '/reports/activity' },
+  { key: 'kpi', label: 'KPI Report', path: '/reports/kpi' },
+  { key: 'working', label: 'Working Report', path: '/reports/working' }
+]);
+const REPORT_SECTION_PATHS = Object.freeze(Object.fromEntries(REPORT_NAV_SECTIONS.map(section => [section.key, section.path])));
+function reportSectionForLocation(pathname = window.location?.pathname || '', search = window.location?.search || '') {
+  const matched = REPORT_NAV_SECTIONS.find(section => section.path === String(pathname || '').replace(/\/+$/, ''));
+  if (matched) return matched.key;
+  if (/^\/reports\/?$/.test(String(pathname || ''))) {
+    const legacy = new URLSearchParams(search || '').get('report_section');
+    if (REPORT_SECTION_PATHS[legacy]) return legacy;
+  }
+  return 'activity';
+}
+const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', reports: REPORT_SECTION_PATHS.activity, agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
 const screenForPath = Object.fromEntries(Object.entries(routePaths).map(([screen, path]) => [path, screen]));
+screenForPath['/reports'] = 'reports';
+REPORT_NAV_SECTIONS.forEach(section => { screenForPath[section.path] = 'reports'; });
 screenForPath['/meta-intake'] = 'meta-inbox';
 screenForPath['/access-denied'] = 'unauthorized';
+function routeScreenForLocation(pathname = window.location?.pathname || '') {
+  const normalized = String(pathname || '').replace(/\/+$/, '') || '/';
+  return screenForPath[normalized] || 'dashboard';
+}
 
 const API_REQUEST_TIMEOUT_MS = 20000;
 const API_CACHE = new Map();
@@ -245,6 +266,7 @@ const state = {
   deniedPath: '',
   drawer: null,
   followupPrefill: null,
+  reportMenuOpen: null,
   metaInbox: { loading: false, refreshing: false, checking: false, retrying: false, retryToken: 0, requestToken: 0, lastLoadedAt: 0, lastCheckedAt: 0, version: '', error: '', items: [], selected: null, selectedIds: [], summary: null, meta: { page: 1, pageSize: 25, total: 0, totalPages: 0 }, pagination: { page: 1, pageSize: 25 }, filters: { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', formId: '', dateFrom: '', dateTo: '' } },
   toast: ''
 };
@@ -264,14 +286,14 @@ function clearPortalData() {
     tasks: { ...collection(), users: [], leads: [], customers: [], followUps: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 }, formOpen: false, editing: null },
     users: { ...collection(), teams: [], detail: null, filters: { search: '', role: 'All', status: 'All', inviteStatus: 'All', teamId: 'All', activityStatus: 'All' }, drawer: '' },
     account: { loading: false, error: '', data: null },
-    reports: { loading: false, error: '', data: null, detail: null, summary: null, agents: [], filters: { dateRange: 'this_month', teamId: 'all', agentId: 'all', leadStatus: 'all', leadSource: 'all', followUpStatus: 'all' } },
+    reports: { loading: false, error: '', data: null, detail: null, summary: null, agents: [], activeSection: 'activity', filters: { dateRange: 'this_month', teamId: 'all', agentId: 'all', leadStatus: 'all', leadSource: 'all', followUpStatus: 'all' } },
     settings: { loading: false, error: '', data: null, permissions: [], statuses: [], customerStatuses: [], tags: [], sources: [], notifications: [], activities: [] },
     webhooks: { loading: false, error: '', connections: [], logs: [], failed: [], selected: null, panel: null, oneTimeSecret: '' },
     notificationsData: [], notificationsUnread: 0, notificationOpen: false,
     sidebarCounts: {},
     leadDetail: null, customerDetail: null, customerId: null, followupDetail: null, followupPrefill: null,
     agentDetail: null, reportAgentDetail: null,
-    drawer: null, drawerName: '', userMenu: false, toast: '',
+    drawer: null, drawerName: '', userMenu: false, toast: '', reportMenuOpen: null,
     customerSearch: '', customerStatusFilter: '', customerListFilter: '',
     followupSearch: '', followupTab: 'all', followupDateFilter: 'all', followupType: '', followupPriority: '',
     dashboardRecentLeadAgentId: '', dashboardAgentFilter: []
@@ -543,6 +565,56 @@ function sidebarNavigationLabel(id, label) {
   return count ? `${label}, ${count} ${description}` : label;
 }
 
+function currentReportSection() {
+  const selected = state.reports?.activeSection;
+  return REPORT_SECTION_PATHS[selected] ? selected : reportSectionForLocation();
+}
+
+function isReportMenuExpanded() {
+  return state.reportMenuOpen === null ? state.screen === 'reports' : Boolean(state.reportMenuOpen);
+}
+
+function toggleReportNavigation() {
+  const desktopCollapsed = Boolean(state.sidebarCollapsed) && !window.matchMedia?.('(max-width: 850px)').matches;
+  if (desktopCollapsed) { state.reportMenuOpen = true; setSidebarCollapsed(false); return; }
+  state.reportMenuOpen = !isReportMenuExpanded();
+  render();
+}
+
+function navigateReportSection(section, options = {}) {
+  const selected = REPORT_SECTION_PATHS[section] ? section : 'activity';
+  if (!canAccess('reports')) {
+    state.drawer = null;
+    state.deniedPath = 'reports';
+    state.screen = 'unauthorized';
+    state.mobileSidebarOpen = false;
+    render();
+    return;
+  }
+  const wasReportScreen = state.screen === 'reports';
+  const currentPath = String(window.location?.pathname || '').replace(/\/+$/, '');
+  if (wasReportScreen && currentPath === REPORT_SECTION_PATHS[selected] && currentReportSection() === selected) {
+    state.drawer = null;
+    state.mobileSidebarOpen = false;
+    state.reportMenuOpen = true;
+    render();
+    return;
+  }
+  const params = new URLSearchParams(wasReportScreen ? (window.location?.search || '') : '');
+  params.delete('report_section');
+  const query = params.toString();
+  const destination = `${REPORT_SECTION_PATHS[selected]}${query ? `?${query}` : ''}`;
+  if (options.history !== 'replace' && window.history?.pushState) window.history.pushState({}, '', destination);
+  else if (window.history?.replaceState) window.history.replaceState({}, '', destination);
+  state.drawer = null;
+  state.mobileSidebarOpen = false;
+  state.screen = 'reports';
+  state.reportMenuOpen = true;
+  state.reports = { ...(state.reports || {}), activeSection: selected, reportUrlStateSource: '' };
+  render();
+  if (typeof loadReports === 'function') loadReports(true);
+}
+
 function renderSidebarNavigation() {
   ensureSidebarBadges();
   const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
@@ -557,6 +629,12 @@ function renderSidebarNavigation() {
     const count = sidebarBadgeCount(id);
     const accessibleLabel = sidebarNavigationLabel(id, label);
     const badge = sidebarBadgeDescriptions[id] ? `<span class="nav-badge" aria-hidden="true"${count ? '' : ' hidden'}>${count > 99 ? '99+' : count}</span>` : '';
+    if (id === 'reports') {
+      const activeSection = currentReportSection();
+      const expanded = isReportMenuExpanded();
+      const children = REPORT_NAV_SECTIONS.map(section => `<button type="button" class="nav-report-subitem ${state.screen === 'reports' && activeSection === section.key ? 'active' : ''}" data-report-nav-section="${section.key}" ${state.screen === 'reports' && activeSection === section.key ? 'aria-current="page"' : ''} title="${section.label}"><span class="nav-report-dot" aria-hidden="true"></span><span>${section.label}</span></button>`).join('');
+      return `<div class="nav-report-group ${expanded ? 'expanded' : ''}"><button type="button" class="nav-item nav-report-parent ${state.screen === 'reports' ? 'active' : ''}" data-report-nav-toggle aria-expanded="${expanded}" aria-controls="reports-subnav" aria-label="Reports" title="Reports">${icon(ico)}<span class="nav-label">Reports</span><span class="nav-report-chevron" aria-hidden="true"></span></button><div id="reports-subnav" class="nav-report-submenu" role="group" aria-label="Report sections" ${expanded ? '' : 'hidden'}>${children}</div></div>`;
+    }
     return `<button class="nav-item ${state.screen === id ? 'active' : ''}" data-screen="${id}" aria-label="${accessibleLabel}" title="${accessibleLabel}">${icon(ico)}<span class="nav-label">${label}</span>${badge}</button>`;
   };
   const groups = [
@@ -673,7 +751,10 @@ function layout(content) {
   return `<div class="app-shell${state.sidebarCollapsed ? ' sidebar-collapsed' : ''}"><aside class="sidebar">${renderSidebarCollapseToggle()}<div class="brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside><div class="main"><header class="topbar"><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast" role="status" aria-live="polite">${esc(state.toast)}</div>` : ''}</div>`;
 }
 
-function screenLabel(screen) { return ({dashboard: 'Dashboard', leads: 'Leads', 'my-leads': 'Leads', 'meta-inbox': 'Meta Intake', 'add-lead': 'Add New Lead', customers: 'Clients', 'follow-ups': 'Follow-up', tasks: 'Tasks', reports: 'Reports', agents: 'Users', users: 'Users', 'my-account': 'My Account', 'change-password': 'Change Password', 'access-denied': 'Access Denied', settings: 'Settings', unauthorized: 'Access Denied'})[screen] || 'Dashboard'; }
+function screenLabel(screen) {
+  if (screen === 'reports') return REPORT_NAV_SECTIONS.find(section => section.key === currentReportSection())?.label || 'Activity Report';
+  return ({dashboard: 'Dashboard', leads: 'Leads', 'my-leads': 'Leads', 'meta-inbox': 'Meta Intake', 'add-lead': 'Add New Lead', customers: 'Clients', 'follow-ups': 'Follow-up', tasks: 'Tasks', agents: 'Users', users: 'Users', 'my-account': 'My Account', 'change-password': 'Change Password', 'access-denied': 'Access Denied', settings: 'Settings', unauthorized: 'Access Denied'})[screen] || 'Dashboard';
+}
 
 function pageHeader(_eyebrow, title, subtitle, actions = '') { return `<div class="page-header"><div><h1>${title}</h1>${subtitle ? `<p class="page-subtitle">${subtitle}</p>` : ''}</div><div class="header-actions">${actions}</div></div>`; }
 
@@ -894,7 +975,11 @@ async function logout() {
 
 window.addEventListener('popstate', () => {
   if (!state.authUser) { state.screen = 'login'; render(); return; }
-  state.screen = screenForPath[window.location.pathname] || 'dashboard';
+  state.screen = routeScreenForLocation();
+  if (state.screen === 'reports') {
+    state.reports = { ...(state.reports || {}), activeSection: reportSectionForLocation(), reportUrlStateSource: '' };
+    state.reportMenuOpen = true;
+  }
   render();
   if (state.screen === 'leads') loadLeads(false);
   if (state.screen === 'my-leads') loadLeads(true);
@@ -902,6 +987,7 @@ window.addEventListener('popstate', () => {
   if (state.screen === 'customers') loadCustomers();
   if (state.screen === 'follow-ups') loadFollowups();
   if (state.screen === 'tasks' && typeof loadTasks === 'function') loadTasks();
+  if (state.screen === 'reports' && typeof loadReports === 'function') loadReports(true);
 });
 
 
@@ -1025,6 +1111,7 @@ function renderDrawer() {
 }
 
 function navigate(screen) {
+  if (screen === 'reports') { navigateReportSection('activity'); return; }
   if (routePaths[screen]) window.history.pushState({}, '', routePaths[screen]);
   if (!canAccess(screen)) { state.drawer = null; state.deniedPath = screen; state.screen = 'unauthorized'; }
   else { state.drawer = null; state.screen = screen; }
@@ -1039,6 +1126,8 @@ function navigate(screen) {
 
 function baseBind() {
   document.querySelectorAll('[data-sidebar-collapse-toggle]').forEach(el => el.addEventListener('click', toggleSidebarCollapsed));
+  document.querySelectorAll('[data-report-nav-toggle]').forEach(el => el.addEventListener('click', toggleReportNavigation));
+  document.querySelectorAll('[data-report-nav-section]').forEach(el => el.addEventListener('click', () => navigateReportSection(el.dataset.reportNavSection)));
   document.querySelectorAll('[data-screen]').forEach(el => el.addEventListener('click', () => navigate(el.dataset.screen)));
   document.querySelectorAll('[data-drawer]').forEach(el => el.addEventListener('click', () => { state.drawer = el.dataset.drawer; state.drawerName = el.dataset.name || ''; render(); }));
   document.querySelectorAll('[data-close-drawer]').forEach(el => el.addEventListener('click', () => { state.drawer = null; state.followupMode = ''; render(); }));
@@ -1075,10 +1164,11 @@ function baseBind() {
 }
 
 async function boot() {
-  const requestedScreen = screenForPath[window.location.pathname] || 'dashboard';
+  const requestedScreen = routeScreenForLocation();
   try { const result = await apiFetch('/api/auth/me'); state.authUser = result.user; state.role = result.user.role.toUpperCase(); state.screen = requestedScreen; }
   catch { state.authUser = null; state.screen = 'login'; }
   state.ready = true;
+  if (state.authUser && state.screen === 'reports') { state.reports.activeSection = reportSectionForLocation(); state.reportMenuOpen = true; }
   render();
   if (state.authUser && state.screen === 'leads') loadLeads(false);
   if (state.authUser && state.screen === 'my-leads') loadLeads(true);
@@ -1086,6 +1176,7 @@ async function boot() {
   if (state.authUser && state.screen === 'customers') loadCustomers();
   if (state.authUser && state.screen === 'follow-ups') loadFollowups();
   if (state.authUser && state.screen === 'tasks' && typeof loadTasks === 'function') loadTasks();
+  if (state.authUser && state.screen === 'reports' && typeof loadReports === 'function') loadReports();
 }
 
 async function loadDashboard() {

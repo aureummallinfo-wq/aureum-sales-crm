@@ -32,6 +32,7 @@ const {
   reportDateBounds: salesReportDateBounds,
   snapshotIdentity,
   sortAgentRows,
+  workingActivitySnapshot,
   validateReportFilters
 } = require('./report-domain');
 
@@ -290,7 +291,7 @@ function userActivityStatus(user, now = Date.now()) {
 }
 function userManagementView(actor, target) {
   const safe = publicUser(target);
-  return { ...safe, fullName: target.full_name, avatarUrl: target.avatar_url, roleLabel: USER_ROLE_LABELS[target.role] || target.role, teamId: target.team_id || undefined, teamName: userTeamName(target.team_id) || target.team_name || '', status: USER_STATUS_LABELS[target.status] || target.status, inviteStatus: target.invite_status || 'Not Sent', activityStatus: userActivityStatus(target), mustChangePassword: Boolean(target.must_change_password), hasTemporaryPassword: Boolean(target.has_temporary_password), temporaryPasswordExpiresAt: target.temporary_password_expires_at, accessEmailSentAt: target.access_email_sent_at, inviteAcceptedAt: target.invite_accepted_at, lastLoginAt: target.last_login_at, lastActivityAt: target.last_activity_at, createdBy: target.created_by || 'usr_001', createdByName: target.created_by_name || 'Mian Waqas Ashraf', createdAt: target.created_at, updatedAt: target.updated_at, canManage: userScopedTo(actor, target), canDelete: actor?.role === 'super_admin' && target.role !== 'super_admin' && target.id !== actor.id, reportPath: `/reports?agentId=${encodeURIComponent(target.id)}` };
+  return { ...safe, fullName: target.full_name, avatarUrl: target.avatar_url, roleLabel: USER_ROLE_LABELS[target.role] || target.role, teamId: target.team_id || undefined, teamName: userTeamName(target.team_id) || target.team_name || '', status: USER_STATUS_LABELS[target.status] || target.status, inviteStatus: target.invite_status || 'Not Sent', activityStatus: userActivityStatus(target), mustChangePassword: Boolean(target.must_change_password), hasTemporaryPassword: Boolean(target.has_temporary_password), temporaryPasswordExpiresAt: target.temporary_password_expires_at, accessEmailSentAt: target.access_email_sent_at, inviteAcceptedAt: target.invite_accepted_at, lastLoginAt: target.last_login_at, lastActivityAt: target.last_activity_at, createdBy: target.created_by || 'usr_001', createdByName: target.created_by_name || 'Mian Waqas Ashraf', createdAt: target.created_at, updatedAt: target.updated_at, canManage: userScopedTo(actor, target), canDelete: actor?.role === 'super_admin' && target.role !== 'super_admin' && target.id !== actor.id, reportPath: `/reports/kpi?report_agentId=${encodeURIComponent(target.id)}` };
 }
 function userManagementTeams(actor) { return teams.filter(team => actor.role === 'super_admin' || team.id === actor.team_id).map(team => ({ id: team.id, name: team.name, description: team.description, managerId: team.manager_id, managerName: users.find(user => user.id === team.manager_id)?.full_name || '', memberCount: users.filter(user => user.team_id === team.id).length })); }
 function generateTemporaryPassword() { return `Aureum${crypto.randomBytes(Math.max(8, Math.ceil((Number(systemSettings.security?.minimum_password_length) || 8) / 2))).toString('hex')}!9`; }
@@ -1153,26 +1154,35 @@ function salesActivityResponseFor(user, searchParams = new URLSearchParams()) {
     && (filters.leadSource === 'all' || lead.lead_source === filters.leadSource)
     && (filters.clientType === 'all' || clientTypeForPhone(lead.phone || lead.whatsapp_number) === filters.clientType)
     && (filters.city === 'all' || String(lead.city || '').trim().toLowerCase() === filters.city.trim().toLowerCase()));
+  const activityEligibleLeads = leads.filter(lead => canViewLead(reportUser, lead)
+    && (filters.leadStatus === 'all' || lead.status === filters.leadStatus)
+    && (filters.leadSource === 'all' || lead.lead_source === filters.leadSource)
+    && (filters.clientType === 'all' || clientTypeForPhone(lead.phone || lead.whatsapp_number) === filters.clientType)
+    && (filters.city === 'all' || String(lead.city || '').trim().toLowerCase() === filters.city.trim().toLowerCase()));
   const visibleLeads = eligibleLeads.filter(lead => insideRange(lead.received_at || lead.created_at || lead.updated_at));
   const leadIds = new Set(visibleLeads.map(lead => String(lead.id)));
-  const activityLeadIds = new Set(eligibleLeads.map(lead => String(lead.id)));
+  const activityLeadIds = new Set(activityEligibleLeads.map(lead => String(lead.id)));
   const visibleFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => canViewFollowUp(reportUser, item)
     && agentIds.has(String(item.assigned_agent_id))
     && (!item.lead_id || leadIds.has(String(item.lead_id)))
     && insideRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`)
     && (filters.followUpStatus === 'all' || item.status === filters.followUpStatus));
   const activities = [];
+  const workingActivities = [];
+  const hasActivityDimensionFilters = [filters.leadStatus, filters.leadSource, filters.clientType, filters.city].some(value => value !== 'all');
   for (const [leadId, entries] of leadActivities.entries()) {
-    if (!activityLeadIds.has(String(leadId))) continue;
     for (const activity of entries || []) {
       const agentId = String(activity.user_id || activity.actor_user_id || '');
       if (!agentIds.has(agentId) || !insideRange(activity.created_at)) continue;
-      activities.push({ ...activity, lead_id: leadId, agent_id: agentId });
+      const attributed = { ...activity, lead_id: leadId, agent_id: agentId };
+      if (!hasActivityDimensionFilters || activityLeadIds.has(String(leadId))) workingActivities.push(attributed);
+      if (activityLeadIds.has(String(leadId))) activities.push(attributed);
     }
   }
   const cohortActivities = activities.filter(activity => leadIds.has(String(activity.lead_id)));
   const cohortMetrics = activityMetrics(cohortActivities, visibleLeads);
   const periodMetrics = activityMetrics(activities, eligibleLeads);
+  const workingActivity = workingActivitySnapshot(workingActivities, { timezone: REPORT_TIMEZONE });
   const statuses = ['Pending', 'Contacted', 'Completed', 'Overdue', 'Missed', 'Rescheduled', 'Cancelled'];
   const followUpHealth = Object.fromEntries(statuses.map(status => [status, visibleFollowUps.filter(item => item.status === status).length]));
   const leadOverview = {
@@ -1245,7 +1255,23 @@ function salesActivityResponseFor(user, searchParams = new URLSearchParams()) {
     scope: { role: user.role, scopeType: hasCompanyReportScope(user) ? 'company' : 'team', teamIds, agentIds: scopedAgents.map(agent => agent.id), label: hasCompanyReportScope(user) ? 'Company report' : 'Sales team report' },
     summary: { assignedLeads: visibleLeads.length, contactedLeads: cohortMetrics.contactedLeads, contactCoveragePercent: cohortMetrics.contactCoveragePercent, responseSlaRatePercent: cohortMetrics.responseSlaRatePercent, averageResponseSeconds: cohortMetrics.averageResponseSeconds, responseSlaSeconds: cohortMetrics.responseSlaSeconds, overdueFollowUps: followUpHealth.Overdue, closedWonCount: visibleLeads.filter(lead => lead.status === 'Closed Won').length, notInterestedCount: visibleLeads.filter(lead => lead.status === 'Not Interested').length, totalActivities: periodMetrics.total, completedFollowUps: followUpHealth.Completed, missedFollowUps: followUpHealth.Missed, rescheduledFollowUps: followUpHealth.Rescheduled },
     agents,
-    activity: { total: periodMetrics.total, byType: periodMetrics.byType, byHour: hourlyActivity(activities) },
+    activity: {
+      total: periodMetrics.total,
+      byType: periodMetrics.byType,
+      byHour: workingActivity.rows,
+      workingTotal: workingActivity.workingTotal,
+      inputSourceEventTotal: workingActivity.inputSourceEventTotal,
+      uniqueSourceEventTotal: workingActivity.uniqueSourceEventTotal,
+      rawSourceEventTotal: workingActivity.rawSourceEventTotal,
+      mappedSourceEventTotal: workingActivity.mappedSourceEventTotal,
+      outsideWorkingHoursTotal: workingActivity.outsideWorkingHoursTotal,
+      unmappedTotal: workingActivity.unmappedTotal,
+      excludedSystemEventTotal: workingActivity.excludedSystemEventTotal,
+      invalidTimestampTotal: workingActivity.invalidTimestampTotal,
+      exactDuplicateIdTotal: workingActivity.exactDuplicateIdTotal,
+      duplicateSourceEventTotal: workingActivity.duplicateSourceEventTotal,
+      workingWindow: workingActivity.workingWindow
+    },
     followUpHealth,
     leadOverview,
     nextContactPerformance,
@@ -2470,11 +2496,22 @@ async function handle(req, res) {
     if (user) {
       const body = await readBody(req);
       const params = new URLSearchParams();
-      ['dateRange', 'teamId', 'agentId', 'leadStatus', 'leadSource', 'followUpStatus', 'clientType', 'city', 'sortBy', 'sortDirection', 'startDate', 'endDate'].forEach(key => { if (body[key] && body[key] !== 'all') params.set(key, String(body[key])); });
+      const activityExport = body.reportSection === 'activity';
+      const exportFilterKeys = activityExport
+        ? ['dateRange', 'teamId', 'agentId', 'startDate', 'endDate']
+        : ['dateRange', 'teamId', 'agentId', 'leadStatus', 'leadSource', 'followUpStatus', 'clientType', 'city', 'sortBy', 'sortDirection', 'startDate', 'endDate'];
+      exportFilterKeys.forEach(key => { if (body[key] && body[key] !== 'all') params.set(key, String(body[key])); });
       const report = salesActivityResponseFor(user, params);
-      const csv = ['Agent,Assigned,Contacted,ART %,Overdue,Closed Won,Not Interested,Last Activity', ...report.agents.map(row => [row.agentName, row.assignedLeads, row.contactedLeads, `${row.responseSlaRatePercent}%`, row.overdueFollowUps, row.closedWonCount, row.notInterestedCount, row.lastActivityAt || ''].map(csvCell).join(','))].join('\n');
+      let csv;
+      if (activityExport) {
+        const totals = (report.activity.byHour || []).reduce((sum, row) => ({ call: sum.call + Number(row.call || 0), meeting: sum.meeting + Number(row.meeting || 0), message: sum.message + Number(row.message || 0), visit: sum.visit + Number(row.visit || 0), followUps: sum.followUps + Number(row.followUps || 0), total: sum.total + Number(row.total || 0) }), { call: 0, meeting: 0, message: 0, visit: 0, followUps: 0, total: 0 });
+        const hourLabel = hour => `${Number(hour) % 12 || 12} ${Number(hour) < 12 ? 'AM' : 'PM'}`;
+        csv = ['Hour,Calls,Meetings,Messages,Visits,Follow-ups,Total', ...(report.activity.byHour || []).map(row => [hourLabel(row.hour), row.call || 0, row.meeting || 0, row.message || 0, row.visit || 0, row.followUps || 0, row.total || 0].map(csvCell).join(',')), ['Working-day total', totals.call, totals.meeting, totals.message, totals.visit, totals.followUps, totals.total].map(csvCell).join(',')].join('\n');
+      } else {
+        csv = ['Agent,Assigned,Contacted,ART %,Overdue,Closed Won,Not Interested,Last Activity', ...report.agents.map(row => [row.agentName, row.assignedLeads, row.contactedLeads, `${row.responseSlaRatePercent}%`, row.overdueFollowUps, row.closedWonCount, row.notInterestedCount, row.lastActivityAt || ''].map(csvCell).join(','))].join('\n');
+      }
       const stamp = new Date().toISOString().slice(0, 10);
-      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="aureum-sales-activity-${stamp}.csv"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Report-Snapshot-Id': report.snapshotId });
+      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${activityExport ? 'aureum-activity-report' : 'aureum-kpi-report'}-${stamp}.csv"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Report-Snapshot-Id': report.snapshotId });
       res.end(csv);
     }
     return;
