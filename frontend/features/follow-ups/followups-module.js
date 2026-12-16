@@ -644,7 +644,10 @@
     const terminalProfile = Boolean(window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags));
     const persistedTerminalOutcome = canonicalTaskType(item) === 'Closed Won' || String(item.task_outcome || '').trim() === 'Not Interested';
     const readOnly = ['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at || item.cancelled_by_closure || terminalProfile || persistedTerminalOutcome);
-    if (drawerView === 'task' && (readOnly || !['recent', 'next'].includes(moduleState.taskAnchor))) moduleState.taskAnchor = 'recent';
+    if (drawerView === 'task') {
+      if (readOnly) moduleState.taskAnchor = 'recent';
+      else if (!['recent', 'next'].includes(moduleState.taskAnchor)) moduleState.taskAnchor = 'next';
+    }
     const activityTime = value => { const date = value ? new Date(value) : null; return date && Number.isFinite(date.getTime()) ? (window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(date) : date.toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true })) : String(value || ''); };
     const historySections = renderUnifiedHistory(detail, activityTime, moduleState);
     const recentDescription = item.last_activity_description || item.last_activity || customerListNote(item) || 'No customer activity has been recorded yet.';
@@ -1033,8 +1036,8 @@
         focusFollowupDrawer('history');
         return;
       }
-      if (actionName === 'add' || actionName === 'recent') {
-        const taskAnchor = actionName === 'add' ? 'next' : 'recent';
+      if (actionName === 'add') {
+        const taskAnchor = 'next';
         if (moduleState.drawerView === 'task') {
           activateTaskAnchor(taskAnchor);
           return;
