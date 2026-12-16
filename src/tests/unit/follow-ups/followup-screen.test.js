@@ -557,7 +557,7 @@ test('row plus opens the three-choice action hub and routes without splitting th
   assert.equal(app.state.followupModule.taskAnchor, 'next');
   assert.match(html, /followup-task-panel is-next is-targeted/);
   assert.equal((html.match(/data-followup-module-save-task-centre/g) || []).length, 1);
-  assert.ok(html.indexOf('Recent Task') < html.indexOf('Next Pending Task'));
+  assert.ok(html.indexOf('Recent Task') < html.indexOf('Next Task'));
 
   app.clickHubAction('recent');
   html = app.drawer();
@@ -747,7 +747,7 @@ test('legacy meeting reminders normalize into the Meeting overdue category', () 
   for (const id of ['call-task', 'message-task']) assert.doesNotMatch(html, new RegExp(`Open tasks for ${id}`));
 });
 
-test('follow-up drawer keeps Recent Task above Next Pending Task in one continuous Task view and keeps full History separate', () => {
+test('follow-up drawer keeps Recent Task above Next Task in one continuous Task view and keeps full History separate', () => {
   const app = screen();
   app.state.followupDetail = {
     data: {
@@ -774,7 +774,7 @@ test('follow-up drawer keeps Recent Task above Next Pending Task in one continuo
   let html = app.drawer();
   assert.match(html, /data-followup-module-drawer-view="task"/);
   assert.match(html, /data-followup-module-drawer-view="history"/);
-  assert.ok(html.indexOf('Recent Task') < html.indexOf('Next Pending Task'));
+  assert.ok(html.indexOf('Recent Task') < html.indexOf('Next Task'));
   assert.match(html, /id="followup-module-recent-form"/);
   assert.equal((html.match(/data-followup-module-save-task-centre/g) || []).length, 1, 'Task Centre must expose one Save action');
   assert.match(html, /data-followup-module-save-task-centre>Save<\/button>/);
@@ -1162,7 +1162,7 @@ test('unified History ignores pending-task copies and preserves separately recor
   assert.equal((html.match(/<strong>Message · SMS · Sent<\/strong>/g) || []).length, 2);
 });
 
-test('table shows only Recent Task while the drawer keeps Next Pending Task independent', () => {
+test('table shows only Recent Task while the drawer keeps Next Task independent', () => {
   const app = screen();
   const item = {
     ...reminder('independent-task-sources', '2026-10-20'),
@@ -1260,7 +1260,7 @@ test('dormant Follow-up fallback cannot reintroduce editable History notes', () 
   assert.doesNotMatch(source, /data-followup-note|followup-note-form|Add note|Save note|\/api\/follow-ups\/\$\{[^}]+\}\/notes/);
 });
 
-test('Recent progressive disclosure stays intact while Next exposes only meeting subtasks', () => {
+test('Recent progressive disclosure stays intact while Next exposes the four peer task choices', () => {
   const css = fs.readFileSync(path.join(ROOT, 'frontend/aureum-design-system.css'), 'utf8');
   const hiddenRule = css.match(/\.followup-workflow-panel\[hidden\][\s\S]*?\{[^}]+\}/)?.[0] || '';
   assert.match(hiddenRule, /\.followup-workflow-fields\[data-followup-result-set\]\[hidden\]/);
