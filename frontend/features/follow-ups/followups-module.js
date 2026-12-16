@@ -734,7 +734,7 @@
 
   function openSchedule(id, form = 'reschedule', { drawerView = 'task', focusTarget = '', taskAnchor = '' } = {}) {
     const moduleState = stateForModule();
-    const resolvedTaskAnchor = drawerView === 'task' ? (taskAnchor || 'recent') : taskAnchor;
+    const resolvedTaskAnchor = drawerView === 'task' ? (taskAnchor || 'next') : taskAnchor;
     rememberFollowupDrawerOpener();
     moduleState.form = form;
     moduleState.drawerHydrated = false;
