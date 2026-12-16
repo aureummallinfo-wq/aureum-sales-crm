@@ -16,7 +16,7 @@ const TASK_CHANNELS = Object.freeze(['WhatsApp', 'SMS', 'Email', 'Catalogue']);
 const CALL_STATES = Object.freeze(['Answered', 'Not answered']);
 const MEETING_ACTIONS = Object.freeze(['Meeting', 'Arrange Meeting']);
 const RECENT_MEETING_SUBTYPES = Object.freeze(['Company', 'Outside', 'Video Meeting']);
-const NEXT_MEETING_SUBTYPES = Object.freeze(['Meet Client', 'Follow-up', 'Not Interested Client']);
+const NEXT_MEETING_SUBTYPES = Object.freeze(['Arrange Meeting', 'Meet Client', 'Follow-up', 'Not Interested Client']);
 const MEETING_RESULTS = Object.freeze(['Done', 'Attempt']);
 const LEAD_TEMPERATURES = Object.freeze(['very_cold', 'cold', 'moderate', 'hot', 'very_hot']);
 const TEMPERATURE_PRIORITY = Object.freeze({ very_cold: 1, cold: 2, moderate: 3, hot: 4, very_hot: 5 });
@@ -111,6 +111,7 @@ function recentMeetingSubtype(value) {
 function nextMeetingSubtype(value) {
   const raw = clean(value);
   const aliases = {
+    'arrange meeting': 'Arrange Meeting', 'meeting scheduled': 'Arrange Meeting', 'booking follow-up': 'Arrange Meeting',
     'meet client': 'Meet Client', 'client meeting': 'Meet Client',
     followup: 'Follow-up', 'follow up': 'Follow-up', 'follow-up': 'Follow-up', 'follow-ups': 'Follow-up',
     'closed lost': 'Not Interested Client', 'not interested': 'Not Interested Client',
@@ -152,7 +153,7 @@ function meetingContext(input, rawType, mode) {
       throw new Error('Choose Arrange Meeting as the Next Pending Meeting task.');
     }
     const subtype = nextMeetingSubtype(rawSubtype || rawOutcome);
-    if (!subtype) throw new Error('Choose Meet Client, Follow-up, or Not Interested Client.');
+    if (!subtype) throw new Error('Choose Arrange Meeting, Meet Client, Follow-up, or Not Interested Client.');
     return { task_action: 'Arrange Meeting', task_subtype: subtype,
       ...(subtype === 'Not Interested Client' ? { task_outcome: 'Not Interested' } : {}) };
   }
