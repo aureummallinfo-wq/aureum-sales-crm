@@ -493,6 +493,7 @@ test('approved follow-up table exposes the final columns, masked number actions 
   assert.ok(maskedText && maskedText !== '0300-1234567', 'full phone must not be visible in the table');
   assert.match(html, /data-followup-module-add-task="alpha"/);
   assert.match(html, /aria-label="Open task actions for Alpha Customer"/);
+  assert.match(html, /title="Add Task or view Task History"/);
   assert.match(html, /class="btn btn-secondary btn-sm followup-add-task"[^>]*><span aria-hidden="true">\+<\/span>/);
   await app.clickCopy('0300-1234567');
   assert.deepEqual(app.copied, ['03001234567']);
@@ -1186,6 +1187,33 @@ test('table shows only Recent Task while the drawer keeps Next Task independent'
   assert.match(next, /name="task_action" value="Arrange Meeting"/);
   assert.match(next, /name="task_subtype" value="Meet Client"/);
   assert.doesNotMatch(next, /name="task_channel" value="WhatsApp"/);
+});
+
+test('reopening a scheduled task preserves its choice independently of the recent activity', () => {
+  for (const [nextType, subtype, expected] of [
+    ['Meeting', 'Arrange Meeting', 'Arrange Meeting'],
+    ['Meeting', 'Meet Client', 'Meet Client'],
+    ['Meeting', 'Follow-up', 'Follow-up'],
+    ['Booking follow-up', '', 'Arrange Meeting'],
+    ['Meeting', 'Meeting scheduled', 'Arrange Meeting'],
+    ['Booking follow-up', 'Follow-up', 'Follow-up']
+  ]) {
+    const app = screen();
+    const item = {
+      ...reminder('reopen-task', '2026-10-20'), customer_id: 'customer',
+      task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested',
+      next_task_type: nextType, next_task_subtype: subtype
+    };
+    app.state.followupDetail = { data: item, notes: [], activity: [], followUps: [] };
+    app.state.drawer = 'followup';
+    const html = app.drawer();
+    const next = html.match(/<form\b[^>]*id="followup-module-reschedule-form"[^>]*>[\s\S]*?<\/form>/)?.[0] || '';
+    assert.ok(next.includes('name="task_subtype" value="' + expected + '"'), nextType + ' / ' + subtype);
+    const selected = next.match(/<button\b[^>]*aria-checked="true"[^>]*data-followup-choice-id="[^"]+"[^>]*>/g) || [];
+    assert.equal(selected.length, 1);
+    assert.ok(selected[0].includes('data-task-subtype="' + expected + '"'));
+    assert.doesNotMatch(html, />Next Task<\/span><h3[^>]*>Next Task</);
+  }
 });
 
 test('a legacy pending SMS requires a fresh simplified meeting subtask selection', () => {
