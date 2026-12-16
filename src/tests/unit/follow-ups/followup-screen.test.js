@@ -534,7 +534,7 @@ test('follow-up rows render, reveal and copy every distinct contact number indep
   assert.equal(reveal.button.attributes['aria-pressed'], 'true');
 });
 
-test('row plus opens the three-choice action hub and routes without splitting the atomic Task Centre', () => {
+test('row plus opens the two-choice action hub and routes without splitting the atomic Task Centre', () => {
   const app = screen();
   const item = {
     ...reminder('action-hub-customer', '2026-10-20'),
@@ -1178,7 +1178,7 @@ test('table shows only Recent Task while the drawer keeps Next Task independent'
 
   const html = app.drawer();
   const recent = html.match(/<section class="drawer-section followup-task-panel is-recent(?: is-targeted)?">[\s\S]*?<\/section>/)?.[0] || '';
-  const next = html.match(/<section class="drawer-section followup-task-panel is-next"[^>]*>[\s\S]*?<\/section>/)?.[0] || '';
+  const next = html.match(/<section class="drawer-section followup-task-panel is-next(?: is-targeted)?"[^>]*>[\s\S]*?<\/section>/)?.[0] || '';
   assert.match(recent, /<h3 data-followup-task-heading>Call<\/h3>/);
   assert.match(recent, /name="task_type" value="Call"/);
   assert.match(next, /<h3 data-followup-task-heading>Next Task<\/h3>/);
