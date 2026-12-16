@@ -48,10 +48,12 @@
   const taskChannel = item => item?.task_channel || (canonicalTaskType(item) === 'Message' ? taskSubtype(item) : '');
   const nextPendingTaskType = item => taskDefinition(item?.next_task_type || item?.follow_up_type || item?.type).label;
   const legacyNextSubtype = (item, taskType) => {
-    const candidates = [item?.next_task_type, item?.follow_up_type, item?.type].map(value => String(value || '').trim().toLowerCase()).filter(Boolean);
+    const sources = item?.next_task_subtype ? [item.next_task_subtype] : [item?.next_task_type, item?.follow_up_type, item?.type];
+    const candidates = sources.map(value => String(value || '').trim().toLowerCase()).filter(Boolean);
     if (taskType === 'Meeting') {
-      if (candidates.some(raw => ['meet client', 'site visit', 'site visit reminder', 'outdoor visit', 'company/site visit', 'arrange meeting'].includes(raw))) return 'Meet Client';
-      if (candidates.some(raw => ['follow-up', 'follow-ups', 'general follow-up', 'payment plan follow-up', 'booking follow-up'].includes(raw))) return 'Follow-up';
+      if (candidates.some(raw => ['arrange meeting', 'meeting scheduled', 'booking follow-up'].includes(raw))) return 'Arrange Meeting';
+      if (candidates.some(raw => ['meet client', 'site visit', 'site visit reminder', 'outdoor visit', 'company/site visit'].includes(raw))) return 'Meet Client';
+      if (candidates.some(raw => ['follow-up', 'follow-ups', 'general follow-up', 'payment plan follow-up'].includes(raw))) return 'Follow-up';
     }
     if (taskType === 'Message') {
       const channels = { whatsapp: 'WhatsApp', sms: 'SMS', email: 'Email', catalogue: 'Catalogue', 'catalogue sent': 'Catalogue' };
@@ -142,8 +144,7 @@
       section.closest?.('.followup-task-panel')?.classList?.toggle('is-targeted', section.dataset.followupTaskSection === anchor);
     });
     dialog?.querySelectorAll?.('[data-followup-hub-action]')?.forEach(button => {
-      const selectedAction = anchor === 'next' ? 'add' : 'recent';
-      const active = button.dataset.followupHubAction === selectedAction;
+      const active = button.dataset.followupHubAction === 'add';
       button.classList?.toggle('active', active);
       button.setAttribute?.('aria-pressed', String(active));
     });
@@ -366,7 +367,7 @@
       <td class="crm-contact-cell" data-label="Number" data-followup-phone>${followupContactMarkup(item)}</td>
       <td data-label="Recent Task"><div class="followup-task-cell"><strong>${esc(recentTask)}</strong><span>${esc(visibleTaskSubtype(taskSubtype(item)))}</span></div></td>
       <td data-label="Last Activity Date">${window.AureumFollowUpNoteUI.activity(item, { dateTimeOnly: true })}</td><td data-label="Status">${statusBadge(item)}</td><td data-label="Last Activity"><span class="followup-last-activity" title="${esc(activity)}">${esc(activity)}</span></td><td data-label="Assigned Agent">${esc(item.agent)}</td>
-      <td class="followup-task-action-cell" data-label="Add New Task"><button type="button" class="btn btn-secondary btn-sm followup-add-task" data-followup-module-add-task="${esc(item.id)}" data-followup-id="${esc(item.id)}" aria-label="Open task actions for ${esc(item.customer)}" title="Add task, review recent task, or open remarks"><span aria-hidden="true">+</span></button></td></tr>`; }).join('')}</tbody></table></div>`;
+      <td class="followup-task-action-cell" data-label="Add New Task"><button type="button" class="btn btn-secondary btn-sm followup-add-task" data-followup-module-add-task="${esc(item.id)}" data-followup-id="${esc(item.id)}" aria-label="Open task actions for ${esc(item.customer)}" title="Add Task or view Task History"><span aria-hidden="true">+</span></button></td></tr>`; }).join('')}</tbody></table></div>`;
   }
 
   function calendar(itemsToRender) {
@@ -439,7 +440,7 @@
     const next = nextAvailableSchedule();
     const taskType = simplifiedNext ? 'Meeting' : nextPendingTaskType(item);
     const pendingLegacySubtype = legacyNextSubtype(item, taskType);
-    const pendingSubtype = item.next_task_subtype || pendingLegacySubtype;
+    const pendingSubtype = pendingLegacySubtype || item.next_task_subtype || '';
     const pendingChannel = item.next_task_channel || (taskType === 'Message' ? pendingLegacySubtype : '');
     const pendingNote = item.next_task_notes || '';
     return window.AureumFollowUpNoteUI.scheduleFields({
@@ -615,18 +616,14 @@
   function renderFollowupActionHub(item, { closed, addTaskUnavailable }) {
     const customer = value(item, 'customer', 'customer_name');
     const addDisabled = addTaskUnavailable ? ' disabled aria-disabled="true"' : '';
-    const recentHelp = closed
-      ? 'View the latest recorded customer activity and its preserved remarks.'
-      : 'Review or update the latest recorded customer activity and its remarks.';
     const addTaskHelp = closed
       ? 'This follow-up is closed. Start a new permitted follow-up from the customer record.'
       : addTaskUnavailable
         ? 'The latest task has a terminal result, so another task cannot be scheduled here.'
-        : 'Open the Task Centre at Next Pending Task and schedule the next contact.';
+        : 'Open the Task Centre at Next Task and schedule the next contact.';
     return `<section class="drawer-section followup-action-hub" data-followup-drawer-screen="hub"><div class="followup-action-hub-head"><span class="eyebrow">Quick actions</span><h3>Choose what to open</h3><p>Continue work for ${esc(customer)} without leaving the Follow-ups screen.</p></div><div class="followup-action-hub-grid" role="group" aria-label="Follow-up actions for ${esc(customer)}">
       <button type="button" class="followup-action-hub-card is-add" data-followup-hub-action="add"${addDisabled}><span class="followup-action-hub-icon" aria-hidden="true">+</span><span><strong>Add Task</strong><small>${addTaskHelp}</small></span></button>
-      <button type="button" class="followup-action-hub-card is-recent" data-followup-hub-action="recent"><span class="followup-action-hub-icon" aria-hidden="true">↺</span><span><strong>Recent Task</strong><small>${recentHelp}</small></span></button>
-      <button type="button" class="followup-action-hub-card is-review" data-followup-hub-action="review"><span class="followup-action-hub-icon" aria-hidden="true">☰</span><span><strong>Review / Remarks</strong><small>Open the read-only task history and review remarks by activity category.</small></span></button>
+      <button type="button" class="followup-action-hub-card is-review" data-followup-hub-action="review"><span class="followup-action-hub-icon" aria-hidden="true">☰</span><span><strong>Task History</strong><small>Open the read-only task history and review remarks by activity category.</small></span></button>
     </div></section>`;
   }
 
@@ -647,7 +644,10 @@
     const terminalProfile = Boolean(window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags));
     const persistedTerminalOutcome = canonicalTaskType(item) === 'Closed Won' || String(item.task_outcome || '').trim() === 'Not Interested';
     const readOnly = ['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at || item.cancelled_by_closure || terminalProfile || persistedTerminalOutcome);
-    if (drawerView === 'task' && (readOnly || !['recent', 'next'].includes(moduleState.taskAnchor))) moduleState.taskAnchor = 'recent';
+    if (drawerView === 'task') {
+      if (readOnly) moduleState.taskAnchor = 'recent';
+      else if (!['recent', 'next'].includes(moduleState.taskAnchor)) moduleState.taskAnchor = 'next';
+    }
     const activityTime = value => { const date = value ? new Date(value) : null; return date && Number.isFinite(date.getTime()) ? (window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(date) : date.toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true })) : String(value || ''); };
     const historySections = renderUnifiedHistory(detail, activityTime, moduleState);
     const recentDescription = item.last_activity_description || item.last_activity || customerListNote(item) || 'No customer activity has been recorded yet.';
@@ -664,12 +664,12 @@
     const recentTargetClass = moduleState.taskAnchor === 'recent' ? ' is-targeted' : '';
     const nextTargetClass = moduleState.taskAnchor === 'next' ? ' is-targeted' : '';
     const activeTaskView = `<section class="drawer-section followup-task-centre" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Recent and next task</h3></div><p>Review the latest customer action, then plan the next contact in one workflow.</p></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent${recentTargetClass}"><div class="followup-task-heading" data-followup-task-section="recent" tabindex="-1"><div><span class="eyebrow">Recent Task</span><h3 data-followup-task-heading>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'No activity date available')}</div><form id="followup-module-recent-form" class="followup-recent-save-form">${recentTaskFields}${recentNoteEditor}<input type="hidden" name="customer_contacted" value="true" /><input type="hidden" name="next_followup_days" value="none" /><p class="form-hint">Update the selected recent task details and remarks. The original task date is not editable here.</p></form></section>
-      <section class="drawer-section followup-task-panel is-next${nextTargetClass}" data-followup-next-panel ${recentTerminalHydrated ? 'hidden' : ''} data-followup-task-section="next" tabindex="-1"><div class="followup-task-heading"><div><span class="eyebrow">Next Pending Task</span><h3 data-followup-task-heading>Arrange Meeting</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><form id="followup-module-reschedule-form">${scheduleFields(item)}</form></section></div><div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="button" data-followup-module-save-task-centre>Save</button></div>${renderDiscardPrompt()}</section>`;
-    const closedTaskView = `<section class="drawer-section followup-task-centre is-closed" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Closed task</h3></div><div><span class="badge badge-neutral">Read only</span><p>This follow-up is closed and preserved in History.</p></div></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent${recentTargetClass}"><div class="followup-task-heading" data-followup-task-section="recent" tabindex="-1"><div><span class="eyebrow">Recent Task</span><h3>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'Recorded CRM activity')}</div><p class="followup-closed-task-note">${esc(recentNote || recentDescription)}</p></section></div><p class="form-hint">Use + New Customer Follow-up from an active customer record when another contact is permitted.</p><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Close</button><button class="btn btn-gold" type="button" data-followup-module-drawer-view="history">View Review / Remarks</button></div></section>`;
+      <section class="drawer-section followup-task-panel is-next${nextTargetClass}" data-followup-next-panel ${recentTerminalHydrated ? 'hidden' : ''} data-followup-task-section="next" tabindex="-1"><div class="followup-task-heading"><div><h3 data-followup-task-heading>Next Task</h3></div><span class="badge badge-neutral">${esc(item.due_date)} at ${esc(item.due_time)}</span></div><form id="followup-module-reschedule-form">${scheduleFields(item)}</form></section></div><div class="followup-task-centre-status" data-followup-task-centre-status role="status" aria-live="polite" hidden></div><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Cancel</button><button class="btn btn-gold" type="button" data-followup-module-save-task-centre>Save</button></div>${renderDiscardPrompt()}</section>`;
+    const closedTaskView = `<section class="drawer-section followup-task-centre is-closed" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Closed task</h3></div><div><span class="badge badge-neutral">Read only</span><p>This follow-up is closed and preserved in History.</p></div></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent${recentTargetClass}"><div class="followup-task-heading" data-followup-task-section="recent" tabindex="-1"><div><span class="eyebrow">Recent Task</span><h3>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'Recorded CRM activity')}</div><p class="followup-closed-task-note">${esc(recentNote || recentDescription)}</p></section></div><p class="form-hint">Use + New Customer Follow-up from an active customer record when another contact is permitted.</p><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Close</button><button class="btn btn-gold" type="button" data-followup-module-drawer-view="history">View Task History</button></div></section>`;
     const taskView = readOnly ? closedTaskView : activeTaskView;
     const historyView = `<div data-followup-drawer-screen="history">${historySections}</div>`;
     const actionHub = renderFollowupActionHub(item, { closed: readOnly, addTaskUnavailable });
-    const actionNavigation = `<div class="followup-primary-tabs is-three-column" role="group" aria-label="Follow-up actions"><button type="button" class="${drawerView === 'task' && moduleState.taskAnchor === 'next' ? 'active' : ''}" aria-pressed="${drawerView === 'task' && moduleState.taskAnchor === 'next'}" data-followup-hub-action="add" data-followup-module-drawer-view="task" ${addTaskUnavailable ? 'disabled aria-disabled="true"' : ''}>Add Task</button><button type="button" class="${drawerView === 'task' && moduleState.taskAnchor === 'recent' ? 'active' : ''}" aria-pressed="${drawerView === 'task' && moduleState.taskAnchor === 'recent'}" data-followup-hub-action="recent" data-followup-module-drawer-view="task">Recent Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" aria-pressed="${drawerView === 'history'}" data-followup-hub-action="review" data-followup-module-drawer-view="history">Review / Remarks</button></div>`;
+    const actionNavigation = `<div class="followup-primary-tabs" role="group" aria-label="Follow-up actions"><button type="button" class="${drawerView === 'task' ? 'active' : ''}" aria-pressed="${drawerView === 'task'}" data-followup-hub-action="add" data-followup-module-drawer-view="task" ${addTaskUnavailable ? 'disabled aria-disabled="true"' : ''}>Add Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" aria-pressed="${drawerView === 'history'}" data-followup-hub-action="review" data-followup-module-drawer-view="history">Task History</button></div>`;
     return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-detail-drawer-title"><div class="drawer-header"><div><div class="eyebrow">Follow-up schedule</div><h2 id="followup-detail-drawer-title">${esc(value(item, 'customer', 'customer_name'))}</h2><p class="page-subtitle">${statusBadge(item)} | ${esc(maskPhone(value(item, 'phone', 'customer_phone')))}</p></div><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div>
       ${drawerView === 'hub' ? actionHub : `${actionNavigation}${drawerView === 'task' ? taskView : historyView}`}</aside>`;
   }
@@ -734,7 +734,7 @@
 
   function openSchedule(id, form = 'reschedule', { drawerView = 'task', focusTarget = '', taskAnchor = '' } = {}) {
     const moduleState = stateForModule();
-    const resolvedTaskAnchor = drawerView === 'task' ? (taskAnchor || 'recent') : taskAnchor;
+    const resolvedTaskAnchor = drawerView === 'task' ? (taskAnchor || 'next') : taskAnchor;
     rememberFollowupDrawerOpener();
     moduleState.form = form;
     moduleState.drawerHydrated = false;
@@ -829,7 +829,7 @@
     const resultButton = form?.querySelector?.('[data-followup-choice-field="task_outcome"]');
     const simplifiedNext = mode === 'next' && Boolean(form?.querySelector?.('[data-followup-simplified-next="true"]'));
     if (simplifiedNext && taskType !== 'Meeting') {
-      return { message: 'Choose an Arrange Meeting subtask before saving.', focus: choiceButton('Meet Client') };
+      return { message: 'Choose a Next Task before saving.', focus: choiceButton('Arrange Meeting') || choiceButton('Meet Client') };
     }
     if (!['Call', 'Meeting', 'Message', ...(mode === 'recent' ? ['Closed Won'] : [])].includes(taskType)) {
       return { message: `Choose a ${mode === 'recent' ? 'Recent' : 'Next'} Task category before saving.`, focus: taskButton('Call') };
@@ -843,8 +843,8 @@
       if (!outcome) return { message: 'Choose a message result before saving.', focus: resultButton || choiceButton(channel) };
     }
     if (taskType === 'Meeting') {
-      const allowed = mode === 'recent' ? ['Company', 'Outside', 'Video Meeting'] : ['Meet Client', 'Follow-up', 'Not Interested Client'];
-      if (!allowed.includes(subtype)) return { message: `Choose a ${mode === 'recent' ? 'meeting task' : 'meeting subtask'} before saving.`, focus: taskButton('Meeting') };
+      const allowed = mode === 'recent' ? ['Company', 'Outside', 'Video Meeting'] : ['Arrange Meeting', 'Meet Client', 'Follow-up', 'Not Interested Client'];
+      if (!allowed.includes(subtype)) return { message: mode === 'recent' ? 'Choose a meeting task before saving.' : (simplifiedNext ? 'Choose a Next Task before saving.' : 'Choose a meeting subtask before saving.'), focus: taskButton('Meeting') || choiceButton('Arrange Meeting') };
       if (mode === 'recent' && !['Done', 'Attempt'].includes(outcome)) return { message: 'Choose Done or Attempt for the recent meeting.', focus: resultButton || choiceButton(subtype) };
       if (mode === 'next' && subtype === 'Not Interested Client' && outcome !== 'Not Interested') return { message: 'Confirm Not Interested for the terminal next task.', focus: resultButton || choiceButton(subtype) };
     }
@@ -1036,8 +1036,8 @@
         focusFollowupDrawer('history');
         return;
       }
-      if (actionName === 'add' || actionName === 'recent') {
-        const taskAnchor = actionName === 'add' ? 'next' : 'recent';
+      if (actionName === 'add') {
+        const taskAnchor = 'next';
         if (moduleState.drawerView === 'task') {
           activateTaskAnchor(taskAnchor);
           return;

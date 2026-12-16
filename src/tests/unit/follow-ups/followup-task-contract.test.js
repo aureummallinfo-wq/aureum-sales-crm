@@ -75,15 +75,17 @@ test('Recent Meeting uses Meeting / subtype / Done-or-Attempt and requires evide
   assert.equal(video.recent.task_action, 'Meeting');
 });
 
-test('Next Meeting canonicalizes Arrange Meeting and its schedulable subtypes', () => {
-  const context = taskCentreContext({
-    recent: recentCall(),
-    next: { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client' }
-  });
-  assert.equal(context.terminal, false);
-  assert.deepEqual(context.next, {
-    next_task_type: 'Meeting', next_task_action: 'Arrange Meeting', next_task_subtype: 'Meet Client'
-  });
+test('Next Meeting canonicalizes the four peer Next Task choices', () => {
+  for (const subtype of ['Arrange Meeting', 'Meet Client', 'Follow-up']) {
+    const context = taskCentreContext({
+      recent: recentCall(),
+      next: { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: subtype }
+    });
+    assert.equal(context.terminal, false);
+    assert.deepEqual(context.next, {
+      next_task_type: 'Meeting', next_task_action: 'Arrange Meeting', next_task_subtype: subtype
+    });
+  }
   assert.throws(() => taskCentreContext({
     recent: recentCall(),
     next: { task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Meet Client' }
