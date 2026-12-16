@@ -952,7 +952,7 @@ test('legacy pending Message data falls back to a neutral simplified Arrange Mee
   assert.match(nextForm, /name="task_subtype" value=""/);
   assert.match(nextForm, /name="task_channel" value=""/);
   assert.match(nextForm, /name="task_outcome" value=""/);
-  assert.equal((nextForm.match(/data-followup-choice-id=/g) || []).length, 3);
+  assert.equal((nextForm.match(/data-followup-choice-id=/g) || []).length, 4);
   assert.doesNotMatch(nextForm, /data-followup-workflow-panel="Message"|>WhatsApp<|>SMS<|>Email<|>Catalogue</);
   assert.doesNotMatch(nextForm, /data-followup-message-templates|data-followup-note-template=|Saved message format|<textarea\b|data-followup-quick=/);
   assert.match(nextForm, /data-followup-generated-next-note/);
@@ -1295,7 +1295,7 @@ test('Recent progressive disclosure stays intact while Next exposes the four pee
   assert.doesNotMatch(recentForm, /Save changes|Save Next Task|data-followup-module-save-task-centre/);
   assert.match(nextForm, /data-followup-workflow-panel="Meeting"(?![^>]*\bhidden\b)/);
   assert.doesNotMatch(nextForm, /data-followup-workflow-panel="(?:Call|Message)"|data-followup-result-set=|data-followup-note-label>Remarks|<textarea\b|data-followup-quick=/);
-  assert.equal((nextForm.match(/data-followup-choice-id=/g) || []).length, 3);
+  assert.equal((nextForm.match(/data-followup-choice-id=/g) || []).length, 4);
   assert.ok(nextForm.indexOf('name="next_due_date"') > -1);
   assert.ok(nextForm.indexOf('name="next_due_date"') < nextForm.indexOf('name="next_due_time"'));
   assert.ok(nextForm.indexOf('name="next_due_time"') < nextForm.indexOf('name="temperature"'));
