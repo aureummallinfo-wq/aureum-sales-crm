@@ -545,10 +545,11 @@ test('row plus opens the three-choice action hub and routes without splitting th
 
   let html = app.drawer();
   assert.match(html, /data-followup-drawer-screen="hub"/);
-  assert.equal((html.match(/data-followup-hub-action=/g) || []).length, 3);
-  for (const [action, label] of [['add', 'Add Task'], ['recent', 'Recent Task'], ['review', 'Review \/ Remarks']]) {
+  assert.equal((html.match(/data-followup-hub-action=/g) || []).length, 2);
+  for (const [action, label] of [['add', 'Add Task'], ['review', 'Task History']]) {
     assert.match(html, new RegExp(`data-followup-hub-action="${action}"[\\s\\S]*?<strong>${label}<\\/strong>`));
   }
+  assert.doesNotMatch(html, /data-followup-hub-action="recent"/);
   assert.doesNotMatch(html, /id="followup-module-recent-form"|id="followup-module-reschedule-form"|data-followup-module-save-task-centre/);
 
   app.clickHubAction('add');
@@ -559,12 +560,6 @@ test('row plus opens the three-choice action hub and routes without splitting th
   assert.equal((html.match(/data-followup-module-save-task-centre/g) || []).length, 1);
   assert.ok(html.indexOf('Recent Task') < html.indexOf('Next Task'));
 
-  app.clickHubAction('recent');
-  html = app.drawer();
-  assert.equal(app.state.followupModule.taskAnchor, 'recent');
-  assert.match(html, /followup-task-panel is-recent is-targeted/);
-  assert.equal((html.match(/data-followup-module-save-task-centre/g) || []).length, 1);
-
   app.clickHubAction('review');
   html = app.drawer();
   assert.equal(app.state.followupModule.drawerView, 'history');
@@ -572,7 +567,7 @@ test('row plus opens the three-choice action hub and routes without splitting th
   assert.doesNotMatch(html, /id="followup-module-recent-form"|id="followup-module-reschedule-form"|<textarea/i);
 });
 
-test('task shortcuts preserve unsaved Task Centre fields and evidence', () => {
+test('Task History cannot replace a dirty Add Task form', () => {
   const app = screen();
   const item = {
     ...reminder('draft-preservation-customer', '2026-10-20'),
@@ -590,16 +585,17 @@ test('task shortcuts preserve unsaved Task Centre fields and evidence', () => {
   const evidence = recentForm.querySelector('[data-followup-evidence-input]').files[0];
   const renderCount = app.renderCount;
 
-  app.clickHubAction('recent');
+  app.clickHubAction('review');
 
-  assert.equal(app.renderCount, renderCount, 'switching task focus must not rebuild the forms');
+  assert.equal(app.renderCount, renderCount, 'Task History must not replace a dirty Add Task form');
+  assert.equal(app.state.followupModule.drawerView, 'task');
   assert.equal(app.recentTaskForm, recentForm);
   assert.equal(app.recentTaskForm.values.note, 'Unsaved field value');
   assert.equal(app.recentTaskForm.querySelector('[data-followup-evidence-input]').files[0], evidence);
-  assert.equal(app.state.followupModule.taskAnchor, 'recent');
+  assert.match(app.statusRegion.textContent, /Save or cancel changes first/i);
 });
 
-test('direct Task Centre opens with Recent Task selected', () => {
+test('direct Task Centre opens with Add Task selected', () => {
   const app = screen();
   const item = { ...reminder('direct-task-customer', '2026-10-20'), customer_id: 'customer' };
   app.state.followupDetail = { data: item, notes: [], activity: [], followUps: [] };
@@ -608,9 +604,10 @@ test('direct Task Centre opens with Recent Task selected', () => {
 
   const html = app.drawer();
   assert.equal(app.state.followupModule.drawerView, 'task');
-  assert.equal(app.state.followupModule.taskAnchor, 'recent');
-  assert.match(html, /data-followup-hub-action="recent"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-followup-hub-action="recent"/);
-  assert.match(html, /followup-task-panel is-recent is-targeted/);
+  assert.equal(app.state.followupModule.taskAnchor, 'next');
+  assert.match(html, /data-followup-hub-action="add"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-followup-hub-action="add"/);
+  assert.match(html, /followup-task-panel is-next is-targeted/);
+  assert.doesNotMatch(html, /data-followup-hub-action="recent"/);
 });
 
 test('Follow-up drawer keeps the customer phone masked in its header', () => {
@@ -632,8 +629,8 @@ test('closed follow-up action hub keeps Add Task visible but disabled', () => {
   app.clickAddTask(item.id);
   const html = app.drawer();
   assert.match(html, /data-followup-hub-action="add" disabled aria-disabled="true"/);
-  assert.match(html, /data-followup-hub-action="recent"/);
   assert.match(html, /data-followup-hub-action="review"/);
+  assert.doesNotMatch(html, /data-followup-hub-action="recent"/);
   assert.doesNotMatch(html, /data-followup-module-save-task-centre/);
 });
 
