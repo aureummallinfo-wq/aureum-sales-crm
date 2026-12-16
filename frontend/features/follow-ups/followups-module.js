@@ -623,7 +623,7 @@
       ? 'This follow-up is closed. Start a new permitted follow-up from the customer record.'
       : addTaskUnavailable
         ? 'The latest task has a terminal result, so another task cannot be scheduled here.'
-        : 'Open the Task Centre at Next Pending Task and schedule the next contact.';
+        : 'Open the Task Centre at Next Task and schedule the next contact.';
     return `<section class="drawer-section followup-action-hub" data-followup-drawer-screen="hub"><div class="followup-action-hub-head"><span class="eyebrow">Quick actions</span><h3>Choose what to open</h3><p>Continue work for ${esc(customer)} without leaving the Follow-ups screen.</p></div><div class="followup-action-hub-grid" role="group" aria-label="Follow-up actions for ${esc(customer)}">
       <button type="button" class="followup-action-hub-card is-add" data-followup-hub-action="add"${addDisabled}><span class="followup-action-hub-icon" aria-hidden="true">+</span><span><strong>Add Task</strong><small>${addTaskHelp}</small></span></button>
       <button type="button" class="followup-action-hub-card is-recent" data-followup-hub-action="recent"><span class="followup-action-hub-icon" aria-hidden="true">↺</span><span><strong>Recent Task</strong><small>${recentHelp}</small></span></button>
@@ -845,7 +845,7 @@
     }
     if (taskType === 'Meeting') {
       const allowed = mode === 'recent' ? ['Company', 'Outside', 'Video Meeting'] : ['Arrange Meeting', 'Meet Client', 'Follow-up', 'Not Interested Client'];
-      if (!allowed.includes(subtype)) return { message: `Choose a ${mode === 'recent' ? 'meeting task' : 'Next Task'} before saving.`, focus: taskButton('Meeting') || choiceButton('Arrange Meeting') };
+      if (!allowed.includes(subtype)) return { message: mode === 'recent' ? 'Choose a meeting task before saving.' : (simplifiedNext ? 'Choose a Next Task before saving.' : 'Choose a meeting subtask before saving.'), focus: taskButton('Meeting') || choiceButton('Arrange Meeting') };
       if (mode === 'recent' && !['Done', 'Attempt'].includes(outcome)) return { message: 'Choose Done or Attempt for the recent meeting.', focus: resultButton || choiceButton(subtype) };
       if (mode === 'next' && subtype === 'Not Interested Client' && outcome !== 'Not Interested') return { message: 'Confirm Not Interested for the terminal next task.', focus: resultButton || choiceButton(subtype) };
     }
