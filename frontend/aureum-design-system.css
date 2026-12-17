@@ -1052,6 +1052,7 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 .followup-summary-stat span { grid-area: label; color: currentColor; font-size: 9px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
 .followup-summary-stat small { grid-area: helper; color: var(--muted); font-size: 9px; line-height: 1.25; }
 .followup-summary-stat strong { grid-area: value; color: var(--ink); font-family: "Playfair Display", serif; font-size: 22px; font-weight: 600; line-height: 1; }
+.followup-summary-stat-needs-action { cursor: default; }
 .followup-summary-stat.is-overdue strong { color: var(--red); }
 .followup-summary-stat.is-overdue.is-active { color: var(--red); border-color: var(--red); background: var(--red-pale); }
 .followup-summary-stat.is-overdue.is-active small { color: currentColor; }

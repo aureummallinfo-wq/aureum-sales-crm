@@ -5,8 +5,6 @@ const { deriveAureumEmail } = require('../user-email');
 const { notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
 const { parsePagination, PaginationValidationError } = require('../pagination');
 const { CoachingInputError, normalizeCoachingAction, transitionCoachingAction } = require('../manager-coaching');
-const { classifyFollowUpError, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('../followup-command-reliability');
-const { normalizePhoneEntries } = require('../phone-quality');
 const {
   ReportFilterError,
   activityMetrics,
@@ -84,13 +82,6 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (error instanceof PaginationValidationError) { json(res, 400, { error: error.message }); return { ok: false, value: null }; }
       throw error;
     }
-  }
-  function normalizeRequestedPhoneNumbers(body = {}) {
-    if (!Object.prototype.hasOwnProperty.call(body, 'phone_numbers')) return null;
-    if (!Array.isArray(body.phone_numbers)) throw new Error('Phone numbers must be provided as a list.');
-    const phoneNumbers = normalizePhoneEntries({ phoneNumbers: body.phone_numbers, maxEntries: 5 });
-    if (!phoneNumbers.length) throw new Error('Add at least one primary phone number.');
-    return phoneNumbers;
   }
   const PRESENCE_ONLINE_WINDOW_MS = 2 * 60 * 1000;
   const PRESENCE_AWAY_WINDOW_MS = 15 * 60 * 1000;
@@ -610,13 +601,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const body = await readBody(req);
       if (body.email !== undefined && body.email && !validateEmail(body.email)) return json(res, 422, { error: 'Enter a valid email address.' });
       if (body.phone !== undefined && !validatePhone(body.phone)) return json(res, 422, { error: 'Enter a valid phone number.' });
-      try {
-        const phoneNumbers = normalizeRequestedPhoneNumbers(body);
-        if (phoneNumbers) body.phone_numbers = phoneNumbers;
-      } catch (error) {
-        return json(res, 422, { error: error.message || 'Enter valid phone numbers.' });
-      }
-      const editable = ['full_name', 'phone', 'whatsapp_number', 'phone_numbers', 'email', 'city', 'area', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline', 'lead_source', 'priority', 'next_follow_up_at', 'status', 'financing_required', 'tags', 'closure_reason'];
+      const editable = ['full_name', 'phone', 'whatsapp_number', 'email', 'city', 'area', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline', 'lead_source', 'priority', 'next_follow_up_at', 'status', 'financing_required', 'tags', 'closure_reason'];
       if (body.status !== undefined && !statusTags.isValid(body.status)) return json(res,422,{error:'Invalid lead status.'});
       const patch = Object.fromEntries(editable.filter(field => body[field] !== undefined).map(field => [field, field === 'financing_required' ? Boolean(body[field]) : field === 'tags' ? normalizeTags(body[field]) : body[field]]));
       const lead = await repository.updateLead(workspaceId, current.id, user, patch);
@@ -790,24 +775,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const customerMatch = pathname.match(/^\/api\/customers\/([^/]+)$/);
     if (customerMatch && req.method === 'GET') { if (!user) return unauthenticated(res); const customer = await repository.getCustomer(workspaceId, customerMatch[1]); if (!customer) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, customer)) return deny(res, 'Access denied - customer is outside your ownership scope'); return json(res, 200, { data: customerView(customer), notes: await repository.listCustomerNotes(workspaceId, customer.id, user), timeline: await repository.listCustomerActivities(workspaceId, customer.id), followUps: (await repository.listCustomerFollowUpHistory(workspaceId, customer.id, user)).map(followUpView) }); }
     if (customerMatch && req.method === 'DELETE') { if (!role(user, ['super_admin'], res)) return true; const customer = await repository.getCustomer(workspaceId, customerMatch[1]); if (!customer) return json(res, 404, { error: 'Customer not found' }); const deleted = await repository.deleteCustomer(workspaceId, customer.id, user); return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Customer not found' }); }
-    if (customerMatch && req.method === 'PATCH') {
-      if (!user) return unauthenticated(res);
-      const current = await repository.getCustomer(workspaceId, customerMatch[1]);
-      if (!current) return json(res, 404, { error: 'Customer not found' });
-      if (!canView(user, current)) return deny(res, 'Access denied - customer is outside your ownership scope');
-      const body = await readBody(req);
-      if (body.email !== undefined && body.email && !validateEmail(String(body.email))) return json(res, 422, { error: 'Enter a valid email address.' });
-      if (body.phone !== undefined && !validatePhone(String(body.phone))) return json(res, 422, { error: 'Enter a valid phone number.' });
-      try {
-        const phoneNumbers = normalizeRequestedPhoneNumbers(body);
-        if (phoneNumbers) body.phone_numbers = phoneNumbers;
-      } catch (error) {
-        return json(res, 422, { error: error.message || 'Enter valid phone numbers.' });
-      }
-      if (body.customer_status !== undefined && !statusTags.isValid(body.customer_status)) return json(res, 422, { error: 'Invalid customer status.' });
-      const customer = await repository.updateCustomer(workspaceId, current.id, user, body);
-      return json(res, 200, { data: customerView(customer) });
-    }
+    if (customerMatch && req.method === 'PATCH') { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerMatch[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied - customer is outside your ownership scope'); const body = await readBody(req); if (body.email !== undefined && body.email && !validateEmail(String(body.email))) return json(res, 422, { error: 'Enter a valid email address.' }); if (body.phone !== undefined && !validatePhone(String(body.phone))) return json(res, 422, { error: 'Enter a valid phone number.' }); if (body.customer_status !== undefined && !statusTags.isValid(body.customer_status)) return json(res,422,{error:'Invalid customer status.'}); const customer = await repository.updateCustomer(workspaceId, current.id, user, body); return json(res, 200, { data: customerView(customer) }); }
 
     const customerStatus = pathname.match(/^\/api\/customers\/([^/]+)\/status$/);
     if (customerStatus && req.method === 'PATCH') { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerStatus[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied - customer is outside your ownership scope'); const body = await readBody(req); const allowed = statusTags.values; if (body.status && (!statusTags.isValid(body.status) || !allowed.includes(body.status))) return json(res, 400, { error: 'Invalid customer status' }); const customer = await repository.changeCustomerStatus(workspaceId, current.id, user, body.status || current.customer_status, body.closure_reason); return json(res, 200, { data: customerView(customer) }); }
@@ -816,19 +784,14 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (customerAction) { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerAction[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied - customer is outside your ownership scope'); const action = customerAction[2]; if (action === 'timeline' && req.method === 'GET') return json(res, 200, { data: await repository.listCustomerActivities(workspaceId, current.id) }); if (action === 'notes' && req.method === 'GET') return json(res, 200, { data: await repository.listCustomerNotes(workspaceId, current.id) }); if (action === 'notes' && req.method === 'POST') { const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) return json(res, 400, { error: 'Note is required' }); try { notePlan(body); } catch(error) { return json(res,422,{error:error.message}); } return json(res, 201, { data: await repository.addCustomerNote(workspaceId, current.id, user, note, body) }); } if (action === 'follow-ups' && req.method === 'GET') return json(res, 200, { data: (await repository.listCustomerFollowUpHistory(workspaceId, current.id, user)).map(followUpView) }); if (action === 'follow-ups' && req.method === 'POST') { const body = await readBody(req); const raw = String(body.due_date || ''); const date = raw.match(/\d{4}-\d{2}-\d{2}/)?.[0] || new Date().toISOString().slice(0, 10); const time = raw.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i); const dueTime = String(body.due_time || (time ? `${String((Number(time[1]) + (time[3]?.toUpperCase() === 'PM' && Number(time[1]) < 12 ? 12 : 0)).toString().padStart(2, '0'))}:${time[2]}` : '10:00')); if (!validateIsoDate(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime)) return json(res, 422, { error: 'A valid due date and time are required.' }); try { validateFollowUpSchedule(date, dueTime); } catch (error) { return json(res, 422, { error: error.message }); } const followUp = await repository.createFollowUp(workspaceId, user, { customer_id: current.id, lead_id: current.lead_id, follow_up_type: body.type || 'General Follow-up', due_date: date, due_time: dueTime, priority: body.priority || 'Medium', notes: body.note || '' }); return json(res, 201, { data: { id: followUp.id, type: body.type || 'Phone call', due_date: body.due_date || date, due_time: dueTime, agent: followUp.assigned_agent, status: followUp.status, note: body.note || '' }, followUp: followUpView(followUp) }); } return json(res, 405, { error: 'Method not allowed' }); }
 
     if (req.method === 'GET' && (pathname === '/api/follow-ups' || pathname === '/api/follow-ups/my')) {
-      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'project_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'project_manager', 'hr'], res, 'follow-ups')) return true;
+      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'hr'], res, 'follow-ups')) return true;
       const paging = paginationRequest(url, res); if (!paging.ok) return true;
-      const requestedDates = ['customStart', 'customEnd', 'selectedDate'].map(name => [name, url.searchParams.get(name) || '']);
-      const invalidDate = requestedDates.find(([, value]) => value && !validateIsoDate(value));
-      if (invalidDate) return json(res, 422, { error: `${invalidDate[0]} must use YYYY-MM-DD.` });
-      const requestedDateFilter = url.searchParams.get('date') || '';
-      if (requestedDateFilter && !['all', 'today', 'yesterday', 'tomorrow', 'week', 'month', 'overdue', 'custom'].includes(requestedDateFilter)) return json(res, 422, { error: 'Choose a valid follow-up date filter.' });
       const requestedSortKey = url.searchParams.get('sortKey') || 'dueDate';
       const sortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(requestedSortKey) ? requestedSortKey : 'dueDate';
       const sortDirection = url.searchParams.get('sortDirection') === 'desc' ? 'desc' : 'asc';
       const result = await repository.listFollowUps({
         workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), includeCompleted: true, notify: true,
-        search: url.searchParams.get('q') || '', status: url.searchParams.get('status') || '', dateFilter: requestedDateFilter,
+        search: url.searchParams.get('q') || '', status: url.searchParams.get('status') || '', dateFilter: url.searchParams.get('date') || '',
         customStart: url.searchParams.get('customStart') || '', customEnd: url.searchParams.get('customEnd') || '', selectedDate: url.searchParams.get('selectedDate') || '',
         agentId: url.searchParams.get('agentId') || '', type: url.searchParams.get('type') || '', taskType: url.searchParams.get('taskType') || '', taskGroup: url.searchParams.get('taskGroup') || '', overdueTask: url.searchParams.get('overdueTask') || '', leadStatus: url.searchParams.get('leadStatus') || '',
         priority: url.searchParams.get('priority') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '',
@@ -924,16 +887,11 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const followUp = pathname.match(/^\/api\/follow-ups\/([^/]+)$/); const followUpAction = pathname.match(/^\/api\/follow-ups\/([^/]+)\/(reschedule|complete|missed|cancel|notes|activity|task-centre)$/);
     if (followUp || followUpAction) { if (!user) return unauthenticated(res); if (!canAccessScreen(user, 'follow-ups')) return deny(res); const identifier = (followUp || followUpAction)[1]; const item = await repository.getFollowUp(workspaceId, identifier); if (!item) return json(res, 404, { error: 'Follow-up not found' }); if (followUp && req.method === 'DELETE') { if (!role(user, ['super_admin'], res)) return true; const deleted = await repository.deleteFollowUp(workspaceId, item.id, user); return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Follow-up not found' }); } if (!canView(user, item)) return deny(res, 'Access denied - follow-up is outside your ownership scope'); if (followUp && req.method === 'GET') { const [activity, notes, timeline, followUps] = await Promise.all([repository.listFollowUpActivities(workspaceId, item.id), item.customer_id ? repository.listCustomerNotes(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id ? repository.listCustomerActivities(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id && repository.listCustomerFollowUpHistory ? repository.listCustomerFollowUpHistory(workspaceId, item.customer_id, user) : Promise.resolve([])]); return json(res, 200, { data: followUpView(item), activity, notes, timeline, followUps: followUps.map(followUpView) }); } if (followUp && req.method === 'PATCH') { const body = await readBody(req); if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res,422,{error:'Choose a valid time.'}); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) return json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return json(res, 200, { data: followUpView(await repository.updateFollowUp(workspaceId, item.id, user, body)) }); } const action = followUpAction[2]; if (action === 'activity' && req.method === 'GET') return json(res, 200, { data: await repository.listFollowUpActivities(workspaceId, item.id) }); const body = await readBody(req); if (action === 'task-centre' && req.method === 'PATCH') {
       try {
-        const suppliedKey = req.headers?.['idempotency-key'] || body.idempotency_key || '';
-        const idempotencyKey = normalizeFollowUpIdempotencyKey(suppliedKey || legacyFollowUpIdempotencyKey(item.id, body));
-        const rawIfMatch = String(req.headers?.['if-match'] || body.expected_updated_at || item.updated_at || '').trim();
-        const expectedUpdatedAt = rawIfMatch.replace(/^W\//i, '').replace(/^"|"$/g, '');
-        const updated = await repository.saveFollowUpTaskCentre(workspaceId, item.id, user, body, { idempotencyKey, expectedUpdatedAt });
-        return updated ? json(res, 200, { data: followUpView(updated), meta: { idempotentReplay: Boolean(updated.idempotent_replay), commandId: updated.command_id || null } }) : json(res, 404, { error: 'Follow-up not found' });
+        const updated = await repository.saveFollowUpTaskCentre(workspaceId, item.id, user, body);
+        return updated ? json(res, 200, { data: followUpView(updated) }) : json(res, 404, { error: 'Follow-up not found' });
       } catch (error) {
-        const failure = classifyFollowUpError(error);
-        if (failure.retryable) res.setHeader?.('Retry-After', '2');
-        return json(res, failure.status, failure.toResponse());
+        const conflict = /closed|cancelled|cannot be restored/i.test(error.message || '');
+        return json(res, conflict ? 409 : 422, { error: error.message });
       }
     } if (action === 'notes' && req.method === 'POST') {
       const note=safeText(body.note,2000); if(!note)return json(res,400,{error:'Note is required'});

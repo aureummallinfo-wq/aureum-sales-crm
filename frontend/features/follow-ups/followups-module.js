@@ -1201,6 +1201,60 @@
   setInterval(() => {
     if (canAutoRefreshFollowups()) refreshList().catch(() => {});
   }, 60000);
+  function findFollowupForRecord({ leadId = '', customerId = '', followUpId = '' } = {}) {
+    const source = [
+      ...(state.followups?.items || []),
+      ...(state.customerDetail?.followUps || state.customerDetail?.follow_ups || [])
+    ];
+    return source.find(item => (followUpId && String(item.id) === String(followUpId))
+      || (customerId && String(item.customer_id || item.customerId) === String(customerId))
+      || (leadId && String(item.lead_id || item.leadId) === String(leadId)));
+  }
+
+  function openTaskForRecord({ leadId = '', customerId = '', followUpId = '', view = 'add' } = {}) {
+    const item = findFollowupForRecord({ leadId, customerId, followUpId });
+    if (item?.id) {
+      openSchedule(item.id, 'reschedule', {
+        drawerView: view === 'history' ? 'history' : 'task',
+        focusTarget: view === 'history' ? 'history' : 'next',
+        taskAnchor: view === 'history' ? '' : 'next'
+      });
+      return true;
+    }
+    if (view === 'history') {
+      showToast('No task history is available for this record yet.');
+      return false;
+    }
+    rememberFollowupDrawerOpener();
+    state.followupPrefill = { lead_id: leadId || '', customer_id: customerId || '' };
+    state.followupDetail = null;
+    state.drawer = 'create-followup';
+    stateForModule().form = '';
+    stateForModule().drawerView = 'task';
+    render();
+    focusFollowupDrawer();
+    ensureCustomerOptions();
+    return true;
+  }
+
+  window.AureumTaskNavigation = { openForRecord: openTaskForRecord };
+  const baseFollowupsRenderer = renderFollowupsModule;
+  renderFollowupsModule = function renderFollowupsWithNoActivityCard() {
+    const html = baseFollowupsRenderer();
+    const noActivity = items().filter(item => Boolean(item.needs_action)).length;
+    const stat = `<div class="followup-summary-stat followup-summary-stat-needs-action"><span>New / No Activity</span><small>Needs first action</small><strong>${esc(noActivity)}</strong></div>`;
+    return html.replace('<div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">', `<div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${stat}`);
+  };
+  const baseFollowupDrawerRenderer = renderFollowupDrawerModule;
+  renderFollowupDrawerModule = function renderFollowupDrawerWithTaskHistoryOnly() {
+    const html = baseFollowupDrawerRenderer();
+    return html
+      .replace(/\s*<button type="button" class="followup-action-hub-card is-recent"[\s\S]*?<\/button>/, '')
+      .replace(/<button type="button" class="[^"]*"[^>]*data-followup-hub-action="recent"[\s\S]*?<\/button>/, '')
+      .replace(' class="followup-primary-tabs is-three-column"', ' class="followup-primary-tabs"')
+      .replace('>Review / Remarks<', '>Task History<')
+      .replace('>View Review / Remarks<', '>View Task History<');
+  };
   window.renderFollowups = renderFollowupsModule;
   window.renderFollowupDrawer = renderFollowupDrawerModule;
   window.AureumFollowUpRuntime = {

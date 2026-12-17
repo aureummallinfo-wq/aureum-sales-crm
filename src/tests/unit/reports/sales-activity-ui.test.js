@@ -68,7 +68,7 @@ test('Activity matrix fills all ten hours and derives every displayed total from
   ], { workingTotal: 3 }, { filters: { agentId: 'all' }, data: { filters: { agents: [] } } });
   const body = html.match(/<tbody>(.*?)<\/tbody>/s)?.[1] || '';
   assert.equal((body.match(/<tr>/g) || []).length, 10);
-  assert.match(html, /<th data-label="Hour">Working-day total<\/th><td data-label="Calls">2<\/td><td data-label="Meetings">0<\/td><td data-label="Messages">1<\/td><td data-label="Visits">0<\/td><td data-label="Follow-ups">0<\/td><td data-label="Total"><strong>3<\/strong>/);
+  assert.match(html, /<th>Working-day total<\/th><td>2<\/td><td>0<\/td><td>1<\/td><td>0<\/td><td>0<\/td><td><strong>3<\/strong>/);
   assert.doesNotMatch(html, /does not match the displayed matrix/);
   assert.match(renderHourly([], { workingTotal: 1 }, {}), /does not match the displayed matrix/);
 });
