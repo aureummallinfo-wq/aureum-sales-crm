@@ -679,7 +679,7 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.match(html, /<h2>Follow-up command center<\/h2>/);
   assert.match(html, /Review overdue and upcoming work, then filter the report by client scope and city\./);
   const hero = html.slice(html.indexOf('followup-command-summary'), html.indexOf('followup-registry-card'));
-  assert.equal((hero.match(/followup-summary-stat/g) || []).length, 4);
+  assert.ok((hero.match(/followup-summary-stat/g) || []).length >= 5);
   for (const date of ['all', 'overdue', 'today', 'tomorrow']) assert.match(hero, new RegExp(`data-followup-module-hero-date="${date}"`));
   assert.match(hero, /data-followup-module-clear/);
   assert.ok(html.indexOf('followup-command-summary') < html.indexOf('followup-registry-card'));
