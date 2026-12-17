@@ -1440,19 +1440,27 @@ function createNeonRepository(sql) {
   // A first user task/note/follow-up makes a New opportunity Contacted and
   // clears the assignment's New / No Activity state. This intentionally uses
   // direct status/tag updates instead of the terminal transition function.
-  async function markOpportunityWorked(workspace, identifier, actor, trigger = 'activity') {
+  async function markOpportunityWorked(workspace, identifier, actor, trigger = 'activity', { transitionStatus = true } = {}) {
     const current = await getLead(workspace, identifier);
     if (!current || !canViewOwnedRecord(actor, current)) return current;
     const normalizedStatus = statusTags.normalize(current.status);
     const hasNewTag = normalizeTags(current.tags).some(tag => String(tag).toLowerCase() === 'new');
-    if (!statusTags.isTerminal(current.status, current.tags) && (normalizedStatus === 'New' || hasNewTag)) {
-      const leadId = await resolveLeadId(workspace, current.id);
-      const statusRows = await sql.query('SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name=$2 LIMIT 1', [workspace, 'Contacted']);
-      if (leadId && statusRows[0]?.id) {
-        const tags = statusTags.withStatus(current.tags, ['Contacted']);
-        const serializedTags = JSON.stringify(tags);
+    const shouldTransition = transitionStatus && normalizedStatus === 'New';
+    const leadId = await resolveLeadId(workspace, current.id);
+    if (!statusTags.isTerminal(current.status, current.tags) && leadId && (shouldTransition || hasNewTag)) {
+      const tags = shouldTransition
+        ? statusTags.withStatus(current.tags, ['Contacted'])
+        : normalizeTags(current.tags).filter(tag => String(tag).toLowerCase() !== 'new');
+      const serializedTags = JSON.stringify(tags);
+      const statusRows = shouldTransition
+        ? await sql.query('SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name=$2 LIMIT 1', [workspace, 'Contacted'])
+        : [];
+      if (shouldTransition && statusRows[0]?.id) {
         await sql.query("UPDATE crm.leads SET status_id=$1, metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),'{tags}',$2::jsonb,true), updated_at=now() WHERE workspace_id=$3 AND id=$4 AND deleted_at IS NULL", [statusRows[0].id, serializedTags, workspace, leadId]);
         await sql.query("UPDATE crm.customers SET customer_status=$1, metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),'{tags}',$2::jsonb,true), updated_at=now() WHERE workspace_id=$3 AND lead_id=$4 AND deleted_at IS NULL", ['Contacted', serializedTags, workspace, leadId]);
+      } else if (!shouldTransition) {
+        await sql.query("UPDATE crm.leads SET metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),'{tags}',$1::jsonb,true), updated_at=now() WHERE workspace_id=$2 AND id=$3 AND deleted_at IS NULL", [serializedTags, workspace, leadId]);
+        await sql.query("UPDATE crm.customers SET metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),'{tags}',$1::jsonb,true), updated_at=now() WHERE workspace_id=$2 AND lead_id=$3 AND deleted_at IS NULL", [serializedTags, workspace, leadId]);
       }
     }
     await markLeadAssignmentActioned(workspace, current.id, actor, trigger);
@@ -1790,7 +1798,7 @@ function createNeonRepository(sql) {
         await transitionOpportunity(workspace,identifier,actor,plan.terminal_status,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'lead');
         const saved = await pipeline.saveNote(workspace,actor,{leadId:id,note:description,plan:{...plan,tag:undefined,tags:[],schedule:null}});
         await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_note_added');
-        if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, 'lead_note_added'); return saved;
+        if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, 'lead_note_added', { transitionStatus: activityType === 'Note added' }); return saved;
       }
       if (!closed && plan.contacted && plan.schedule) await convertLeadToCustomer(workspace,identifier,actor);
       const saved = await pipeline.saveNote(workspace,actor,{leadId:id,note:description,plan});
@@ -1799,7 +1807,7 @@ function createNeonRepository(sql) {
     }
     const activity = await pipeline.recordActivity(workspace,actor,{leadId:id,type:activityType,description,metadata});
     await markLeadAssignmentActioned(workspace, identifier, actor, activityType || 'lead_activity');
-    if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, activityType || 'lead_activity'); return activity;
+    if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, activityType || 'lead_activity', { transitionStatus: activityType === 'Note added' }); return activity;
   }
 
   async function convertLeadToCustomer(workspace, identifier, actor) {
@@ -2142,11 +2150,11 @@ function createNeonRepository(sql) {
     if (terminalStatus) {
       await transitionOpportunity(workspace,item.lead_id,actor,terminalStatus,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'lead');
       await pipeline.saveNote(workspace,actor,{leadId,customerId,followUpId:await resolveFollowUpId(workspace,identifier),note,plan:{...plan,tag:undefined,tags:[],schedule:null}});
-      await markOpportunityWorked(workspace, item.lead_id, actor, 'follow_up_note_added');
+      await markLeadAssignmentActioned(workspace, item.lead_id, actor, 'follow_up_note_added');
       return getFollowUp(workspace,identifier);
     }
     await pipeline.saveNote(workspace,actor,{leadId,customerId,followUpId:await resolveFollowUpId(workspace,identifier),note,plan});
-    await markOpportunityWorked(workspace, item.lead_id, actor, 'follow_up_note_added');
+    await markLeadAssignmentActioned(workspace, item.lead_id, actor, 'follow_up_note_added');
     return getFollowUp(workspace,identifier);
   }
 
@@ -2518,7 +2526,7 @@ function createNeonRepository(sql) {
     if (existing[0]) {
       await updateFollowUp(workspace,existing[0].legacy_id || existing[0].id,actor,{...input,reopen:true});
       await pipeline.consolidate(workspace,actor,existing[0].id);
-      await markOpportunityWorked(workspace, customer.lead_id, actor, 'follow_up_updated');
+      await markLeadAssignmentActioned(workspace, customer.lead_id, actor, 'follow_up_updated');
       return getFollowUp(workspace,existing[0].legacy_id || existing[0].id);
     }
     // All creation routes use this key, so concurrent saves share the existing unique constraint.
@@ -2544,7 +2552,7 @@ function createNeonRepository(sql) {
     await pipeline.refreshNextAction(workspace,leadId,customerId);
     const created = await getFollowUp(workspace,legacyId);
     await createFollowUpNotification(workspace,followUpId,agentId,'follow_up_due',created);
-    await markOpportunityWorked(workspace, customer.lead_id, actor, 'follow_up_scheduled');
+    await markLeadAssignmentActioned(workspace, customer.lead_id, actor, 'follow_up_scheduled');
     return created;
   }
 

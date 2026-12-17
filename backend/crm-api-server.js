@@ -387,12 +387,13 @@ function memoryNeedsAction(record) {
 function memoryWorkActivity(activityType) {
   return /^(Note added|Call|Meeting|Message|SMS|WhatsApp|Email|Site Visit|Follow-up|Task)/i.test(String(activityType || '').trim());
 }
-function markMemoryOpportunityWorked(user, lead, customer = null) {
+function markMemoryOpportunityWorked(user, lead, customer = null, { transitionStatus = true } = {}) {
   if (!lead) return;
   const now = new Date().toISOString();
-  const wasNew = statusTags.normalize(lead.status) === 'New'
-    || (Array.isArray(lead.tags) && lead.tags.some(tag => String(tag).toLowerCase() === 'new'));
-  if (!statusTags.isTerminal(lead.status, lead.tags) && wasNew) {
+  const normalizedStatus = statusTags.normalize(lead.status);
+  const hasNewTag = Array.isArray(lead.tags) && lead.tags.some(tag => String(tag).toLowerCase() === 'new');
+  const wasNew = normalizedStatus === 'New' || hasNewTag;
+  if (!statusTags.isTerminal(lead.status, lead.tags) && transitionStatus && normalizedStatus === 'New') {
     lead.status = 'Contacted';
     lead.tags = statusTags.withStatus(lead.tags, ['Contacted']);
     if (customer) {
@@ -400,6 +401,7 @@ function markMemoryOpportunityWorked(user, lead, customer = null) {
       customer.tags = statusTags.withStatus(customer.tags, ['Contacted']);
     }
   }
+  if (!transitionStatus && hasNewTag && normalizedStatus !== 'New') lead.tags = lead.tags.filter(tag => String(tag).toLowerCase() !== 'new');
   lead.needs_action = false;
   lead.first_action_at = lead.first_action_at || now;
   lead.assignment_first_action_at = lead.assignment_first_action_at || now;
@@ -427,7 +429,7 @@ function addLeadActivity(leadId, userId, activityType, description, metadata = {
   const lead = leads.find(item => item.id === leadId);
   const customer = customers.find(item => item.lead_id === leadId) || null;
   const user = users.find(item => item.id === userId);
-  if (lead && user && memoryWorkActivity(activityType)) markMemoryOpportunityWorked(user, lead, customer);
+  if (lead && user && memoryWorkActivity(activityType)) markMemoryOpportunityWorked(user, lead, customer, { transitionStatus: activityType === 'Note added' });
   memoryFollowUpWorkflow().touch(leadId,null,userId,activityType,description);
 }
 
