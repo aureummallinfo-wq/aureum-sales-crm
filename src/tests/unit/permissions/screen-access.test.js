@@ -25,7 +25,7 @@ test('a Super Admin can grant an HR user operational screens without granting ad
   assert.equal(hasCompanyDataAccess(hr), false);
 });
 
-test('HR screens are individually configurable only for HR and remain intrinsic for Super Admin', () => {
+test('HR screens are individually configurable only for HR and excluded from Super Admin defaults', () => {
   const hr = { id: 'usr_hr', role: 'hr', screen_access: ['dashboard', 'hr-attendance', 'hr-leave'] };
   const salesAgent = { id: 'usr_sales', role: 'sales_agent', screen_access: ['dashboard', 'hr-attendance'] };
   const superAdmin = { id: 'usr_admin', role: 'super_admin', screen_access: ['dashboard'] };
@@ -35,7 +35,8 @@ test('HR screens are individually configurable only for HR and remain intrinsic 
   assert.equal(canAccessScreen(hr, 'hr-payroll'), false);
   assert.deepEqual(normalizeScreenAccessForRole(['dashboard', 'hr-attendance'], 'sales_agent'), ['dashboard']);
   assert.equal(canAccessScreen(salesAgent, 'hr-attendance'), false);
-  assert.equal(canAccessScreen(superAdmin, 'hr-payroll'), true);
+  assert.equal(canAccessScreen(superAdmin, 'hr-payroll'), false);
+  assert.equal(canAccessOperationalRequest(superAdmin, '/api/hr/payroll', 'GET'), false);
 });
 
 test('HR API resources map to the same screen permission enforced by the portal', () => {
