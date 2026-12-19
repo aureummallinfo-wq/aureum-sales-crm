@@ -11,6 +11,7 @@ const routePermissions = {
   dashboard: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   leads: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
   'my-leads': ['SALES_AGENT'],
+  'lead-bank': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   'add-lead': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   customers: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   'follow-ups': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
@@ -45,7 +46,7 @@ function reportSectionForLocation(pathname = window.location?.pathname || '', se
   }
   return 'activity';
 }
-const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', reports: REPORT_SECTION_PATHS.activity, agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
+const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'lead-bank': '/lead-bank', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', reports: REPORT_SECTION_PATHS.activity, agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
 const screenForPath = Object.fromEntries(Object.entries(routePaths).map(([screen, path]) => [path, screen]));
 screenForPath['/reports'] = 'reports';
 REPORT_NAV_SECTIONS.forEach(section => { screenForPath[section.path] = 'reports'; });
@@ -193,6 +194,7 @@ function renderPortalContent() {
     switch (state.screen) {
       case 'leads': return renderLeads(false);
       case 'my-leads': return renderLeads(true);
+      case 'lead-bank': return window.renderLeadBank ? window.renderLeadBank() : pageHeader('Sales resource', 'Lead Bank', 'Loading protected member inventory.', '') + '<section class="card card-pad"><div class="empty-state">Loading Lead Bank…</div></section>';
       case 'meta-inbox': return window.renderMetaIntake ? window.renderMetaIntake() : renderDashboard();
       case 'add-lead': return renderAddLead();
       case 'customers': return renderCustomers();
@@ -279,6 +281,7 @@ function clearPortalData() {
   Object.assign(state, {
     dashboard: { loading: false, error: '', data: null },
     leads: collection(), customers: collection(), followups: { ...collection(), lastSuccessfulAt: 0 }, agents: collection(),
+    leadBank: { query: '', society: '', loading: false, error: '', results: [], matchType: '', claimingId: '', confirmedShared: {}, importFile: null, importFileBase64: '', importLoading: false, importError: '', preview: null, batches: [] },
     leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
     customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', source: '', city: '', clientType: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
@@ -385,13 +388,13 @@ function syncSidebarCollapsedDom() {
 const roleLabels = { SUPER_ADMIN: 'Super Admin', SALES_MANAGER: 'Sales Manager', SALES_AGENT: 'Sales Executive', HR: 'HR', PROJECT_MANAGER: 'Project Manager' };
 const isSalesManagerRole = role => ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(String(role || '').toUpperCase());
 const navByRole = {
-  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
-  SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
-  SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['my-leads', 'Leads', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['add-lead', 'Add New Lead', 'plus'], ['tasks', 'Tasks', 'calendar'], ['my-account', 'My Account', 'users']],
+  SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
+  SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
+  SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['my-leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['add-lead', 'Add New Lead', 'plus'], ['tasks', 'Tasks', 'calendar'], ['my-account', 'My Account', 'users']],
   HR: [['dashboard', 'Dashboard', 'dashboard'], ['follow-ups', 'Follow-up', 'followups'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']],
-  PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']]
+  PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']]
 };
-const configurableNavigation = [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['my-leads', 'Leads', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']];
+const configurableNavigation = [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['my-leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']];
 function badge(status) {
   if (window.AureumUI?.render?.statusBadge) return window.AureumUI.render.statusBadge(status);
   const normalized = status.toLowerCase();
@@ -639,7 +642,7 @@ function renderSidebarNavigation() {
   };
   const groups = [
     { label: 'Overview', ids: new Set(['dashboard', 'reports']) },
-    { label: 'Sales', ids: new Set(['leads', 'my-leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups']) },
+    { label: 'Sales', ids: new Set(['leads', 'my-leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups']) },
     { label: 'Team', ids: new Set(['tasks', 'agents', 'users']) },
     { label: 'Manage', ids: new Set(['access-control', 'settings', 'my-account']) }
   ];
@@ -753,7 +756,7 @@ function layout(content) {
 
 function screenLabel(screen) {
   if (screen === 'reports') return REPORT_NAV_SECTIONS.find(section => section.key === currentReportSection())?.label || 'Activity Report';
-  return ({dashboard: 'Dashboard', leads: 'Leads', 'my-leads': 'Leads', 'meta-inbox': 'Meta Intake', 'add-lead': 'Add New Lead', customers: 'Clients', 'follow-ups': 'Follow-up', tasks: 'Tasks', agents: 'Users', users: 'Users', 'my-account': 'My Account', 'change-password': 'Change Password', 'access-denied': 'Access Denied', settings: 'Settings', unauthorized: 'Access Denied'})[screen] || 'Dashboard';
+  return ({dashboard: 'Dashboard', leads: 'Leads', 'my-leads': 'Leads', 'lead-bank': 'Lead Bank', 'meta-inbox': 'Meta Intake', 'add-lead': 'Add New Lead', customers: 'Clients', 'follow-ups': 'Follow-up', tasks: 'Tasks', agents: 'Users', users: 'Users', 'my-account': 'My Account', 'change-password': 'Change Password', 'access-denied': 'Access Denied', settings: 'Settings', unauthorized: 'Access Denied'})[screen] || 'Dashboard';
 }
 
 function pageHeader(_eyebrow, title, subtitle, actions = '') { return `<div class="page-header"><div><h1>${title}</h1>${subtitle ? `<p class="page-subtitle">${subtitle}</p>` : ''}</div><div class="header-actions">${actions}</div></div>`; }
@@ -1118,6 +1121,7 @@ function navigate(screen) {
   render();
   if (screen === 'leads') loadLeads(false);
   if (screen === 'my-leads') loadLeads(true);
+  if (screen === 'lead-bank') window.loadLeadBank?.();
   if (screen === 'meta-inbox') window.loadMetaIntake?.();
   if (screen === 'customers') loadCustomers();
   if (screen === 'follow-ups') loadFollowups();
