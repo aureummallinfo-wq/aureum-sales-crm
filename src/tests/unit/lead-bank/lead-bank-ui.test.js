@@ -44,3 +44,9 @@ test('Lead Bank is wired into Sales navigation and the /lead-bank route', () => 
   assert.match(index, /features\/lead-bank\/lead-bank\.css/);
   assert.match(index, /features\/lead-bank\/lead-bank-module\.js/);
 });
+
+
+test('claimed Lead Bank records are part of the canonical Lead source vocabulary', () => {
+  const sources = read('frontend/features/leads/constants/lead-sources.js');
+  assert.match(sources, /'Lead Bank'/);
+});
