@@ -209,12 +209,19 @@ assert_supported_container_config() {
   test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$container_name")" = null || die 'Unexpected live OOM-killer setting.'
   test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$candidate_name")" = false || die 'Unexpected candidate OOM-killer setting.'
   current_host_config="${current_host_config/\"OomKillDisable\":null/\"OomKillDisable\":false}"
-  # Docker records an unset DNS configuration as either [] on older containers
-  # or null for CLI-created containers. Both mean no explicit resolver exists.
-  # Normalize only this exact default representation before parity comparison.
-  test "$(docker inspect -f '{{json .HostConfig.Dns}}' "$container_name")" = '[]' || die 'Unexpected live DNS default representation.'
-  test "$(docker inspect -f '{{json .HostConfig.Dns}}' "$candidate_name")" = null || die 'Unexpected candidate DNS default representation.'
-  current_host_config="${current_host_config/\"Dns\":[]/\"Dns\":null}"
+  # Docker serializes an unset DNS configuration as [] or null, depending on
+  # the container creation path. Both mean no explicit resolver. Reject every
+  # other representation before normalizing only these no-resolver defaults.
+  local dns_container='' dns_value=''
+  for dns_container in "$container_name" "$candidate_name"; do
+    dns_value="$(docker inspect -f '{{json .HostConfig.Dns}}' "$dns_container")"
+    case "$dns_value" in
+      null|'[]') ;;
+      *) die "Container ${dns_container} has an explicit or unsupported DNS configuration; refusing to normalize it." ;;
+    esac
+  done
+  current_host_config="$(printf '%s' "$current_host_config" | sed 's/\"Dns\":\[\]/\"Dns\":null/g')"
+  candidate_host_config="$(printf '%s' "$candidate_host_config" | sed 's/\"Dns\":\[\]/\"Dns\":null/g')"
   test "$current_host_config" = "$candidate_host_config" || die 'Current HostConfig contains an unsupported security, resource, log, restart, mount, network, or runtime setting; candidate parity failed closed.'
   for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr; do
     current_value="$(container_config_value "$container_name" "$field")"
