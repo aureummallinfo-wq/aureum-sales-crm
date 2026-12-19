@@ -3805,7 +3805,7 @@ function createNeonRepository(sql) {
               matched.normalized_e164 AS matched_phone_e164,
               matched.source_field AS matched_phone_source,
               coalesce(matched.raw_number,display_phone.raw_number) AS display_phone,
-              CASE WHEN r.claimed_by=$5::uuid THEN linked.legacy_id ELSE NULL END AS own_lead_id,
+              CASE WHEN r.claimed_by=$5::uuid THEN coalesce(linked.legacy_id, linked.id::text) ELSE NULL END AS own_lead_id,
               EXISTS (
                 SELECT 1
                   FROM crm.lead_bank_phones bank_phone
