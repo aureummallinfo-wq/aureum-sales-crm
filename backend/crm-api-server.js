@@ -9,6 +9,7 @@ const { canViewOwnedRecord, validateEmail, validatePhone, validateIsoDate, safeT
 const { syncCrmSnapshot } = require('./db/neon-state-sync');
 const { createNeonRepository } = require('./db/neon-repository');
 const { createRelationalApi } = require('./db/relational-api');
+const { createHrApi, createMemoryHrStore, createSqlHrStore, isIclockPath } = require('./hr-attendance');
 const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
@@ -86,6 +87,9 @@ const MAX_ACTIVE_API_REQUESTS = positiveInteger(process.env.AUREUM_MAX_ACTIVE_RE
 let activeApiRequests = 0;
 let NEON_WORKSPACE_ID = null;
 let RELATIONAL_API = null;
+let HR_API = null;
+let MEMORY_HR_API = null;
+function getMemoryHrApi() { if (!MEMORY_HR_API) MEMORY_HR_API = createHrApi({ store: createMemoryHrStore({ seedDemo: true }), json, readBody, sendText }); return MEMORY_HR_API; }
 const NEON_STATE_ID = 'default';
 const NEON_WORKSPACE_LEGACY_ID = String(process.env.AUREUM_WORKSPACE_ID || 'workspace_default').trim();
 // Local development can run as a single API process with a small atomic JSON
@@ -1519,6 +1523,12 @@ function json(res, status, payload, headers = {}) {
   res.end(JSON.stringify(payload));
 }
 
+function sendText(res, status, body, headers = {}) {
+  if (res.writableEnded) return;
+  res.writeHead(status, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
+  res.end(body);
+}
+
 function csvCell(value) {
   const text = String(value ?? '');
   return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
@@ -1737,6 +1747,20 @@ async function handle(req, res) {
     if (!isAllowedFrontendOrigin(req.headers.origin, req)) { json(res, 403, { error: 'Request origin is not allowed.' }); return; }
     res.writeHead(204, { ...corsHeaders(req), 'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Idempotency-Key, If-Match, X-Aureum-Webhook-Secret, X-Aureum-Portal-Scope, X-Aureum-File-Name', 'Access-Control-Max-Age': '600' });
     res.end();
+    return;
+  }
+  if (isIclockPath(url.pathname)) {
+    try {
+      await ensureDatabaseReady();
+      const iclockApi = HR_API || getMemoryHrApi();
+      // Read the body as raw text (ATTLOG is not JSON)
+      const rawBody = await new Promise((resolve, reject) => { const chunks = []; let size = 0; req.on('data', chunk => { size += chunk.length; if (size > 500000) { req.destroy(); reject(new Error('body too large')); } else chunks.push(chunk); }); req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8'))); req.on('error', reject); });
+      const readRawBody = () => Promise.resolve(rawBody);
+      await iclockApi.handleIclock(req, res, url, NEON_WORKSPACE_ID || 'local', { readRawBody, clientIp: clientAddress(req, process.env.VERCEL === '1') });
+    } catch (error) {
+      if (!res.writableEnded) { res.writeHead(500); res.end('ERROR: internal'); }
+      console.error('iclock error:', error.message);
+    }
     return;
   }
   if (!url.pathname.startsWith('/api/')) { staticFile(res, url.pathname); return; }
@@ -1970,6 +1994,13 @@ async function handle(req, res) {
   if (req.method === 'GET' && url.pathname === '/api/auth/permissions') {
     const user = requireAuth(req, res);
     if (user) json(res, 200, { role: user.role, permissions: effectiveScreenAccess(user) });
+    return;
+  }
+
+  if (url.pathname === '/api/hr' || url.pathname.startsWith('/api/hr/')) {
+    const hrApi = HR_API || getMemoryHrApi();
+    await hrApi.handle(req, res, url, currentUser(req), NEON_WORKSPACE_ID || 'local');
+    req.__aureumRelationalHandled = true;
     return;
   }
 
@@ -3314,6 +3345,7 @@ async function initializeDatabase() {
     ADD COLUMN IF NOT EXISTS locked_until timestamptz`);
   NEON_WORKSPACE_ID = await NEON_REPOSITORY.workspaceId(NEON_WORKSPACE_LEGACY_ID);
   if (!NEON_WORKSPACE_ID) throw new Error('Aureum CRM workspace is missing; run the database migration before starting the API.');
+const { createHrApi, createMemoryHrStore, createSqlHrStore, isIclockPath } = require('./hr-attendance');
   RELATIONAL_API = createRelationalApi({ repository: NEON_REPOSITORY, workspaceId: NEON_WORKSPACE_ID, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword, temporaryPasswordExpiry, leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, spreadsheetToRows, crmTimezone: CRM_TIMEZONE, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET });
   // The normalized crm schema is authoritative whenever a database is configured.
   // Do not hydrate the legacy compatibility snapshot here: doing so can load
@@ -3338,6 +3370,7 @@ function ensureDatabaseReady() {
     neonSchemaPromise = null;
     NEON_WORKSPACE_ID = null;
     RELATIONAL_API = null;
+    HR_API = null;
     databaseRetryAt = Date.now() + DATABASE_RETRY_DELAY_MS;
     console.error('CRM database initialization failed:', { code: error.code || error.name, message: String(error.message || '').replace(/postgres(?:ql)?:\/\/[^\s)'"]+/gi, '[redacted database URL]').slice(0, 300) });
     throw error;

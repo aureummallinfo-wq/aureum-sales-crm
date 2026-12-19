@@ -75,7 +75,21 @@ const REQUIRED_OBJECTS = [
   ['047_lead_bank.sql', 'table', 'crm.lead_bank_phones'],
   ['047_lead_bank.sql', 'table', 'crm.lead_bank_claim_receipts'],
   ['047_lead_bank.sql', 'function', 'crm.publish_lead_bank_batch(uuid,uuid,uuid)'],
-  ['047_lead_bank.sql', 'function', 'crm.claim_lead_bank_record(uuid,uuid,uuid,text,text,integer,text,boolean)']
+  ['047_lead_bank.sql', 'function', 'crm.claim_lead_bank_record(uuid,uuid,uuid,text,text,integer,text,boolean)'],
+  ['049_hr_attendance.sql', 'table', 'crm.hr_shifts'],
+  ['049_hr_attendance.sql', 'table', 'crm.hr_employees'],
+  ['049_hr_attendance.sql', 'table', 'crm.hr_roster'],
+  ['049_hr_attendance.sql', 'table', 'crm.hr_devices'],
+  ['049_hr_attendance.sql', 'table', 'crm.hr_punches'],
+  ['049_hr_attendance.sql', 'table', 'crm.hr_device_users'],
+  ['049_hr_attendance.sql', 'table', 'crm.hr_corrections'],
+  ['049_hr_attendance.sql', 'table', 'crm.hr_leaves'],
+  ['049_hr_attendance.sql', 'table', 'crm.hr_holidays'],
+  ['050_hr_payroll.sql', 'table', 'crm.hr_leave_quotas'],
+  ['050_hr_payroll.sql', 'table', 'crm.hr_overtime'],
+  ['050_hr_payroll.sql', 'table', 'crm.hr_shift_swaps'],
+  ['050_hr_payroll.sql', 'table', 'crm.hr_payroll_periods'],
+  ['050_hr_payroll.sql', 'table', 'crm.hr_payslips']
 ];
 const REQUIRED_INVARIANTS = [
   {
