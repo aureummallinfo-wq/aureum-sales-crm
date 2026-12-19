@@ -746,6 +746,40 @@
     });
   }
 
+  function leadActionMenu(lead) {
+    const id = escape(lead.id);
+    const management = canManage() ? `<button data-leads-action="assign" data-lead-id="${id}">Assign / reassign</button>` : '';
+    return `<details class="lead-action-menu"><summary class="table-action" aria-label="Actions for ${escape(lead.full_name)}">Actions <span aria-hidden="true">?</span></summary><div class="lead-action-options"><button data-leads-open="${id}">Open details</button><button data-leads-action="edit" data-lead-id="${id}">Edit lead</button><button data-leads-action="call" data-lead-id="${id}">Call lead</button><button data-leads-action="whatsapp" data-lead-id="${id}">Open WhatsApp</button><button data-leads-action="status" data-lead-id="${id}">Update status</button>${management}<button data-leads-action="customer" data-lead-id="${id}">${linkedCustomerId(lead) ? 'Customer profile' : 'Create customer'}</button><button data-leads-action="add-task" data-lead-id="${id}">Add task</button><button data-leads-action="task-history" data-lead-id="${id}">Task history</button></div></details>`;
+  }
+
+
+  const baseLeadDrawerRenderer = renderLeadDrawerModule;
+  renderLeadDrawerModule = function renderLeadDrawerWithTaskNavigation() {
+    const html = baseLeadDrawerRenderer();
+    const lead = currentLead();
+    if (!lead || !html.includes('lead-detail-drawer')) return html;
+    const id = escape(lead.id);
+    const taskButtons = `<div class="drawer-section"><div class="drawer-section-label">Lead work</div><div class="drawer-action-row"><button class="btn btn-gold btn-sm" data-leads-action="add-task" data-lead-id="${id}">Add task</button><button class="btn btn-secondary btn-sm" data-leads-action="task-history" data-lead-id="${id}">Task history</button></div></div>`;
+    return html
+      .replace(/<button class="btn btn-secondary btn-sm" data-leads-action="follow-up"[^>]*>Schedule follow-up<\/button>/, '')
+      .replace('>Activity <span>', '>Task History <span>')
+      .replace('</aside>', `${taskButtons}</aside>`);
+  };
+  const baseLeadRegistryRenderer = renderLeadsModule;
+  renderLeadsModule = function renderLeadsWithNeedsActionCard(my = false) {
+    const html = baseLeadRegistryRenderer(my);
+    const records = typeof leadModuleItems === 'function' ? leadModuleItems(my) : (state.leads?.items || []);
+    const noActivity = records.filter(lead => Boolean(lead.needs_action)).length;
+    return html.replace('<section class="grid grid-4 lead-summary-grid">', `<section class="grid grid-4 lead-summary-grid">${summaryCard('New / No Activity', noActivity, 'Current page - needs first action', noActivity ? 'warning' : '')}`);
+  };
+  document.addEventListener('click', event => {
+    const action = event.target.closest?.('[data-leads-action="add-task"], [data-leads-action="task-history"]');
+    if (!action) return;
+    event.preventDefault();
+    const id = action.dataset.leadId || '';
+    const lead = (state.leads?.items || []).find(item => String(item.id) === String(id)) || {};
+    window.AureumTaskNavigation?.openForRecord?.({ leadId: id, customerId: lead.customer_id || lead.customerId || '', view: action.dataset.leadsAction === 'task-history' ? 'history' : 'add' });
+  });
   window.renderLeads = renderLeadsModule;
   window.renderAddLead = renderAddLeadModule;
   window.renderLeadDrawer = renderLeadDrawerModule;

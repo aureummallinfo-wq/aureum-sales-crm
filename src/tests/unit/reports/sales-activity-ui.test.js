@@ -21,40 +21,75 @@ test('production report UI consumes the source-backed snapshot and exposes the f
   assert.doesNotMatch(v1, /<th>Team<\/th>|<th>Hot<\/th>|Follow-ups done|<th>Lost<\/th>/);
 });
 
-test('report UI includes the complete filter/reset contract and working-hours activity breakdown', () => {
-  for (const marker of ['data-report-date-range', 'data-report-team', 'data-report-agent-filter', 'data-report-lead-status', 'data-report-lead-source', 'data-report-followup-status', 'data-report-client-type', 'data-report-city', 'data-report-clear-filters']) assert.match(v1, new RegExp(marker));
+test('Activity Report exposes only its date, team, and agent filter contract', () => {
+  const filterStart = v1.indexOf('function renderActivityReportFilters(');
+  const filterEnd = v1.indexOf('\nfunction renderReports()', filterStart);
+  const activityFilters = v1.slice(filterStart, filterEnd);
+  for (const marker of ['data-report-date-range', 'data-report-team', 'data-report-agent-filter', 'data-report-clear-filters']) assert.match(activityFilters, new RegExp(marker));
+  for (const marker of ['data-report-lead-status', 'data-report-lead-source', 'data-report-followup-status', 'data-report-client-type', 'data-report-city']) assert.doesNotMatch(activityFilters, new RegExp(marker));
   assert.match(v1, /11 AM-9 PM \/ PKT/);
   assert.match(v1, /<th>Calls<\/th><th>Meetings<\/th><th>Messages<\/th><th>Visits<\/th><th>Follow-ups<\/th>/);
-  assert.match(v1, /data-report-overdue-agent/);
-  assert.match(v1, /No agents match the selected filters/);
+  assert.match(v1, /This is CRM activity evidence, not login time or attendance/);
+  assert.match(v1, /Only unique qualifying actions recorded from 11:00 through 20:59 Asia\/Karachi/);
 });
 
-test('primary report keeps date filtering and removes the extended summary panels', () => {
+test('reports retain three section definitions while page-level report cards are removed', () => {
+  const sectionBlock = v1.match(/const SALES_REPORT_SECTIONS = Object\.freeze\(\[(.*?)\]\);/s)?.[1] || '';
+  assert.match(sectionBlock, /key: 'activity', label: 'Activity Report'/);
+  assert.match(sectionBlock, /key: 'kpi', label: 'KPI Report'/);
+  assert.match(sectionBlock, /key: 'working', label: 'Working Report'/);
+  assert.match(v1, /activeSection[^\n]+: 'activity'/);
+  assert.doesNotMatch(v1, /renderReportSectionNavigation|report-section-navigation|data-report-section/);
+});
+
+test('Activity section renders only its filters and hourly matrix', () => {
   const renderStart = v1.indexOf('function renderReports()');
   const renderEnd = v1.indexOf('\nfunction reportInsightList', renderStart);
   const primaryReport = v1.slice(renderStart, renderEnd);
-  assert.match(primaryReport, /<label>Date range<select data-report-date-range>/);
-  assert.match(primaryReport, /data-report-clear-filters/);
-  assert.match(primaryReport, /Agent-wise performance/);
-  for (const heading of ['Recorded sales activity', 'Activity mix', 'Follow-up health', 'Next contact queue', 'Pipeline movement', 'Lead status snapshot', 'Top activity agents', 'Manager remarks', 'Hourly activity report']) {
-    assert.doesNotMatch(primaryReport, new RegExp(heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  }
+  const activityStart = primaryReport.indexOf("if (activeSection === 'activity')");
+  const activityEnd = primaryReport.indexOf("if (activeSection === 'working')", activityStart);
+  const activityBranch = primaryReport.slice(activityStart, activityEnd);
+  assert.match(activityBranch, /renderActivityReportFilters/);
+  assert.match(activityBranch, /renderGoalHourlyActivity\(data\.activity\?\.byHour/);
+  for (const marker of ['reportMetricCard', 'Agent-wise performance', 'ART%', 'renderManagerCoachingPanel', 'reportNextContactSection']) assert.doesNotMatch(activityBranch, new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+});
+
+test('Activity matrix fills all ten hours and derives every displayed total from its category cells', () => {
+  const hourLabelStart = v1.indexOf('function reportHourLabel(');
+  const hourLabelEnd = v1.indexOf('\nfunction reportFiltersFromUrl(', hourLabelStart);
+  const hourlyStart = v1.indexOf('function renderGoalHourlyActivity(');
+  const hourlyEnd = v1.indexOf('\nfunction renderActivityMix', hourlyStart);
+  const renderHourly = vm.runInNewContext(`${v1.slice(hourLabelStart, hourLabelEnd)}\n${v1.slice(hourlyStart, hourlyEnd)}\nrenderGoalHourlyActivity`, {
+    AureumUI: { escape: value => String(value ?? '') }, Map, Array, Number, String
+  });
+  const html = renderHourly([
+    { hour: 11, call: 2, total: 999 },
+    { hour: 20, message: 1, total: 999 }
+  ], { workingTotal: 3 }, { filters: { agentId: 'all' }, data: { filters: { agents: [] } } });
+  const body = html.match(/<tbody>(.*?)<\/tbody>/s)?.[1] || '';
+  assert.equal((body.match(/<tr>/g) || []).length, 10);
+  assert.match(html, /<th>Working-day total<\/th><td>2<\/td><td>0<\/td><td>1<\/td><td>0<\/td><td>0<\/td><td><strong>3<\/strong>/);
+  assert.doesNotMatch(html, /does not match the displayed matrix/);
+  assert.match(renderHourly([], { workingTotal: 1 }, {}), /does not match the displayed matrix/);
 });
 
 test('CSV remains a server-generated feature using the current report filters', () => {
   assert.match(v1, /fetch\(apiUrl\('\/api\/reports\/export'\)/);
-  assert.match(v1, /async function downloadReport\(agentId = ''\)/);
+  assert.match(v1, /async function downloadReport\(agentId = '', reportSection = state\.reports\?\.activeSection \|\| 'activity'\)/);
   assert.match(v1, /if \(agentId\) exportFilters\.agentId = agentId/);
+  assert.match(v1, /exportFilters\.reportSection/);
+  assert.match(v1, /normalizedSection !== 'activity' \|\| ACTIVITY_REPORT_FILTER_KEYS\.has\(key\)/);
   assert.match(v1, /JSON\.stringify\(exportFilters\)/);
   assert.match(v1, /data-report-export-agent/);
-  assert.match(v1, /downloadReport\(target\.dataset\.reportExportAgent \|\| ''\)/);
-  assert.match(v1, /aureum-sales-activity-report\.csv/);
+  assert.match(v1, /target\.dataset\.reportExportSection \|\| state\.reports\.activeSection/);
+  assert.match(v1, /aureum-activity-report\.csv/);
 });
 
-test('manager coaching is rendered from state and agent metadata is escaped before insertion', () => {
+test('manager coaching stays outside the Activity matrix and agent metadata remains escaped', () => {
   assert.match(v1, /function renderManagerCoachingPanel\(data = state\.reports\?\.data\)/);
-  assert.match(v1, /renderManagerCoachingPanel\(data\)/);
-  assert.doesNotMatch(v1, /renderManagerCoachingPanelInDom|card\.innerHTML/);
+  const hourlyStart = v1.indexOf('function renderGoalHourlyActivity(');
+  const hourlyEnd = v1.indexOf('\nfunction renderActivityMix', hourlyStart);
+  assert.doesNotMatch(v1.slice(hourlyStart, hourlyEnd), /Manager remarks|renderManagerCoachingPanel/);
   assert.match(v1, /AureumUI\.escape\(\[row\.agentRole, row\.teamName \|\| 'Unassigned'\]/);
 });
 
@@ -113,4 +148,28 @@ test('report URL state restores canonical filters and legacy agent deep links', 
   const loader = v1.slice(loadStart, loadEnd);
   assert.ok(loader.indexOf('restoreReportFiltersFromUrl();') < loader.indexOf('syncReportUrlState();'));
   assert.match(v1, /url\.searchParams\.delete\('agentId'\)/);
+  assert.match(v1, /url\.pathname = `\/reports\/\$\{activeSection\}`/);
+  assert.match(v1, /url\.searchParams\.delete\('report_section'\)/);
+});
+
+test('report section URL state prefers canonical paths and supports legacy query links', () => {
+  const constantsStart = v1.indexOf('const SALES_REPORT_SECTIONS');
+  const constantsEnd = v1.indexOf('const ACTIVITY_REPORT_FILTER_KEYS', constantsStart);
+  const helperStart = v1.indexOf('function reportSectionFromUrl(');
+  const helperEnd = v1.indexOf('function restoreReportFiltersFromUrl(', helperStart);
+  const fromUrl = vm.runInNewContext(`${v1.slice(constantsStart, constantsEnd)}\n${v1.slice(helperStart, helperEnd)}\nreportSectionFromUrl`, { URLSearchParams, Set, Object });
+  assert.equal(fromUrl('', '/reports/activity'), 'activity');
+  assert.equal(fromUrl('', '/reports/kpi'), 'kpi');
+  assert.equal(fromUrl('', '/reports/working'), 'working');
+  assert.equal(fromUrl('?report_section=kpi', '/reports'), 'kpi');
+  assert.equal(fromUrl('?report_section=working', '/reports/activity'), 'activity');
+  assert.equal(fromUrl('?report_section=unknown', '/reports'), 'activity');
+});
+
+test('Activity filter clearing preserves KPI-only state and report requests ignore stale completions', () => {
+  assert.match(v1, /state\.reports\.activeSection === 'activity'[\s\S]*?dateRange: SALES_REPORT_DEFAULT_FILTERS\.dateRange, teamId: 'all', agentId: 'all', startDate: '', endDate: ''/);
+  assert.match(v1, /const requestId = Number\(state\.reports\.requestId \|\| 0\) \+ 1/);
+  assert.match(v1, /state\.reports\.requestId !== requestId \|\| state\.reports\.activeSection !== requestedSection/);
+  assert.match(v1, /requestedSection === 'kpi'/);
+  assert.doesNotMatch(v1, /document\.querySelector\(`\[data-report-section=/);
 });

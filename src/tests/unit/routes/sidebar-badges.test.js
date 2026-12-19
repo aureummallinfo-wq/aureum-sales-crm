@@ -89,6 +89,27 @@ test('sidebar groups the primary sales screens as Clients, Leads, then Follow-up
   assert.match(navigation, /data-screen="follow-ups"[^>]*aria-label="Follow-up"/);
 });
 
+test('report leadership roles see one three-item report accordion and Sales Agents do not', () => {
+  for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER', 'HR']) {
+    const app = portal(role);
+    app.state.screen = 'reports';
+    app.state.reportMenuOpen = true;
+    app.state.reports = { activeSection: 'activity' };
+    const navigation = app.context.renderSidebarNavigation();
+    assert.equal((navigation.match(/data-report-nav-toggle/g) || []).length, 1, `${role} Reports parent`);
+    assert.equal((navigation.match(/data-report-nav-section=/g) || []).length, 3, `${role} report children`);
+    assert.match(navigation, /data-report-nav-section="activity" aria-current="page"/);
+    assert.match(navigation, /data-report-nav-section="activity"[\s\S]*data-report-nav-section="kpi"[\s\S]*data-report-nav-section="working"/);
+  }
+
+  const agent = portal('SALES_AGENT');
+  assert.doesNotMatch(agent.context.renderSidebarNavigation(), /data-report-nav-toggle|data-report-nav-section/);
+
+  const restrictedManager = portal('SALES_MANAGER');
+  restrictedManager.state.authUser.screenAccess = ['dashboard', 'follow-ups'];
+  assert.doesNotMatch(restrictedManager.context.renderSidebarNavigation(), /data-report-nav-toggle|data-report-nav-section/);
+});
+
 test('badge polling requests Tasks and My Leads only when the current user can access them', async () => {
   const manager = portal('SALES_MANAGER');
   await manager.refresh();

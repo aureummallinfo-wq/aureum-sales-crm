@@ -15,6 +15,7 @@ test('follow-ups belong to the visible customer relationship, not an imported ow
   await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations/003_workspace_settings.sql'), 'utf8'));
   await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations/019_mobile_push_notifications.sql'), 'utf8'));
   await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations/020_web_push_notifications.sql'), 'utf8'));
+  await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations/045_lead_multi_phone_storage.sql'), 'utf8'));
   const sql = { query: async (query, params) => (await db.query(query, params)).rows };
   const repository = createNeonRepository(sql);
   async function insert(table, fields) {

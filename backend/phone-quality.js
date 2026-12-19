@@ -1,3 +1,5 @@
+const contactGeo = require('../frontend/shared/contact-geo');
+
 const PHONE_STATUS = Object.freeze({
   VALID: 'valid',
   MISSING: 'missing',
@@ -36,13 +38,20 @@ function clientTypeForPhone(value) {
 }
 
 function result(raw, status, normalizedPhone, reason) {
+  const detection = normalizedPhone ? contactGeo.detectCountryFromPhone(normalizedPhone) : null;
   return {
     raw: String(raw ?? '').trim(),
     status,
     valid: status === PHONE_STATUS.VALID,
     normalizedPhone: normalizedPhone || null,
     comparisonDigits: normalizedPhone ? normalizedPhone.replace(/\D/g, '') : null,
-    reason
+    reason,
+    countryCode: detection?.countryCode || null,
+    countryName: detection?.countryName || null,
+    dialCode: detection?.dialCode || null,
+    countryCandidates: detection?.candidates || [],
+    countryAmbiguous: Boolean(detection?.ambiguous),
+    extension: contactGeo.parsePhoneInput(raw).extension || null
   };
 }
 
@@ -100,11 +109,58 @@ function sameSupportingIdentity(left = {}, right = {}) {
   return Boolean((leftName && rightName && leftName === rightName) || (leftEmail && rightEmail && leftEmail === rightEmail));
 }
 
+function normalizePhoneEntries({ phoneNumbers, phone, whatsappNumber, maxEntries = 5 } = {}) {
+  const source = Array.isArray(phoneNumbers) ? phoneNumbers : [];
+  const candidates = source.map((entry, index) => typeof entry === 'string'
+    ? { number: entry, label: index ? 'Alternate' : 'Primary' }
+    : { ...entry, number: entry?.number ?? entry?.phone ?? entry?.value ?? entry?.raw ?? '' });
+  if (phone) candidates.push({ number: phone, label: 'Primary', is_primary: true });
+  if (whatsappNumber) candidates.push({ number: whatsappNumber, label: 'WhatsApp', is_whatsapp: true });
+
+  const byNumber = new Map();
+  for (const candidate of candidates) {
+    const raw = String(candidate.number || '').trim();
+    if (!raw) continue;
+    const analysis = analyzePhone(raw);
+    if (!analysis.valid) throw new Error(analysis.reason || 'Enter a valid phone number.');
+    const declaredCountry = candidate.country_code || candidate.countryCode || '';
+    const geo = contactGeo.resolveCountryForPhone(analysis.normalizedPhone, declaredCountry);
+    const key = analysis.normalizedPhone;
+    const existing = byNumber.get(key);
+    const next = {
+      number: raw,
+      normalized_number: analysis.normalizedPhone,
+      label: String(candidate.label || candidate.type || 'Alternate').trim().slice(0, 40) || 'Alternate',
+      is_primary: Boolean(candidate.is_primary ?? candidate.isPrimary),
+      is_whatsapp: Boolean(candidate.is_whatsapp ?? candidate.isWhatsapp),
+      country_code: geo.countryCode || null,
+      country_name: geo.countryName || null,
+      dial_code: geo.dialCode || null,
+      extension: analysis.extension || null,
+      country_ambiguous: Boolean(geo.ambiguous),
+      country_conflict: Boolean(geo.conflict)
+    };
+    if (existing) {
+      existing.is_primary ||= next.is_primary;
+      existing.is_whatsapp ||= next.is_whatsapp;
+      if (existing.label === 'Alternate' && next.label !== 'Alternate') existing.label = next.label;
+    } else byNumber.set(key, next);
+  }
+  const entries = [...byNumber.values()];
+  if (entries.length > Math.max(1, Number(maxEntries) || 5)) throw new Error(`Add no more than ${Math.max(1, Number(maxEntries) || 5)} phone numbers.`);
+  if (!entries.length) return [];
+  const requestedPrimary = entries.findIndex(entry => entry.is_primary);
+  const primaryIndex = requestedPrimary >= 0 ? requestedPrimary : 0;
+  entries.forEach((entry, index) => { entry.is_primary = index === primaryIndex; entry.sort_order = index; });
+  return entries;
+}
+
 module.exports = {
   PHONE_STATUS,
   analyzePhone,
   digitsOnly,
   clientTypeForPhone,
+  normalizePhoneEntries,
   normalizeIdentityName,
   normalizeIdentityEmail,
   sameSupportingIdentity

@@ -105,6 +105,7 @@ function renderDrawer() {
 }
 
 function navigate(screen) {
+  if (screen === 'reports') { navigateReportSection('activity'); return; }
   if (routePaths[screen]) window.history.pushState({}, '', routePaths[screen]);
   if (!canAccess(screen)) { state.drawer = null; state.deniedPath = screen; state.screen = 'unauthorized'; }
   else { state.drawer = null; state.screen = screen; }
@@ -115,6 +116,7 @@ function navigate(screen) {
   if (screen === 'add-lead' || screen === 'leads') window.loadLeadAgents?.();
   if (screen === 'customers') loadCustomers();
   if (screen === 'follow-ups') loadFollowups();
+  if (screen === 'lead-bank') window.loadLeadBank?.();
 }
 
 function bind() {
@@ -163,13 +165,14 @@ function boot() {
 }
 
 async function initializePortal() {
-  const requestedScreen = screenForPath[window.location.pathname] || 'dashboard';
+  const requestedScreen = routeScreenForLocation();
   try { const result = await apiFetch('/api/auth/me'); state.authUser = result.user; state.role = result.user.role.toUpperCase(); state.screen = requestedScreen; }
   catch (error) {
     if (error.status === 401) { state.authUser = null; state.screen = 'login'; }
     else { state.startupError = error.message || 'Your session could not be checked. Please try again.'; state.ready = true; render(); return; }
   }
   state.startupError = '';
+  if (state.authUser && state.screen === 'reports') { state.reports.activeSection = reportSectionForLocation(); state.reportMenuOpen = true; }
   if (state.authUser) await window.aureumLoadDisplayPreferences?.();
   state.ready = true;
   if (state.authUser) window.aureumEnsurePresenceHeartbeat?.();
@@ -179,6 +182,7 @@ async function initializePortal() {
   if (state.authUser && state.screen === 'my-leads') loadLeads(true);
   if (state.authUser && (state.screen === 'add-lead' || state.screen === 'leads')) window.loadLeadAgents?.();
   if (state.authUser && state.screen === 'customers') loadCustomers();
+  if (state.authUser && state.screen === 'lead-bank') window.loadLeadBank?.();
   if (state.authUser) loadFollowups();
 }
 

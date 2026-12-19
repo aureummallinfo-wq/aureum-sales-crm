@@ -1,4 +1,4 @@
--- Migration 046: HR payroll, overtime approvals, leave quotas, shift swap requests
+-- Migration 049: HR payroll, overtime approvals, leave quotas, shift swap requests
 
 -- Add basic_salary to employees (for payroll computation)
 ALTER TABLE crm.hr_employees ADD COLUMN IF NOT EXISTS basic_salary numeric(12,2) NOT NULL DEFAULT 0;

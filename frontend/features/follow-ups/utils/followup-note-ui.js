@@ -41,24 +41,25 @@
   const workflowGroups = (mode = 'recent', { simplifiedNext = false } = {}) => {
     const recent = mode !== 'next';
     const meetingGroup = {
-      key: 'Meeting', label: 'Meeting', icon: '&#128101;', sectionLabel: recent ? 'Meeting task' : 'Arrange Meeting subtask',
+      key: 'Meeting', label: 'Meeting', icon: '&#128101;', sectionLabel: recent ? 'Meeting task' : 'Choose next task',
       choices: recent ? [
         { id: 'company', icon: '&#127970;', label: 'Company', description: 'Meeting at the Aureum office or company', taskType: 'Meeting', action: 'Meeting', subtype: 'Company', outcomes: ['Done', 'Attempt'] },
         { id: 'outside', icon: '&#128205;', label: 'Outside', description: 'Meeting outside the company', taskType: 'Meeting', action: 'Meeting', subtype: 'Outside', outcomes: ['Done', 'Attempt'], evidenceRequired: true },
         { id: 'video-meeting', icon: '&#127909;', label: 'Video Meeting', description: 'Online customer video meeting', taskType: 'Meeting', action: 'Meeting', subtype: 'Video Meeting', outcomes: ['Done', 'Attempt'], evidenceRequired: true }
       ] : [
-        { id: 'meet-client', icon: '&#128205;', label: 'Meet Client', description: 'Arrange the next client meeting', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Meet Client', outcomes: [] },
+        { id: 'arrange-meeting', icon: '&#128197;', label: 'Arrange Meeting', description: 'Schedule a new meeting with the client', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Arrange Meeting', outcomes: [] },
+        { id: 'meet-client', icon: '&#128205;', label: 'Meet Client', description: 'Meet the client at the agreed time or location', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Meet Client', outcomes: [] },
         { id: 'follow-up', icon: '&#8635;', label: 'Follow-up', description: 'Continue the meeting conversation', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Follow-up', outcomes: [] },
-        { id: 'not-interested-client', icon: '&#10005;', label: 'Closed Lost / Not Interested Client', description: 'Close immediately as Not Interested', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Not Interested Client', outcomes: ['Not Interested'], terminal: true }
+        { id: 'not-interested-client', icon: '&#10005;', label: 'Not Interested', description: 'Close this opportunity with no future date or time', taskType: 'Meeting', action: 'Arrange Meeting', subtype: 'Not Interested Client', outcomes: ['Not Interested'], terminal: true }
       ]
     };
     if (!recent && simplifiedNext) {
       return [{
         ...meetingGroup,
-        label: 'Arrange Meeting',
-        sectionLabel: 'Choose meeting sub-task',
+        label: 'Next Task',
+        sectionLabel: 'Choose next task',
         choices: meetingGroup.choices.map(choice => choice.terminal
-          ? { ...choice, label: 'Closed Lost', description: 'Close this opportunity with no future date or time', hideOutcomes: true }
+          ? { ...choice, hideOutcomes: true }
           : choice)
       }];
     }
@@ -137,10 +138,11 @@
   const selectionRemark = selection => {
     const { choice, outcome } = selection;
     if (choice.taskType === 'Message') return outcome ? (messageFormat().messagePrefix?.(choice.channel, outcome) || autoRemarks[outcome] || '') : '';
+    if (choice.terminal && outcome === 'Not Interested') return 'Customer was marked Not Interested.';
     if (choice.taskType === 'Meeting' && choice.subtype && outcome) return `${choice.subtype} meeting: ${autoRemarks[outcome] || outcome}`;
+    if (choice.taskType === 'Meeting' && choice.action === 'Arrange Meeting' && choice.subtype === 'Arrange Meeting') return 'A new client meeting was arranged.';
     if (choice.taskType === 'Meeting' && choice.action === 'Arrange Meeting' && choice.subtype === 'Meet Client') return 'Meeting with the client was arranged.';
     if (choice.taskType === 'Meeting' && choice.action === 'Arrange Meeting' && choice.subtype === 'Follow-up') return 'Meeting follow-up was scheduled.';
-    if (choice.terminal && outcome === 'Not Interested') return 'Customer was marked Not Interested.';
     return autoRemarks[outcome] || '';
   };
   const hiddenTaskInputs = selection => {
@@ -165,7 +167,7 @@
       const active = selectedGroup && choice.id === selection.choice.id;
       return `<div class="followup-workflow-fields" data-followup-result-set="${escape(choice.id)}" ${active ? '' : 'hidden'}><span class="followup-section-label">${escape(choice.label)} result</span><div class="followup-choice-chips" role="radiogroup" aria-label="${escape(choice.label)} result">${choice.outcomes.map((outcome, index) => { const selected = active && outcome === selection.outcome; const tabbable = active && (selected || (!selection.outcome && index === 0)); return `<button type="button" class="followup-choice-chip ${selected ? 'is-selected' : ''} ${outcome === 'Not Interested' ? 'is-terminal' : ''}" role="radio" tabindex="${tabbable ? '0' : '-1'}" aria-checked="${selected}" aria-pressed="${selected}" data-followup-choice-field="task_outcome" data-followup-choice-value="${escape(outcome)}">${escape(outcome)}</button>`; }).join('')}</div></div>`;
     }).join('');
-    return `<section class="followup-workflow-panel" data-followup-workflow-panel="${escape(group.key)}" ${selectedGroup ? '' : 'hidden'}><span class="followup-section-label" data-followup-choice-heading>${escape(group.sectionLabel || (selectedGroup && selection.choice.id ? selection.choice.label : `Choose ${group.label} task`))}</span><div class="followup-choice-grid ${group.choices.length > 2 ? 'is-three-column' : ''}" role="radiogroup" aria-label="${escape(group.label)} action">${cards}</div>${results}</section>`;
+    return `<section class="followup-workflow-panel" data-followup-workflow-panel="${escape(group.key)}" ${selectedGroup ? '' : 'hidden'}><span class="followup-section-label" data-followup-choice-heading>${escape(group.sectionLabel || (selectedGroup && selection.choice.id ? selection.choice.label : `Choose ${group.label} task`))}</span><div class="followup-choice-grid ${group.choices.length === 4 ? 'is-four-column' : group.choices.length > 2 ? 'is-three-column' : ''}" role="radiogroup" aria-label="${escape(group.label)} action">${cards}</div>${results}</section>`;
   }
   function evidenceField(selection) {
     if (selection.mode !== 'recent') return '';
@@ -344,7 +346,7 @@
     };
     Object.entries(values).forEach(([selector, value]) => { const field = root.querySelector(selector); if (field) field.value = value; });
     const heading = form.closest?.('.followup-task-panel')?.querySelector('[data-followup-task-heading]');
-    if (heading) heading.textContent = mode === 'next' && choice.action === 'Arrange Meeting' ? 'Arrange Meeting' : choice.taskType;
+    if (heading) heading.textContent = mode === 'next' && simplifiedNext ? 'Next Task' : (mode === 'next' && choice.action === 'Arrange Meeting' ? 'Arrange Meeting' : choice.taskType);
     syncEvidence(form, choice, mode);
     syncSchedule(form, choice, mode);
     if (applyRemark) applyBaseRemark(form, choice, outcome);

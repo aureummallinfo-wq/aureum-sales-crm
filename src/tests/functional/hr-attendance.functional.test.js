@@ -222,7 +222,7 @@ test('HR API: unknown device is auto-created as Pending and push is rejected unt
 // ------------------------------------------------------------------ SQL store (PGlite)
 test('SQL store: shifts, employees and punches round-trip via PGlite', async t => {
   const db = new PGlite(); t.after(() => db.close());
-  for (const file of ['002_production_crm_schema.sql', '017_staff_positions.sql', '045_hr_attendance.sql']) {
+  for (const file of ['002_production_crm_schema.sql', '017_staff_positions.sql', '048_hr_attendance.sql']) {
     await db.exec(readMigration(file));
   }
   const sql = { query: async (q, params) => (await db.query(q, params)).rows };

@@ -5,6 +5,9 @@ const { deriveAureumEmail } = require('../user-email');
 const { notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
 const { parsePagination, PaginationValidationError } = require('../pagination');
 const { CoachingInputError, normalizeCoachingAction, transitionCoachingAction } = require('../manager-coaching');
+const { classifyFollowUpError, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('../followup-command-reliability');
+const { normalizePhoneEntries } = require('../phone-quality');
+const { prepareLeadBankImport, normalizeMembershipNo, validMembershipNo, normalizeBankPhone } = require('../lead-bank-domain');
 const {
   ReportFilterError,
   activityMetrics,
@@ -12,10 +15,11 @@ const {
   reportDateBounds,
   snapshotIdentity,
   sortAgentRows,
+  workingActivitySnapshot,
   validateReportFilters
 } = require('../report-domain');
 
-function createRelationalApi({ repository, workspaceId, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword = () => `Aureum${crypto.randomBytes(8).toString('hex')}!9`, temporaryPasswordExpiry = () => new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(), leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, crmTimezone, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret = process.env.AUREUM_APP_RELEASE_DOWNLOAD_SECRET || process.env.AUREUM_SESSION_SECRET || process.env.SESSION_SECRET || 'aureum-sales-crm-development-session-secret' }) {
+function createRelationalApi({ repository, workspaceId, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword = () => `Aureum${crypto.randomBytes(8).toString('hex')}!9`, temporaryPasswordExpiry = () => new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(), leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, spreadsheetToRows, crmTimezone, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret = process.env.AUREUM_APP_RELEASE_DOWNLOAD_SECRET || process.env.AUREUM_SESSION_SECRET || process.env.SESSION_SECRET || 'aureum-sales-crm-development-session-secret' }) {
   const APP_RELEASE_DOWNLOAD_TTL_MS = 15 * 60 * 1000;
   function createAppReleaseDownloadToken(release) {
     const expiresAt = Date.now() + APP_RELEASE_DOWNLOAD_TTL_MS;
@@ -31,6 +35,68 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const expected = crypto.createHmac('sha256', appReleaseDownloadSecret).update(payload).digest('hex');
     return crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expected, 'hex'));
   }
+  const LEAD_BANK_CLAIM_TTL_MS = 10 * 60 * 1000;
+  function createLeadBankClaimToken(record) {
+    const payload = Buffer.from(JSON.stringify({
+      workspaceId,
+      recordId: String(record.id),
+      version: Number(record.version) || 1,
+      matchedPhoneE164: record.matchedPhoneE164 || '',
+      sharedPhone: Number(record.sharedPhoneCount || 0) > 1,
+      expiresAt: Date.now() + LEAD_BANK_CLAIM_TTL_MS
+    }), 'utf8').toString('base64url');
+    const signature = crypto.createHmac('sha256', appReleaseDownloadSecret).update(payload).digest('hex');
+    return `${payload}.${signature}`;
+  }
+  function verifyLeadBankClaimToken(token) {
+    const [payload, signature] = String(token || '').split('.');
+    if (!payload || !/^[a-f0-9]{64}$/.test(signature || '')) return null;
+    const expected = crypto.createHmac('sha256', appReleaseDownloadSecret).update(payload).digest('hex');
+    const supplied = Buffer.from(signature, 'hex');
+    const expectedBuffer = Buffer.from(expected, 'hex');
+    if (supplied.length !== expectedBuffer.length || !crypto.timingSafeEqual(supplied, expectedBuffer)) return null;
+    try {
+      const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      if (decoded.workspaceId !== workspaceId || !Number.isSafeInteger(decoded.expiresAt) || decoded.expiresAt < Date.now()) return null;
+      if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(String(decoded.recordId || ''))) return null;
+      if (!Number.isSafeInteger(Number(decoded.version)) || Number(decoded.version) < 1) return null;
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+  function parseLeadBankWorkbook(body) {
+    if (typeof spreadsheetToRows !== 'function') {
+      const error = new Error('Lead Bank spreadsheet parsing is unavailable.');
+      error.code = 'LEAD_BANK_IMPORT_UNAVAILABLE';
+      throw error;
+    }
+    const fileName = safeText(body?.file_name || body?.fileName, 180);
+    const encoded = String(body?.file_base64 || body?.fileBase64 || '').replace(/^data:.*?;base64,/, '');
+    if (!fileName || !/\.(xlsx|xls)$/i.test(fileName) || !encoded) {
+      const error = new Error('Upload a valid Lead Bank Excel file.');
+      error.code = 'LEAD_BANK_FILE_REQUIRED';
+      throw error;
+    }
+    const buffer = Buffer.from(encoded, 'base64');
+    if (!buffer.length || buffer.length > 10_000_000) {
+      const error = new Error('Lead Bank workbook must be 10 MB or smaller.');
+      error.code = 'PAYLOAD_TOO_LARGE';
+      throw error;
+    }
+    const parsed = spreadsheetToRows(buffer, fileName);
+    if (!Array.isArray(parsed.rows) || !parsed.rows.length || parsed.rows.length > 5000) {
+      const error = new Error('Lead Bank workbook must contain between 1 and 5,000 member rows.');
+      error.code = 'LEAD_BANK_ROW_LIMIT';
+      throw error;
+    }
+    return {
+      fileName,
+      sourceSha256: crypto.createHash('sha256').update(buffer).digest('hex'),
+      ...parsed,
+      preview: prepareLeadBankImport(parsed.rows)
+    };
+  }
   function deny(res, message = 'Access denied - insufficient permission') { json(res, 403, { error: message }); return true; }
   function unauthenticated(res) { json(res, 401, { error: 'Authentication required' }); return true; }
   function role(user, roles, res, screen = '') {
@@ -45,10 +111,12 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (roles.includes(user.role)) return true;
     deny(res); return false;
   }
-  function strictRole(user, roles, res) {
+  function strictRole(user, roles, res, screen = '') {
     if (!user) { unauthenticated(res); return false; }
-    if (roles.includes(user.role)) return true;
-    deny(res); return false;
+    if (!roles.includes(user.role) || (screen && !canAccessScreen(user, screen))) {
+      deny(res); return false;
+    }
+    return true;
   }
   async function cleanupExpiredFollowUpEvidence() {
     if (!followUpEvidenceStorage || !repository.claimExpiredFollowUpEvidence || !repository.purgeDeletedFollowUpEvidence) return;
@@ -81,6 +149,13 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (error instanceof PaginationValidationError) { json(res, 400, { error: error.message }); return { ok: false, value: null }; }
       throw error;
     }
+  }
+  function normalizeRequestedPhoneNumbers(body = {}) {
+    if (!Object.prototype.hasOwnProperty.call(body, 'phone_numbers')) return null;
+    if (!Array.isArray(body.phone_numbers)) throw new Error('Phone numbers must be provided as a list.');
+    const phoneNumbers = normalizePhoneEntries({ phoneNumbers: body.phone_numbers, maxEntries: 5 });
+    if (!phoneNumbers.length) throw new Error('Add at least one primary phone number.');
+    return phoneNumbers;
   }
   const PRESENCE_ONLINE_WINDOW_MS = 2 * 60 * 1000;
   const PRESENCE_AWAY_WINDOW_MS = 15 * 60 * 1000;
@@ -235,9 +310,12 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const leadSource = filters.leadSource === 'all' ? '' : filters.leadSource;
     const clientType = filters.clientType === 'all' ? '' : filters.clientType;
     const city = filters.city === 'all' ? '' : filters.city;
-    const [users, rawLeads, rawCustomers, rawFollowUps] = await Promise.all([
+    const [users, rawLeads, activityDimensionLeads, rawCustomers, rawFollowUps] = await Promise.all([
       repository.listUsers(workspaceId, reportUser),
       repository.listLeads({ workspaceId, user: reportUser, status: leadStatus, source: leadSource, agentId: requestedAgent, clientType, city }),
+      requestedAgent
+        ? repository.listLeads({ workspaceId, user: reportUser, status: leadStatus, source: leadSource, clientType, city })
+        : Promise.resolve(null),
       repository.listCustomers({ workspaceId, user: reportUser }),
       repository.listFollowUps({ workspaceId, user: reportUser })
     ]);
@@ -248,7 +326,10 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const eligibleLeads = rawLeads.filter(lead => agentIds.has(String(lead.assigned_agent_id)));
     const leads = eligibleLeads.filter(lead => inDateRange(lead.received_at || lead.created_at || lead.updated_at, { start: bounds.startDate, end: bounds.endDate }));
     const leadIds = new Set(leads.map(lead => String(lead.id)));
-    const activityLeadIds = new Set(eligibleLeads.map(lead => String(lead.id)));
+    // Activity credit belongs to the actor who performed the event.  Keep the
+    // lead dimension filters, but do not discard an agent's historical work
+    // merely because the lead is now assigned to somebody else.
+    const activityLeadIds = new Set((activityDimensionLeads || rawLeads).map(lead => String(lead.id)));
     const customers = rawCustomers.filter(customer => agentIds.has(String(customer.assigned_agent_id)) && (!customer.lead_id || leadIds.has(String(customer.lead_id))));
     const followUps = rawFollowUps.filter(item => agentIds.has(String(item.assigned_agent_id))
       && (!item.lead_id || leadIds.has(String(item.lead_id)))
@@ -260,9 +341,13 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       ? await repository.reportActivities(workspaceId, { startDate: bounds.startDate, endDate: bounds.endDate, timezone: crmTimezone, agentIds: scopedAgents.map(agent => agent.id) })
       : [];
     const activities = rawActivities.filter(activity => activityLeadIds.has(String(activity.lead_id)) && agentIds.has(String(activity.agent_id)));
+    const hasActivityDimensionFilters = [filters.leadStatus, filters.leadSource, filters.clientType, filters.city].some(value => value !== 'all');
+    const workingActivities = rawActivities.filter(activity => agentIds.has(String(activity.agent_id))
+      && (!hasActivityDimensionFilters || activityLeadIds.has(String(activity.lead_id))));
     const cohortActivities = activities.filter(activity => leadIds.has(String(activity.lead_id)));
     const cohortMetrics = activityMetrics(cohortActivities, leads);
     const periodMetrics = activityMetrics(activities, eligibleLeads);
+    const workingActivity = workingActivitySnapshot(workingActivities, { timezone: crmTimezone });
     const followUpHealth = Object.fromEntries(['Pending', 'Contacted', 'Completed', 'Overdue', 'Missed', 'Rescheduled', 'Cancelled'].map(status => [status, followUps.filter(item => item.status === status).length]));
     const leadOverview = {
       total: leads.length,
@@ -350,7 +435,23 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       scope: { role: user.role, scopeType: hasCompanyReportScope(user) ? 'company' : user.role === 'sales_manager' ? 'team' : 'assigned', teamIds, agentIds: scopedAgents.map(agent => agent.id), label: hasCompanyReportScope(user) ? 'Company report' : user.team_name || user.team_id || 'Assigned report' },
       summary,
       agents,
-      activity: { total: periodMetrics.total, byType: periodMetrics.byType, byHour: hourlyActivity(activities) },
+      activity: {
+        total: periodMetrics.total,
+        byType: periodMetrics.byType,
+        byHour: workingActivity.rows,
+        workingTotal: workingActivity.workingTotal,
+      inputSourceEventTotal: workingActivity.inputSourceEventTotal,
+      uniqueSourceEventTotal: workingActivity.uniqueSourceEventTotal,
+        rawSourceEventTotal: workingActivity.rawSourceEventTotal,
+        mappedSourceEventTotal: workingActivity.mappedSourceEventTotal,
+        outsideWorkingHoursTotal: workingActivity.outsideWorkingHoursTotal,
+        unmappedTotal: workingActivity.unmappedTotal,
+        excludedSystemEventTotal: workingActivity.excludedSystemEventTotal,
+        invalidTimestampTotal: workingActivity.invalidTimestampTotal,
+      exactDuplicateIdTotal: workingActivity.exactDuplicateIdTotal,
+        duplicateSourceEventTotal: workingActivity.duplicateSourceEventTotal,
+        workingWindow: workingActivity.workingWindow
+      },
       followUpHealth,
       leadOverview,
       nextContactPerformance,
@@ -480,6 +581,146 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       return json(res, 200, { data: { userId: updated.id, presenceStatus: requested, presenceMode: 'manual', lastActivityAt: updated.last_activity_at || null } });
     }
 
+    if (pathname === '/api/lead-bank/import/preview' && req.method === 'POST') {
+      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
+      try {
+        const parsed = parseLeadBankWorkbook(await readBodyLimited(req, 15_000_000));
+        const reviewRows = parsed.preview.rows
+          .filter(row => row.qaStatus !== 'ready')
+          .slice(0, 100)
+          .map(row => ({ membershipNo: row.membershipNo, fullName: row.fullName, qaStatus: row.qaStatus, qaNotes: row.qaNotes, sourceRowNumber: row.sourceRowNumber }));
+        return json(res, 200, {
+          data: {
+            fileName: parsed.fileName,
+            sourceSha256: parsed.sourceSha256,
+            sheetName: parsed.sheetName,
+            headerRow: parsed.headerRow,
+            summary: parsed.preview.summary,
+            reviewRows
+          }
+        });
+      } catch (error) {
+        const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413 : error.code === 'LEAD_BANK_IMPORT_UNAVAILABLE' ? 503 : 422;
+        return json(res, status, { code: error.code || 'LEAD_BANK_IMPORT_INVALID', error: error.message || 'Lead Bank workbook could not be read.' });
+      }
+    }
+
+    if (pathname === '/api/lead-bank/import/commit' && req.method === 'POST') {
+      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (typeof repository.createLeadBankImportBatch !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
+      try {
+        const parsed = parseLeadBankWorkbook(await readBodyLimited(req, 15_000_000));
+        const data = await repository.createLeadBankImportBatch(workspaceId, user, {
+          sourceName: parsed.fileName,
+          sourceSha256: parsed.sourceSha256,
+          sheetName: parsed.sheetName,
+          headerRow: parsed.headerRow,
+          preview: parsed.preview
+        });
+        return json(res, data.alreadyExisting ? 200 : 201, { data });
+      } catch (error) {
+        const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413
+          : /FORBIDDEN/.test(error.message || '') ? 403
+          : /INVALID|FILE|ROW_LIMIT/.test(error.code || error.message || '') ? 422
+          : 422;
+        return json(res, status, { code: error.code || error.message || 'LEAD_BANK_IMPORT_FAILED', error: error.message || 'Lead Bank import could not be staged.' });
+      }
+    }
+
+    if (pathname === '/api/lead-bank/import-batches' && req.method === 'GET') {
+      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (typeof repository.listLeadBankImportBatches !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
+      return json(res, 200, { data: await repository.listLeadBankImportBatches(workspaceId) });
+    }
+
+    const leadBankPublish = pathname.match(/^\/api\/lead-bank\/import-batches\/([^/]+)\/publish$/);
+    if (leadBankPublish && req.method === 'POST') {
+      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (typeof repository.publishLeadBankBatch !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
+      try {
+        const data = await repository.publishLeadBankBatch(workspaceId, user, leadBankPublish[1]);
+        return json(res, 200, { data });
+      } catch (error) {
+        if (/NOT_FOUND/.test(error.message || '')) return json(res, 404, { code: 'LEAD_BANK_BATCH_NOT_FOUND', error: 'Lead Bank import batch was not found.' });
+        if (/FORBIDDEN/.test(error.message || '')) return json(res, 403, { code: 'LEAD_BANK_PUBLISH_FORBIDDEN', error: 'Only Super Admin can publish Lead Bank imports.' });
+        if (/ARCHIVED/.test(error.message || '')) return json(res, 409, { code: 'LEAD_BANK_BATCH_ARCHIVED', error: 'Archived Lead Bank imports cannot be published.' });
+        throw error;
+      }
+    }
+
+    if (pathname === '/api/lead-bank/search' && req.method === 'GET') {
+      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'], res, 'lead-bank')) return true;
+      if (typeof repository.searchLeadBank !== 'function') return json(res, 503, { error: 'Lead Bank search is unavailable.' });
+      const query = safeText(url.searchParams.get('q'), 80);
+      const membershipCandidate = normalizeMembershipNo(query);
+      const membershipNo = validMembershipNo(membershipCandidate) ? membershipCandidate : null;
+      const phone = membershipNo ? null : normalizeBankPhone(query, 'other');
+      if (!membershipNo && !phone?.searchable) {
+        return json(res, 422, { code: 'LEAD_BANK_EXACT_SEARCH_REQUIRED', error: 'Enter a complete membership number or a safely normalizable phone number.' });
+      }
+      const results = await repository.searchLeadBank(workspaceId, user, {
+        membershipNo,
+        normalizedPhone: phone?.normalizedE164 || null,
+        society: safeText(url.searchParams.get('society'), 240)
+      });
+      const data = results.map(result => ({
+        id: result.id,
+        membershipNo: result.membershipNo,
+        fullName: result.fullName,
+        societyArea: result.societyArea,
+        plotNo: result.plotNo,
+        state: result.state,
+        version: result.version,
+        sourcePage: result.sourcePage,
+        maskedPhone: result.maskedPhone,
+        matchedPhoneSource: result.matchedPhoneSource,
+        sharedPhone: result.sharedPhoneCount > 1,
+        sharedPhoneCount: result.sharedPhoneCount,
+        existingCrmContact: Boolean(result.existingCrmContact),
+        claimEligible: Boolean(result.claimEligible && user.role === 'sales_agent'),
+        ownLeadId: result.ownLeadId,
+        claimToken: result.claimEligible && user.role === 'sales_agent' ? createLeadBankClaimToken(result) : null
+      }));
+      return json(res, 200, { data, matchType: membershipNo ? 'membership' : 'phone' });
+    }
+
+    const leadBankClaim = pathname.match(/^\/api\/lead-bank\/([^/]+)\/claim$/);
+    if (leadBankClaim && req.method === 'POST') {
+      if (!strictRole(user, ['sales_agent'], res, 'lead-bank')) return true;
+      if (typeof repository.claimLeadBankRecord !== 'function') return json(res, 503, { error: 'Lead Bank claiming is unavailable.' });
+      const body = await readBody(req);
+      const authorization = verifyLeadBankClaimToken(body.claim_token || body.claimToken);
+      if (!authorization || authorization.recordId !== leadBankClaim[1]) {
+        return json(res, 409, { code: 'LEAD_BANK_SEARCH_EXPIRED', error: 'This Lead Bank result is stale. Search again before assigning it.' });
+      }
+      const idempotencyKey = safeText(body.idempotency_key || body.idempotencyKey, 128);
+      if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
+        return json(res, 422, { code: 'LEAD_BANK_IDEMPOTENCY_REQUIRED', error: 'A valid claim idempotency key is required.' });
+      }
+      if (authorization.sharedPhone && body.confirm_shared_phone !== true && body.confirmSharedPhone !== true) {
+        return json(res, 409, { code: 'LEAD_BANK_SHARED_PHONE_CONFIRMATION_REQUIRED', error: 'This number belongs to multiple Lead Bank members. Confirm the selected member before assigning.' });
+      }
+      try {
+        const lead = await repository.claimLeadBankRecord(workspaceId, user, {
+          recordId: authorization.recordId,
+          expectedVersion: Number(authorization.version),
+          matchedPhoneE164: authorization.matchedPhoneE164 || null,
+          allowSharedPhone: Boolean(authorization.sharedPhone && (body.confirm_shared_phone === true || body.confirmSharedPhone === true)),
+          idempotencyKey
+        });
+        return lead ? json(res, 201, { data: leadView(lead), openUrl: '/my-leads' }) : json(res, 409, { code: 'LEAD_BANK_CLAIM_FAILED', error: 'Lead Bank record could not be assigned.' });
+      } catch (error) {
+        const message = String(error.message || '');
+        if (/ALREADY_CLAIMED|STALE_VERSION|RECORD_NOT_AVAILABLE/.test(message)) return json(res, 409, { code: 'LEAD_BANK_CLAIM_CONFLICT', error: 'This Lead Bank member is no longer available. Search again.' });
+        if (/SHARED_PHONE_CONFIRMATION_REQUIRED/.test(message)) return json(res, 409, { code: 'LEAD_BANK_SHARED_PHONE_CONFIRMATION_REQUIRED', error: 'Confirm the selected member before assigning this shared number.' });
+        if (/EXISTING_CRM_LEAD/.test(message)) return json(res, 409, { code: 'DUPLICATE_CONTACT', error: 'This member already exists in the active CRM.' });
+        if (/RECORD_NOT_FOUND/.test(message)) return json(res, 404, { code: 'LEAD_BANK_RECORD_NOT_FOUND', error: 'Lead Bank member was not found.' });
+        if (/CLAIM_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_CLAIM_FORBIDDEN', error: 'Only Sales Agents can assign Lead Bank members to themselves.' });
+        if (/AGENT_TEAM_REQUIRED|IDEMPOTENCY/.test(message)) return json(res, 422, { code: 'LEAD_BANK_CLAIM_INVALID', error: 'Your account or claim request is incomplete.' });
+        throw error;
+      }
+    }
+
     if (req.method === 'GET' && (pathname === '/api/leads' || pathname === '/api/leads/my')) {
       const requestedScreen = pathname.endsWith('/my') ? 'my-leads' : 'leads';
       if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'project_manager'], res, requestedScreen)) return true;
@@ -574,7 +815,13 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const body = await readBody(req);
       if (body.email !== undefined && body.email && !validateEmail(body.email)) return json(res, 422, { error: 'Enter a valid email address.' });
       if (body.phone !== undefined && !validatePhone(body.phone)) return json(res, 422, { error: 'Enter a valid phone number.' });
-      const editable = ['full_name', 'phone', 'whatsapp_number', 'email', 'city', 'area', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline', 'lead_source', 'priority', 'next_follow_up_at', 'status', 'financing_required', 'tags', 'closure_reason'];
+      try {
+        const phoneNumbers = normalizeRequestedPhoneNumbers(body);
+        if (phoneNumbers) body.phone_numbers = phoneNumbers;
+      } catch (error) {
+        return json(res, 422, { error: error.message || 'Enter valid phone numbers.' });
+      }
+      const editable = ['full_name', 'phone', 'whatsapp_number', 'phone_numbers', 'email', 'city', 'area', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline', 'lead_source', 'priority', 'next_follow_up_at', 'status', 'financing_required', 'tags', 'closure_reason'];
       if (body.status !== undefined && !statusTags.isValid(body.status)) return json(res,422,{error:'Invalid lead status.'});
       const patch = Object.fromEntries(editable.filter(field => body[field] !== undefined).map(field => [field, field === 'financing_required' ? Boolean(body[field]) : field === 'tags' ? normalizeTags(body[field]) : body[field]]));
       const lead = await repository.updateLead(workspaceId, current.id, user, patch);
@@ -748,7 +995,24 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const customerMatch = pathname.match(/^\/api\/customers\/([^/]+)$/);
     if (customerMatch && req.method === 'GET') { if (!user) return unauthenticated(res); const customer = await repository.getCustomer(workspaceId, customerMatch[1]); if (!customer) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, customer)) return deny(res, 'Access denied - customer is outside your ownership scope'); return json(res, 200, { data: customerView(customer), notes: await repository.listCustomerNotes(workspaceId, customer.id, user), timeline: await repository.listCustomerActivities(workspaceId, customer.id), followUps: (await repository.listCustomerFollowUpHistory(workspaceId, customer.id, user)).map(followUpView) }); }
     if (customerMatch && req.method === 'DELETE') { if (!role(user, ['super_admin'], res)) return true; const customer = await repository.getCustomer(workspaceId, customerMatch[1]); if (!customer) return json(res, 404, { error: 'Customer not found' }); const deleted = await repository.deleteCustomer(workspaceId, customer.id, user); return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Customer not found' }); }
-    if (customerMatch && req.method === 'PATCH') { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerMatch[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied - customer is outside your ownership scope'); const body = await readBody(req); if (body.email !== undefined && body.email && !validateEmail(String(body.email))) return json(res, 422, { error: 'Enter a valid email address.' }); if (body.phone !== undefined && !validatePhone(String(body.phone))) return json(res, 422, { error: 'Enter a valid phone number.' }); if (body.customer_status !== undefined && !statusTags.isValid(body.customer_status)) return json(res,422,{error:'Invalid customer status.'}); const customer = await repository.updateCustomer(workspaceId, current.id, user, body); return json(res, 200, { data: customerView(customer) }); }
+    if (customerMatch && req.method === 'PATCH') {
+      if (!user) return unauthenticated(res);
+      const current = await repository.getCustomer(workspaceId, customerMatch[1]);
+      if (!current) return json(res, 404, { error: 'Customer not found' });
+      if (!canView(user, current)) return deny(res, 'Access denied - customer is outside your ownership scope');
+      const body = await readBody(req);
+      if (body.email !== undefined && body.email && !validateEmail(String(body.email))) return json(res, 422, { error: 'Enter a valid email address.' });
+      if (body.phone !== undefined && !validatePhone(String(body.phone))) return json(res, 422, { error: 'Enter a valid phone number.' });
+      try {
+        const phoneNumbers = normalizeRequestedPhoneNumbers(body);
+        if (phoneNumbers) body.phone_numbers = phoneNumbers;
+      } catch (error) {
+        return json(res, 422, { error: error.message || 'Enter valid phone numbers.' });
+      }
+      if (body.customer_status !== undefined && !statusTags.isValid(body.customer_status)) return json(res, 422, { error: 'Invalid customer status.' });
+      const customer = await repository.updateCustomer(workspaceId, current.id, user, body);
+      return json(res, 200, { data: customerView(customer) });
+    }
 
     const customerStatus = pathname.match(/^\/api\/customers\/([^/]+)\/status$/);
     if (customerStatus && req.method === 'PATCH') { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerStatus[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied - customer is outside your ownership scope'); const body = await readBody(req); const allowed = statusTags.values; if (body.status && (!statusTags.isValid(body.status) || !allowed.includes(body.status))) return json(res, 400, { error: 'Invalid customer status' }); const customer = await repository.changeCustomerStatus(workspaceId, current.id, user, body.status || current.customer_status, body.closure_reason); return json(res, 200, { data: customerView(customer) }); }
@@ -757,14 +1021,19 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (customerAction) { if (!user) return unauthenticated(res); const current = await repository.getCustomer(workspaceId, customerAction[1]); if (!current) return json(res, 404, { error: 'Customer not found' }); if (!canView(user, current)) return deny(res, 'Access denied - customer is outside your ownership scope'); const action = customerAction[2]; if (action === 'timeline' && req.method === 'GET') return json(res, 200, { data: await repository.listCustomerActivities(workspaceId, current.id) }); if (action === 'notes' && req.method === 'GET') return json(res, 200, { data: await repository.listCustomerNotes(workspaceId, current.id) }); if (action === 'notes' && req.method === 'POST') { const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) return json(res, 400, { error: 'Note is required' }); try { notePlan(body); } catch(error) { return json(res,422,{error:error.message}); } return json(res, 201, { data: await repository.addCustomerNote(workspaceId, current.id, user, note, body) }); } if (action === 'follow-ups' && req.method === 'GET') return json(res, 200, { data: (await repository.listCustomerFollowUpHistory(workspaceId, current.id, user)).map(followUpView) }); if (action === 'follow-ups' && req.method === 'POST') { const body = await readBody(req); const raw = String(body.due_date || ''); const date = raw.match(/\d{4}-\d{2}-\d{2}/)?.[0] || new Date().toISOString().slice(0, 10); const time = raw.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i); const dueTime = String(body.due_time || (time ? `${String((Number(time[1]) + (time[3]?.toUpperCase() === 'PM' && Number(time[1]) < 12 ? 12 : 0)).toString().padStart(2, '0'))}:${time[2]}` : '10:00')); if (!validateIsoDate(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime)) return json(res, 422, { error: 'A valid due date and time are required.' }); try { validateFollowUpSchedule(date, dueTime); } catch (error) { return json(res, 422, { error: error.message }); } const followUp = await repository.createFollowUp(workspaceId, user, { customer_id: current.id, lead_id: current.lead_id, follow_up_type: body.type || 'General Follow-up', due_date: date, due_time: dueTime, priority: body.priority || 'Medium', notes: body.note || '' }); return json(res, 201, { data: { id: followUp.id, type: body.type || 'Phone call', due_date: body.due_date || date, due_time: dueTime, agent: followUp.assigned_agent, status: followUp.status, note: body.note || '' }, followUp: followUpView(followUp) }); } return json(res, 405, { error: 'Method not allowed' }); }
 
     if (req.method === 'GET' && (pathname === '/api/follow-ups' || pathname === '/api/follow-ups/my')) {
-      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'hr'], res, 'follow-ups')) return true;
+      if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'project_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'project_manager', 'hr'], res, 'follow-ups')) return true;
       const paging = paginationRequest(url, res); if (!paging.ok) return true;
+      const requestedDates = ['customStart', 'customEnd', 'selectedDate'].map(name => [name, url.searchParams.get(name) || '']);
+      const invalidDate = requestedDates.find(([, value]) => value && !validateIsoDate(value));
+      if (invalidDate) return json(res, 422, { error: `${invalidDate[0]} must use YYYY-MM-DD.` });
+      const requestedDateFilter = url.searchParams.get('date') || '';
+      if (requestedDateFilter && !['all', 'today', 'yesterday', 'tomorrow', 'week', 'month', 'overdue', 'custom'].includes(requestedDateFilter)) return json(res, 422, { error: 'Choose a valid follow-up date filter.' });
       const requestedSortKey = url.searchParams.get('sortKey') || 'dueDate';
       const sortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(requestedSortKey) ? requestedSortKey : 'dueDate';
       const sortDirection = url.searchParams.get('sortDirection') === 'desc' ? 'desc' : 'asc';
       const result = await repository.listFollowUps({
         workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), includeCompleted: true, notify: true,
-        search: url.searchParams.get('q') || '', status: url.searchParams.get('status') || '', dateFilter: url.searchParams.get('date') || '',
+        search: url.searchParams.get('q') || '', status: url.searchParams.get('status') || '', dateFilter: requestedDateFilter,
         customStart: url.searchParams.get('customStart') || '', customEnd: url.searchParams.get('customEnd') || '', selectedDate: url.searchParams.get('selectedDate') || '',
         agentId: url.searchParams.get('agentId') || '', type: url.searchParams.get('type') || '', taskType: url.searchParams.get('taskType') || '', taskGroup: url.searchParams.get('taskGroup') || '', overdueTask: url.searchParams.get('overdueTask') || '', leadStatus: url.searchParams.get('leadStatus') || '',
         priority: url.searchParams.get('priority') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '',
@@ -860,11 +1129,16 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const followUp = pathname.match(/^\/api\/follow-ups\/([^/]+)$/); const followUpAction = pathname.match(/^\/api\/follow-ups\/([^/]+)\/(reschedule|complete|missed|cancel|notes|activity|task-centre)$/);
     if (followUp || followUpAction) { if (!user) return unauthenticated(res); if (!canAccessScreen(user, 'follow-ups')) return deny(res); const identifier = (followUp || followUpAction)[1]; const item = await repository.getFollowUp(workspaceId, identifier); if (!item) return json(res, 404, { error: 'Follow-up not found' }); if (followUp && req.method === 'DELETE') { if (!role(user, ['super_admin'], res)) return true; const deleted = await repository.deleteFollowUp(workspaceId, item.id, user); return deleted ? json(res, 200, { deleted: true, id: deleted.id }) : json(res, 404, { error: 'Follow-up not found' }); } if (!canView(user, item)) return deny(res, 'Access denied - follow-up is outside your ownership scope'); if (followUp && req.method === 'GET') { const [activity, notes, timeline, followUps] = await Promise.all([repository.listFollowUpActivities(workspaceId, item.id), item.customer_id ? repository.listCustomerNotes(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id ? repository.listCustomerActivities(workspaceId, item.customer_id) : Promise.resolve([]), item.customer_id && repository.listCustomerFollowUpHistory ? repository.listCustomerFollowUpHistory(workspaceId, item.customer_id, user) : Promise.resolve([])]); return json(res, 200, { data: followUpView(item), activity, notes, timeline, followUps: followUps.map(followUpView) }); } if (followUp && req.method === 'PATCH') { const body = await readBody(req); if (body.due_time !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res,422,{error:'Choose a valid time.'}); if (body.due_date !== undefined && !validateIsoDate(body.due_date)) return json(res, 422, { error: 'Due date must use YYYY-MM-DD.' }); return json(res, 200, { data: followUpView(await repository.updateFollowUp(workspaceId, item.id, user, body)) }); } const action = followUpAction[2]; if (action === 'activity' && req.method === 'GET') return json(res, 200, { data: await repository.listFollowUpActivities(workspaceId, item.id) }); const body = await readBody(req); if (action === 'task-centre' && req.method === 'PATCH') {
       try {
-        const updated = await repository.saveFollowUpTaskCentre(workspaceId, item.id, user, body);
-        return updated ? json(res, 200, { data: followUpView(updated) }) : json(res, 404, { error: 'Follow-up not found' });
+        const suppliedKey = req.headers?.['idempotency-key'] || body.idempotency_key || '';
+        const idempotencyKey = normalizeFollowUpIdempotencyKey(suppliedKey || legacyFollowUpIdempotencyKey(item.id, body));
+        const rawIfMatch = String(req.headers?.['if-match'] || body.expected_updated_at || item.updated_at || '').trim();
+        const expectedUpdatedAt = rawIfMatch.replace(/^W\//i, '').replace(/^"|"$/g, '');
+        const updated = await repository.saveFollowUpTaskCentre(workspaceId, item.id, user, body, { idempotencyKey, expectedUpdatedAt });
+        return updated ? json(res, 200, { data: followUpView(updated), meta: { idempotentReplay: Boolean(updated.idempotent_replay), commandId: updated.command_id || null } }) : json(res, 404, { error: 'Follow-up not found' });
       } catch (error) {
-        const conflict = /closed|cancelled|cannot be restored/i.test(error.message || '');
-        return json(res, conflict ? 409 : 422, { error: error.message });
+        const failure = classifyFollowUpError(error);
+        if (failure.retryable) res.setHeader?.('Retry-After', '2');
+        return json(res, failure.status, failure.toResponse());
       }
     } if (action === 'notes' && req.method === 'POST') {
       const note=safeText(body.note,2000); if(!note)return json(res,400,{error:'Note is required'});
@@ -1240,12 +1514,32 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res, 'reports')) return true;
       const body = await readBody(req);
       try {
-        const report = await salesActivityReport(user, { ...Object.fromEntries(url.searchParams.entries()), ...body });
-        const csv = [
-          'Agent,Assigned,Contacted,ART %,Overdue,Closed Won,Not Interested,Last Activity',
-          ...report.agents.map(row => [row.agentName, row.assignedLeads, row.contactedLeads, `${row.responseSlaRatePercent}%`, row.overdueFollowUps, row.closedWonCount, row.notInterestedCount, row.lastActivityAt || ''].map(value => `"${String(value ?? '').replace(/"/g, '""')}"`).join(','))
-        ].join('\n');
-        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="aureum-sales-activity-report.csv"', 'X-Report-Snapshot-Id': report.snapshotId });
+        const activityExport = body.reportSection === 'activity';
+        const combinedInput = { ...Object.fromEntries(url.searchParams.entries()), ...body };
+        const reportInput = activityExport
+          ? Object.fromEntries(['dateRange', 'teamId', 'agentId', 'startDate', 'endDate'].filter(key => combinedInput[key] != null).map(key => [key, combinedInput[key]]))
+          : combinedInput;
+        const report = await salesActivityReport(user, reportInput);
+        const csvCell = value => `"${String(value ?? '').replace(/"/g, '""')}"`;
+        let csv;
+        let fileName;
+        if (activityExport) {
+          const totals = (report.activity.byHour || []).reduce((sum, row) => ({ call: sum.call + Number(row.call || 0), meeting: sum.meeting + Number(row.meeting || 0), message: sum.message + Number(row.message || 0), visit: sum.visit + Number(row.visit || 0), followUps: sum.followUps + Number(row.followUps || 0), total: sum.total + Number(row.total || 0) }), { call: 0, meeting: 0, message: 0, visit: 0, followUps: 0, total: 0 });
+          const hourLabel = hour => `${Number(hour) % 12 || 12} ${Number(hour) < 12 ? 'AM' : 'PM'}`;
+          csv = [
+            'Hour,Calls,Meetings,Messages,Visits,Follow-ups,Total',
+            ...(report.activity.byHour || []).map(row => [hourLabel(row.hour), row.call || 0, row.meeting || 0, row.message || 0, row.visit || 0, row.followUps || 0, row.total || 0].map(csvCell).join(',')),
+            ['Working-day total', totals.call, totals.meeting, totals.message, totals.visit, totals.followUps, totals.total].map(csvCell).join(',')
+          ].join('\n');
+          fileName = 'aureum-activity-report.csv';
+        } else {
+          csv = [
+            'Agent,Assigned,Contacted,ART %,Overdue,Closed Won,Not Interested,Last Activity',
+            ...report.agents.map(row => [row.agentName, row.assignedLeads, row.contactedLeads, `${row.responseSlaRatePercent}%`, row.overdueFollowUps, row.closedWonCount, row.notInterestedCount, row.lastActivityAt || ''].map(csvCell).join(','))
+          ].join('\n');
+          fileName = 'aureum-kpi-report.csv';
+        }
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${fileName}"`, 'X-Report-Snapshot-Id': report.snapshotId });
         res.end(csv);
         return true;
       } catch (error) {

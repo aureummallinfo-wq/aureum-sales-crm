@@ -16,7 +16,7 @@ const TASK_CHANNELS = Object.freeze(['WhatsApp', 'SMS', 'Email', 'Catalogue']);
 const CALL_STATES = Object.freeze(['Answered', 'Not answered']);
 const MEETING_ACTIONS = Object.freeze(['Meeting', 'Arrange Meeting']);
 const RECENT_MEETING_SUBTYPES = Object.freeze(['Company', 'Outside', 'Video Meeting']);
-const NEXT_MEETING_SUBTYPES = Object.freeze(['Meet Client', 'Follow-up', 'Not Interested Client']);
+const NEXT_MEETING_SUBTYPES = Object.freeze(['Arrange Meeting', 'Meet Client', 'Follow-up', 'Not Interested Client']);
 const MEETING_RESULTS = Object.freeze(['Done', 'Attempt']);
 const LEAD_TEMPERATURES = Object.freeze(['very_cold', 'cold', 'moderate', 'hot', 'very_hot']);
 const TEMPERATURE_PRIORITY = Object.freeze({ very_cold: 1, cold: 2, moderate: 3, hot: 4, very_hot: 5 });
@@ -111,6 +111,7 @@ function recentMeetingSubtype(value) {
 function nextMeetingSubtype(value) {
   const raw = clean(value);
   const aliases = {
+    'arrange meeting': 'Arrange Meeting', 'meeting scheduled': 'Arrange Meeting', 'booking follow-up': 'Arrange Meeting',
     'meet client': 'Meet Client', 'client meeting': 'Meet Client',
     followup: 'Follow-up', 'follow up': 'Follow-up', 'follow-up': 'Follow-up', 'follow-ups': 'Follow-up',
     'closed lost': 'Not Interested Client', 'not interested': 'Not Interested Client',
@@ -152,7 +153,7 @@ function meetingContext(input, rawType, mode) {
       throw new Error('Choose Arrange Meeting as the Next Pending Meeting task.');
     }
     const subtype = nextMeetingSubtype(rawSubtype || rawOutcome);
-    if (!subtype) throw new Error('Choose Meet Client, Follow-up, or Not Interested Client.');
+    if (!subtype) throw new Error('Choose Arrange Meeting, Meet Client, Follow-up, or Not Interested Client.');
     return { task_action: 'Arrange Meeting', task_subtype: subtype,
       ...(subtype === 'Not Interested Client' ? { task_outcome: 'Not Interested' } : {}) };
   }
@@ -220,6 +221,23 @@ function taskContext(input = {}, { inferNextTaskType = true, mode = 'generic' } 
   return context;
 }
 
+const SUCCESSFUL_CALL_OUTCOMES = new Set([
+  'connected', 'interested', 'needs more details', 'requested site visit',
+  'asked to call later', 'payment-plan discussion'
+]);
+const SUCCESSFUL_MESSAGE_OUTCOMES = new Set([
+  'customer replied', 'customer requested details'
+]);
+
+function isSuccessfulContact(context = {}) {
+  const taskType = canonicalTaskType(context.task_type ?? context.activity_type ?? context.follow_up_type ?? context.type);
+  const outcome = clean(context.task_outcome ?? context.outcome).toLowerCase();
+  if (taskType === 'Call') return SUCCESSFUL_CALL_OUTCOMES.has(outcome);
+  if (taskType === 'Meeting') return outcome === 'done';
+  if (taskType === 'Message') return SUCCESSFUL_MESSAGE_OUTCOMES.has(outcome);
+  return false;
+}
+
 function taskCentreContext(input = {}) {
   if (!input?.recent || typeof input.recent !== 'object' || Array.isArray(input.recent)) {
     throw new Error('Recent Task details are required.');
@@ -229,13 +247,14 @@ function taskCentreContext(input = {}) {
   if (clean(rawTemperature) && !temperature) throw new Error('Choose Very Cold, Cold, Moderate, Hot, or Very Hot.');
   const recent = taskContext(input.recent, { inferNextTaskType: false, mode: 'recent' });
   if (!recent.task_type) throw new Error('Choose a Recent Task type.');
+  const successfulContact = isSuccessfulContact(recent);
   if (temperature) recent.temperature_at_event = temperature;
   const evidenceIds = [...(recent.evidence_ids || recent.task_evidence_ids || [])];
   if (requiresMeetingEvidence(recent) && !evidenceIds.length) throw new Error(`${recent.task_subtype} requires at least one meeting image.`);
   const recentTerminal = recent.task_type === 'Closed Won' ? 'Closed Won'
     : recent.task_outcome === 'Not Interested' ? 'Not Interested' : null;
   if (recentTerminal) return { recent, next: {}, selectedNext: {}, terminal: true,
-    terminalStatus: recentTerminal, terminalDisposition: null, temperature, evidenceIds };
+    terminalStatus: recentTerminal, terminalDisposition: null, temperature, evidenceIds, successfulContact };
 
   if (input.terminal_disposition != null) {
     if (!input.terminal_disposition || typeof input.terminal_disposition !== 'object' || Array.isArray(input.terminal_disposition)) {
@@ -244,7 +263,7 @@ function taskCentreContext(input = {}) {
     if (input.next != null) throw new Error('A terminal disposition cannot be combined with a Next Pending Task.');
     const disposition = terminalMeetingDisposition(input.terminal_disposition);
     return { recent, next: {}, selectedNext: disposition, terminal: true,
-      terminalStatus: 'Not Interested', terminalDisposition: disposition, temperature, evidenceIds };
+      terminalStatus: 'Not Interested', terminalDisposition: disposition, temperature, evidenceIds, successfulContact };
   }
   const rawTerminalOutcome = clean(input.terminal_outcome);
   const requestedTerminal = rawTerminalOutcome ? canonicalTaskOutcome(rawTerminalOutcome) : '';
@@ -258,7 +277,7 @@ function taskCentreContext(input = {}) {
       notes: input.terminal_notes ?? input.next?.notes ?? input.next?.note ?? input.next?.next_task_notes
     }, { requireNotes: false });
     return { recent, next: {}, selectedNext: disposition, terminal: true,
-      terminalStatus: 'Not Interested', terminalDisposition: disposition, temperature, evidenceIds };
+      terminalStatus: 'Not Interested', terminalDisposition: disposition, temperature, evidenceIds, successfulContact };
   }
   if (!input?.next || typeof input.next !== 'object' || Array.isArray(input.next)) {
     throw new Error('Next Pending Task details are required.');
@@ -271,7 +290,7 @@ function taskCentreContext(input = {}) {
   if (nextTerminal) {
     const disposition = terminalMeetingDisposition(input.next, { requireNotes: false });
     return { recent, next: {}, selectedNext: disposition, terminal: true,
-      terminalStatus: nextTerminal, terminalDisposition: disposition, temperature, evidenceIds };
+      terminalStatus: nextTerminal, terminalDisposition: disposition, temperature, evidenceIds, successfulContact };
   }
   const next = { next_task_type: selectedNext.task_type };
   for (const [source, target] of [['task_action', 'next_task_action'], ['task_subtype', 'next_task_subtype'],
@@ -279,7 +298,7 @@ function taskCentreContext(input = {}) {
     if (selectedNext[source]) next[target] = selectedNext[source];
   }
   return { recent, next, selectedNext, terminal: false, terminalStatus: null,
-    terminalDisposition: null, temperature, evidenceIds };
+    terminalDisposition: null, temperature, evidenceIds, successfulContact };
 }
 
 function assertManagerRemarksAccess(context, actor = {}) {
@@ -308,6 +327,6 @@ module.exports = {
   LEAD_TEMPERATURES, TEMPERATURE_PRIORITY, TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, TASK_OUTCOMES,
   canonicalTaskType, taskTypeAliases, canonicalTaskChannel, canonicalTaskOutcome,
   canonicalTemperature, canonicalEvidenceIds, requiresMeetingEvidence, terminalMeetingDisposition,
-  taskContext, taskCentreContext, assertManagerRemarksAccess, activityTypeForTask,
+  taskContext, taskCentreContext, isSuccessfulContact, assertManagerRemarksAccess, activityTypeForTask,
   metadataForTask, replaceTaskMetadata
 };

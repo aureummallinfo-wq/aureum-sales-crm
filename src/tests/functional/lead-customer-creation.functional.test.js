@@ -207,7 +207,7 @@ test('reconciliation routes an unassigned linked Lead and keeps the Customer own
 test('unused Lead cleanup previews and preserves all Meta Leads', async t => {
   const db = new PGlite();
   t.after(() => db.close());
-  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql']) {
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '045_lead_multi_phone_storage.sql']) {
     await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations', file), 'utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', ''));
   }
   await db.exec(`CREATE OR REPLACE FUNCTION crm.normalize_phone_for_match(input_value text)

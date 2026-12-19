@@ -188,7 +188,7 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
     assert.equal((await gate('--require-current')).exit, 0);
   });
 
-  await t.test('required 040-043 checks detect schema and notification drift without returning rows', async () => {
+  await t.test('required 040-046 checks detect schema and notification drift without returning rows', async () => {
     await db.exec(`
       DROP FUNCTION crm.transition_opportunity(uuid,uuid,uuid,text,text,jsonb,text);
       DROP TABLE crm.manager_coaching_action_events;
@@ -196,6 +196,10 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
       DROP TABLE crm.follow_up_evidence;
       DROP TABLE crm.lead_temperature_history;
       ALTER TABLE crm.leads DROP COLUMN lead_temperature CASCADE;
+      ALTER TABLE crm.follow_up_command_receipts DROP CONSTRAINT follow_up_command_receipts_idempotency_unique;
+      DROP INDEX crm.uq_lead_phone_numbers_active_identity;
+      DROP TRIGGER trg_sync_lead_phone_numbers_from_lead ON crm.leads;
+      DROP TRIGGER trg_canonicalize_customer_city ON crm.customers;
       UPDATE crm.notification_definitions SET is_active=false WHERE event_key='opportunity_not_interested';
     `);
     const { body } = await gate('--status');
@@ -209,7 +213,11 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
     assert.deepEqual(body.missingInvariants, [
       'canonical Not Interested notification definition is active and legacy definitions are inactive (from 041_canonical_not_interested_notifications.sql)',
       'lead temperature values and derived priority rank use the canonical scale (from 043_followup_task_centre_v2.sql)',
-      'follow-up evidence lifecycle validation is active (from 043_followup_task_centre_v2.sql)'
+      'follow-up evidence lifecycle validation is active (from 043_followup_task_centre_v2.sql)',
+      'follow-up command receipts enforce one idempotency key per actor command scope (from 044_followup_command_receipts.sql)',
+      'active phone identities and primary numbers are uniquely constrained (from 045_lead_multi_phone_storage.sql)',
+      'lead and customer phone synchronization and primary election triggers are active (from 045_lead_multi_phone_storage.sql)',
+      'Pakistan city catalogue and write-time canonicalization triggers are active (from 046_pakistan_city_normalization.sql)'
     ]);
     assert.equal((await gate('--require-current')).exit, 1);
   });
