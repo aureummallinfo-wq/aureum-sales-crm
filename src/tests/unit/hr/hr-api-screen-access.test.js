@@ -42,12 +42,11 @@ test('HR API allows the resource selected in screen access', async () => {
   assert.ok(Array.isArray(attendance.body.data));
 });
 
-test('Super Admin keeps intrinsic access even if a stored list is incomplete', async () => {
+test('Super Admin is denied HR API access without an HR role', async () => {
   const api = testApi();
   const user = { id: 'usr_admin', role: 'super_admin', screen_access: ['dashboard'] };
   const payroll = await request(api, '/api/hr/payroll', user);
 
-  assert.equal(payroll.status, 200);
-  assert.ok(Array.isArray(payroll.body.data));
+  assert.equal(payroll.status, 403);
 });
 
