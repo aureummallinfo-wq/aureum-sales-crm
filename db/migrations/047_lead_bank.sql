@@ -564,16 +564,6 @@ COMMENT ON FUNCTION crm.claim_lead_bank_record(uuid,uuid,uuid,text,text,integer,
 END
 $$;
 
--- Existing users with explicit per-screen access must receive the new screen
--- deliberately; otherwise custom access arrays would hide Lead Bank forever.
-UPDATE crm.users
-SET screen_access = screen_access || '"lead-bank"'::jsonb,
-    updated_at = now()
-WHERE role_key IN ('super_admin','sales_manager','sales_agent','project_manager')
-  AND screen_access IS NOT NULL
-  AND jsonb_typeof(screen_access) = 'array'
-  AND NOT (screen_access ? 'lead-bank');
-
 COMMENT ON TABLE crm.lead_bank_import_batches IS
   'Immutable-source Lead Bank import batches; publishing does not create active CRM leads.';
 COMMENT ON TABLE crm.lead_bank_records IS

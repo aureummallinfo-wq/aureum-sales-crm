@@ -26,21 +26,38 @@ async function loadCurrentSchema(db) {
   const files = fs.readdirSync(directory)
     .filter(name => /^\d{3}_[\w-]+\.sql$/.test(name) && name.slice(0, 3) >= '002' && name.slice(0, 3) <= '047')
     .sort();
+
+  let workspace;
   for (const file of files) {
     let sql = fs.readFileSync(path.join(directory, file), 'utf8');
-    if (file === '002_production_crm_schema.sql') sql = sql.replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', '');
+    if (file === '002_production_crm_schema.sql') {
+      sql = sql.replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', '');
+      await db.exec(sql);
+      workspace = (await db.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Lead Bank test','lead-bank-test') RETURNING id")).rows[0];
+      for (const [name, slug, isDefault, sortOrder] of [
+        ['New', 'new', true, 1],
+        ['Closed Lost', 'closed-lost', false, 90],
+        ['Not Interested', 'not-interested', false, 91],
+        ['Closed Won', 'closed-won', false, 92]
+      ]) {
+        await db.query(
+          'INSERT INTO crm.lead_statuses(workspace_id,name,slug,is_default,is_active,sort_order) VALUES($1,$2,$3,$4,true,$5)',
+          [workspace.id, name, slug, isDefault, sortOrder]
+        );
+      }
+      continue;
+    }
     await db.exec(sql);
   }
+  return workspace;
 }
 
 test('Lead Bank relational flow stages, publishes and atomically claims without fake activity', async t => {
   const db = new PGlite();
   t.after(() => db.close());
-  await loadCurrentSchema(db);
+  const workspace = await loadCurrentSchema(db);
 
-  const workspace = (await db.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Lead Bank test','lead-bank-test') RETURNING id")).rows[0];
   const team = (await db.query("INSERT INTO crm.teams(workspace_id,legacy_id,name) VALUES($1,'team-a','Team A') RETURNING id", [workspace.id])).rows[0];
-  await db.query("INSERT INTO crm.lead_statuses(workspace_id,name,slug,is_default,is_active,sort_order) VALUES($1,'New','new',true,true,1)", [workspace.id]);
   await db.query(
     "INSERT INTO crm.users(workspace_id,legacy_id,email,full_name,password_hash,role_key,status) VALUES($1,'admin','admin@example.test','Admin','hash','super_admin','active')",
     [workspace.id]

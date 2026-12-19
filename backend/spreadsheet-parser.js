@@ -19,7 +19,7 @@ function spreadsheetToCsv(buffer, fileName = '') {
 
 function spreadsheetToRows(buffer, fileName = '') {
   const { sheet, sheetName } = workbookSheet(buffer, fileName);
-  const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: false, defval: '', raw: false });
+  const matrix = XLSX.utils.sheet_to_json(sheet, { header: 1, blankrows: true, defval: '', raw: false });
   if (!matrix.length) throw new Error('The worksheet is empty.');
   const normalize = value => String(value || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '');
   const headerIndex = matrix.findIndex(row => {
