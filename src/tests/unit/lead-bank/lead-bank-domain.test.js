@@ -8,7 +8,7 @@ const {
   normalizeLeadBankRow,
   prepareLeadBankImport,
   maskPhone
-} = require('../../../backend/lead-bank-domain');
+} = require('../../../../backend/lead-bank-domain');
 
 test('Lead Bank membership numbers preserve letter suffixes and normalize spaces', () => {
   assert.equal(normalizeMembershipNo(' s-1237a '), 'S-1237A');

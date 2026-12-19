@@ -5,7 +5,7 @@ const {
   canAccessScreen,
   defaultScreenAccess,
   operationalScreensForPath
-} = require('../../../backend/security-utils');
+} = require('../../../../backend/security-utils');
 
 test('Lead Bank is available to sales roles but never HR', () => {
   for (const role of ['super_admin', 'sales_manager', 'sales_agent', 'project_manager']) {

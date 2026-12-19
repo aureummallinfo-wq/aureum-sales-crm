@@ -3,10 +3,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { PGlite } = require('@electric-sql/pglite');
-const { createNeonRepository } = require('../../backend/db/neon-repository');
-const { prepareLeadBankImport } = require('../../backend/lead-bank-domain');
+const { createNeonRepository } = require('../../../backend/db/neon-repository');
+const { prepareLeadBankImport } = require('../../../backend/lead-bank-domain');
 
-const root = path.join(__dirname, '../..');
+const root = path.join(__dirname, '../../..');
 
 function pgliteSql(db) {
   const sql = {

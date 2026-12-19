@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const XLSX = require('xlsx');
-const { spreadsheetToRows } = require('../../../backend/spreadsheet-parser');
+const { spreadsheetToRows } = require('../../../../backend/spreadsheet-parser');
 
 test('Lead Bank spreadsheet parser finds the member header below title rows', () => {
   const sheet = XLSX.utils.aoa_to_sheet([
