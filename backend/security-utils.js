@@ -22,7 +22,9 @@ const RETIRED_SCREENS_BY_ROLE = Object.freeze({
   project_manager: Object.freeze(['my-leads', 'tasks'])
 });
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
-  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS],
+  // System administration does not imply access to employee or payroll operations.
+  // HR capability must be granted through an HR role, not a Super Admin login.
+  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
   sales_manager: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
   sales_agent: ['dashboard', 'my-leads', 'lead-bank', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS],
@@ -69,7 +71,7 @@ function normalizeScreenAccessForRole(value, role) {
   const normalized = normalizeScreenAccess(value);
   if (normalized === null) return null;
   const roleKey = normalizedRole(role);
-  if (roleKey === 'hr' || roleKey === 'super_admin') return normalized;
+  if (roleKey === 'hr') return normalized;
   const hrScreens = new Set(HR_ACCESS_CONTROLLED_SCREENS);
   return normalized.filter(screen => !hrScreens.has(screen));
 }
@@ -142,8 +144,9 @@ function hrScreenForApiPath(pathname) {
   return map[resource] || null;
 }
 function canAccessOperationalRequest(user, pathname, method) {
-  if (normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) === null) return true;
   const screens = operationalScreensForPath(pathname, method);
+  // Always resolve the effective role defaults. A missing custom selection
+  // must not bypass the HR screen boundary for a Super Admin.
   return !screens.length || screens.some(screen => canAccessScreen(user, screen));
 }
 function hasCompanyDataAccess(user) {
