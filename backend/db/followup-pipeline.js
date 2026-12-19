@@ -141,11 +141,23 @@ function createFollowUpPipeline(sql, resolveUserId, resolveTeamId) {
       ), customer_activity AS (
         INSERT INTO crm.customer_activities (customer_id,actor_user_id,activity_type,description,metadata)
         SELECT customer_id,$4,$16,$7,$12::jsonb || jsonb_build_object('note_id',$14::text) FROM context WHERE customer_id IS NOT NULL
-      ), touch_lead AS (
+      ), ${plan.temperature ? `temperature_before AS (
+        SELECT l.id,l.lead_temperature FROM crm.leads l JOIN context c ON c.lead_id=l.id
+        FOR UPDATE OF l
+      ), ` : ''}touch_lead AS (
         UPDATE crm.leads SET metadata=${replaceTaskMetadataSql('metadata')} || $12::jsonb || ${tagMetadata},
+          ${plan.temperature ? 'lead_temperature=$21::text,' : ''}
           last_contacted_at=CASE WHEN $8 THEN now() ELSE last_contacted_at END,updated_at=now()
         WHERE id IN (SELECT lead_id FROM context)
-      ), touch_customer AS (
+          ${plan.temperature ? 'AND id IN (SELECT id FROM temperature_before)' : ''}
+        RETURNING id
+      ), ${plan.temperature ? `temperature_history AS (
+        INSERT INTO crm.lead_temperature_history (workspace_id,lead_id,from_temperature,to_temperature,changed_by,source_follow_up_id)
+        SELECT $1,b.id,b.lead_temperature,$21::text,$4,
+          coalesce((SELECT id FROM changed LIMIT 1),(SELECT id FROM next_followup LIMIT 1))
+        FROM temperature_before b JOIN touch_lead t ON t.id=b.id
+        WHERE b.lead_temperature IS DISTINCT FROM $21::text
+      ), ` : ''}touch_customer AS (
         UPDATE crm.customers SET metadata=${replaceTaskMetadataSql('metadata')} || $12::jsonb || ${tagMetadata} || CASE WHEN $8 THEN jsonb_build_object('last_contacted_at',now()) ELSE '{}'::jsonb END,
           updated_at=now()
         WHERE id IN (SELECT customer_id FROM context)
@@ -165,7 +177,8 @@ function createFollowUpPipeline(sql, resolveUserId, resolveTeamId) {
         coalesce((SELECT legacy_id FROM next_followup),(SELECT legacy_id FROM candidate)) AS next_follow_up_id,
         (SELECT count(*)::integer FROM changed) AS affected_followups`,
     [workspace,leadId,customerId,actorId,teamId,actor.role,normalizedNote,plan.contacted,schedule?.due_at || null,schedule?.due_date || null,schedule?.due_time || null,
-      JSON.stringify(summary),followUpId,noteId,`followup_${crypto.randomUUID()}`,type,plan.tag || null,JSON.stringify(plan.tags || []),JSON.stringify(statusTags.values),plan.next_task_type || plan.task_type || null]);
+      JSON.stringify(summary),followUpId,noteId,`followup_${crypto.randomUUID()}`,type,plan.tag || null,JSON.stringify(plan.tags || []),JSON.stringify(statusTags.values),plan.next_task_type || plan.task_type || null,
+      ...(plan.temperature ? [plan.temperature] : [])]);
     // An internal note does not change the next scheduled action. Avoid a
     // second aggregate query for the common note-only path; contacted notes
     // and scheduled notes still recalculate the lead/customer next action.

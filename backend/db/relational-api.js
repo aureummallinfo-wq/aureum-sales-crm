@@ -921,6 +921,16 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       return json(res, 200, { data: result, message: result.dryRun ? `${result.activeCount} active Leads; exactly ${result.excess} verified duplicate non-Meta Leads are selected to reach ${result.targetCount}.` : `${result.deletedCount} verified duplicate non-Meta Leads were archived; ${result.finalActiveCount} active Leads remain.` });
     }
 
+    const leadFollowUps = pathname.match(/^\/api\/leads\/([^/]+)\/follow-ups$/);
+    if (leadFollowUps && req.method === 'GET') {
+      if (!user) return unauthenticated(res);
+      const lead = await repository.getLead(workspaceId, leadFollowUps[1]);
+      if (!lead) return json(res, 404, { error: 'Lead not found' });
+      if (!canViewLead(user, lead)) return deny(res, 'Access denied - lead is outside your ownership scope');
+      const items = await repository.listLeadFollowUpHistory(workspaceId, lead.id, user);
+      return json(res, 200, { data: items.map(followUpView) });
+    }
+
     const leadAction = pathname.match(/^\/api\/leads\/([^/]+)\/(assign|status|notes|tags|activity)$/);
     if (leadAction) {
       if (!user) return unauthenticated(res); const current = await repository.getLead(workspaceId, leadAction[1]); if (!current) return json(res, 404, { error: 'Lead not found' }); if (!canViewLead(user, current)) return deny(res, 'Access denied - lead is outside your ownership scope');

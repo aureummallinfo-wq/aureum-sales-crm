@@ -345,11 +345,7 @@
     return `<div class="lead-status-tabs" role="tablist">${tabs.map(([label, value]) => `<button class="lead-status-tab ${active === value ? 'active' : ''}" data-leads-tab="${escape(value)}" role="tab" aria-selected="${active === value}">${escape(label)}</button>`).join('')}<details class="lead-more-menu"><summary class="lead-status-tab">More <span aria-hidden="true">⌄</span></summary><div class="lead-more-options">${moreStatuses.map(status => `<button data-leads-tab="${escape(status)}">${escape(status)}</button>`).join('')}</div></details></div>`;
   }
 
-  function leadActionMenu(lead) {
-    const id = escape(lead.id);
-    const management = canManage() ? `<button data-leads-action="assign" data-lead-id="${id}">Assign / reassign</button>` : '';
-    return `<details class="lead-action-menu"><summary class="table-action" aria-label="Actions for ${escape(lead.full_name)}">Actions <span aria-hidden="true">⌄</span></summary><div class="lead-action-options"><button data-leads-open="${id}">Open details</button><button data-leads-action="edit" data-lead-id="${id}">Edit lead</button><button data-leads-action="call" data-lead-id="${id}">Call lead</button><button data-leads-action="whatsapp" data-lead-id="${id}">Open WhatsApp</button><button data-leads-action="status" data-lead-id="${id}">Update status</button>${management}<button data-leads-action="customer" data-lead-id="${id}">${linkedCustomerId(lead) ? 'Customer profile' : 'Create customer'}</button><button data-leads-action="follow-up" data-lead-id="${id}">Schedule follow-up</button></div></details>`;
-  }
+
 
   function leadTableRows(items, my) {
     if (!items.length) return `<tr><td colspan="${my ? 7 : 10}"><div class="lead-empty-inline"><strong>No leads match these filters.</strong><span>Try clearing a filter or search another customer.</span><button class="btn btn-secondary btn-sm" data-leads-reset>Reset filters</button></div></td></tr>`;
@@ -488,19 +484,13 @@
     const lead = currentLead();
     if (state.leadDetail?.error) return profileErrorDrawer(state.leadDetail, { kind: 'lead', closeAttr: 'data-lead-module-close' });
     if (!lead) return `<div class="drawer-backdrop" data-lead-module-close></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Lead profile</div><h2>Loading lead details…</h2></div><button class="drawer-close" type="button" data-lead-module-close aria-label="Close">×</button></div></aside>`;
-    const partialError = name => `<div class="empty-state" role="alert">${name} could not be loaded. <button class="btn btn-secondary btn-sm" type="button" data-profile-retry="lead" data-profile-id="${escape(lead.id)}">Retry</button></div>`;
-    const activity = state.leadDetail?.activity || [];
-    const notes = state.leadDetail?.notes || [];
-    const tab = state.leadModule.drawerTab || 'overview';
     const statusForm = `<form id="lead-module-status-form" class="drawer-inline-form"><label>Status</label><div class="drawer-form-row"><select name="status">${selectOptions(allStatuses, lead.status)}</select><select name="priority">${selectOptions(priorities, lead.priority || 'Medium')}</select><button class="btn btn-gold btn-sm" type="submit">Save</button></div><input name="closure_reason" maxlength="1000" aria-label="Closure reason" placeholder="Closure reason (default: Not Interested)" /><p class="form-hint">Not Interested closes this opportunity and cancels its pending follow-ups. Choose an active status to reactivate; cancelled follow-ups stay cancelled.</p></form>`;
     const assignment = canManage() ? `<form id="lead-module-assign-form" class="drawer-inline-form"><label>Assigned agent</label><div class="drawer-form-row"><select name="assigned_agent_id">${agentOptions(lead.assigned_agent_id, false)}${lead.assigned_agent_id ? '' : '<option value="" selected>Keep current assignment</option>'}</select><button class="btn btn-secondary btn-sm" type="submit">Assign</button></div></form>` : '';
     const customerAction = isTerminalLead(lead) ? '<span class="form-hint">No customer profile for a closed lead</span>' : `<button class="btn btn-secondary btn-sm" data-leads-action="customer" data-lead-id="${escape(lead.id)}">${linkedCustomerId(lead) ? 'Customer profile' : 'Create customer'}</button>`;
     const overview = `<div class="drawer-section"><div class="detail-grid">${detailItem('Lead origin', leadOriginLabel(lead))}${contactDetailItem(lead)}${detailItem('Email', valueOf(lead, 'email'))}${detailItem('City / area', `${valueOf(lead, 'city')} · ${valueOf(lead, 'area')}`)}${detailItem('Interested in', valueOf(lead, 'interested_in'))}${detailItem('Budget', valueOf(lead, 'budget'))}${detailItem('Property type', valueOf(lead, 'property_type'))}${detailItem('Purpose', valueOf(lead, 'purpose'))}${detailItem('Buying timeline', valueOf(lead, 'buying_timeline'))}${detailItem('Next follow-up', valueOf(lead, 'next_follow_up_at'))}${detailItem('Last contacted', valueOf(lead, 'last_contacted_at'))}</div></div>${metaAttributionView(lead)}<div class="drawer-section"><div class="lead-drawer-tags">${formatTags(lead)}</div>${statusForm}${assignment}</div><div class="drawer-section"><div class="drawer-action-row"><button class="btn btn-gold btn-sm" data-leads-action="edit" data-lead-id="${escape(lead.id)}">Edit lead</button><button class="btn btn-secondary btn-sm" data-leads-action="call" data-lead-id="${escape(lead.id)}">Call</button><button class="btn btn-secondary btn-sm" data-leads-action="whatsapp" data-lead-id="${escape(lead.id)}">WhatsApp</button>${customerAction}<button class="btn btn-secondary btn-sm" data-leads-action="follow-up" data-lead-id="${escape(lead.id)}">Schedule follow-up</button></div></div>`;
-    const notesView = `<div class="drawer-section"><form id="lead-module-note-form">${window.AureumFollowUpNoteUI.fields({closed:lead.status === 'Not Interested'})}<button class="btn btn-gold btn-sm" type="submit">Save note</button></form></div><div class="lead-notes-list">${state.leadDetail?.notesError ? partialError('Notes') : notes.length ? notes.map(note => window.AureumSavedNotes.card(note,'leads',lead.id)).join('') : '<div class="empty-state">No notes yet. Add the first useful context for this relationship.</div>'}</div>`;
-    const activityView = `<div class="lead-activity-timeline">${state.leadDetail?.activityError ? partialError('Activity') : activity.length ? activity.map(item => `<div class="timeline-item"><div class="timeline-dot"></div><div><div class="timeline-title">${escape(item.activity_type || 'Activity')}</div><div class="timeline-copy">${escape(item.description || '')}</div>${item.metadata?.note_edited_at ? `<small>Edited by ${escape(item.metadata.note_edited_by)} · ${escape(window.AureumSavedNotes.time(item.metadata.note_edited_at))}</small>` : ''}<div class="timeline-time">${escape(window.AureumSavedNotes.time(item.created_at))}</div></div></div>`).join('') : '<div class="empty-state">No activity recorded yet.</div>'}</div>`;
     const creatingCustomer = state.leadModule.creatingCustomer?.id === lead.id;
-    const body = creatingCustomer ? renderCreateCustomerForm(lead) : state.leadModule.editing ? renderLeadEditForm(lead) : `${tab === 'overview' ? overview : tab === 'notes' ? notesView : activityView}`;
-    return `<div class="drawer-backdrop" data-lead-module-close></div><aside class="drawer lead-detail-drawer"><div class="drawer-header"><div><div class="eyebrow">Lead record</div><h2>${escape(lead.full_name)}</h2><p class="page-subtitle">${escape(lead.assigned_agent || 'Unassigned')} · ${statusBadge(lead.status)}</p></div><button class="drawer-close" data-lead-module-close aria-label="Close lead details">×</button></div>${state.leadModule.editing || creatingCustomer ? '' : `<div class="lead-drawer-tabs"><button class="${tab === 'overview' ? 'active' : ''}" data-lead-drawer-tab="overview">Overview</button><button class="${tab === 'notes' ? 'active' : ''}" data-lead-drawer-tab="notes">Notes <span>${notes.length}</span></button><button class="${tab === 'activity' ? 'active' : ''}" data-lead-drawer-tab="activity">Activity <span>${activity.length}</span></button></div>`}${body}</aside>`;
+    const body = creatingCustomer ? renderCreateCustomerForm(lead) : state.leadModule.editing ? renderLeadEditForm(lead) : overview;
+    return `<div class="drawer-backdrop" data-lead-module-close></div><aside class="drawer lead-detail-drawer"><div class="drawer-header"><div><div class="eyebrow">Lead record</div><h2>${escape(lead.full_name)}</h2><p class="page-subtitle">${escape(lead.assigned_agent || 'Unassigned')} · ${statusBadge(lead.status)}</p></div><button class="drawer-close" data-lead-module-close aria-label="Close lead details">x</button></div>${body}</aside>`;
   }
 
   async function refreshLeads(options = {}) {
@@ -519,7 +509,11 @@
       } catch (error) { showToast(error.message || `Unable to record ${action} activity.`); }
       return;
     }
-    if (action === 'customer' || (action === 'follow-up' && !linkedCustomerId(lead))) {
+    if (action === 'add-task' || action === 'recent-task') {
+      await window.AureumTaskNavigation?.openForRecord?.({ leadId: id, customerId: linkedCustomerId(lead) || '', leadName: lead.full_name || '', leadStatus: lead.status || '', view: action === 'recent-task' ? 'recent' : 'add' });
+      return;
+    }
+    if (action === 'customer') {
       const customerId = linkedCustomerId(lead);
       if (customerId) { await openCustomer(customerId); return; }
       state.leadModule.editing = false;
@@ -530,7 +524,6 @@
       if (linked) { state.leadModule.creatingCustomer = null; await openCustomer(linked); }
       return;
     }
-    if (action === 'follow-up') { window.openFollowupComposer?.({ lead_id: id, customer_id: linkedCustomerId(lead) || '' }); return; }
     if (action === 'cancel-customer') { state.leadModule.creatingCustomer = null; render(); return; }
     if (action === 'edit') { state.leadModule.editing = true; state.leadModule.drawerTab = 'overview'; await openLead(id); return; }
     if (action === 'cancel-edit') { state.leadModule.editing = false; render(); return; }
@@ -653,8 +646,6 @@
     if (dateApply) { state.leadModule.pagination.page = 1; refreshLeads(); return; }
     const action = event.target.closest('[data-leads-action]');
     if (action) { event.preventDefault(); leadModuleAction(action.dataset.leadsAction, action.dataset.leadId); return; }
-    const drawerTab = event.target.closest('[data-lead-drawer-tab]');
-    if (drawerTab) { state.leadModule.drawerTab = drawerTab.dataset.leadDrawerTab; render(); return; }
     const reload = event.target.closest('[data-leads-reload]');
     if (reload) refreshLeads();
   });
@@ -732,7 +723,6 @@
     if (form.matches('#lead-module-customer-form')) { event.preventDefault(); return submitCreateCustomer(form); }
     if (form.matches('#lead-create-form')) { event.preventDefault(); submitCreateLead(form, new FormData(form).get('save_mode') || 'close'); }
     if (form.matches('#lead-module-status-form')) { event.preventDefault(); const data = Object.fromEntries(new FormData(form).entries()); apiFetch(`/api/leads/${currentLead().id}/status`, { method: 'PATCH', body: JSON.stringify(data) }).then(() => { showToast('Lead status updated'); return openLead(currentLead().id); }).then(refreshLeads).catch(error => showToast(error.message)); }
-    if (form.matches('#lead-module-note-form')) { event.preventDefault(); const data=Object.fromEntries(new FormData(form).entries()); apiFetch(`/api/leads/${currentLead().id}/notes`, { method: 'POST', body: JSON.stringify(data) }).then(() => { showToast('Note added'); return openLead(currentLead().id); }).then(refreshLeads).catch(error => showToast(error.message)); }
      if (form.matches('#lead-module-edit-form')) { event.preventDefault(); const id = currentLead()?.id; if (!id) return; const formData = new FormData(form); const raw = Object.fromEntries(formData.entries()); raw.tags = normalizeTags(formData.getAll('tags')); if (raw.interested_in === 'Other') { raw.interested_in = String(raw.interested_in_other || '').trim(); if (!raw.interested_in) { showToast('Tell us what they want before saving'); return; } } delete raw.interested_in_other; const payload = { ...raw, tags: normalizeTags(raw.tags) }; apiFetch(`/api/leads/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }).then(() => { state.leadModule.editing = false; showToast('Lead details updated'); return openLead(id); }).then(refreshLeads).catch(error => showToast(`Unable to update lead: ${error.message}`)); }
     if (form.matches('#lead-module-assign-form')) { event.preventDefault(); const id = currentLead().id; const assigned_agent_id = new FormData(form).get('assigned_agent_id'); if (!assigned_agent_id) return showToast('Choose an active advisor first'); apiFetch(`/api/leads/${id}/assign`, { method: 'PATCH', body: JSON.stringify({ assigned_agent_id }) }).then(() => { showToast('Lead assignment updated'); return openLead(id); }).then(refreshLeads).catch(error => showToast(error.message)); }
   });
@@ -749,7 +739,7 @@
   function leadActionMenu(lead) {
     const id = escape(lead.id);
     const management = canManage() ? `<button data-leads-action="assign" data-lead-id="${id}">Assign / reassign</button>` : '';
-    return `<details class="lead-action-menu"><summary class="table-action" aria-label="Actions for ${escape(lead.full_name)}">Actions <span aria-hidden="true">?</span></summary><div class="lead-action-options"><button data-leads-open="${id}">Open details</button><button data-leads-action="edit" data-lead-id="${id}">Edit lead</button><button data-leads-action="call" data-lead-id="${id}">Call lead</button><button data-leads-action="whatsapp" data-lead-id="${id}">Open WhatsApp</button><button data-leads-action="status" data-lead-id="${id}">Update status</button>${management}<button data-leads-action="customer" data-lead-id="${id}">${linkedCustomerId(lead) ? 'Customer profile' : 'Create customer'}</button><button data-leads-action="add-task" data-lead-id="${id}">Add task</button><button data-leads-action="task-history" data-lead-id="${id}">Task history</button></div></details>`;
+    return `<details class="lead-action-menu"><summary class="table-action" aria-label="Actions for ${escape(lead.full_name)}">Actions</summary><div class="lead-action-options"><button data-leads-open="${id}">Open details</button>${management}<button data-leads-action="add-task" data-lead-id="${id}">Add task</button><button data-leads-action="recent-task" data-lead-id="${id}">Recent task</button></div></details>`;
   }
 
 
@@ -759,10 +749,9 @@
     const lead = currentLead();
     if (!lead || !html.includes('lead-detail-drawer')) return html;
     const id = escape(lead.id);
-    const taskButtons = `<div class="drawer-section"><div class="drawer-section-label">Lead work</div><div class="drawer-action-row"><button class="btn btn-gold btn-sm" data-leads-action="add-task" data-lead-id="${id}">Add task</button><button class="btn btn-secondary btn-sm" data-leads-action="task-history" data-lead-id="${id}">Task history</button></div></div>`;
+    const taskButtons = `<div class="drawer-section"><div class="drawer-section-label">Lead work</div><div class="drawer-action-row"><button class="btn btn-gold btn-sm" data-leads-action="add-task" data-lead-id="${id}">Add task</button></div></div>`;
     return html
       .replace(/<button class="btn btn-secondary btn-sm" data-leads-action="follow-up"[^>]*>Schedule follow-up<\/button>/, '')
-      .replace('>Activity <span>', '>Task History <span>')
       .replace('</aside>', `${taskButtons}</aside>`);
   };
   const baseLeadRegistryRenderer = renderLeadsModule;
@@ -772,14 +761,6 @@
     const noActivity = records.filter(lead => Boolean(lead.needs_action)).length;
     return html.replace('<section class="grid grid-4 lead-summary-grid">', `<section class="grid grid-4 lead-summary-grid">${summaryCard('New / No Activity', noActivity, 'Current page - needs first action', noActivity ? 'warning' : '')}`);
   };
-  document.addEventListener('click', event => {
-    const action = event.target.closest?.('[data-leads-action="add-task"], [data-leads-action="task-history"]');
-    if (!action) return;
-    event.preventDefault();
-    const id = action.dataset.leadId || '';
-    const lead = (state.leads?.items || []).find(item => String(item.id) === String(id)) || {};
-    window.AureumTaskNavigation?.openForRecord?.({ leadId: id, customerId: lead.customer_id || lead.customerId || '', view: action.dataset.leadsAction === 'task-history' ? 'history' : 'add' });
-  });
   window.renderLeads = renderLeadsModule;
   window.renderAddLead = renderAddLeadModule;
   window.renderLeadDrawer = renderLeadDrawerModule;

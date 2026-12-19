@@ -461,10 +461,10 @@ function findExistingMemoryContact({ fullName = '', phone = '', whatsapp = '', e
   return lead ? { type: 'lead', customer: customers.find(item => item.lead_id === lead.id) || null, lead } : null;
 }
 
-function ensureCustomerForLead(user, lead) {
+function ensureCustomerForLead(user, lead, { scheduledTask = false } = {}) {
   if (!lead || statusTags.isTerminal(lead.status, lead.tags)) return null;
   if (!lead.assigned_agent_id) return null;
-  if (!hasActiveMemoryCustomerTag(lead.tags)) return null;
+  if (!scheduledTask && !hasActiveMemoryCustomerTag(lead.tags)) return null;
   const existing = customers.find(item => item.lead_id === lead.id);
   if (existing) return existing;
   const now = new Date().toISOString();
@@ -492,6 +492,7 @@ function ensureCustomerForLead(user, lead) {
     buying_timeline: lead.buying_timeline,
     financing_required: Boolean(lead.financing_required),
     customer_status: statusTags.normalize(lead.status),
+    lead_temperature: lead.lead_temperature || null,
     lead_source: lead.lead_source,
     tags: [...(lead.tags || [])],
     assigned_agent_id: lead.assigned_agent_id,
@@ -2530,6 +2531,19 @@ async function handle(req, res) {
     return;
   }
 
+  const leadFollowUpsMatch = url.pathname.match(/^\/api\/leads\/([^/]+)\/follow-ups$/);
+  if (leadFollowUpsMatch && req.method === 'GET') {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const lead = findLead(leadFollowUpsMatch[1]);
+    if (!lead) { json(res, 404, { error: 'Lead not found' }); return; }
+    if (!canViewLead(user, lead)) { json(res, 403, { error: 'Access denied - lead is outside your ownership scope' }); return; }
+    const linkedCustomers = new Set(customers.filter(customer => customer.lead_id === lead.id).map(customer => customer.id));
+    const items = followUps.filter(item => (item.lead_id === lead.id || linkedCustomers.has(item.customer_id))
+      && canViewFollowUp(user, item, true));
+    json(res, 200, { data: items.map(followUpView) }); return;
+  }
+
   const leadActionMatch = url.pathname.match(/^\/api\/leads\/([^/]+)\/(assign|status|notes|tags|activity)$/);
   if (leadActionMatch) {
     const user = requireAuth(req, res);
@@ -2554,7 +2568,12 @@ async function handle(req, res) {
       const body = await readBody(req); const nextStatus = body.status || lead.status; if (!leadStatuses.some(item => item.name === nextStatus && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead status.' }); return; } if(applyMemoryLifecycle(user,lead,body)) {ensureCustomerForLead(user, lead);persistState();json(res,200,{data:leadView(lead)});return;} const oldStatus = lead.status; lead.status = nextStatus; const linkedCustomer = customers.find(item => item.lead_id === lead.id); if (linkedCustomer) linkedCustomer.customer_status = nextStatus; lead.priority = ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : lead.priority; lead.updated_at = new Date().toISOString().slice(0, 10); if (oldStatus !== lead.status) addLeadActivity(lead.id, user.id, 'Status changed', `${oldStatus} → ${lead.status}`); ensureCustomerForLead(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
     }
     if (req.method === 'POST' && action === 'notes') {
-      const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) { json(res, 400, { error: 'Note is required' }); return; } let saved;try { saved=memoryFollowUpWorkflow().saveNote(user,{leadId:lead.id,note,input:body}); } catch(error) { json(res,422,{error:error.message});return; } persistState(); json(res, 201, { data: saved.entry }); return;
+      const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) { json(res, 400, { error: 'Note is required' }); return; } let saved;try { saved=memoryFollowUpWorkflow().saveNote(user,{leadId:lead.id,note,input:body}); } catch(error) { json(res,422,{error:error.message});return; }
+      if (saved.target && !saved.target.customer_id && lead.assigned_agent_id) {
+        const customer = ensureCustomerForLead(user, lead, { scheduledTask: true });
+        if (customer) saved.target.customer_id = customer.id;
+      }
+      persistState(); json(res, 201, { data: saved.entry }); return;
     }
     if (req.method === 'POST' && action === 'tags') {
       const body = await readBody(req); const incoming = Array.isArray(body.tags) ? body.tags : body.tag ? [...(lead.tags || []), body.tag] : (lead.tags || []); const uniqueTags = []; const seen = new Set(); for (const value of incoming) { const tag = safeText(value, 40); const key = tag.toLowerCase(); if (tag && !seen.has(key)) { seen.add(key); uniqueTags.push(tag); } } if (applyMemoryLifecycle(user,lead,{...body,tags:uniqueTags})) { ensureCustomerForLead(user, lead); persistState(); json(res,201,{data:leadView(lead)}); return; } lead.tags = uniqueTags.slice(0,20); const linked = customers.find(item => item.lead_id === lead.id); if (linked) linked.tags = [...lead.tags]; if (!statusTags.isTerminal(lead.status, lead.tags) && hasActiveMemoryCustomerTag(lead.tags)) ensureCustomerForLead(user, lead); addLeadActivity(lead.id, user.id, 'Tags updated', lead.tags.join(', ') || 'None'); persistState(); json(res, 201, { data: leadView(lead) }); return;

@@ -252,11 +252,17 @@ test('active registry renderers and assets use the shared privacy controller', (
   assert.match(sources.reportsUsers, /privatePhoneMarkup\(item\.phone, item, `phone number for \$\{item\.customerName/);
   assert.match(sources.reportsUsers, /userIdentityMeta\(item\)/);
   assert.match(sources.reportsUsers, /<small>Phone<\/small><div>\$\{privatePhoneMarkup\(item\.phone/);
-  assert.match(sources.shell, /protectedContactList\(lead, lead\.full_name\)/);
+  assert.match(sources.leads, /const leadContactMarkup = lead => \{[\s\S]*?privacy\.renderList\(\[/);
+  assert.match(sources.leads, /\{ label: 'Phone', value: lead\?\.phone, normalizedValue: lead\?\.normalized_phone \}/);
+  assert.match(sources.leads, /\{ label: 'WhatsApp', value: lead\?\.whatsapp_number \}/);
+  assert.match(sources.leads, /const overview = .*\$\{contactDetailItem\(lead\)\}/);
+  assert.doesNotMatch(sources.shell, /function renderLeadDrawer\(|id="lead-note-form"/, 'The retired shell lead widget must not bypass the private contact renderer');
   assert.match(sources.shell, /protectedContactList\(c, c\.full_name\)/);
-  assert.match(sources.shell, /protectedPhoneMarkup\(item\.phone, item/);
+  assert.match(sources.followups, /function followupContactMarkup\(item\) \{[\s\S]*?privacy\.render\(entry\.number,/);
+  assert.match(sources.followups, /data-label="Number" data-followup-phone>\$\{followupContactMarkup\(item\)\}/);
   assert.doesNotMatch(sources.shell, /<div class="detail-value">\$\{f\.phone\}<\/div>|0321-4829100/);
-  assert.match(sources.fallback, /protectedPhoneMarkup\(f\.phone, f/);
+  assert.match(sources.fallback, /window\.renderFollowupDrawer \? window\.renderFollowupDrawer\(\) : renderFollowupUnavailable\(\)/);
+  assert.doesNotMatch(sources.fallback, /function renderFollowupDrawer\(|function renderCreateFollowupDrawer\(/, 'The retired widget must not bypass the private follow-up renderer');
   assert.doesNotMatch(sources.followups, /title="\$\{esc\(item\.phone\)\}"|aria-label="Full number|data-followup-module-copy-phone/);
   assert.doesNotMatch(sources.reportsUsers, /AureumUI\.escape\(item\.phone \|\| ['"][-—]['"]\)/, 'report drilldowns must not expose raw phone text');
 

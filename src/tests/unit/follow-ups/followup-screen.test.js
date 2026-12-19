@@ -13,12 +13,15 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
   }
   const listeners = {};
   const requests = [];
+  const leadRefreshes = [];
   const opened = [];
   const copied = [];
   const toasts = [];
   const statusRegion = { textContent: '', hidden: true, dataset: {} };
   let renderCount = 0;
   let requestFailure = null;
+  let leadTaskRows = [];
+  let leadTaskError = null;
   let searchInput;
   let recentTaskForm;
   let nextTaskForm;
@@ -64,8 +67,13 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
     window, document, state, Date: Clock, setInterval: () => {},
     navigator: window.navigator,
     openFollowup: id => { opened.push(id); state.drawer = 'followup'; },
+    loadLeads: async (my, force) => { leadRefreshes.push({ my, force }); },
     apiFetch: async (endpoint, options) => {
       requests.push({ endpoint, ...options });
+      if (/^\/api\/leads\/[^/]+\/follow-ups$/.test(endpoint)) {
+        if (leadTaskError) throw leadTaskError;
+        return { data: leadTaskRows };
+      }
       if (deferredRequest) await deferredRequest.promise;
       if (requestFailure && (!requestFailure.endpoint || endpoint.includes(requestFailure.endpoint))) {
         const error = requestFailure.error;
@@ -271,7 +279,8 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
     return taskCentreSaveButton;
   };
   return {
-    state, requests, opened, copied, toasts, window, document, statusRegion,
+    state, requests, leadRefreshes, opened, copied, toasts, window, document, statusRegion,
+    setLeadTasks(rows, error = null) { leadTaskRows = rows; leadTaskError = error; },
     get renderCount() { return renderCount; },
     render: window.AureumFollowUpRuntime.render,
     load: mockLoadFollowups,
@@ -1417,6 +1426,157 @@ test('New Customer Follow-up blocks a neutral task and keeps API errors inside t
   assert.equal(app.renderCount, 0);
   assert.equal(app.state.drawer, 'create-followup');
   assert.equal(valid.note, 'Keep this draft.');
+});
+
+test('All Leads resolves an existing task from the server outside the loaded Follow-ups page', async () => {
+  const app = screen();
+  app.state.followups.items = [{ id: 'unrelated', lead_id: 'different-lead', status: 'Pending' }];
+  app.setLeadTasks([
+    { id: 'closed-task', lead_id: 'selected-lead', lifecycle_status: 'Completed', updated_at: '2026-10-20T09:00:00Z' },
+    { id: 'active-task', lead_id: 'selected-lead', lifecycle_status: 'Pending', updated_at: '2026-10-18T09:00:00Z' }
+  ]);
+  assert.equal(await app.window.AureumTaskNavigation.openForRecord({ leadId: 'selected-lead', view: 'add' }), true);
+  assert.equal(app.requests[0].endpoint, '/api/leads/selected-lead/follow-ups');
+  assert.deepEqual(app.opened, ['active-task']);
+  assert.equal(app.state.followupModule.taskAnchor, 'next');
+  assert.equal(app.state.drawer, 'followup');
+});
+
+test('All Leads Recent task opens latest history when no active task exists', async () => {
+  const app = screen();
+  app.setLeadTasks([
+    { id: 'old-task', lifecycle_status: 'Completed', updated_at: '2026-10-18T09:00:00Z' },
+    { id: 'recent-task', lifecycle_status: 'Cancelled', updated_at: '2026-10-20T09:00:00Z' }
+  ]);
+  assert.equal(await app.window.AureumTaskNavigation.openForRecord({ leadId: 'selected-lead', view: 'recent' }), true);
+  assert.deepEqual(app.opened, ['recent-task']);
+  assert.equal(app.state.followupModule.taskAnchor, 'recent');
+});
+
+test('All Leads first task uses the lead Task Centre for linked and unlinked records', async () => {
+  const app = screen();
+  app.setLeadTasks([]);
+  await app.window.AureumTaskNavigation.openForRecord({ leadId: 'lead-1', customerId: 'customer-1', leadName: 'Selected Lead', view: 'add' });
+  let html = app.drawer();
+  assert.equal(app.state.drawer, 'create-followup');
+  assert.match(html, /<h2 id="followup-create-drawer-title">Selected Lead<\/h2>/);
+  assert.match(html, /name="customer_id" value="customer-1"/);
+  assert.doesNotMatch(html, /Choose a customer/);
+  assert.match(html, /data-followup-simplified-next="true"/);
+  assert.match(html, /name="temperature"/);
+  assert.match(html, /data-followup-next-panel/);
+  assert.ok(html.indexOf('Recent Task') < html.indexOf('Next Task'));
+  assert.ok(html.indexOf('Next Task') < html.indexOf('Task History'));
+  assert.match(html, /No recent task has been recorded for this lead/);
+  assert.match(html, /No task history yet/);
+  assert.doesNotMatch(html, /lead-module-note-form|followup-module-recent-form|followup-module-note-form/);
+  await app.window.AureumTaskNavigation.openForRecord({ leadId: 'lead-2', leadName: 'New Lead', view: 'add' });
+  html = app.drawer();
+  assert.match(html, /name="lead_id" value="lead-2"/);
+  assert.match(html, /New Lead/);
+});
+
+test('new task sidebar shows prior completed task history instead of an empty history message', async () => {
+  const app = screen();
+  app.setLeadTasks([
+    { id: 'older', task_type: 'Meeting', lifecycle_status: 'Completed', updated_at: '2026-10-18T09:00:00Z', due_date: '2026-10-18', due_time: '10:00' },
+    { id: 'latest', task_type: 'Call', lifecycle_status: 'Completed', updated_at: '2026-10-20T09:00:00Z', due_date: '2026-10-20', due_time: '11:00' }
+  ]);
+  assert.equal(await app.window.AureumTaskNavigation.openForRecord({ leadId: 'lead-1', leadName: 'Existing Lead', view: 'add' }), true);
+  assert.equal(app.state.drawer, 'create-followup');
+  const html = app.drawer();
+  assert.match(html, /Recent Task<\/span><h3>Call<\/h3>/);
+  assert.match(html, /Task History[\s\S]*Call[\s\S]*Meeting/);
+  assert.doesNotMatch(html, /No recent task has been recorded|No task history yet/);
+  assert.match(html, /name="lead_id" value="lead-1"/);
+});
+
+test('Client follow-up composer remains a customer form when its customer has a linked lead', () => {
+  const app = screen();
+  app.state.customers = { items: [{ id: 'customer-1', full_name: 'Client One', assigned_agent_id: 'agent' }] };
+  app.state.authUser = { id: 'agent' };
+  app.window.openFollowupComposer({ lead_id: 'lead-1', customer_id: 'customer-1' });
+  const html = app.drawer();
+  assert.match(html, /New Customer Follow-up/);
+  assert.match(html, /<select name="customer_id" required>/);
+  assert.match(html, /value="customer-1" selected/);
+  assert.doesNotMatch(html, /Plan the first next task for this lead/);
+});
+
+test('All Leads lookup error never opens a new task from stale cached data', async () => {
+  const app = screen();
+  app.state.followups.items = [{ id: 'stale-task', lead_id: 'selected-lead', status: 'Pending' }];
+  app.setLeadTasks([], new Error('Task lookup unavailable'));
+  assert.equal(await app.window.AureumTaskNavigation.openForRecord({ leadId: 'selected-lead', view: 'add' }), false);
+  assert.deepEqual(app.opened, []);
+  assert.equal(app.state.drawer, 'followup');
+  assert.match(app.drawer(), /Task lookup unavailable/);
+});
+
+test('All Leads does not create work for a closed lead even if a stale task looks active', async () => {
+  const app = screen();
+  app.setLeadTasks([{ id: 'stale-task', lifecycle_status: 'Pending', lead_status: 'Not Interested' }]);
+  assert.equal(await app.window.AureumTaskNavigation.openForRecord({ leadId: 'selected-lead', leadStatus: 'Not Interested', view: 'add' }), false);
+  assert.deepEqual(app.opened, []);
+  assert.equal(app.state.drawer, 'followup');
+  assert.match(app.drawer(), /This lead is closed/);
+});
+
+test('All Leads first task normalizes and submits temperature with the linked customer note', async () => {
+  const app = screen();
+  const payload = { customer_id: 'customer-1', note: 'Arrange a meeting.', customer_contacted: 'true', next_followup_days: 'custom', next_due_date: '2026-10-20', next_due_time: '14:30', task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Arrange Meeting', task_channel: '', task_outcome: '', type: 'Meeting', follow_up_type: 'Meeting', temperature: 'Very Hot' };
+  await app.submit('followup-module-create-form', payload);
+  assert.equal(app.requests[0].endpoint, '/api/customers/customer-1/notes');
+  assert.equal(JSON.parse(app.requests[0].body).temperature, 'very_hot');
+});
+
+test('successful first task refreshes All Leads while a failed note save leaves its draft intact', async () => {
+  const payload = { lead_id: 'lead-1', note: 'Arrange meeting.', customer_contacted: 'true', next_followup_days: 'custom', next_due_date: '2026-10-20', next_due_time: '14:30', task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client', task_channel: '', task_outcome: '', type: 'Meeting', follow_up_type: 'Meeting', temperature: 'Hot' };
+  const app = screen();
+  app.state.screen = 'leads';
+  app.state.leads = { items: [], loaded: true };
+  app.state.drawer = 'create-followup';
+  await app.submit('followup-module-create-form', payload);
+  assert.deepEqual(app.leadRefreshes, [{ my: false, force: true }]);
+  assert.equal(app.state.drawer, null);
+
+  const failed = screen();
+  failed.state.screen = 'leads';
+  failed.state.leads = { items: [], loaded: true };
+  failed.state.drawer = 'create-followup';
+  failed.failRequest('Unable to save this task', '/api/leads/');
+  await failed.submit('followup-module-create-form', payload);
+  assert.deepEqual(failed.leadRefreshes, []);
+  assert.equal(failed.state.drawer, 'create-followup');
+  assert.match(failed.statusRegion.textContent, /Unable to save this task/);
+});
+
+test('existing Task Centre save refreshes My Leads only after a successful atomic commit', async () => {
+  const recent = { task_type: 'Call', task_action: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', note: 'Customer answered.' };
+  const next = { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client', task_outcome: '', note: 'Next meeting arranged.', next_due_date: '2026-10-20', next_due_time: '15:00', temperature: 'Hot' };
+  const app = screen();
+  app.state.screen = 'my-leads';
+  app.state.leads = { items: [], loaded: true };
+  app.state.followupDetail = { data: { ...reminder('existing-task', '2026-10-20'), customer_id: 'customer' } };
+  app.state.drawer = 'followup';
+  app.configureTaskCentre(recent, next);
+  app.clickTaskCentreSave();
+  await app.flushTaskCentreSave();
+  assert.deepEqual(app.leadRefreshes, [{ my: true, force: true }]);
+  assert.equal(app.state.drawer, null);
+
+  const failed = screen();
+  failed.state.screen = 'my-leads';
+  failed.state.leads = { items: [], loaded: true };
+  failed.state.followupDetail = { data: { ...reminder('failed-task', '2026-10-20'), customer_id: 'customer' } };
+  failed.state.drawer = 'followup';
+  failed.configureTaskCentre(recent, next);
+  failed.failRequest('Atomic save unavailable', '/task-centre');
+  failed.clickTaskCentreSave();
+  await failed.flushTaskCentreSave();
+  assert.deepEqual(failed.leadRefreshes, []);
+  assert.equal(failed.state.drawer, 'followup');
+  assert.match(failed.statusRegion.textContent, /Atomic save unavailable/);
 });
 
 test('terminal task hydration and saves preserve temperature and the selected Next disposition', async () => {
