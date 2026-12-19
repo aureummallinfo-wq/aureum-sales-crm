@@ -255,14 +255,15 @@ const ACCEPTED_HISTORICAL_CHECKSUMS = new Map([
     current: '4c0068e260861e021390d8077cab1ff022c220638a736dd53d11ac90c45edce1'
   }]
 ]);
-// These migrations were applied by production release 05792eb before their
+// These migrations were applied by production releases before their
 // functionality was consolidated into the current numbered migration set.
 // The exact historical blobs remain in Git. Accept only their recorded SHA-256
 // values; a reused name or altered ledger checksum remains blocking drift.
 const ACCEPTED_REMOVED_MIGRATIONS = new Map([
   ['023_sales_activity_reporting.sql', '8ae517776958e0734e9bed88c42a2fb07b248a3401135305e05098e9af106a3a'],
   ['024_followup_command_center.sql', 'cd5f0dc5547b96ccca53e83ca7b2134c849726ac0c0347801a5d46523f7c35a2'],
-  ['025_canonicalize_not_interested.sql', '60b6118d79c6ded130caab95e9d408023e11395e76f5f5161ec6930d8e2db477']
+  ['025_canonicalize_not_interested.sql', '60b6118d79c6ded130caab95e9d408023e11395e76f5f5161ec6930d8e2db477'],
+  ['051_hr_screen_access_control.sql', '65a9e99f8dd4cb8199831351ac11fbe62ef0181a61b647b0834884db9352f203']
 ]);
 
 function migrationFiles() {

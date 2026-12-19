@@ -8,7 +8,7 @@
   const purposes = constants.purposes || ['End use', 'Investment', 'Business', 'Rental', 'Ready to move', 'Other'];
   const timelines = constants.timelines || ['Within 30 days', '1–3 months', '3–6 months', 'Exploring', 'Not decided'];
   const priorities = constants.priorities || ['Low', 'Medium', 'High', 'VIP'];
-  const leadOrigins = [['meta', 'Meta Lead Ads'], ['manual', 'Manual / CRM'], ['other', 'Other inbound']];
+  const leadOrigins = [['meta', 'Meta Lead Ads'], ['lead_bank', 'Lead Bank'], ['manual', 'Manual / CRM'], ['other', 'Other inbound']];
   const clientTypes = [['local', 'Local'], ['international', 'International'], ['unknown', 'Unknown']];
   const tags = constants.tags || ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"];
 
@@ -112,7 +112,7 @@
     if (lead?.meta_attribution || lead?.is_meta_lead || String(lead?.external_source || '').toLowerCase() === 'meta') return 'meta';
     return lead?.external_source ? 'other' : 'manual';
   };
-  const leadOriginLabel = lead => lead?.lead_origin_label || (leadOrigin(lead) === 'meta' ? 'Meta Lead Ads' : leadOrigin(lead) === 'other' ? 'Other inbound' : 'Manual / CRM');
+  const leadOriginLabel = lead => lead?.lead_origin_label || (leadOrigin(lead) === 'meta' ? 'Meta Lead Ads' : leadOrigin(lead) === 'lead_bank' ? 'Lead Bank' : leadOrigin(lead) === 'other' ? 'Other inbound' : 'Manual / CRM');
   const clientType = lead => String(lead?.client_type || window.AureumClientType?.clientTypeForPhone?.(lead?.phone || lead?.whatsapp_number) || 'unknown').toLowerCase();
   const leadOriginBadge = lead => `<span class="lead-origin-badge lead-origin-${escape(leadOrigin(lead))}">${escape(leadOriginLabel(lead))}</span>`;
   const metaAttribution = lead => lead?.meta_attribution && typeof lead.meta_attribution === 'object' ? lead.meta_attribution : null;
