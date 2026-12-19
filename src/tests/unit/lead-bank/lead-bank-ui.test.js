@@ -59,3 +59,8 @@ test('Lead Bank reloads after final navigation, initial boot, and browser histor
   assert.match(runtime, /async function initializePortal\(\)[\s\S]*?if \(state\.authUser && state\.screen === 'lead-bank'\) window\.loadLeadBank\?\.\(\);/);
   assert.match(shell, /window\.addEventListener\('popstate',[\s\S]*?if \(state\.screen === 'lead-bank'\) window\.loadLeadBank\?\.\(\);/);
 });
+
+test('Lead Bank hero keeps inverse heading contrast in the light workspace', () => {
+  const css = read('frontend/features/lead-bank/lead-bank.css');
+  assert.match(css, /html\[data-theme\] \.app-shell \.lead-bank-search-copy h2 \{ color: #fff8eb; \}/);
+});
