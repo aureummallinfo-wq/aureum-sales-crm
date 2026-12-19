@@ -3806,6 +3806,20 @@ function createNeonRepository(sql) {
               matched.source_field AS matched_phone_source,
               coalesce(matched.raw_number,display_phone.raw_number) AS display_phone,
               CASE WHEN r.claimed_by=$5::uuid THEN linked.legacy_id ELSE NULL END AS own_lead_id,
+              EXISTS (
+                SELECT 1
+                  FROM crm.lead_bank_phones bank_phone
+                  JOIN crm.lead_phone_numbers active_phone
+                    ON active_phone.normalized_e164=bank_phone.normalized_e164
+                   AND active_phone.deleted_at IS NULL
+                  JOIN crm.leads active_lead
+                    ON active_lead.id=active_phone.lead_id
+                   AND active_lead.workspace_id=$1
+                   AND active_lead.deleted_at IS NULL
+                 WHERE bank_phone.workspace_id=$1
+                   AND bank_phone.lead_bank_record_id=r.id
+                   AND bank_phone.searchable
+              ) AS existing_crm_contact,
               CASE WHEN $3::text IS NULL THEN 0 ELSE (
                 SELECT count(DISTINCT shared.lead_bank_record_id)::integer
                   FROM crm.lead_bank_phones shared
@@ -3843,10 +3857,10 @@ function createNeonRepository(sql) {
          ) display_phone ON true
         WHERE r.workspace_id=$1
           AND r.qa_status='ready'
-          AND r.state IN ('available','claimed')
+          AND (r.state='available' OR (r.state='claimed' AND r.claimed_by=$5::uuid))
           AND (($2::text IS NOT NULL AND r.membership_no=$2)
             OR ($3::text IS NOT NULL AND matched.normalized_e164=$3))
-          AND ($4::text IS NULL OR lower(coalesce(r.society_area,''))=lower($4))
+          AND ($4::text IS NULL OR position(lower($4) in lower(coalesce(r.society_area,''))) > 0)
         ORDER BY CASE r.state WHEN 'available' THEN 0 ELSE 1 END,r.membership_no
         LIMIT 20`,
       [workspace, membershipNo, normalizedPhone, society, actorId],
@@ -3864,7 +3878,8 @@ function createNeonRepository(sql) {
       matchedPhoneSource: row.matched_phone_source || null,
       maskedPhone: maskPhone(row.display_phone || row.matched_phone_e164),
       sharedPhoneCount: Number(row.shared_phone_count) || 0,
-      claimEligible: row.state === 'available',
+      existingCrmContact: Boolean(row.existing_crm_contact),
+      claimEligible: row.state === 'available' && !row.existing_crm_contact,
       ownLeadId: row.own_lead_id || null
     }));
   }

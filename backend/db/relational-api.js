@@ -674,6 +674,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         matchedPhoneSource: result.matchedPhoneSource,
         sharedPhone: result.sharedPhoneCount > 1,
         sharedPhoneCount: result.sharedPhoneCount,
+        existingCrmContact: Boolean(result.existingCrmContact),
         claimEligible: Boolean(result.claimEligible && user.role === 'sales_agent'),
         ownLeadId: result.ownLeadId,
         claimToken: result.claimEligible && user.role === 'sales_agent' ? createLeadBankClaimToken(result) : null

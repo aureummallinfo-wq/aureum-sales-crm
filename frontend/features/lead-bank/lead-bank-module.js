@@ -24,6 +24,7 @@
 
   function resultStatus(item) {
     if (item.ownLeadId) return '<span class="lead-bank-state lead-bank-state-owned">In My Leads</span>';
+    if (item.existingCrmContact) return '<span class="lead-bank-state lead-bank-state-claimed">Already in CRM</span>';
     if (item.state === 'claimed') return '<span class="lead-bank-state lead-bank-state-claimed">Unavailable</span>';
     if (item.sharedPhone) return '<span class="lead-bank-state lead-bank-state-shared">Shared number</span>';
     return '<span class="lead-bank-state lead-bank-state-available">Available</span>';
@@ -34,7 +35,9 @@
     const disabled = state.leadBank.claimingId === item.id || (item.sharedPhone && !sharedConfirmed);
     const action = item.ownLeadId
       ? '<button type="button" class="btn btn-secondary lead-bank-claim" data-lead-bank-open-my>Open in My Leads</button>'
-      : item.claimEligible
+      : item.existingCrmContact
+        ? '<div class="lead-bank-unavailable-note">This contact already exists in the active CRM and cannot be claimed again.</div>'
+        : item.claimEligible
         ? `<div class="lead-bank-claim-zone">
             ${item.sharedPhone ? `<label class="lead-bank-confirm"><input type="checkbox" data-lead-bank-confirm-shared="${escape(item.id)}" ${sharedConfirmed ? 'checked' : ''} /> <span>I confirm this is the correct member.</span></label>` : ''}
             <button type="button" class="btn btn-gold lead-bank-claim" data-lead-bank-claim="${escape(item.id)}" ${disabled ? 'disabled' : ''}>

@@ -12,6 +12,7 @@ test('Lead Bank UI is search-first, masked, and self-claim oriented', () => {
   assert.match(module, /intentionally not a browseable directory/);
   assert.match(module, /maskedPhone/);
   assert.match(module, /Assign to me/);
+  assert.match(module, /Already in CRM/);
   assert.match(module, /confirm_shared_phone/);
   assert.match(module, /navigate\('my-leads'\)/);
   assert.doesNotMatch(module, /raw_number/);

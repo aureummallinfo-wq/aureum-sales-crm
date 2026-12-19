@@ -154,6 +154,15 @@ test('Lead Bank relational flow stages, publishes and atomically claims without 
   });
   assert.equal(replay.id, lead.id);
 
+  const agentBMatchesAfterClaim = await repository.searchLeadBank(workspace.id, agentB, { normalizedPhone: '+923001234567' });
+  assert.equal(agentBMatchesAfterClaim.length, 1, 'another agent must not see the claimed member');
+  assert.equal(agentBMatchesAfterClaim[0].membershipNo, 'S-101');
+  assert.equal(agentBMatchesAfterClaim[0].existingCrmContact, true);
+  assert.equal(agentBMatchesAfterClaim[0].claimEligible, false);
+
+  const agentAMatchesAfterClaim = await repository.searchLeadBank(workspace.id, agentA, { normalizedPhone: '+923001234567' });
+  assert.ok(agentAMatchesAfterClaim.some(item => item.membershipNo === 'S-100' && item.ownLeadId === lead.id));
+
   await assert.rejects(
     repository.claimLeadBankRecord(workspace.id, agentB, {
       recordId: phoneMatches[0].id,
