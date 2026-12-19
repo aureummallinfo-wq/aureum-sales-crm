@@ -23,7 +23,7 @@ test('HR Portal toggle changes only the local accordion state', () => {
   const toggle = hrModule.slice(toggleStart, renderStart);
 
   assert.match(toggle, /hrNavigationOpen = !isHrNavigationExpanded\(\)/);
-  assert.match(toggle, /renderApp\(\)/);
+  assert.match(toggle, /rerenderPortal\(\)/);
   assert.doesNotMatch(toggle, /pushState|hrFetch|state\.screen\s*=/);
   assert.match(hrModule, /\[data-hr-nav-toggle\]/);
   assert.match(hrModule, /target\.dataset\.hrNavToggle !== undefined/);
@@ -38,3 +38,9 @@ test('HR Portal navigation and deep links honor per-user screen access', () => {
   assert.match(hrModule, /if \(!window\.canAccess\(screen\)\) return/);
 });
 
+
+test('HR routes rerender through the portal renderer without an undefined helper', () => {
+  assert.match(hrModule, /function rerenderPortal\(\)/);
+  assert.match(hrModule, /window\.render\(\)/);
+  assert.doesNotMatch(hrModule, /\brenderApp\(/);
+});
