@@ -92,6 +92,30 @@ test('Lead Bank relational flow stages, publishes and atomically claims without 
   assert.equal(Number(published.available), 2);
   assert.equal(Number(published.quarantined), 0);
 
+  const duplicatePreview = prepareLeadBankImport([
+    { 'Membership No': 'S-100', Name: 'Member One duplicate source', Address: 'Changed source row', 'Society / Area': 'DHA Lahore', Mobile: '03111234567', 'Plot No': '10-A' }
+  ]);
+  const duplicateBatch = await repository.createLeadBankImportBatch(workspace.id, admin, {
+    sourceName: 'members-correction.xlsx',
+    sourceSha256: 'b'.repeat(64),
+    sheetName: 'Members',
+    headerRow: 4,
+    preview: duplicatePreview
+  });
+  assert.equal(duplicateBatch.total, 1);
+  assert.equal(duplicateBatch.duplicate, 1);
+  const duplicateStored = (await db.query(
+    'SELECT qa_status,state,raw_row FROM crm.lead_bank_records WHERE import_batch_id=$1',
+    [duplicateBatch.id]
+  )).rows[0];
+  assert.equal(duplicateStored.qa_status, 'duplicate');
+  assert.equal(duplicateStored.state, 'staged');
+  assert.equal(duplicateStored.raw_row.Name, 'Member One duplicate source');
+  const duplicatePublished = await repository.publishLeadBankBatch(workspace.id, admin, duplicateBatch.id);
+  assert.equal(Number(duplicatePublished.available), 0);
+  assert.equal(Number(duplicatePublished.quarantined), 1);
+  assert.equal((await db.query('SELECT state FROM crm.lead_bank_records WHERE import_batch_id=$1', [duplicateBatch.id])).rows[0].state, 'quarantined');
+
   const phoneMatches = await repository.searchLeadBank(workspace.id, agentA, { normalizedPhone: '+923001234567' });
   assert.equal(phoneMatches.length, 2);
   assert.ok(phoneMatches.every(row => row.sharedPhoneCount === 2));

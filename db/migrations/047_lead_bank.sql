@@ -66,8 +66,8 @@ CREATE TABLE IF NOT EXISTS crm.lead_bank_records (
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_lead_bank_membership_active
   ON crm.lead_bank_records(workspace_id, membership_no)
-  WHERE state <> 'archived';
-CREATE UNIQUE INDEX IF NOT EXISTS uq_lead_bank_source_row_hash
+  WHERE state IN ('available','claimed');
+CREATE INDEX IF NOT EXISTS idx_lead_bank_source_row_hash
   ON crm.lead_bank_records(workspace_id, source_row_hash);
 CREATE INDEX IF NOT EXISTS idx_lead_bank_available_society
   ON crm.lead_bank_records(workspace_id, society_area, membership_no)

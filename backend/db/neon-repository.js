@@ -3706,24 +3706,21 @@ function createNeonRepository(sql) {
       const duplicateMemberships = [];
 
       for (const row of preview.rows) {
-        if (row.qaStatus === 'duplicate') {
-          counts.duplicate += 1;
-          duplicateMemberships.push(row.membershipNo);
-          continue;
-        }
-        const conflict = await tx.query(
+        const conflict = row.membershipNo ? await tx.query(
           `SELECT id,membership_no
              FROM crm.lead_bank_records
-            WHERE workspace_id=$1 AND state <> 'archived'
-              AND (membership_no=$2 OR source_row_hash=$3)
+            WHERE workspace_id=$1
+              AND state IN ('available','claimed','staged','quarantined')
+              AND membership_no=$2
             LIMIT 1`,
-          [workspace, row.membershipNo, row.sourceRowHash],
-        );
-        if (conflict[0]) {
-          counts.duplicate += 1;
-          duplicateMemberships.push(row.membershipNo);
-          continue;
+          [workspace, row.membershipNo],
+        ) : [];
+        const effectiveQaStatus = row.qaStatus === 'duplicate' || conflict[0] ? 'duplicate' : row.qaStatus;
+        const effectiveNotes = [...(row.qaNotes || [])];
+        if (conflict[0] && !effectiveNotes.includes('Membership number already exists in Lead Bank.')) {
+          effectiveNotes.push('Membership number already exists in Lead Bank.');
         }
+        if (effectiveQaStatus === 'duplicate') duplicateMemberships.push(row.membershipNo);
 
         const inserted = await tx.query(
           `INSERT INTO crm.lead_bank_records
@@ -3734,11 +3731,11 @@ function createNeonRepository(sql) {
           [
             workspace, batch.id, row.membershipNo, row.fullName, row.address || '', row.societyArea || null,
             row.plotNo || null, row.sourcePage || null, row.sourceRowNumber || null, row.sourceRowHash,
-            row.qaStatus, JSON.stringify(row.qaNotes || []), JSON.stringify(row.rawRow || {})
+            effectiveQaStatus, JSON.stringify(effectiveNotes), JSON.stringify(row.rawRow || {})
           ],
         );
         const recordId = inserted[0].id;
-        counts[row.qaStatus] = (counts[row.qaStatus] || 0) + 1;
+        counts[effectiveQaStatus] = (counts[effectiveQaStatus] || 0) + 1;
         for (const phone of row.phones || []) {
           if (phone.rawNumber === '') continue;
           await tx.query(
