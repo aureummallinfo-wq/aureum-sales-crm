@@ -145,9 +145,14 @@ function hrScreenForApiPath(pathname) {
 }
 function canAccessOperationalRequest(user, pathname, method) {
   const screens = operationalScreensForPath(pathname, method);
-  // Always resolve the effective role defaults. A missing custom selection
-  // must not bypass the HR screen boundary for a Super Admin.
-  return !screens.length || screens.some(screen => canAccessScreen(user, screen));
+  if (!screens.length) return true;
+  const isHrOperation = screens.some(screen => HR_ACCESS_CONTROLLED_SCREENS.includes(screen));
+  // HR screens are an explicit least-privilege boundary. A missing custom
+  // selection must not let a Super Admin reach employee or payroll APIs.
+  if (isHrOperation) return screens.some(screen => canAccessScreen(user, screen));
+  // Preserve the established role-default behaviour for existing CRM APIs.
+  if (normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) === null) return true;
+  return screens.some(screen => canAccessScreen(user, screen));
 }
 function hasCompanyDataAccess(user) {
   return normalizedRole(user?.role) === 'super_admin';
