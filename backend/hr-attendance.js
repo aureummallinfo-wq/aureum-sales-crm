@@ -10,6 +10,7 @@
 // holidays + corrections, so a roster or correction change is reflected
 // immediately in every report.
 const crypto = require('node:crypto');
+const { canAccessScreen, hrScreenForApiPath } = require('./security-utils');
 
 const HR_ROLES = Object.freeze(['super_admin', 'hr']);
 const LEAVE_TYPES = Object.freeze(['Annual', 'Casual', 'Sick', 'Unpaid', 'Other']);
@@ -629,6 +630,8 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
     if (!user) { json(res, 401, { error: 'Authentication required' }); return true; }
     if (user.must_change_password) { json(res, 403, { error: 'Password change required before accessing the workspace.', code: 'PASSWORD_CHANGE_REQUIRED' }); return true; }
     if (!HR_ROLES.includes(String(user.role || '').toLowerCase())) { forbid(res); return true; }
+    const requiredScreen = hrScreenForApiPath(url.pathname);
+    if (requiredScreen && !canAccessScreen(user, requiredScreen)) { forbid(res); return true; }
     const segments = url.pathname.split('/').filter(Boolean).slice(2).map(decodeURIComponent); // drop "api", "hr"
     const [resource, rowId, extra] = segments;
     const params = url.searchParams;

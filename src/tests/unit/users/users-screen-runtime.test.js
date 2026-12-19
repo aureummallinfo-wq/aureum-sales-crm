@@ -21,6 +21,15 @@ test('screen access lists Users while keeping it role-protected', () => {
   assert.match(source, /Users, Settings, and Access Control remain role-protected/);
 });
 
+test('screen access exposes grouped HR permissions only for HR users', () => {
+  assert.match(source, /const HR_SCREEN_OPTIONS = \[/);
+  assert.match(source, /\['hr-payroll', 'Payroll'/);
+  assert.match(source, /String\(item\.role \|\| ''\)\.toLowerCase\(\) === 'hr'/);
+  assert.match(source, /data-screen-access-toggle="hr"/);
+  assert.match(source, /data-screen-access-group/);
+  assert.match(source, /HR Portal permissions are available only for users with the HR role/);
+});
+
 test('Project Manager uses the Sales Manager team scope without changing its session role', () => {
   assert.match(source, /const isSalesManagerScopeRole = role => \['SALES_MANAGER', 'PROJECT_MANAGER'\]/);
   assert.match(source, /isSalesManagerScopeRole\(state\.role\) \? 'Team scope' : 'Company scope'/);
@@ -36,3 +45,4 @@ test('new user accounts default to active access while preserving a pending opti
   assert.match(source, /<option \$\{item\.status === 'Pending' \? 'selected' : ''\}>Pending<\/option>/);
   assert.match(source, /<option \$\{item\.status === 'Active' \|\| !item\.status \? 'selected' : ''\}>Active<\/option>/);
 });
+

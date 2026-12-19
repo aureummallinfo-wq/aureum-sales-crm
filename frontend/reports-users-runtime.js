@@ -867,14 +867,29 @@ const USER_SCREEN_OPTIONS = [
   ['my-account', 'My Account', 'Personal profile and security'],
   ['company-data', 'Company-wide data', 'See records across the company, not only assigned work']
 ];
+const HR_SCREEN_OPTIONS = [
+  ['hr-overview', 'HR Overview', 'Attendance summary and device status'],
+  ['hr-employees', 'Employees', 'Employee records, PINs, and employment details'],
+  ['hr-roster', 'Roster', 'Weekly shifts and employee schedules'],
+  ['hr-attendance', 'Attendance', 'Daily punches and attendance status'],
+  ['hr-corrections', 'Corrections', 'Attendance correction requests and records'],
+  ['hr-overtime', 'Overtime', 'Overtime records and approvals'],
+  ['hr-shift-swaps', 'Shift Swaps', 'Shift exchange requests and approvals'],
+  ['hr-leave', 'Leave', 'Leave requests, approvals, and holidays'],
+  ['hr-leave-quotas', 'Leave Quotas', 'Annual leave balances and carry-forward'],
+  ['hr-payroll', 'Payroll', 'Payroll periods, calculations, and finalization'],
+  ['hr-reports', 'HR Reports', 'Monthly attendance reports and exports'],
+  ['hr-devices', 'Devices', 'Attendance devices and unmatched PINs']
+];
+const ALL_USER_SCREEN_OPTIONS = [...USER_SCREEN_OPTIONS, ...HR_SCREEN_OPTIONS];
 const USER_MANAGEMENT_ROLES = Object.freeze(['super_admin', 'sales_manager', 'project_manager']);
 function canGrantUsersScreen(item) { return USER_MANAGEMENT_ROLES.includes(String(item?.role || '').toLowerCase()); }
-function renderUserScreenOption(id, label, copy, selected, item) {
+function renderUserScreenOption(id, label, copy, selected, item, group = '') {
   const roleProtected = id === 'users';
   const enabled = !roleProtected;
   const checked = roleProtected ? canGrantUsersScreen(item) : selected.has(id);
   const hint = roleProtected && !enabled ? ' title="Only authorized managers can access Users"' : '';
-  return `<label class="user-check full${enabled ? '' : ' is-disabled'}"><input type="checkbox" name="screenAccess" value="${id}" ${checked ? 'checked' : ''}${enabled ? '' : ' disabled'}${hint} /><span><b>${userText(label)}</b><small>${userText(copy)}${roleProtected ? ` ${enabled ? 'Access follows the user-management role.' : 'This user role cannot access this screen.'}` : ''}</small></span></label>`;
+  return `<label class="user-check full${enabled ? '' : ' is-disabled'}"><input type="checkbox" name="screenAccess" value="${id}" ${checked ? 'checked' : ''}${enabled ? '' : ' disabled'}${hint}${group ? ` data-screen-access-group="${group}"` : ''} /><span><b>${userText(label)}</b><small>${userText(copy)}${roleProtected ? ` ${enabled ? 'Access follows the user-management role.' : 'This user role cannot access this screen.'}` : ''}</small></span></label>`;
 }
 state.goals = state.goals || { loading: false, loaded: false, error: '', items: [], people: [], peopleLoaded: false, editing: null };
 function configuredScreens(item) { return Array.isArray(item?.screenAccess) ? item.screenAccess : Array.isArray(item?.screen_access) ? item.screen_access : []; }
@@ -891,7 +906,7 @@ function renderAccessControl() {
         return `<tr>
           <td data-label="User">${person(userText(item.fullName || item.full_name || 'User'), userText(userInitialsFor(item)), userText(item.email || ''))}</td>
           <td data-label="Role">${userBadge(userRoleLabel(item.role))}</td>
-          <td data-label="Visible screens"><b>${screenCount(item)} screens</b><br /><small>${configuredScreens(item).filter(value => value !== 'company-data').map(value => userText(USER_SCREEN_OPTIONS.find(option => option[0] === value)?.[1] || value)).join(', ') || 'No operational screens'}</small></td>
+          <td data-label="Visible screens"><b>${screenCount(item)} screens</b><br /><small>${configuredScreens(item).filter(value => value !== 'company-data').map(value => userText(ALL_USER_SCREEN_OPTIONS.find(option => option[0] === value)?.[1] || value)).join(', ') || 'No operational screens'}</small></td>
           <td data-label="Data scope">${hasCompanyData(item) ? userBadge('Company-wide') : userBadge('Assigned scope')}</td>
           <td data-label="Action">${editable ? `<button class="table-action" data-user-action="screen-access" data-user-id="${userText(item.id)}">Configure ${icons.arrow}</button>` : '<small>Always full access</small>'}</td>
         </tr>`;
@@ -903,7 +918,11 @@ function renderUserScreenAccessDrawer() {
   const item = state.users.detail?.user || {};
   const selected = new Set(configuredScreens(item));
   const options = USER_SCREEN_OPTIONS.map(([id, label, copy]) => renderUserScreenOption(id, label, copy, selected, item)).join('');
-  return `<div class="drawer-backdrop" data-user-close></div><aside class="drawer user-drawer"><div class="drawer-header"><div><div class="eyebrow">Super Admin control</div><h2>Screen access</h2><p class="page-subtitle">Choose what ${userText(item.fullName || 'this user')} can open in the CRM.</p></div><button class="drawer-close" data-user-close>${icons.close}</button></div><form id="user-screen-access-form" class="user-form"><div class="password-policy">Users, Settings, and Access Control remain role-protected and cannot be granted from this panel.</div><div class="form-grid">${options}</div><div class="drawer-actions"><button type="button" class="btn btn-secondary" data-user-close>Cancel</button><button type="submit" class="btn btn-gold">Save screen access</button></div></form></aside>`;
+  const isHrUser = String(item.role || '').toLowerCase() === 'hr';
+  const hrOptions = isHrUser ? HR_SCREEN_OPTIONS.map(([id, label, copy]) => renderUserScreenOption(id, label, copy, selected, item, 'hr')).join('') : '';
+  const allHrSelected = isHrUser && HR_SCREEN_OPTIONS.every(([id]) => selected.has(id));
+  const hrSection = isHrUser ? `<section class="user-access-group"><div class="user-access-group-head"><div><div class="eyebrow">HR Portal</div><h3>HR screen permissions</h3><p class="page-subtitle">Choose each HR area this user can open.</p></div><button type="button" class="btn btn-secondary btn-sm" data-screen-access-toggle="hr">${allHrSelected ? 'Clear all' : 'Select all'}</button></div><div class="form-grid">${hrOptions}</div></section>` : '<div class="password-policy">HR Portal permissions are available only for users with the HR role.</div>';
+  return `<div class="drawer-backdrop" data-user-close></div><aside class="drawer user-drawer"><div class="drawer-header"><div><div class="eyebrow">Super Admin control</div><h2>Screen access</h2><p class="page-subtitle">Choose what ${userText(item.fullName || 'this user')} can open in the CRM.</p></div><button class="drawer-close" data-user-close>${icons.close}</button></div><form id="user-screen-access-form" class="user-form"><div class="password-policy">Users, Settings, and Access Control remain role-protected and cannot be granted from this panel.</div><section class="user-access-group"><div class="user-access-group-head"><div><div class="eyebrow">CRM workspace</div><h3>Operational screens</h3></div></div><div class="form-grid">${options}</div></section>${hrSection}<div class="drawer-actions"><button type="button" class="btn btn-secondary" data-user-close>Cancel</button><button type="submit" class="btn btn-gold">Save screen access</button></div></form></aside>`;
 }
 function goalStatusLabel(status) { return ({ active: 'Active', at_risk: 'At risk', complete: 'Complete', paused: 'Paused', cancelled: 'Cancelled' })[String(status || '').toLowerCase()] || 'Active'; }
 function goalStatusBadge(status) { return userBadge(goalStatusLabel(status)); }
@@ -994,6 +1013,16 @@ document.addEventListener('click', async event => {
   if (target.matches('[data-goal-create]')) { await loadGoalPeople(); state.goals.editing = null; state.drawer = 'goal-form'; render(); return; }
   if (target.matches('[data-goal-edit]')) { await loadGoalPeople(); state.goals.editing = (state.goals.items || []).find(item => item.id === target.dataset.goalEdit) || null; state.drawer = 'goal-form'; render(); }
 });
+document.addEventListener('click', event => {
+  const toggle = event.target instanceof Element ? event.target.closest('[data-screen-access-toggle]') : null;
+  if (!toggle) return;
+  const group = toggle.dataset.screenAccessToggle;
+  const boxes = [...document.querySelectorAll(`#user-screen-access-form input[data-screen-access-group="${group}"]`)];
+  if (!boxes.length) return;
+  const selectAll = boxes.some(box => !box.checked);
+  boxes.forEach(box => { box.checked = selectAll; });
+  toggle.textContent = selectAll ? 'Clear all' : 'Select all';
+}, true);
 document.addEventListener('submit', async event => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;

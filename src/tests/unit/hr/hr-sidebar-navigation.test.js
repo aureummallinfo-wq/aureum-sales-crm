@@ -28,3 +28,13 @@ test('HR Portal toggle changes only the local accordion state', () => {
   assert.match(hrModule, /\[data-hr-nav-toggle\]/);
   assert.match(hrModule, /target\.dataset\.hrNavToggle !== undefined/);
 });
+
+test('HR Portal navigation and deep links honor per-user screen access', () => {
+  assert.match(hrModule, /const configured = state\.authUser\?\.screenAccess \?\? state\.authUser\?\.screen_access/);
+  assert.match(hrModule, /configured\.map\(item => String\(item \|\| ''\)\.toLowerCase\(\)\)\.includes/);
+  assert.match(hrModule, /HR_NAVIGATION_ITEMS\.filter\(\(\[id\]\) => window\.canAccess\(id\)\)/);
+  assert.match(hrModule, /if \(!window\.canAccess\(screen\)\)/);
+  assert.match(hrModule, /state\.screen = 'unauthorized'/);
+  assert.match(hrModule, /if \(!window\.canAccess\(screen\)\) return/);
+});
+

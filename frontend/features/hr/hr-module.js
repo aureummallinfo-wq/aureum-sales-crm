@@ -65,12 +65,18 @@
   Object.assign(screenForPath, HR_PATH_TO_SCREEN);
 
   const _origRoutePermissions = { ...routePermissions };
-  HR_SCREENS.forEach(id => { routePermissions[id] = ['super_admin', 'hr']; });
+  HR_SCREENS.forEach(id => { routePermissions[id] = ['SUPER_ADMIN', 'HR']; });
 
   // ---------------------------------------------------------------- canAccess
   const _origCanAccess = window.canAccess;
   window.canAccess = function (screen) {
-    if (HR_SCREENS.includes(screen)) return ['SUPER_ADMIN', 'HR'].includes(state.role);
+    if (HR_SCREENS.includes(screen)) {
+      if (state.role === 'SUPER_ADMIN') return true;
+      if (state.role !== 'HR') return false;
+      const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
+      if (!Array.isArray(configured)) return true;
+      return configured.map(item => String(item || '').toLowerCase()).includes(String(screen || '').toLowerCase());
+    }
     return _origCanAccess ? _origCanAccess(screen) : false;
   };
 
@@ -83,9 +89,16 @@
   const _origNavigate = window.navigate;
   window.navigate = function (screen, ...args) {
     if (HR_SCREENS.includes(screen)) {
-      state.screen = screen;
-      const path = HR_PATHS[screen] || '/hr';
-      window.history.pushState({}, '', path);
+      state.drawer = null;
+      state.mobileSidebarOpen = false;
+      if (!window.canAccess(screen)) {
+        state.deniedPath = screen;
+        state.screen = 'unauthorized';
+      } else {
+        state.screen = screen;
+        const path = HR_PATHS[screen] || '/hr';
+        window.history.pushState({}, '', path);
+      }
       renderApp();
       return;
     }
@@ -119,10 +132,12 @@
   window.renderSidebarNavigation = function () {
     const main = _origRenderSidebarNavigation ? _origRenderSidebarNavigation() : '';
     if (!['SUPER_ADMIN', 'HR'].includes(state.role)) return main;
+    const permittedItems = HR_NAVIGATION_ITEMS.filter(([id]) => window.canAccess(id));
+    if (!permittedItems.length) return main;
     const ico = id => window.AureumUI?.icon ? AureumUI.icon(id) : '';
-    const active = HR_SCREENS.includes(state.screen);
+    const active = permittedItems.some(([id]) => id === state.screen);
     const expanded = isHrNavigationExpanded();
-    const children = HR_NAVIGATION_ITEMS.map(([id, label, iconKey]) => {
+    const children = permittedItems.map(([id, label, iconKey]) => {
       const childActive = state.screen === id;
       return `<button type="button" class="nav-report-subitem ${childActive ? 'active' : ''}" data-screen="${id}" ${childActive ? 'aria-current="page"' : ''} title="${e(label)}"><span class="nav-report-dot" aria-hidden="true"></span><span>${e(label)}</span></button>`;
     }).join('');
@@ -257,6 +272,7 @@
 
   // ---------------------------------------------------------------- data loading
   function loadHrScreen(screen) {
+    if (!window.canAccess(screen)) return;
     if (screen === 'hr-overview') loadOverview();
     if (screen === 'hr-employees') loadEmployees();
     if (screen === 'hr-roster') { /* loaded on demand */ }
@@ -456,7 +472,7 @@
   const _origRender = window.render;
   window.render = function (...args) {
     if (_origRender) _origRender(...args);
-    if (HR_SCREENS.includes(state.screen)) {
+    if (HR_SCREENS.includes(state.screen) && window.canAccess(state.screen)) {
       loadHrScreen(state.screen);
     }
   };

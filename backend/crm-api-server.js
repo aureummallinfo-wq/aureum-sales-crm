@@ -5,7 +5,7 @@ const crypto = require('node:crypto');
 const { URL } = require('node:url');
 const { createPostgresSql } = require('./db/sql-client');
 const { databaseContext, positiveInteger, createDatabaseFetch, isDatabaseUnavailable, clientAddress, hashKey, createMemoryRateStore, createNeonRateStore, ratePolicy } = require('./request-protection');
-const { canViewOwnedRecord, validateEmail, validatePhone, validateIsoDate, safeText, effectiveScreenAccess, hasCustomScreenAccess, hasCompanyDataAccess, isSalesManagerScopeRole, canAccessScreen, canAccessOperationalRequest, normalizeScreenAccess } = require('./security-utils');
+const { canViewOwnedRecord, validateEmail, validatePhone, validateIsoDate, safeText, effectiveScreenAccess, hasCustomScreenAccess, hasCompanyDataAccess, isSalesManagerScopeRole, canAccessScreen, canAccessOperationalRequest, normalizeScreenAccess, normalizeScreenAccessForRole, HR_ACCESS_CONTROLLED_SCREENS } = require('./security-utils');
 const { syncCrmSnapshot } = require('./db/neon-state-sync');
 const { createNeonRepository } = require('./db/neon-repository');
 const { createRelationalApi } = require('./db/relational-api');
@@ -2204,7 +2204,11 @@ async function handle(req, res) {
     if (!target) { json(res, 404, { error: 'User not found.' }); return; }
     if (target.role === 'super_admin') { json(res, 422, { error: 'Super Admin access is always enabled and cannot be changed here.' }); return; }
     const body = await readBody(req);
-    const screenAccess = normalizeScreenAccess(body.screenAccess ?? body.screen_access);
+    const requestedScreenAccess = normalizeScreenAccess(body.screenAccess ?? body.screen_access);
+    if (String(target.role || '').toLowerCase() !== 'hr' && requestedScreenAccess?.some(screen => HR_ACCESS_CONTROLLED_SCREENS.includes(screen))) {
+      json(res, 422, { error: 'HR Portal access can only be assigned to HR users.' }); return;
+    }
+    const screenAccess = normalizeScreenAccessForRole(requestedScreenAccess, target.role);
     if (!screenAccess?.length) { json(res, 422, { error: 'Choose at least one screen before saving access.' }); return; }
     target.screen_access = screenAccess;
     target.updated_at = new Date().toISOString();

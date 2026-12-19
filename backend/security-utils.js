@@ -2,9 +2,14 @@ const CRM_ROLES = Object.freeze(['super_admin', 'sales_manager', 'sales_agent', 
 // These are the operational screens a Super Admin can turn on or off per
 // person.  Administration screens deliberately stay outside this list: a
 // screen switch must never silently grant account-management authority.
+const HR_ACCESS_CONTROLLED_SCREENS = Object.freeze([
+  'hr-overview', 'hr-employees', 'hr-roster', 'hr-attendance', 'hr-corrections',
+  'hr-overtime', 'hr-shift-swaps', 'hr-leave', 'hr-leave-quotas', 'hr-payroll',
+  'hr-reports', 'hr-devices'
+]);
 const ACCESS_CONTROLLED_SCREENS = Object.freeze([
   'dashboard', 'leads', 'my-leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers',
-  'follow-ups', 'tasks', 'reports', 'goals', 'my-account'
+  'follow-ups', 'tasks', 'reports', 'goals', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS
 ]);
 const COMPANY_DATA_ACCESS = 'company-data';
 const ADMIN_ONLY_SCREENS = Object.freeze(['agents', 'users', 'settings', 'access-control']);
@@ -17,10 +22,10 @@ const RETIRED_SCREENS_BY_ROLE = Object.freeze({
   project_manager: Object.freeze(['my-leads', 'tasks'])
 });
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
-  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
+  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS],
   sales_manager: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
   sales_agent: ['dashboard', 'my-leads', 'lead-bank', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
-  hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account'],
+  hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS],
   // Project Managers operate the same sales workspace as Sales Managers.
   // Keep this role distinct for reporting/identity, but give it the same
   // operational screens and team-scoped data rules.
@@ -60,6 +65,14 @@ function normalizeScreenAccess(value) {
   const allowed = new Set([...ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS]);
   return [...new Set(source.map(item => String(item || '').trim().toLowerCase()).filter(item => allowed.has(item)))];
 }
+function normalizeScreenAccessForRole(value, role) {
+  const normalized = normalizeScreenAccess(value);
+  if (normalized === null) return null;
+  const roleKey = normalizedRole(role);
+  if (roleKey === 'hr' || roleKey === 'super_admin') return normalized;
+  const hrScreens = new Set(HR_ACCESS_CONTROLLED_SCREENS);
+  return normalized.filter(screen => !hrScreens.has(screen));
+}
 function defaultScreenAccess(role) {
   const screens = DEFAULT_SCREEN_ACCESS[normalizedRole(role)] || [];
   const retired = new Set(RETIRED_SCREENS_BY_ROLE[normalizedRole(role)] || []);
@@ -71,12 +84,12 @@ function effectiveScreenAccess(user) {
   // Super Admin access is intrinsic and cannot be reduced through a user
   // record. This prevents an accidental lockout of the workspace owner.
   if (role === 'super_admin') return defaultScreenAccess(role);
-  const custom = normalizeScreenAccess(user?.screen_access ?? user?.screenAccess);
+  const custom = normalizeScreenAccessForRole(user?.screen_access ?? user?.screenAccess, role);
   const retired = new Set(RETIRED_SCREENS_BY_ROLE[role] || []);
   const selected = custom === null ? defaultScreenAccess(role) : custom;
   return selected.filter(screen => screen !== COMPANY_DATA_ACCESS && !retired.has(screen));
 }
-function hasCustomScreenAccess(user) { return normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) !== null; }
+function hasCustomScreenAccess(user) { return normalizeScreenAccessForRole(user?.screen_access ?? user?.screenAccess, user?.role) !== null; }
 function canAccessScreen(user, screen) {
   const role = normalizedRole(user?.role);
   const requested = String(screen || '').trim().toLowerCase();
@@ -89,6 +102,8 @@ function canAccessScreen(user, screen) {
 function operationalScreensForPath(pathname, method = 'GET') {
   const path = String(pathname || '').split('?')[0];
   const verb = String(method || 'GET').toUpperCase();
+  const hrScreen = hrScreenForApiPath(path);
+  if (hrScreen) return [hrScreen];
   if (path.startsWith('/api/dashboard')) return ['dashboard'];
   if (path.startsWith('/api/goals')) return ['goals'];
   if (path.startsWith('/api/meta/')) return ['meta-inbox'];
@@ -101,6 +116,30 @@ function operationalScreensForPath(pathname, method = 'GET') {
   if (path.startsWith('/api/follow-ups')) return ['follow-ups'];
   if (path.startsWith('/api/tasks')) return ['tasks'];
   return [];
+}
+function hrScreenForApiPath(pathname) {
+  const path = String(pathname || '').split('?')[0];
+  if (path !== '/api/hr' && !path.startsWith('/api/hr/')) return null;
+  const resource = path.split('/').filter(Boolean)[2] || 'overview';
+  const map = {
+    overview: 'hr-overview',
+    employees: 'hr-employees',
+    shifts: 'hr-roster',
+    roster: 'hr-roster',
+    attendance: 'hr-attendance',
+    punches: 'hr-attendance',
+    corrections: 'hr-corrections',
+    overtime: 'hr-overtime',
+    'shift-swaps': 'hr-shift-swaps',
+    leaves: 'hr-leave',
+    holidays: 'hr-leave',
+    'leave-quotas': 'hr-leave-quotas',
+    payroll: 'hr-payroll',
+    reports: 'hr-reports',
+    devices: 'hr-devices',
+    'unmatched-pins': 'hr-devices'
+  };
+  return map[resource] || null;
 }
 function canAccessOperationalRequest(user, pathname, method) {
   if (normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) === null) return true;
@@ -150,4 +189,5 @@ function validateIsoDate(value) {
 }
 function safeText(value, maxLength = 5000) { return String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLength); }
 
-module.exports = { CRM_ROLES, ROUTE_PERMISSIONS, ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS, ADMIN_ONLY_SCREENS, RETIRED_SCREENS_BY_ROLE, DEFAULT_SCREEN_ACCESS, canAccessRoute, isKnownRole, normalizeScreenAccess, defaultScreenAccess, effectiveScreenAccess, hasCustomScreenAccess, canAccessScreen, operationalScreensForPath, canAccessOperationalRequest, hasCompanyDataAccess, isSalesManagerScopeRole, canViewOwnedRecord, validatePasswordPolicy, validateEmail, validatePhone, validateIsoDate, safeText };
+module.exports = { CRM_ROLES, ROUTE_PERMISSIONS, ACCESS_CONTROLLED_SCREENS, HR_ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS, ADMIN_ONLY_SCREENS, RETIRED_SCREENS_BY_ROLE, DEFAULT_SCREEN_ACCESS, canAccessRoute, isKnownRole, normalizeScreenAccess, normalizeScreenAccessForRole, defaultScreenAccess, effectiveScreenAccess, hasCustomScreenAccess, canAccessScreen, hrScreenForApiPath, operationalScreensForPath, canAccessOperationalRequest, hasCompanyDataAccess, isSalesManagerScopeRole, canViewOwnedRecord, validatePasswordPolicy, validateEmail, validatePhone, validateIsoDate, safeText };
+

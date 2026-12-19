@@ -1,6 +1,6 @@
 const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
-const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess, isSalesManagerScopeRole } = require('../security-utils');
+const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess, normalizeScreenAccessForRole, HR_ACCESS_CONTROLLED_SCREENS, isSalesManagerScopeRole } = require('../security-utils');
 const { deriveAureumEmail } = require('../user-email');
 const { notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
 const { parsePagination, PaginationValidationError } = require('../pagination');
@@ -1285,7 +1285,11 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!target) return json(res, 404, { error: 'User not found.' });
       if (target.role === 'super_admin') return json(res, 422, { error: 'Super Admin access is always enabled and cannot be changed here.' });
       const body = await readBody(req);
-      const screenAccess = normalizeScreenAccess(body.screenAccess ?? body.screen_access);
+      const requestedScreenAccess = normalizeScreenAccess(body.screenAccess ?? body.screen_access);
+      if (String(target.role || '').toLowerCase() !== 'hr' && requestedScreenAccess?.some(screen => HR_ACCESS_CONTROLLED_SCREENS.includes(screen))) {
+        return json(res, 422, { error: 'HR Portal access can only be assigned to HR users.' });
+      }
+      const screenAccess = normalizeScreenAccessForRole(requestedScreenAccess, target.role);
       if (!screenAccess?.length) return json(res, 422, { error: 'Choose at least one screen before saving access.' });
       const updated = await repository.setUserScreenAccess(workspaceId, user, target.id, screenAccess);
       return updated ? json(res, 200, { user: userManagementView(user, updated), data: userManagementView(user, updated) }) : json(res, 404, { error: 'User not found.' });

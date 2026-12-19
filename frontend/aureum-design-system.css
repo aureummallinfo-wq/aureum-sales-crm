@@ -3195,3 +3195,9 @@ html[data-theme="dark"] .app-shell .report-drawer-coaching article { background:
   .contact-private-status { right: 16px; bottom: 16px; }
 }
 
+/* Access Control groups keep CRM and HR permissions distinct in the drawer. */
+.user-access-group { margin-top: 16px; padding: 14px; border: 1px solid rgba(201,162,77,.16); border-radius: 10px; background: rgba(21,31,42,.62); }
+.user-access-group-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; margin-bottom: 13px; }
+.user-access-group-head h3 { margin: 3px 0 0; color: #f7f3ea; font-family: "Playfair Display",serif; font-size: 16px; }
+.user-access-group-head .page-subtitle { margin-top: 4px; }
+@media (max-width: 520px) { .user-access-group-head { align-items: stretch; flex-direction: column; } .user-access-group-head .btn { align-self: flex-start; } }
