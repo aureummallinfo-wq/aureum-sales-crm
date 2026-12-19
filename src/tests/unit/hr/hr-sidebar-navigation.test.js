@@ -44,3 +44,9 @@ test('HR routes rerender through the portal renderer without an undefined helper
   assert.match(hrModule, /window\.render\(\)/);
   assert.doesNotMatch(hrModule, /\brenderApp\(/);
 });
+
+test('direct HR URLs use the same access guard as sidebar navigation', () => {
+  assert.match(hrModule, /if \(screen\) \{\s*if \(window\.canAccess\(screen\)\)/);
+  assert.match(hrModule, /state\.deniedPath = screen;\s*state\.screen = 'unauthorized';/);
+  assert.doesNotMatch(hrModule, /if \(screen && state\.screen !== screen\)/);
+});
