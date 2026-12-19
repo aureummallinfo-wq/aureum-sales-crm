@@ -93,16 +93,40 @@
   };
 
   // ---------------------------------------------------------------- sidebar
+  const HR_NAVIGATION_ITEMS = Object.freeze([
+    ['hr-overview', 'HR Overview', 'home'],
+    ['hr-employees', 'Employees', 'users'],
+    ['hr-roster', 'Roster', 'calendar'],
+    ['hr-attendance', 'Attendance', 'chart'],
+    ['hr-corrections', 'Corrections', 'settings'],
+    ['hr-overtime', 'Overtime', 'chart'],
+    ['hr-shift-swaps', 'Shift Swaps', 'users'],
+    ['hr-leave', 'Leave', 'calendar'],
+    ['hr-leave-quotas', 'Leave Quotas', 'calendar'],
+    ['hr-payroll', 'Payroll', 'chart'],
+    ['hr-reports', 'HR Reports', 'chart'],
+    ['hr-devices', 'Devices', 'settings']
+  ]);
+  let hrNavigationOpen = null;
+  function isHrNavigationExpanded() {
+    return hrNavigationOpen === null ? HR_SCREENS.includes(state.screen) : Boolean(hrNavigationOpen);
+  }
+  function toggleHrNavigation() {
+    hrNavigationOpen = !isHrNavigationExpanded();
+    renderApp();
+  }
   const _origRenderSidebarNavigation = window.renderSidebarNavigation;
   window.renderSidebarNavigation = function () {
     const main = _origRenderSidebarNavigation ? _origRenderSidebarNavigation() : '';
     if (!['SUPER_ADMIN', 'HR'].includes(state.role)) return main;
     const ico = id => window.AureumUI?.icon ? AureumUI.icon(id) : '';
-    const item = (id, label, iconKey) => {
-      const active = state.screen === id ? 'active' : '';
-      return `<button class="nav-item ${active}" data-screen="${id}" aria-label="${e(label)}" title="${e(label)}">${ico(iconKey)}<span class="nav-label">${e(label)}</span></button>`;
-    };
-    const hrGroup = `<section class="nav-group" aria-label="HR Portal"><div class="nav-group-label">HR Portal</div><div class="nav-group-items">${item('hr-overview', 'HR Overview', 'home')}${item('hr-employees', 'Employees', 'users')}${item('hr-roster', 'Roster', 'calendar')}${item('hr-attendance', 'Attendance', 'chart')}${item('hr-corrections', 'Corrections', 'settings')}${item('hr-overtime', 'Overtime', 'chart')}${item('hr-shift-swaps', 'Shift Swaps', 'users')}${item('hr-leave', 'Leave', 'calendar')}${item('hr-leave-quotas', 'Leave Quotas', 'calendar')}${item('hr-payroll', 'Payroll', 'chart')}${item('hr-reports', 'HR Reports', 'chart')}${item('hr-devices', 'Devices', 'settings')}</div></section>`;
+    const active = HR_SCREENS.includes(state.screen);
+    const expanded = isHrNavigationExpanded();
+    const children = HR_NAVIGATION_ITEMS.map(([id, label, iconKey]) => {
+      const childActive = state.screen === id;
+      return `<button type="button" class="nav-report-subitem ${childActive ? 'active' : ''}" data-screen="${id}" ${childActive ? 'aria-current="page"' : ''} title="${e(label)}"><span class="nav-report-dot" aria-hidden="true"></span><span>${e(label)}</span></button>`;
+    }).join('');
+    const hrGroup = `<div class="nav-report-group ${expanded ? 'expanded' : ''}"><button type="button" class="nav-item nav-report-parent ${active ? 'active' : ''}" data-hr-nav-toggle aria-expanded="${expanded}" aria-controls="hr-subnav" aria-label="HR Portal" title="HR Portal">${ico('users')}<span class="nav-label">HR Portal</span><span class="nav-report-chevron" aria-hidden="true"></span></button><div id="hr-subnav" class="nav-report-submenu" role="group" aria-label="HR Portal sections" ${expanded ? '' : 'hidden'}>${children}</div></div>`;
     return main + hrGroup;
   };
 
@@ -439,9 +463,10 @@
 
   // ---------------------------------------------------------------- event delegation
   document.addEventListener('click', function (evt) {
-    const target = evt.target.closest('[data-hr-action],[data-hr-approve-leave],[data-hr-reject-leave],[data-hr-delete-holiday],[data-hr-approve-device],[data-hr-toggle-device],[data-hr-load-roster],[data-hr-load-att],[data-hr-load-report],[data-hr-close-drawer],[data-hr-load-ot],[data-hr-load-quotas],[data-hr-load-swaps],[data-hr-approve-ot],[data-hr-reject-ot],[data-hr-approve-swap],[data-hr-reject-swap],[data-hr-open-period],[data-hr-payroll-back],[data-hr-compute-payroll],[data-hr-finalize-payroll],[data-hr-edit-quota]');
+    const target = evt.target.closest('[data-hr-nav-toggle],[data-hr-action],[data-hr-approve-leave],[data-hr-reject-leave],[data-hr-delete-holiday],[data-hr-approve-device],[data-hr-toggle-device],[data-hr-load-roster],[data-hr-load-att],[data-hr-load-report],[data-hr-close-drawer],[data-hr-load-ot],[data-hr-load-quotas],[data-hr-load-swaps],[data-hr-approve-ot],[data-hr-reject-ot],[data-hr-approve-swap],[data-hr-reject-swap],[data-hr-open-period],[data-hr-payroll-back],[data-hr-compute-payroll],[data-hr-finalize-payroll],[data-hr-edit-quota]');
     if (!target) return;
 
+    if (target.dataset.hrNavToggle !== undefined) { toggleHrNavigation(); return; }
     if (target.dataset.hrCloseDrawer !== undefined) {
       document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); return;
     }
