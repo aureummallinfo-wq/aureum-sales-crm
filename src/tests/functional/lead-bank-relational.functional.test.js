@@ -141,6 +141,17 @@ test('Lead Bank relational flow stages, publishes and atomically claims without 
     /LEAD_BANK_ALREADY_CLAIMED/
   );
 
+  await assert.rejects(
+    repository.claimLeadBankRecord(workspace.id, agentB, {
+      recordId: phoneMatches[1].id,
+      expectedVersion: phoneMatches[1].version,
+      matchedPhoneE164: '+923001234567',
+      allowSharedPhone: true,
+      idempotencyKey: 'claim-shared-003'
+    }),
+    /LEAD_BANK_EXISTING_CRM_LEAD/
+  );
+
   const myLeads = await repository.listLeads({ workspaceId: workspace.id, user: agentA });
   assert.equal(myLeads.filter(item => item.id === lead.id).length, 1);
   assert.equal(Number((await db.query('SELECT count(*) AS n FROM crm.lead_activities')).rows[0].n), 0);

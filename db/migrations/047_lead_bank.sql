@@ -287,19 +287,16 @@ BEGIN
   WHERE lead.workspace_id=input_workspace_id AND lead.deleted_at IS NULL
     AND (
       (lead.external_source='lead-bank' AND lead.external_lead_id=bank_record.membership_no)
-      OR (
-        lower(regexp_replace(btrim(lead.full_name),'\s+',' ','g'))
-          = lower(regexp_replace(btrim(bank_record.full_name),'\s+',' ','g'))
-        AND EXISTS (
-          SELECT 1
-          FROM crm.lead_phone_numbers existing_phone
-          JOIN crm.lead_bank_phones bank_phone
-            ON bank_phone.workspace_id=input_workspace_id
-           AND bank_phone.lead_bank_record_id=input_record_id
-           AND bank_phone.searchable
-           AND bank_phone.normalized_e164=existing_phone.normalized_e164
-          WHERE existing_phone.lead_id=lead.id AND existing_phone.deleted_at IS NULL
-        )
+      OR EXISTS (
+        SELECT 1
+        FROM crm.lead_phone_numbers existing_phone
+        JOIN crm.lead_bank_phones bank_phone
+          ON bank_phone.workspace_id=input_workspace_id
+         AND bank_phone.lead_bank_record_id=input_record_id
+         AND bank_phone.searchable
+         AND bank_phone.normalized_e164=existing_phone.normalized_e164
+        WHERE existing_phone.lead_id=lead.id
+          AND existing_phone.deleted_at IS NULL
       )
     )
   LIMIT 1;
