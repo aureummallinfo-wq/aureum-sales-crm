@@ -65,13 +65,12 @@
   Object.assign(screenForPath, HR_PATH_TO_SCREEN);
 
   const _origRoutePermissions = { ...routePermissions };
-  HR_SCREENS.forEach(id => { routePermissions[id] = ['SUPER_ADMIN', 'HR']; });
+  // HR operations are granted only to HR roles. Super Admin remains the governance role\n  // through Access Control and does not receive employee or payroll operations by default.\n  HR_SCREENS.forEach(id => { routePermissions[id] = ['HR']; });
 
   // ---------------------------------------------------------------- canAccess
   const _origCanAccess = window.canAccess;
   window.canAccess = function (screen) {
     if (HR_SCREENS.includes(screen)) {
-      if (state.role === 'SUPER_ADMIN') return true;
       if (state.role !== 'HR') return false;
       const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
       if (!Array.isArray(configured)) return true;
@@ -87,6 +86,13 @@
 
   // ---------------------------------------------------------------- navigate
   const _origNavigate = window.navigate;
+  function rerenderPortal() {
+    if (typeof window.render === 'function') {
+      window.render();
+      return;
+    }
+    if (typeof render === 'function') render();
+  }
   window.navigate = function (screen, ...args) {
     if (HR_SCREENS.includes(screen)) {
       state.drawer = null;
@@ -99,7 +105,7 @@
         const path = HR_PATHS[screen] || '/hr';
         window.history.pushState({}, '', path);
       }
-      renderApp();
+      rerenderPortal();
       return;
     }
     if (_origNavigate) return _origNavigate(screen, ...args);
@@ -126,12 +132,12 @@
   }
   function toggleHrNavigation() {
     hrNavigationOpen = !isHrNavigationExpanded();
-    renderApp();
+    rerenderPortal();
   }
   const _origRenderSidebarNavigation = window.renderSidebarNavigation;
   window.renderSidebarNavigation = function () {
     const main = _origRenderSidebarNavigation ? _origRenderSidebarNavigation() : '';
-    if (!['SUPER_ADMIN', 'HR'].includes(state.role)) return main;
+    if (state.role !== 'HR') return main;
     const permittedItems = HR_NAVIGATION_ITEMS.filter(([id]) => window.canAccess(id));
     if (!permittedItems.length) return main;
     const ico = id => window.AureumUI?.icon ? AureumUI.icon(id) : '';
@@ -292,13 +298,13 @@
   function loadOverview() {
     if (hrState.overview.loading) return;
     hrState.overview.loading = true; hrState.overview.error = null;
-    renderApp();
-    hrFetch(`/overview?date=${hrState.overview.date}`).then(body => { hrState.overview.data = body.data; hrState.overview.loading = false; renderApp(); }).catch(err => { hrState.overview.loading = false; hrState.overview.error = err.message; renderApp(); });
+    rerenderPortal();
+    hrFetch(`/overview?date=${hrState.overview.date}`).then(body => { hrState.overview.data = body.data; hrState.overview.loading = false; rerenderPortal(); }).catch(err => { hrState.overview.loading = false; hrState.overview.error = err.message; rerenderPortal(); });
   }
   function loadEmployees() {
     if (hrState.employees.loading) return;
-    hrState.employees.loading = true; hrState.employees.error = null; renderApp();
-    hrFetch('/employees').then(body => { hrState.employees.data = body.data; hrState.employees.loading = false; renderApp(); }).catch(err => { hrState.employees.loading = false; hrState.employees.error = err.message; renderApp(); });
+    hrState.employees.loading = true; hrState.employees.error = null; rerenderPortal();
+    hrFetch('/employees').then(body => { hrState.employees.data = body.data; hrState.employees.loading = false; rerenderPortal(); }).catch(err => { hrState.employees.loading = false; hrState.employees.error = err.message; rerenderPortal(); });
   }
   function loadEmployeesQuiet() {
     if (hrState.employees.loading || hrState.employees.data) return;
@@ -307,39 +313,39 @@
   }
   function loadRoster() {
     if (hrState.roster.loading) return;
-    hrState.roster.loading = true; hrState.roster.error = null; renderApp();
-    hrFetch(`/roster?from=${hrState.roster.from}&to=${hrState.roster.to}`).then(body => { hrState.roster.data = body; hrState.roster.loading = false; renderApp(); }).catch(err => { hrState.roster.loading = false; hrState.roster.error = err.message; renderApp(); });
+    hrState.roster.loading = true; hrState.roster.error = null; rerenderPortal();
+    hrFetch(`/roster?from=${hrState.roster.from}&to=${hrState.roster.to}`).then(body => { hrState.roster.data = body; hrState.roster.loading = false; rerenderPortal(); }).catch(err => { hrState.roster.loading = false; hrState.roster.error = err.message; rerenderPortal(); });
   }
   function loadAttendance() {
     if (hrState.attendance.loading) return;
-    hrState.attendance.loading = true; hrState.attendance.error = null; renderApp();
+    hrState.attendance.loading = true; hrState.attendance.error = null; rerenderPortal();
     const qs = `?from=${hrState.attendance.from}&to=${hrState.attendance.to}${hrState.attendance.status ? `&status=${encodeURIComponent(hrState.attendance.status)}` : ''}`;
-    hrFetch(`/attendance${qs}`).then(body => { hrState.attendance.data = body; hrState.attendance.loading = false; renderApp(); }).catch(err => { hrState.attendance.loading = false; hrState.attendance.error = err.message; renderApp(); });
+    hrFetch(`/attendance${qs}`).then(body => { hrState.attendance.data = body; hrState.attendance.loading = false; rerenderPortal(); }).catch(err => { hrState.attendance.loading = false; hrState.attendance.error = err.message; rerenderPortal(); });
   }
   function loadCorrections() {
     if (hrState.corrections.loading) return;
-    hrState.corrections.loading = true; hrState.corrections.error = null; renderApp();
-    hrFetch('/corrections').then(body => { hrState.corrections.data = body.data; hrState.corrections.loading = false; renderApp(); }).catch(err => { hrState.corrections.loading = false; hrState.corrections.error = err.message; renderApp(); });
+    hrState.corrections.loading = true; hrState.corrections.error = null; rerenderPortal();
+    hrFetch('/corrections').then(body => { hrState.corrections.data = body.data; hrState.corrections.loading = false; rerenderPortal(); }).catch(err => { hrState.corrections.loading = false; hrState.corrections.error = err.message; rerenderPortal(); });
   }
   function loadLeave() {
     if (hrState.leave.loading) return;
-    hrState.leave.loading = true; hrState.leave.error = null; renderApp();
-    hrFetch('/leaves').then(body => { hrState.leave.data = body.data; hrState.leave.loading = false; renderApp(); }).catch(err => { hrState.leave.loading = false; hrState.leave.error = err.message; renderApp(); });
+    hrState.leave.loading = true; hrState.leave.error = null; rerenderPortal();
+    hrFetch('/leaves').then(body => { hrState.leave.data = body.data; hrState.leave.loading = false; rerenderPortal(); }).catch(err => { hrState.leave.loading = false; hrState.leave.error = err.message; rerenderPortal(); });
   }
   function loadHolidays() {
     if (hrState.holidays.loading) return;
     hrState.holidays.loading = true; hrState.holidays.error = null;
-    hrFetch('/holidays').then(body => { hrState.holidays.data = body.data; hrState.holidays.loading = false; renderApp(); }).catch(err => { hrState.holidays.loading = false; hrState.holidays.error = err.message; renderApp(); });
+    hrFetch('/holidays').then(body => { hrState.holidays.data = body.data; hrState.holidays.loading = false; rerenderPortal(); }).catch(err => { hrState.holidays.loading = false; hrState.holidays.error = err.message; rerenderPortal(); });
   }
   function loadDevices() {
     if (hrState.devices.loading) return;
-    hrState.devices.loading = true; hrState.devices.error = null; renderApp();
-    Promise.all([hrFetch('/devices'), hrFetch('/unmatched-pins')]).then(([devBody, pinBody]) => { hrState.devices.data = { devices: devBody.data, unmatched: pinBody.data }; hrState.devices.loading = false; renderApp(); }).catch(err => { hrState.devices.loading = false; hrState.devices.error = err.message; renderApp(); });
+    hrState.devices.loading = true; hrState.devices.error = null; rerenderPortal();
+    Promise.all([hrFetch('/devices'), hrFetch('/unmatched-pins')]).then(([devBody, pinBody]) => { hrState.devices.data = { devices: devBody.data, unmatched: pinBody.data }; hrState.devices.loading = false; rerenderPortal(); }).catch(err => { hrState.devices.loading = false; hrState.devices.error = err.message; rerenderPortal(); });
   }
   function loadReport() {
     if (hrState.reports.loading) return;
-    hrState.reports.loading = true; hrState.reports.error = null; renderApp();
-    hrFetch(`/reports/monthly?month=${hrState.reports.month}`).then(body => { hrState.reports.data = body; hrState.reports.loading = false; renderApp(); }).catch(err => { hrState.reports.loading = false; hrState.reports.error = err.message; renderApp(); });
+    hrState.reports.loading = true; hrState.reports.error = null; rerenderPortal();
+    hrFetch(`/reports/monthly?month=${hrState.reports.month}`).then(body => { hrState.reports.data = body; hrState.reports.loading = false; rerenderPortal(); }).catch(err => { hrState.reports.loading = false; hrState.reports.error = err.message; rerenderPortal(); });
   }
 
   // ---------------------------------------------------------------- overtime
@@ -366,8 +372,8 @@
         </form></aside></div>`;
   }
   function loadOvertime() {
-    hrState.overtime.loading = true; hrState.overtime.error = null; renderApp();
-    hrFetch(`/overtime?from=${hrState.overtime.from}&to=${hrState.overtime.to}`).then(body => { hrState.overtime.data = body.data; hrState.overtime.loading = false; renderApp(); }).catch(err => { hrState.overtime.loading = false; hrState.overtime.error = err.message; renderApp(); });
+    hrState.overtime.loading = true; hrState.overtime.error = null; rerenderPortal();
+    hrFetch(`/overtime?from=${hrState.overtime.from}&to=${hrState.overtime.to}`).then(body => { hrState.overtime.data = body.data; hrState.overtime.loading = false; rerenderPortal(); }).catch(err => { hrState.overtime.loading = false; hrState.overtime.error = err.message; rerenderPortal(); });
   }
 
   // ---------------------------------------------------------------- leave quotas
@@ -398,8 +404,8 @@
         </form></aside></div>`;
   }
   function loadLeaveQuotas() {
-    hrState.leaveQuotas.loading = true; hrState.leaveQuotas.error = null; renderApp();
-    hrFetch(`/leave-quotas?year=${hrState.leaveQuotas.year}`).then(body => { hrState.leaveQuotas.data = body.data; hrState.leaveQuotas.loading = false; renderApp(); }).catch(err => { hrState.leaveQuotas.loading = false; hrState.leaveQuotas.error = err.message; renderApp(); });
+    hrState.leaveQuotas.loading = true; hrState.leaveQuotas.error = null; rerenderPortal();
+    hrFetch(`/leave-quotas?year=${hrState.leaveQuotas.year}`).then(body => { hrState.leaveQuotas.data = body.data; hrState.leaveQuotas.loading = false; rerenderPortal(); }).catch(err => { hrState.leaveQuotas.loading = false; hrState.leaveQuotas.error = err.message; rerenderPortal(); });
   }
 
   // ---------------------------------------------------------------- shift swaps
@@ -425,8 +431,8 @@
         </form></aside></div>`;
   }
   function loadShiftSwaps() {
-    hrState.shiftSwaps.loading = true; hrState.shiftSwaps.error = null; renderApp();
-    hrFetch(`/shift-swaps?from=${hrState.shiftSwaps.from}&to=${hrState.shiftSwaps.to}`).then(body => { hrState.shiftSwaps.data = body.data; hrState.shiftSwaps.loading = false; renderApp(); }).catch(err => { hrState.shiftSwaps.loading = false; hrState.shiftSwaps.error = err.message; renderApp(); });
+    hrState.shiftSwaps.loading = true; hrState.shiftSwaps.error = null; rerenderPortal();
+    hrFetch(`/shift-swaps?from=${hrState.shiftSwaps.from}&to=${hrState.shiftSwaps.to}`).then(body => { hrState.shiftSwaps.data = body.data; hrState.shiftSwaps.loading = false; rerenderPortal(); }).catch(err => { hrState.shiftSwaps.loading = false; hrState.shiftSwaps.error = err.message; rerenderPortal(); });
   }
 
   // ---------------------------------------------------------------- payroll
@@ -460,12 +466,12 @@
   }
   function loadPayrollPeriods() {
     if (hrState.payroll.loading) return;
-    hrState.payroll.loading = true; hrState.payroll.error = null; renderApp();
-    hrFetch('/payroll').then(body => { hrState.payroll.data = body.data; hrState.payroll.loading = false; renderApp(); }).catch(err => { hrState.payroll.loading = false; hrState.payroll.error = err.message; renderApp(); });
+    hrState.payroll.loading = true; hrState.payroll.error = null; rerenderPortal();
+    hrFetch('/payroll').then(body => { hrState.payroll.data = body.data; hrState.payroll.loading = false; rerenderPortal(); }).catch(err => { hrState.payroll.loading = false; hrState.payroll.error = err.message; rerenderPortal(); });
   }
   function loadPayrollDetail(periodId) {
-    hrState.payroll.detailLoading = true; renderApp();
-    hrFetch(`/payroll/${periodId}`).then(body => { hrState.payroll.detail = body.data; hrState.payroll.detailLoading = false; renderApp(); }).catch(err => { hrState.payroll.detailLoading = false; hrState.payroll.error = err.message; renderApp(); });
+    hrState.payroll.detailLoading = true; rerenderPortal();
+    hrFetch(`/payroll/${periodId}`).then(body => { hrState.payroll.detail = body.data; hrState.payroll.detailLoading = false; rerenderPortal(); }).catch(err => { hrState.payroll.detailLoading = false; hrState.payroll.error = err.message; rerenderPortal(); });
   }
 
   // ---------------------------------------------------------------- render hook
@@ -500,7 +506,7 @@
     if (target.dataset.hrRejectSwap) { hrFetch(`/shift-swaps/${target.dataset.hrRejectSwap}`, { method: 'PATCH', body: JSON.stringify({ status: 'rejected' }) }).then(() => { hrState.shiftSwaps.data = null; loadShiftSwaps(); }).catch(err => showToast(err.message, 'error')); return; }
 
     if (target.dataset.hrOpenPeriod) { loadPayrollDetail(target.dataset.hrOpenPeriod); return; }
-    if (target.dataset.hrPayrollBack !== undefined) { hrState.payroll.detail = null; renderApp(); return; }
+    if (target.dataset.hrPayrollBack !== undefined) { hrState.payroll.detail = null; rerenderPortal(); return; }
     if (target.dataset.hrComputePayroll) { hrFetch(`/payroll/${target.dataset.hrComputePayroll}/compute`, { method: 'POST' }).then(() => loadPayrollDetail(target.dataset.hrComputePayroll)).catch(err => showToast(err.message, 'error')); return; }
     if (target.dataset.hrFinalizePayroll) { if (!confirm('Finalize this payroll period? This cannot be undone.')) return; hrFetch(`/payroll/${target.dataset.hrFinalizePayroll}`, { method: 'PATCH', body: JSON.stringify({ status: 'finalized' }) }).then(() => loadPayrollDetail(target.dataset.hrFinalizePayroll)).catch(err => showToast(err.message, 'error')); return; }
 
@@ -599,8 +605,14 @@
   // Boot: if the URL is an HR path, navigate to the right screen.
   (function () {
     const screen = HR_PATH_TO_SCREEN[window.location.pathname];
-    if (screen && state.screen !== screen) {
-      state.screen = screen;
+    if (screen) {
+      if (window.canAccess(screen)) {
+        state.screen = screen;
+      } else {
+        state.deniedPath = screen;
+        state.screen = 'unauthorized';
+      }
+      rerenderPortal();
     }
   })();
 })();

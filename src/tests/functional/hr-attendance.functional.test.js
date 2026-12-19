@@ -123,28 +123,42 @@ test('parseOperlogUsers extracts user lines', () => {
 });
 
 // ------------------------------------------------------------------ API access control
-test('HR API: 401 without login, 403 for sales_agent, 200 for super_admin', async t => {
+async function createHrCookie(api) {
+  const adminCookie = await api.login('waqas@aureum.com');
+  const email = 'hr.operations@aureum.com';
+  const password = 'Hr.Operations@123';
+  const created = await api.request('/api/agents', {
+    method: 'POST',
+    headers: { cookie: adminCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ full_name: 'HR Operations', email, password, role: 'hr' })
+  });
+  assert.equal(created.response.status, 201, created.text);
+  return api.login(email, password);
+}
+
+test('HR API: 401 without login, 403 for sales and Super Admin, 200 for HR', async t => {
   const api = await startApiServer(t);
 
-  // unauthenticated
   const { response: unauth } = await api.request('/api/hr/overview');
   assert.equal(unauth.status, 401);
 
-  // sales_agent (saqib@aureum.com)
   const agentCookie = await api.login('saqib@aureum.com');
-  const { response: forbidden } = await api.request('/api/hr/overview', { headers: { cookie: agentCookie } });
-  assert.equal(forbidden.status, 403);
+  const { response: salesDenied } = await api.request('/api/hr/overview', { headers: { cookie: agentCookie } });
+  assert.equal(salesDenied.status, 403);
 
-  // super_admin (waqas@aureum.com)
   const adminCookie = await api.login('waqas@aureum.com');
-  const { response: ok, body } = await api.request('/api/hr/overview', { headers: { cookie: adminCookie } });
+  const { response: adminDenied } = await api.request('/api/hr/overview', { headers: { cookie: adminCookie } });
+  assert.equal(adminDenied.status, 403);
+
+  const hrCookie = await createHrCookie(api);
+  const { response: ok, body } = await api.request('/api/hr/overview', { headers: { cookie: hrCookie } });
   assert.equal(ok.status, 200);
   assert.ok(body.data, 'overview should return data');
 });
 
 test('HR API: employees CRUD and 422 on duplicate PIN', async t => {
   const api = await startApiServer(t);
-  const cookie = await api.login('waqas@aureum.com');
+  const cookie = await createHrCookie(api);
   const req = (path, method = 'GET', body) => api.request(`/api/hr${path}`, { method, headers: { cookie, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
 
   // list employees (demo data seeded)
@@ -169,7 +183,7 @@ test('HR API: employees CRUD and 422 on duplicate PIN', async t => {
 
 test('HR API: ADMS iclock handshake and punch push', async t => {
   const api = await startApiServer(t);
-  const adminCookie = await api.login('waqas@aureum.com');
+  const adminCookie = await createHrCookie(api);
 
   // Register a device via HR API first (approve it)
   const { response: devRes, body: devBody } = await api.request('/api/hr/devices', { method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: JSON.stringify({ serial_number: 'TEST001', name: 'Gate 1', status: 'Active', timezone_offset: '+05:00' }) });
@@ -194,7 +208,7 @@ test('HR API: ADMS iclock handshake and punch push', async t => {
 
 test('HR API: unknown device is auto-created as Pending and push is rejected until approved', async t => {
   const api = await startApiServer(t);
-  const adminCookie = await api.login('waqas@aureum.com');
+  const adminCookie = await createHrCookie(api);
 
   // Push from unknown serial
   const { response: handshake } = await api.request('/iclock/cdata?SN=UNKNOWNSN99');
