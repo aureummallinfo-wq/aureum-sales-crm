@@ -7,6 +7,7 @@ const { parsePagination, PaginationValidationError } = require('../pagination');
 const { CoachingInputError, normalizeCoachingAction, transitionCoachingAction } = require('../manager-coaching');
 const { classifyFollowUpError, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('../followup-command-reliability');
 const { normalizePhoneEntries } = require('../phone-quality');
+const { prepareLeadBankImport, normalizeMembershipNo, validMembershipNo, normalizeBankPhone } = require('../lead-bank-domain');
 const {
   ReportFilterError,
   activityMetrics,
@@ -18,7 +19,7 @@ const {
   validateReportFilters
 } = require('../report-domain');
 
-function createRelationalApi({ repository, workspaceId, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword = () => `Aureum${crypto.randomBytes(8).toString('hex')}!9`, temporaryPasswordExpiry = () => new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(), leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, crmTimezone, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret = process.env.AUREUM_APP_RELEASE_DOWNLOAD_SECRET || process.env.AUREUM_SESSION_SECRET || process.env.SESSION_SECRET || 'aureum-sales-crm-development-session-secret' }) {
+function createRelationalApi({ repository, workspaceId, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword = () => `Aureum${crypto.randomBytes(8).toString('hex')}!9`, temporaryPasswordExpiry = () => new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(), leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, spreadsheetToRows, crmTimezone, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret = process.env.AUREUM_APP_RELEASE_DOWNLOAD_SECRET || process.env.AUREUM_SESSION_SECRET || process.env.SESSION_SECRET || 'aureum-sales-crm-development-session-secret' }) {
   const APP_RELEASE_DOWNLOAD_TTL_MS = 15 * 60 * 1000;
   function createAppReleaseDownloadToken(release) {
     const expiresAt = Date.now() + APP_RELEASE_DOWNLOAD_TTL_MS;
@@ -33,6 +34,68 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const payload = `${workspaceId}:${release.id}:${expiresAt}`;
     const expected = crypto.createHmac('sha256', appReleaseDownloadSecret).update(payload).digest('hex');
     return crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expected, 'hex'));
+  }
+  const LEAD_BANK_CLAIM_TTL_MS = 10 * 60 * 1000;
+  function createLeadBankClaimToken(record) {
+    const payload = Buffer.from(JSON.stringify({
+      workspaceId,
+      recordId: String(record.id),
+      version: Number(record.version) || 1,
+      matchedPhoneE164: record.matchedPhoneE164 || '',
+      sharedPhone: Number(record.sharedPhoneCount || 0) > 1,
+      expiresAt: Date.now() + LEAD_BANK_CLAIM_TTL_MS
+    }), 'utf8').toString('base64url');
+    const signature = crypto.createHmac('sha256', appReleaseDownloadSecret).update(payload).digest('hex');
+    return `${payload}.${signature}`;
+  }
+  function verifyLeadBankClaimToken(token) {
+    const [payload, signature] = String(token || '').split('.');
+    if (!payload || !/^[a-f0-9]{64}$/.test(signature || '')) return null;
+    const expected = crypto.createHmac('sha256', appReleaseDownloadSecret).update(payload).digest('hex');
+    const supplied = Buffer.from(signature, 'hex');
+    const expectedBuffer = Buffer.from(expected, 'hex');
+    if (supplied.length !== expectedBuffer.length || !crypto.timingSafeEqual(supplied, expectedBuffer)) return null;
+    try {
+      const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+      if (decoded.workspaceId !== workspaceId || !Number.isSafeInteger(decoded.expiresAt) || decoded.expiresAt < Date.now()) return null;
+      if (!/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(String(decoded.recordId || ''))) return null;
+      if (!Number.isSafeInteger(Number(decoded.version)) || Number(decoded.version) < 1) return null;
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+  function parseLeadBankWorkbook(body) {
+    if (typeof spreadsheetToRows !== 'function') {
+      const error = new Error('Lead Bank spreadsheet parsing is unavailable.');
+      error.code = 'LEAD_BANK_IMPORT_UNAVAILABLE';
+      throw error;
+    }
+    const fileName = safeText(body?.file_name || body?.fileName, 180);
+    const encoded = String(body?.file_base64 || body?.fileBase64 || '').replace(/^data:.*?;base64,/, '');
+    if (!fileName || !/\.(xlsx|xls)$/i.test(fileName) || !encoded) {
+      const error = new Error('Upload a valid Lead Bank Excel file.');
+      error.code = 'LEAD_BANK_FILE_REQUIRED';
+      throw error;
+    }
+    const buffer = Buffer.from(encoded, 'base64');
+    if (!buffer.length || buffer.length > 10_000_000) {
+      const error = new Error('Lead Bank workbook must be 10 MB or smaller.');
+      error.code = 'PAYLOAD_TOO_LARGE';
+      throw error;
+    }
+    const parsed = spreadsheetToRows(buffer, fileName);
+    if (!Array.isArray(parsed.rows) || !parsed.rows.length || parsed.rows.length > 5000) {
+      const error = new Error('Lead Bank workbook must contain between 1 and 5,000 member rows.');
+      error.code = 'LEAD_BANK_ROW_LIMIT';
+      throw error;
+    }
+    return {
+      fileName,
+      sourceSha256: crypto.createHash('sha256').update(buffer).digest('hex'),
+      ...parsed,
+      preview: prepareLeadBankImport(parsed.rows)
+    };
   }
   function deny(res, message = 'Access denied - insufficient permission') { json(res, 403, { error: message }); return true; }
   function unauthenticated(res) { json(res, 401, { error: 'Authentication required' }); return true; }
@@ -514,6 +577,145 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const updated = await repository.updatePresenceStatus(workspaceId, user.id, requested);
       if (!updated) return json(res, 404, { error: 'User not found.' });
       return json(res, 200, { data: { userId: updated.id, presenceStatus: requested, presenceMode: 'manual', lastActivityAt: updated.last_activity_at || null } });
+    }
+
+    if (pathname === '/api/lead-bank/import/preview' && req.method === 'POST') {
+      if (!role(user, ['super_admin'], res, 'lead-bank')) return true;
+      try {
+        const parsed = parseLeadBankWorkbook(await readBodyLimited(req, 15_000_000));
+        const reviewRows = parsed.preview.rows
+          .filter(row => row.qaStatus !== 'ready')
+          .slice(0, 100)
+          .map(row => ({ membershipNo: row.membershipNo, fullName: row.fullName, qaStatus: row.qaStatus, qaNotes: row.qaNotes, sourceRowNumber: row.sourceRowNumber }));
+        return json(res, 200, {
+          data: {
+            fileName: parsed.fileName,
+            sourceSha256: parsed.sourceSha256,
+            sheetName: parsed.sheetName,
+            headerRow: parsed.headerRow,
+            summary: parsed.preview.summary,
+            reviewRows
+          }
+        });
+      } catch (error) {
+        const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413 : error.code === 'LEAD_BANK_IMPORT_UNAVAILABLE' ? 503 : 422;
+        return json(res, status, { code: error.code || 'LEAD_BANK_IMPORT_INVALID', error: error.message || 'Lead Bank workbook could not be read.' });
+      }
+    }
+
+    if (pathname === '/api/lead-bank/import/commit' && req.method === 'POST') {
+      if (!role(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (typeof repository.createLeadBankImportBatch !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
+      try {
+        const parsed = parseLeadBankWorkbook(await readBodyLimited(req, 15_000_000));
+        const data = await repository.createLeadBankImportBatch(workspaceId, user, {
+          sourceName: parsed.fileName,
+          sourceSha256: parsed.sourceSha256,
+          sheetName: parsed.sheetName,
+          headerRow: parsed.headerRow,
+          preview: parsed.preview
+        });
+        return json(res, data.alreadyExisting ? 200 : 201, { data });
+      } catch (error) {
+        const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413
+          : /FORBIDDEN/.test(error.message || '') ? 403
+          : /INVALID|FILE|ROW_LIMIT/.test(error.code || error.message || '') ? 422
+          : 422;
+        return json(res, status, { code: error.code || error.message || 'LEAD_BANK_IMPORT_FAILED', error: error.message || 'Lead Bank import could not be staged.' });
+      }
+    }
+
+    if (pathname === '/api/lead-bank/import-batches' && req.method === 'GET') {
+      if (!role(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (typeof repository.listLeadBankImportBatches !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
+      return json(res, 200, { data: await repository.listLeadBankImportBatches(workspaceId) });
+    }
+
+    const leadBankPublish = pathname.match(/^\/api\/lead-bank\/import-batches\/([^/]+)\/publish$/);
+    if (leadBankPublish && req.method === 'POST') {
+      if (!role(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (typeof repository.publishLeadBankBatch !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
+      try {
+        const data = await repository.publishLeadBankBatch(workspaceId, user, leadBankPublish[1]);
+        return json(res, 200, { data });
+      } catch (error) {
+        if (/NOT_FOUND/.test(error.message || '')) return json(res, 404, { code: 'LEAD_BANK_BATCH_NOT_FOUND', error: 'Lead Bank import batch was not found.' });
+        if (/FORBIDDEN/.test(error.message || '')) return json(res, 403, { code: 'LEAD_BANK_PUBLISH_FORBIDDEN', error: 'Only Super Admin can publish Lead Bank imports.' });
+        if (/ARCHIVED/.test(error.message || '')) return json(res, 409, { code: 'LEAD_BANK_BATCH_ARCHIVED', error: 'Archived Lead Bank imports cannot be published.' });
+        throw error;
+      }
+    }
+
+    if (pathname === '/api/lead-bank/search' && req.method === 'GET') {
+      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent'], res, 'lead-bank')) return true;
+      if (typeof repository.searchLeadBank !== 'function') return json(res, 503, { error: 'Lead Bank search is unavailable.' });
+      const query = safeText(url.searchParams.get('q'), 80);
+      const membershipCandidate = normalizeMembershipNo(query);
+      const membershipNo = validMembershipNo(membershipCandidate) ? membershipCandidate : null;
+      const phone = membershipNo ? null : normalizeBankPhone(query, 'other');
+      if (!membershipNo && !phone?.searchable) {
+        return json(res, 422, { code: 'LEAD_BANK_EXACT_SEARCH_REQUIRED', error: 'Enter a complete membership number or a safely normalizable phone number.' });
+      }
+      const results = await repository.searchLeadBank(workspaceId, user, {
+        membershipNo,
+        normalizedPhone: phone?.normalizedE164 || null,
+        society: safeText(url.searchParams.get('society'), 240)
+      });
+      const data = results.map(result => ({
+        id: result.id,
+        membershipNo: result.membershipNo,
+        fullName: result.fullName,
+        societyArea: result.societyArea,
+        plotNo: result.plotNo,
+        state: result.state,
+        version: result.version,
+        sourcePage: result.sourcePage,
+        maskedPhone: result.maskedPhone,
+        matchedPhoneSource: result.matchedPhoneSource,
+        sharedPhone: result.sharedPhoneCount > 1,
+        sharedPhoneCount: result.sharedPhoneCount,
+        claimEligible: Boolean(result.claimEligible && user.role === 'sales_agent'),
+        ownLeadId: result.ownLeadId,
+        claimToken: result.claimEligible && user.role === 'sales_agent' ? createLeadBankClaimToken(result) : null
+      }));
+      return json(res, 200, { data, matchType: membershipNo ? 'membership' : 'phone' });
+    }
+
+    const leadBankClaim = pathname.match(/^\/api\/lead-bank\/([^/]+)\/claim$/);
+    if (leadBankClaim && req.method === 'POST') {
+      if (!role(user, ['sales_agent'], res, 'lead-bank')) return true;
+      if (typeof repository.claimLeadBankRecord !== 'function') return json(res, 503, { error: 'Lead Bank claiming is unavailable.' });
+      const body = await readBody(req);
+      const authorization = verifyLeadBankClaimToken(body.claim_token || body.claimToken);
+      if (!authorization || authorization.recordId !== leadBankClaim[1]) {
+        return json(res, 409, { code: 'LEAD_BANK_SEARCH_EXPIRED', error: 'This Lead Bank result is stale. Search again before assigning it.' });
+      }
+      const idempotencyKey = safeText(body.idempotency_key || body.idempotencyKey, 128);
+      if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
+        return json(res, 422, { code: 'LEAD_BANK_IDEMPOTENCY_REQUIRED', error: 'A valid claim idempotency key is required.' });
+      }
+      if (authorization.sharedPhone && body.confirm_shared_phone !== true && body.confirmSharedPhone !== true) {
+        return json(res, 409, { code: 'LEAD_BANK_SHARED_PHONE_CONFIRMATION_REQUIRED', error: 'This number belongs to multiple Lead Bank members. Confirm the selected member before assigning.' });
+      }
+      try {
+        const lead = await repository.claimLeadBankRecord(workspaceId, user, {
+          recordId: authorization.recordId,
+          expectedVersion: Number(authorization.version),
+          matchedPhoneE164: authorization.matchedPhoneE164 || null,
+          allowSharedPhone: Boolean(authorization.sharedPhone && (body.confirm_shared_phone === true || body.confirmSharedPhone === true)),
+          idempotencyKey
+        });
+        return lead ? json(res, 201, { data: leadView(lead), openUrl: '/my-leads' }) : json(res, 409, { code: 'LEAD_BANK_CLAIM_FAILED', error: 'Lead Bank record could not be assigned.' });
+      } catch (error) {
+        const message = String(error.message || '');
+        if (/ALREADY_CLAIMED|STALE_VERSION|RECORD_NOT_AVAILABLE/.test(message)) return json(res, 409, { code: 'LEAD_BANK_CLAIM_CONFLICT', error: 'This Lead Bank member is no longer available. Search again.' });
+        if (/SHARED_PHONE_CONFIRMATION_REQUIRED/.test(message)) return json(res, 409, { code: 'LEAD_BANK_SHARED_PHONE_CONFIRMATION_REQUIRED', error: 'Confirm the selected member before assigning this shared number.' });
+        if (/EXISTING_CRM_LEAD/.test(message)) return json(res, 409, { code: 'DUPLICATE_CONTACT', error: 'This member already exists in the active CRM.' });
+        if (/RECORD_NOT_FOUND/.test(message)) return json(res, 404, { code: 'LEAD_BANK_RECORD_NOT_FOUND', error: 'Lead Bank member was not found.' });
+        if (/CLAIM_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_CLAIM_FORBIDDEN', error: 'Only Sales Agents can assign Lead Bank members to themselves.' });
+        if (/AGENT_TEAM_REQUIRED|IDEMPOTENCY/.test(message)) return json(res, 422, { code: 'LEAD_BANK_CLAIM_INVALID', error: 'Your account or claim request is incomplete.' });
+        throw error;
+      }
     }
 
     if (req.method === 'GET' && (pathname === '/api/leads' || pathname === '/api/leads/my')) {

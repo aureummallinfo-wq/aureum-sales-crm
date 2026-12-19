@@ -10,6 +10,7 @@ const { paginationMeta } = require('../pagination');
 const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
 const { analyzePhone, clientTypeForPhone, normalizePhoneEntries, sameSupportingIdentity } = require('../phone-quality');
+const { maskPhone } = require('../lead-bank-domain');
 const { transitionCoachingAction } = require('../manager-coaching');
 const { canonicalTaskType, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
 const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempotencyKey, createFollowUpDomainError } = require('../followup-command-reliability');
@@ -3672,6 +3673,225 @@ function createNeonRepository(sql) {
     await sql.query('INSERT INTO crm.webhook_logs (event_id,connection_id,status,message,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)', [eventId, connection.id, 'Success', unsafeExternalId ? 'Webhook lead accepted; external lead ID arrived as an unsafe JSON number and was not stored' : 'Webhook lead accepted', JSON.stringify({ external_lead_id: externalId || null, lead_id: lead?.id || null })]);
     return { ok: true, lead, duplicate: false };
   }
+
+  async function createLeadBankImportBatch(workspace, actor, input = {}) {
+    const actorId = await resolveUserId(workspace, actor?.id);
+    if (!actorId || actor?.role !== 'super_admin') throw new Error('LEAD_BANK_IMPORT_FORBIDDEN');
+    const sourceName = String(input.sourceName || '').trim().slice(0, 180);
+    const sourceSha256 = String(input.sourceSha256 || '').trim().toLowerCase();
+    const preview = input.preview || {};
+    if (!sourceName || !/^[0-9a-f]{64}$/.test(sourceSha256) || !Array.isArray(preview.rows)) {
+      throw new Error('LEAD_BANK_IMPORT_INVALID');
+    }
+
+    return repositoryTransaction(async tx => {
+      const existing = await tx.query(
+        `SELECT id,status,total_rows,ready_rows,review_rows,duplicate_rows,rejected_rows,created_at,published_at
+           FROM crm.lead_bank_import_batches
+          WHERE workspace_id=$1 AND source_sha256=$2
+          LIMIT 1`,
+        [workspace, sourceSha256],
+      );
+      if (existing[0]) return { ...existing[0], alreadyExisting: true };
+
+      const batchRows = await tx.query(
+        `INSERT INTO crm.lead_bank_import_batches
+           (workspace_id,source_name,source_sha256,created_by,metadata)
+         VALUES ($1,$2,$3,$4,$5::jsonb)
+         RETURNING id,status,created_at`,
+        [workspace, sourceName, sourceSha256, actorId, JSON.stringify({ sheet_name: input.sheetName || null, header_row: input.headerRow || null })],
+      );
+      const batch = batchRows[0];
+      const counts = { total: preview.rows.length, ready: 0, review: 0, duplicate: 0, rejected: 0 };
+      const duplicateMemberships = [];
+
+      for (const row of preview.rows) {
+        if (row.qaStatus === 'duplicate') {
+          counts.duplicate += 1;
+          duplicateMemberships.push(row.membershipNo);
+          continue;
+        }
+        const conflict = await tx.query(
+          `SELECT id,membership_no
+             FROM crm.lead_bank_records
+            WHERE workspace_id=$1 AND state <> 'archived'
+              AND (membership_no=$2 OR source_row_hash=$3)
+            LIMIT 1`,
+          [workspace, row.membershipNo, row.sourceRowHash],
+        );
+        if (conflict[0]) {
+          counts.duplicate += 1;
+          duplicateMemberships.push(row.membershipNo);
+          continue;
+        }
+
+        const inserted = await tx.query(
+          `INSERT INTO crm.lead_bank_records
+             (workspace_id,import_batch_id,membership_no,full_name,address,society_area,plot_no,
+              source_page,source_row_number,source_row_hash,qa_status,qa_notes,state,raw_row)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,'staged',$13::jsonb)
+           RETURNING id`,
+          [
+            workspace, batch.id, row.membershipNo, row.fullName, row.address || '', row.societyArea || null,
+            row.plotNo || null, row.sourcePage || null, row.sourceRowNumber || null, row.sourceRowHash,
+            row.qaStatus, JSON.stringify(row.qaNotes || []), JSON.stringify(row.rawRow || {})
+          ],
+        );
+        const recordId = inserted[0].id;
+        counts[row.qaStatus] = (counts[row.qaStatus] || 0) + 1;
+        for (const phone of row.phones || []) {
+          if (phone.rawNumber === '') continue;
+          await tx.query(
+            `INSERT INTO crm.lead_bank_phones
+               (workspace_id,lead_bank_record_id,source_field,raw_number,normalized_e164,
+                validation_status,searchable,is_primary,metadata)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb)`,
+            [
+              workspace, recordId, phone.sourceField, phone.rawNumber, phone.normalizedE164 || null,
+              phone.status, Boolean(phone.searchable), Boolean(phone.isPrimary && phone.searchable),
+              JSON.stringify({ reason: phone.reason || null })
+            ],
+          );
+        }
+      }
+
+      await tx.query(
+        `UPDATE crm.lead_bank_import_batches
+            SET total_rows=$2,ready_rows=$3,review_rows=$4,duplicate_rows=$5,rejected_rows=$6,
+                metadata=metadata || $7::jsonb
+          WHERE id=$1`,
+        [
+          batch.id, counts.total, counts.ready, counts.review, counts.duplicate, counts.rejected,
+          JSON.stringify({ duplicate_memberships: [...new Set(duplicateMemberships)].slice(0, 250) })
+        ],
+      );
+      await tx.query(
+        `INSERT INTO crm.audit_events(workspace_id,actor_user_id,action,entity_type,entity_id,after_data)
+         VALUES ($1,$2,'lead_bank_import_staged','lead_bank_import_batch',$3,$4::jsonb)`,
+        [workspace, actorId, batch.id, JSON.stringify(counts)],
+      );
+      return { id: batch.id, status: batch.status, created_at: batch.created_at, ...counts, alreadyExisting: false };
+    });
+  }
+
+  async function listLeadBankImportBatches(workspace) {
+    return sql.query(
+      `SELECT id,source_name,source_sha256,status,total_rows,ready_rows,review_rows,duplicate_rows,rejected_rows,
+              metadata,created_at,updated_at,published_at,archived_at
+         FROM crm.lead_bank_import_batches
+        WHERE workspace_id=$1
+        ORDER BY created_at DESC
+        LIMIT 100`,
+      [workspace],
+    );
+  }
+
+  async function publishLeadBankBatch(workspace, actor, batchId) {
+    const actorId = await resolveUserId(workspace, actor?.id);
+    if (!actorId || actor?.role !== 'super_admin') throw new Error('LEAD_BANK_PUBLISH_FORBIDDEN');
+    const rows = await sql.query(
+      'SELECT crm.publish_lead_bank_batch($1,$2::uuid,$3) AS result',
+      [workspace, String(batchId), actorId],
+    );
+    return rows[0]?.result || null;
+  }
+
+  async function searchLeadBank(workspace, actor, input = {}) {
+    const actorId = await resolveUserId(workspace, actor?.id);
+    if (!actorId) return [];
+    const membershipNo = input.membershipNo || null;
+    const normalizedPhone = input.normalizedPhone || null;
+    const society = String(input.society || '').trim() || null;
+    const rows = await sql.query(
+      `SELECT r.id,r.membership_no,r.full_name,r.society_area,r.plot_no,r.state,r.qa_status,r.version,
+              r.source_page,r.crm_lead_id,
+              matched.normalized_e164 AS matched_phone_e164,
+              matched.source_field AS matched_phone_source,
+              coalesce(matched.raw_number,display_phone.raw_number) AS display_phone,
+              CASE WHEN r.claimed_by=$5::uuid THEN linked.legacy_id ELSE NULL END AS own_lead_id,
+              CASE WHEN $3::text IS NULL THEN 0 ELSE (
+                SELECT count(DISTINCT shared.lead_bank_record_id)::integer
+                  FROM crm.lead_bank_phones shared
+                  JOIN crm.lead_bank_records sr ON sr.id=shared.lead_bank_record_id
+                 WHERE shared.workspace_id=$1
+                   AND shared.searchable
+                   AND shared.normalized_e164=$3
+                   AND sr.workspace_id=$1
+                   AND sr.state='available'
+                   AND sr.qa_status='ready'
+              ) END AS shared_phone_count
+         FROM crm.lead_bank_records r
+         LEFT JOIN crm.leads linked ON linked.id=r.crm_lead_id
+         LEFT JOIN LATERAL (
+           SELECT p.raw_number,p.normalized_e164,p.source_field
+             FROM crm.lead_bank_phones p
+            WHERE p.lead_bank_record_id=r.id
+              AND p.workspace_id=$1
+              AND p.searchable
+              AND $3::text IS NOT NULL
+              AND p.normalized_e164=$3
+            ORDER BY p.is_primary DESC,p.created_at,p.id
+            LIMIT 1
+         ) matched ON true
+         LEFT JOIN LATERAL (
+           SELECT p.raw_number,p.normalized_e164,p.source_field
+             FROM crm.lead_bank_phones p
+            WHERE p.lead_bank_record_id=r.id
+              AND p.workspace_id=$1
+              AND p.searchable
+            ORDER BY p.is_primary DESC,
+              CASE p.source_field WHEN 'mobile' THEN 0 WHEN 'phone' THEN 1 WHEN 'phone_office' THEN 2 ELSE 3 END,
+              p.created_at,p.id
+            LIMIT 1
+         ) display_phone ON true
+        WHERE r.workspace_id=$1
+          AND r.qa_status='ready'
+          AND r.state IN ('available','claimed')
+          AND (($2::text IS NOT NULL AND r.membership_no=$2)
+            OR ($3::text IS NOT NULL AND matched.normalized_e164=$3))
+          AND ($4::text IS NULL OR lower(coalesce(r.society_area,''))=lower($4))
+        ORDER BY CASE r.state WHEN 'available' THEN 0 ELSE 1 END,r.membership_no
+        LIMIT 20`,
+      [workspace, membershipNo, normalizedPhone, society, actorId],
+    );
+    return rows.map(row => ({
+      id: row.id,
+      membershipNo: row.membership_no,
+      fullName: row.full_name,
+      societyArea: row.society_area || null,
+      plotNo: row.plot_no || null,
+      state: row.state,
+      version: Number(row.version) || 1,
+      sourcePage: row.source_page || null,
+      matchedPhoneE164: row.matched_phone_e164 || null,
+      matchedPhoneSource: row.matched_phone_source || null,
+      maskedPhone: maskPhone(row.display_phone || row.matched_phone_e164),
+      sharedPhoneCount: Number(row.shared_phone_count) || 0,
+      claimEligible: row.state === 'available',
+      ownLeadId: row.own_lead_id || null
+    }));
+  }
+
+  async function claimLeadBankRecord(workspace, actor, input = {}) {
+    const actorId = await resolveUserId(workspace, actor?.id);
+    if (!actorId) throw new Error('LEAD_BANK_CLAIM_FORBIDDEN');
+    const rows = await sql.query(
+      `SELECT crm.claim_lead_bank_record($1,$2::uuid,$3,$4,$5,$6,$7,$8) AS lead_id`,
+      [
+        workspace, String(input.recordId), actorId, input.idempotencyKey,
+        crypto.createHash('sha256').update(JSON.stringify({
+          recordId: String(input.recordId),
+          expectedVersion: input.expectedVersion ?? null,
+          matchedPhoneE164: input.matchedPhoneE164 || null,
+          allowSharedPhone: Boolean(input.allowSharedPhone)
+        })).digest('hex'),
+        input.expectedVersion ?? null, input.matchedPhoneE164 || null, Boolean(input.allowSharedPhone)
+      ],
+    );
+    const leadId = rows[0]?.lead_id;
+    return leadId ? getLead(workspace, leadId) : null;
+  }
+
   async function search(workspace, user, query) {
     const needle=String(query || '').toLowerCase();
     const [leads,customers,followUps]=await Promise.all([
@@ -3793,7 +4013,7 @@ function createNeonRepository(sql) {
     });
   }
 
-  return { listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, saveFollowUpTaskCentre, createFollowUpEvidence, getFollowUpEvidence, claimExpiredFollowUpEvidence, purgeDeletedFollowUpEvidence, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
+  return { listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, saveFollowUpTaskCentre, createFollowUpEvidence, getFollowUpEvidence, claimExpiredFollowUpEvidence, purgeDeletedFollowUpEvidence, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, createLeadBankImportBatch, listLeadBankImportBatches, publishLeadBankBatch, searchLeadBank, claimLeadBankRecord, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
 }
 
 async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query = {}) {

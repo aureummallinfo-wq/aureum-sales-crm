@@ -69,7 +69,13 @@ const REQUIRED_OBJECTS = [
   ['045_lead_multi_phone_storage.sql', 'table', 'crm.lead_phone_numbers'],
   ['045_lead_multi_phone_storage.sql', 'function', 'crm.sync_lead_phone_numbers(uuid)'],
   ['046_pakistan_city_normalization.sql', 'table', 'crm.pakistan_city_aliases'],
-  ['046_pakistan_city_normalization.sql', 'function', 'crm.normalize_pakistan_city(text)']
+  ['046_pakistan_city_normalization.sql', 'function', 'crm.normalize_pakistan_city(text)'],
+  ['047_lead_bank.sql', 'table', 'crm.lead_bank_import_batches'],
+  ['047_lead_bank.sql', 'table', 'crm.lead_bank_records'],
+  ['047_lead_bank.sql', 'table', 'crm.lead_bank_phones'],
+  ['047_lead_bank.sql', 'table', 'crm.lead_bank_claim_receipts'],
+  ['047_lead_bank.sql', 'function', 'crm.publish_lead_bank_batch(uuid,uuid,uuid)'],
+  ['047_lead_bank.sql', 'function', 'crm.claim_lead_bank_record(uuid,uuid,uuid,text,text,integer,text,boolean)']
 ];
 const REQUIRED_INVARIANTS = [
   {
@@ -195,6 +201,31 @@ const REQUIRED_INVARIANTS = [
           AND tgname = 'trg_canonicalize_customer_city'
           AND NOT tgisinternal
           AND tgenabled <> 'D'
+      )
+    ) AS present`
+  },
+  {
+    source: '047_lead_bank.sql',
+    label: 'Lead Bank active memberships, searchable phones, and claim receipts keep their uniqueness safeguards',
+    table: 'crm.lead_bank_records',
+    query: `SELECT (
+      EXISTS (
+        SELECT 1 FROM pg_index
+        WHERE indexrelid = to_regclass('crm.uq_lead_bank_membership_active')
+          AND indisunique = true
+          AND indpred IS NOT NULL
+      )
+      AND EXISTS (
+        SELECT 1 FROM pg_index
+        WHERE indexrelid = to_regclass('crm.uq_lead_bank_phone_primary')
+          AND indisunique = true
+          AND indpred IS NOT NULL
+      )
+      AND EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'crm.lead_bank_claim_receipts'::regclass
+          AND conname = 'lead_bank_claim_receipt_unique'
+          AND contype = 'u'
       )
     ) AS present`
   }
