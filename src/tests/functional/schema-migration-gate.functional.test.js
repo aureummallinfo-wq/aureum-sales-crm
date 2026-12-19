@@ -140,7 +140,7 @@ test('schema gate applies only unrecorded migrations and never rewrites lead tim
   await t.test('exact retired production migrations are accepted while checksum drift still blocks', async () => {
     assert.match(
       fs.readFileSync(gatePath, 'utf8'),
-      /\['051_hr_screen_access_control\\.sql', '65a9e99f8dd4cb8199831351ac11fbe62ef0181a61b647b0834884db9352f203'\]/
+      /\['051_hr_screen_access_control\.sql', '65a9e99f8dd4cb8199831351ac11fbe62ef0181a61b647b0834884db9352f203'\]/
     );
     const retired = [
       ['023_sales_activity_reporting.sql', '8ae517776958e0734e9bed88c42a2fb07b248a3401135305e05098e9af106a3a'],
