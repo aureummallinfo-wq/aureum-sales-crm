@@ -10,6 +10,7 @@
 // holidays + corrections, so a roster or correction change is reflected
 // immediately in every report.
 const crypto = require('node:crypto');
+const { canAccessScreen, hrScreenForApiPath } = require('./security-utils');
 
 const HR_ROLES = Object.freeze(['super_admin', 'hr']);
 const LEAVE_TYPES = Object.freeze(['Annual', 'Casual', 'Sick', 'Unpaid', 'Other']);
@@ -571,7 +572,7 @@ const hours = minutes => Math.round(minutes / 6) / 10;
 
 function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), tz = DEFAULT_OFFSET, onlineWindowMs = 5 * 60 * 1000 }) {
   const userKey = user => user.db_id || user.id;
-  const forbid = res => json(res, 403, { error: 'Access denied — insufficient permission' });
+  const forbid = res => json(res, 403, { error: 'Access denied - insufficient permission' });
   const today = () => localDate(now(), tz);
 
   async function context(workspace, from, to, { employeeId } = {}) {
@@ -629,6 +630,8 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
     if (!user) { json(res, 401, { error: 'Authentication required' }); return true; }
     if (user.must_change_password) { json(res, 403, { error: 'Password change required before accessing the workspace.', code: 'PASSWORD_CHANGE_REQUIRED' }); return true; }
     if (!HR_ROLES.includes(String(user.role || '').toLowerCase())) { forbid(res); return true; }
+    const requiredScreen = hrScreenForApiPath(url.pathname);
+    if (requiredScreen && !canAccessScreen(user, requiredScreen)) { forbid(res); return true; }
     const segments = url.pathname.split('/').filter(Boolean).slice(2).map(decodeURIComponent); // drop "api", "hr"
     const [resource, rowId, extra] = segments;
     const params = url.searchParams;
@@ -708,7 +711,7 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
             lines.push([], ['Date', 'Employee', 'Shift', 'Check-in', 'Check-out', 'Status', 'Late minutes', 'Worked hours', 'Overtime hours', 'Corrected']);
             report.days.forEach(row => lines.push([row.work_date, row.employee_name, row.shift_name, row.check_in_local, row.check_out_local, row.status, row.late_minutes, hours(row.worked_minutes), hours(row.overtime_minutes), row.corrected ? 'Yes' : '']));
           }
-          sendText(res, 200, `﻿${lines.map(line => line.map(csvCell).join(',')).join('\r\n')}`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="attendance-${report.month}.csv"` });
+          sendText(res, 200, `?${lines.map(line => line.map(csvCell).join(',')).join('\r\n')}`, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="attendance-${report.month}.csv"` });
           return true;
         }
         json(res, 200, { month: report.month, from: report.from, to: report.to, data: report.data }); return true;
@@ -839,18 +842,18 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
       }
       // ---- payroll ----
       if (resource === 'payroll') {
-        // GET /api/hr/payroll — list periods
+        // GET /api/hr/payroll - list periods
         if (req.method === 'GET' && !rowId && extra === undefined) {
           const rows = await store.list(workspace, 'payroll_periods');
           json(res, 200, { data: rows }); return true;
         }
-        // POST /api/hr/payroll — create period
+        // POST /api/hr/payroll - create period
         if (req.method === 'POST' && !rowId && extra === undefined) {
           const input = clean('payroll_periods', await readBody(req));
           try { json(res, 201, { data: await store.create(workspace, 'payroll_periods', input, userKey(user)) }); } catch (error) { if (error.status === 409) throw new ValidationError('A payroll period for this month already exists.'); throw error; }
           return true;
         }
-        // GET /api/hr/payroll/:id — period + slips
+        // GET /api/hr/payroll/:id - period + slips
         if (req.method === 'GET' && rowId && extra === undefined) {
           const period = await store.get(workspace, 'payroll_periods', rowId);
           if (!period) { json(res, 404, { error: 'Payroll period not found' }); return true; }
@@ -859,7 +862,7 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
           const enrichedSlips = slips.map(slip => ({ ...slip, employee_name: names.get(slip.employee_id) || 'Removed employee' }));
           json(res, 200, { data: { ...period, slips: enrichedSlips } }); return true;
         }
-        // PATCH /api/hr/payroll/:id — finalize or update period
+        // PATCH /api/hr/payroll/:id - finalize or update period
         if (req.method === 'PATCH' && rowId && extra === undefined) {
           const period = await store.get(workspace, 'payroll_periods', rowId);
           if (!period) { json(res, 404, { error: 'Payroll period not found' }); return true; }
@@ -870,7 +873,7 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
           const updated = await store.update(workspace, 'payroll_periods', rowId, patch);
           json(res, 200, { data: updated }); return true;
         }
-        // POST /api/hr/payroll/:id/compute — generate/refresh slips
+        // POST /api/hr/payroll/:id/compute - generate/refresh slips
         if (req.method === 'POST' && rowId && extra === 'compute') {
           const period = await store.get(workspace, 'payroll_periods', rowId);
           if (!period) { json(res, 404, { error: 'Payroll period not found' }); return true; }
@@ -908,7 +911,7 @@ function createHrApi({ store, json, readBody, sendText, now = () => Date.now(), 
           }
           json(res, 200, { ok: true, count: results.length, period_id: rowId }); return true;
         }
-        // PATCH /api/hr/payroll/:periodId/slips/:slipId — edit one slip manually
+        // PATCH /api/hr/payroll/:periodId/slips/:slipId - edit one slip manually
         if (req.method === 'PATCH' && rowId && extra && extra !== 'compute') {
           const slipId = extra;
           const slip = await store.get(workspace, 'payslips', slipId);
@@ -1030,3 +1033,4 @@ module.exports = {
   isHrPath, isIclockPath, localDate, localToMs, addDays, parseAttlog, parseOperlogUsers, computeAttendance, summarize,
   createMemoryHrStore, createSqlHrStore, createHrApi
 };
+
