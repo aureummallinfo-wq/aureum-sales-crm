@@ -535,7 +535,7 @@ test('follow-up rows render, reveal and copy every distinct contact number indep
   assert.equal(reveal.button.attributes['aria-pressed'], 'true');
 });
 
-test('row plus opens the two-choice action hub and routes without splitting the atomic Task Centre', () => {
+test('row plus opens Add Task, Task History, and Lead Source without splitting the atomic Task Centre', () => {
   const app = screen();
   const item = {
     ...reminder('action-hub-customer', '2026-10-20'),
@@ -546,8 +546,8 @@ test('row plus opens the two-choice action hub and routes without splitting the 
 
   let html = app.drawer();
   assert.match(html, /data-followup-drawer-screen="hub"/);
-  assert.equal((html.match(/data-followup-hub-action=/g) || []).length, 2);
-  for (const [action, label] of [['add', 'Add Task'], ['review', 'Task History']]) {
+  assert.equal((html.match(/data-followup-hub-action=/g) || []).length, 3);
+  for (const [action, label] of [['add', 'Add Task'], ['review', 'Task History'], ['source', 'Lead Source']]) {
     assert.match(html, new RegExp(`data-followup-hub-action="${action}"[\\s\\S]*?<strong>${label}<\\/strong>`));
   }
   assert.doesNotMatch(html, /data-followup-hub-action="recent"/);
@@ -566,6 +566,12 @@ test('row plus opens the two-choice action hub and routes without splitting the 
   assert.equal(app.state.followupModule.drawerView, 'history');
   assert.match(html, /Task history/);
   assert.doesNotMatch(html, /id="followup-module-recent-form"|id="followup-module-reschedule-form"|<textarea/i);
+
+  app.clickHubAction('source');
+  html = app.drawer();
+  assert.equal(app.state.followupModule.drawerView, 'source');
+  assert.match(html, /Lead source/);
+  assert.doesNotMatch(html, /id="followup-module-recent-form"|id="followup-module-reschedule-form"|data-followup-module-save-task-centre/);
 });
 
 test('Task History cannot replace a dirty Add Task form', () => {

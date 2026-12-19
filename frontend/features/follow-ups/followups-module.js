@@ -129,6 +129,8 @@
           ? dialog?.querySelector?.(`[data-followup-task-section="${target}"]`)
           : target === 'history'
             ? dialog?.querySelector?.('[data-followup-history-task]')
+            : target === 'source'
+              ? dialog?.querySelector?.('[data-followup-source-heading]')
             : null;
       (requested || dialog?.querySelector?.('[data-followup-module-close]') || dialog)?.focus?.({ preventScroll: true });
       requested?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
@@ -613,6 +615,30 @@
     return `<div class="drawer-section followup-history-section"><div class="drawer-section-label">Task history</div>${controls}<div class="followup-history-list">${cards}</div></div>`;
   }
 
+  const sourceContextValue = value => Array.isArray(value) ? (value.filter(Boolean).join(', ') || 'Not captured') : (value === undefined || value === null || String(value).trim() === '' ? 'Not captured' : String(value));
+  const sourceContextField = (label, value, { phone = false } = {}) => {
+    const content = phone && value && window.AureumContactPrivacy?.render
+      ? window.AureumContactPrivacy.render(String(value), { label, showLabel: false, className: 'followup-source-phone' })
+      : `<strong>${esc(phone && value ? maskPhone(value) : sourceContextValue(value))}</strong>`;
+    return `<div class="followup-source-field"><span>${esc(label)}</span>${content}</div>`;
+  };
+  const sourceContextSection = (title, fields, { open = false, accessory = '' } = {}) => `<details class="followup-source-section"${open ? ' open' : ''}><summary><span><i aria-hidden="true">›</i>${esc(title)}</span>${accessory}</summary><div class="followup-source-section-body"><div class="followup-source-grid">${fields.join('')}</div></div></details>`;
+  function renderFollowupLeadSource(detail, item) {
+    const source = detail?.lead_source_context && typeof detail.lead_source_context === 'object' ? detail.lead_source_context : null;
+    if (!source) return `<section class="drawer-section followup-source-state" data-followup-drawer-screen="source"><div data-followup-source-heading tabindex="-1"><span class="eyebrow">Lead source</span><h3>Source details unavailable</h3><p>The original enquiry details were not returned for this follow-up.</p></div></section>`;
+    const contact = source.lead_and_contact || {}; const quality = source.data_quality || {}; const qualification = source.qualification || {}; const attribution = source.attribution || {}; const processing = source.crm_processing || {};
+    const isMeta = String(source.origin || '').toLowerCase() === 'meta';
+    const fields = entries => entries.map(([label, field, options]) => sourceContextField(label, field, options));
+    const contactFields = fields([['Internal CRM ID', contact.internal_crm_id], ['Meta Lead ID', contact.meta_lead_id], ['Full name', contact.full_name || value(item, 'customer_name', 'customer')], ['Phone number', contact.phone, { phone: true }], ['WhatsApp number', contact.whatsapp_number, { phone: true }], ['Email', contact.email], ['City', contact.city], ['Country', contact.country], ['Area / address', contact.area], ['Active contact', contact.active_contact], ['Consent', contact.consent_status]]);
+    const qualityFields = fields([['Original phone', quality.original_phone, { phone: true }], ['Normalized phone', quality.normalized_phone, { phone: true }], ['Phone validation', quality.phone_validation_status], ['Validation reason', quality.phone_validation_reason], ['Duplicate status', quality.duplicate_status], ['Review decision', quality.duplicate_review_status], ['Matching record', quality.matching_record], ['Duplicate reason', quality.duplicate_reason]]);
+    const qualificationFields = fields([['Interested in', qualification.interested_in], ['Property type', qualification.property_type], ['Residential property type', qualification.residential_property_type], ['Commercial property type', qualification.commercial_property_type], ['Residential budget', qualification.residential_budget], ['Commercial budget', qualification.commercial_budget || qualification.budget], ['Purpose of investment', qualification.residential_investment_purpose || qualification.purpose], ['Commercial purpose', qualification.commercial_investment_purpose], ['Investment type', qualification.investment_type], ['Down payment', qualification.down_payment], ['Preferred contact', qualification.preferred_contact_method], ['Payment preference', qualification.payment_preference], ['Purchase timeline', qualification.buying_timeline], ['Site visit interest', qualification.site_visit_interest]]);
+    const attributionFields = fields([['Source channel', attribution.source_channel], ['Source medium', attribution.source_medium], ['Platform', attribution.platform], ['Campaign name', attribution.campaign_name], ['Campaign ID', attribution.campaign_id], ['Ad set name', attribution.adset_name], ['Ad set ID', attribution.adset_id], ['Ad name', attribution.ad_name], ['Ad ID', attribution.ad_id], ['Form name', attribution.form_name], ['Form ID', attribution.form_id], ['Page ID', attribution.page_id], ['Ingested via', attribution.ingested_via]]);
+    const processingFields = fields([['Review status', processing.review_status], ['CRM delivery', processing.crm_delivery], ['CRM lead ID', processing.crm_lead_id], ['Assigned sales agent', processing.assigned_sales_agent], ['Assigned team', processing.assigned_team], ['CRM status', processing.crm_status], ['CRM priority', processing.crm_priority], ['CRM tags', processing.crm_tags], ['Received at', processing.received_at], ['Reviewed by', processing.reviewed_by], ['Reviewed at', processing.reviewed_at], ['Sent to CRM at', processing.crm_sent_at], ['Last updated', processing.last_updated]]);
+    const payload = source.capabilities?.has_payload && source.capabilities?.can_view_payload && source.original_payload ? `<details class="followup-source-section"><summary><span><i aria-hidden="true">›</i>Original Meta payload</span><span class="followup-source-hint">Redacted source snapshot</span></summary><div class="followup-source-section-body"><pre class="followup-source-payload">${esc(JSON.stringify(source.original_payload, null, 2))}</pre></div></details>` : '';
+    const availability = String(source.availability || 'available').toLowerCase(); const notice = availability === 'available' ? '' : `<div class="followup-source-notice">${availability === 'partial' ? 'Some original source fields were not retained. Available facts are shown below.' : 'Original source details were not captured for this record.'}</div>`;
+    return `<section class="drawer-section followup-source-view" data-followup-drawer-screen="source"><div class="followup-source-head" data-followup-source-heading tabindex="-1"><div><span class="eyebrow">${esc(isMeta ? 'Meta lead source' : 'Lead source')}</span><h3>${esc(source.origin_label || 'Original enquiry')}</h3><p>${esc(contact.full_name || value(item, 'customer_name', 'customer'))} &middot; Read-only source context</p></div><span class="followup-source-origin">${esc(source.origin_label || 'Source')}</span></div>${notice}<div class="followup-source-sections">${sourceContextSection('Lead & contact', contactFields, { open: true, accessory: `<span class="followup-source-badge">${esc(source.origin_label || 'Lead source')}</span>` })}${sourceContextSection('Data quality', qualityFields, { accessory: `<span class="followup-source-hint">${esc(quality.duplicate_status || 'No issue detected')}</span>` })}${sourceContextSection('Customer qualification', qualificationFields, { accessory: '<span class="followup-source-hint">Original enquiry answers</span>' })}${sourceContextSection(isMeta ? 'Meta attribution' : 'Source attribution', attributionFields, { accessory: '<span class="followup-source-hint">Original acquisition details</span>' })}${sourceContextSection('CRM processing', processingFields, { accessory: `<span class="followup-source-badge">${esc(processing.crm_delivery || 'CRM record')}</span>` })}${payload}</div></section>`;
+  }
+
   function renderFollowupActionHub(item, { closed, addTaskUnavailable }) {
     const customer = value(item, 'customer', 'customer_name');
     const addDisabled = addTaskUnavailable ? ' disabled aria-disabled="true"' : '';
@@ -624,6 +650,7 @@
     return `<section class="drawer-section followup-action-hub" data-followup-drawer-screen="hub"><div class="followup-action-hub-head"><span class="eyebrow">Quick actions</span><h3>Choose what to open</h3><p>Continue work for ${esc(customer)} without leaving the Follow-ups screen.</p></div><div class="followup-action-hub-grid" role="group" aria-label="Follow-up actions for ${esc(customer)}">
       <button type="button" class="followup-action-hub-card is-add" data-followup-hub-action="add"${addDisabled}><span class="followup-action-hub-icon" aria-hidden="true">+</span><span><strong>Add Task</strong><small>${addTaskHelp}</small></span></button>
       <button type="button" class="followup-action-hub-card is-review" data-followup-hub-action="review"><span class="followup-action-hub-icon" aria-hidden="true">☰</span><span><strong>Task History</strong><small>Open the read-only task history and review remarks by activity category.</small></span></button>
+      <button type="button" class="followup-action-hub-card is-source" data-followup-hub-action="source"><span class="followup-action-hub-icon" aria-hidden="true">&#8599;</span><span><strong>Lead Source</strong><small>Review the original enquiry, qualification answers, and acquisition details.</small></span></button>
     </div></section>`;
   }
 
@@ -640,7 +667,7 @@
     }
     if (detail.error) return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-drawer-error-title" tabindex="-1"><div class="drawer-header"><h2 id="followup-drawer-error-title">Unable to open follow-up</h2><button class="drawer-close" data-followup-module-close aria-label="Close">x</button></div><div class="drawer-section">${esc(detail.error)}</div></aside>`;
     const item = detail.data;
-    const drawerView = ['hub', 'history'].includes(moduleState.drawerView) ? moduleState.drawerView : 'task';
+    const drawerView = ['hub', 'history', 'source'].includes(moduleState.drawerView) ? moduleState.drawerView : 'task';
     const terminalProfile = Boolean(window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags));
     const persistedTerminalOutcome = canonicalTaskType(item) === 'Closed Won' || String(item.task_outcome || '').trim() === 'Not Interested';
     const readOnly = ['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at || item.cancelled_by_closure || terminalProfile || persistedTerminalOutcome);
@@ -668,10 +695,11 @@
     const closedTaskView = `<section class="drawer-section followup-task-centre is-closed" data-followup-drawer-screen="task"><div class="followup-task-centre-head"><div><span class="eyebrow">Task Centre</span><h3>Closed task</h3></div><div><span class="badge badge-neutral">Read only</span><p>This follow-up is closed and preserved in History.</p></div></div><div class="followup-task-stack"><section class="drawer-section followup-task-panel is-recent${recentTargetClass}"><div class="followup-task-heading" data-followup-task-section="recent" tabindex="-1"><div><span class="eyebrow">Recent Task</span><h3>${esc(recentTaskType)}</h3></div>${statusBadge(item)}</div><div class="person-meta">${esc(recentMeta || 'Recorded CRM activity')}</div><p class="followup-closed-task-note">${esc(recentNote || recentDescription)}</p></section></div><p class="form-hint">Use + New Customer Follow-up from an active customer record when another contact is permitted.</p><div class="drawer-action-row followup-task-centre-actions"><button class="btn btn-secondary" type="button" data-followup-module-close>Close</button><button class="btn btn-gold" type="button" data-followup-module-drawer-view="history">View Task History</button></div></section>`;
     const taskView = readOnly ? closedTaskView : activeTaskView;
     const historyView = `<div data-followup-drawer-screen="history">${historySections}</div>`;
+    const sourceView = renderFollowupLeadSource(detail, item);
     const actionHub = renderFollowupActionHub(item, { closed: readOnly, addTaskUnavailable });
-    const actionNavigation = `<div class="followup-primary-tabs" role="group" aria-label="Follow-up actions"><button type="button" class="${drawerView === 'task' ? 'active' : ''}" aria-pressed="${drawerView === 'task'}" data-followup-hub-action="add" data-followup-module-drawer-view="task" ${addTaskUnavailable ? 'disabled aria-disabled="true"' : ''}>Add Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" aria-pressed="${drawerView === 'history'}" data-followup-hub-action="review" data-followup-module-drawer-view="history">Task History</button></div>`;
+    const actionNavigation = `<div class="followup-primary-tabs is-three-column" role="group" aria-label="Follow-up actions"><button type="button" class="${drawerView === 'task' ? 'active' : ''}" aria-pressed="${drawerView === 'task'}" data-followup-hub-action="add" data-followup-module-drawer-view="task" ${addTaskUnavailable ? 'disabled aria-disabled="true"' : ''}>Add Task</button><button type="button" class="${drawerView === 'history' ? 'active' : ''}" aria-pressed="${drawerView === 'history'}" data-followup-hub-action="review" data-followup-module-drawer-view="history">Task History</button><button type="button" class="${drawerView === 'source' ? 'active' : ''}" aria-pressed="${drawerView === 'source'}" data-followup-hub-action="source" data-followup-module-drawer-view="source">Lead Source</button></div>`;
     return `<div class="drawer-backdrop" data-followup-module-close></div><aside class="drawer followup-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="followup-detail-drawer-title"><div class="drawer-header"><div><div class="eyebrow">Follow-up schedule</div><h2 id="followup-detail-drawer-title">${esc(value(item, 'customer', 'customer_name'))}</h2><p class="page-subtitle">${statusBadge(item)} | ${esc(maskPhone(value(item, 'phone', 'customer_phone')))}</p></div><button class="drawer-close" data-followup-module-close aria-label="Close follow-up">x</button></div>
-      ${drawerView === 'hub' ? actionHub : `${actionNavigation}${drawerView === 'task' ? taskView : historyView}`}</aside>`;
+      ${drawerView === 'hub' ? actionHub : `${actionNavigation}${drawerView === 'task' ? taskView : drawerView === 'source' ? sourceView : historyView}`}</aside>`;
   }
 
   function customerOptions() {
@@ -1024,16 +1052,16 @@
     if (hubAction) {
       event.preventDefault?.();
       const actionName = hubAction.dataset.followupHubAction;
-      if (actionName === 'review') {
+      if (actionName === 'history' || actionName === 'review' || actionName === 'source') {
         if (moduleState.drawerView === 'task' && followupDrawerIsDirty()) {
           setTaskCentreStatus('Save or cancel changes first.');
           return;
         }
-        moduleState.drawerView = 'history';
+        moduleState.drawerView = actionName === 'source' ? 'source' : 'history';
         moduleState.form = '';
         moduleState.taskAnchor = '';
         render();
-        focusFollowupDrawer('history');
+        focusFollowupDrawer(moduleState.drawerView);
         return;
       }
       if (actionName === 'add') {
@@ -1079,15 +1107,15 @@
     const drawerView = target.closest('[data-followup-module-drawer-view]');
     if (drawerView) {
       const requestedView = drawerView.dataset.followupModuleDrawerView;
-      if (requestedView === 'history' && moduleState.drawerView !== 'history' && followupDrawerIsDirty()) {
+      if (['history', 'source'].includes(requestedView) && moduleState.drawerView !== requestedView && followupDrawerIsDirty()) {
         setTaskCentreStatus('Save or cancel changes first.');
         return;
       }
       moduleState.drawerView = requestedView;
-      moduleState.form = moduleState.drawerView === 'history' ? '' : 'reschedule';
+      moduleState.form = ['history', 'source'].includes(moduleState.drawerView) ? '' : 'reschedule';
       if (requestedView === 'hub') moduleState.taskAnchor = '';
       render();
-      focusFollowupDrawer(requestedView === 'history' ? 'history' : requestedView === 'hub' ? 'hub' : moduleState.taskAnchor);
+      focusFollowupDrawer(['history', 'source'].includes(requestedView) ? requestedView : requestedView === 'hub' ? 'hub' : moduleState.taskAnchor);
       return;
     }
     const open = target.closest('[data-followup-module-open]');
@@ -1251,7 +1279,6 @@
     return html
       .replace(/\s*<button type="button" class="followup-action-hub-card is-recent"[\s\S]*?<\/button>/, '')
       .replace(/<button type="button" class="[^"]*"[^>]*data-followup-hub-action="recent"[\s\S]*?<\/button>/, '')
-      .replace(' class="followup-primary-tabs is-three-column"', ' class="followup-primary-tabs"')
       .replace('>Review / Remarks<', '>Task History<')
       .replace('>View Review / Remarks<', '>View Task History<');
   };

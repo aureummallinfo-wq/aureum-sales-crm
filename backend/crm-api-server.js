@@ -624,6 +624,28 @@ function followUpView(item) {
   item.needs_action = memoryNeedsAction(related);
   return { ...item, ...pendingTaskMetadata(item), needs_action: Boolean(related.needs_action || item.needs_action), followup_tags: Array.isArray(related.tags) ? related.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: statusTags.normalize(related.customer_status || related.status || item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
 }
+function memoryFollowUpLeadSourceContext(item) {
+  const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id)) || {};
+  const lead = leads.find(record => record.id === (item.lead_id || customer.lead_id)) || {};
+  const metadata = { ...(lead.metadata && typeof lead.metadata === 'object' ? lead.metadata : {}), ...(customer.metadata && typeof customer.metadata === 'object' ? customer.metadata : {}) };
+  const rawSource = String(lead.external_source || metadata.external_source || lead.lead_source || customer.lead_source || 'Manual / CRM').trim();
+  const normalizedSource = rawSource.toLowerCase();
+  const isMeta = Boolean(lead.external_lead_id || metadata.external_lead_id || metadata.meta_staging_id || /meta|facebook|instagram/.test(normalizedSource));
+  const isWebsite = !isMeta && /website|web form/.test(normalizedSource);
+  const pick = (...values) => values.find(value => value !== undefined && value !== null && String(value).trim() !== '') ?? null;
+  return {
+    origin: isMeta ? 'meta' : isWebsite ? 'website' : normalizedSource ? 'other' : 'manual',
+    origin_label: isMeta ? 'Meta - Lead Ads' : (lead.lead_source || customer.lead_source || (isWebsite ? 'Website enquiry' : 'Manual / CRM')),
+    availability: Object.keys(lead).length ? 'available' : 'not_captured',
+    lead_and_contact: { internal_crm_id: lead.id || null, meta_lead_id: pick(lead.external_lead_id, metadata.external_lead_id), full_name: pick(lead.full_name, customer.full_name), phone: pick(lead.phone, customer.phone), whatsapp_number: pick(lead.whatsapp_number, customer.whatsapp_number), email: pick(lead.email, customer.email), city: pick(lead.city, customer.city), country: pick(metadata.country), area: pick(lead.area, customer.area), active_contact: pick(metadata.active_contact), consent_status: pick(metadata.consent_status) },
+    data_quality: { original_phone: pick(lead.phone, customer.phone), normalized_phone: pick(metadata.normalized_phone), phone_validation_status: pick(metadata.phone_validation_status), phone_validation_reason: pick(metadata.phone_validation_reason), duplicate_status: pick(metadata.duplicate_status), duplicate_review_status: pick(metadata.duplicate_review_status), matching_record: pick(metadata.duplicate_match_name), duplicate_reason: pick(metadata.duplicate_reason) },
+    qualification: { interested_in: pick(lead.interested_in, customer.interested_in, metadata.interested_in), property_type: pick(lead.property_type, metadata.property_type), residential_property_type: pick(metadata.residential_property_type), commercial_property_type: pick(metadata.commercial_property_type), residential_budget: pick(metadata.residential_budget), commercial_budget: pick(metadata.commercial_budget), budget: pick(lead.budget, metadata.budget), purpose: pick(lead.purpose, metadata.purpose), investment_type: pick(metadata.investment_type), down_payment: pick(metadata.down_payment), preferred_contact_method: pick(metadata.preferred_contact_method), payment_preference: pick(metadata.payment_preference), buying_timeline: pick(lead.buying_timeline, metadata.buying_timeline), site_visit_interest: pick(metadata.site_visit_interest) },
+    attribution: { source_channel: pick(metadata.source_channel), source_medium: pick(metadata.source_medium), platform: pick(metadata.platform), form_name: pick(metadata.form_name), form_id: pick(metadata.form_id), campaign_name: pick(metadata.campaign_name), campaign_id: pick(metadata.campaign_id), adset_name: pick(metadata.adset_name), adset_id: pick(metadata.adset_id), ad_name: pick(metadata.ad_name), ad_id: pick(metadata.ad_id), page_id: pick(metadata.page_id), ingested_via: pick(metadata.ingested_via) },
+    crm_processing: { review_status: pick(metadata.review_status), crm_delivery: lead.id ? 'Sent to CRM' : 'Not sent', crm_lead_id: lead.id || null, assigned_sales_agent: lead.assigned_agent || item.assigned_agent || 'Unassigned', assigned_team: lead.assigned_team || item.assigned_team || 'Not assigned', crm_status: lead.status || customer.customer_status || item.lead_status || 'Not set', crm_priority: lead.priority || 'Not set', crm_tags: Array.isArray(lead.tags) ? lead.tags : [], received_at: pick(metadata.received_at, lead.created_at), reviewed_by: pick(metadata.reviewer_name), reviewed_at: pick(metadata.reviewed_at), crm_sent_at: pick(metadata.crm_sent_at), last_updated: lead.updated_at || null },
+    original_payload: null,
+    capabilities: { has_payload: false, can_view_payload: false, payload_redacted: true }
+  };
+}
 function pendingTaskMetadata(item = {}) {
   if (item.cancelled_by_closure) return {};
   const pendingType = canonicalTaskType(item.next_task_type || item.follow_up_type || item.type, item.next_task_type || item.follow_up_type || 'Follow-ups');
@@ -3213,7 +3235,7 @@ async function handle(req, res) {
     if (!canViewFollowUp(user, item, true)) { json(res, 403, { error: 'Access denied — follow-up is outside your ownership scope' }); return; }
     const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
     const relatedFollowUps = customer ? followUps.filter(record => (record.customer_id === customer.id || (!record.customer_id && record.lead_id === customer.lead_id)) && canViewFollowUp(user, record, true)).map(followUpView) : [];
-    json(res, 200, { data: followUpView(item), activity: (followUpActivities.get(item.id) || []).map(memoryFollowUpActivityView), notes: customer ? customerNotes.get(customer.id) || [] : [], timeline: customer ? customerActivities.get(customer.id) || [] : [], followUps: relatedFollowUps }); return;
+    json(res, 200, { data: followUpView(item), activity: (followUpActivities.get(item.id) || []).map(memoryFollowUpActivityView), notes: customer ? customerNotes.get(customer.id) || [] : [], timeline: customer ? customerActivities.get(customer.id) || [] : [], followUps: relatedFollowUps, lead_source_context: memoryFollowUpLeadSourceContext(item) }); return;
   }
   if (followUpMatch && req.method === 'PATCH') {
     const user = requireAuth(req, res); const item = findFollowUp(followUpMatch[1]);
