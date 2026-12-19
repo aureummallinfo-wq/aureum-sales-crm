@@ -3,7 +3,7 @@ const CRM_ROLES = Object.freeze(['super_admin', 'sales_manager', 'sales_agent', 
 // person.  Administration screens deliberately stay outside this list: a
 // screen switch must never silently grant account-management authority.
 const ACCESS_CONTROLLED_SCREENS = Object.freeze([
-  'dashboard', 'leads', 'my-leads', 'meta-inbox', 'add-lead', 'customers',
+  'dashboard', 'leads', 'my-leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers',
   'follow-ups', 'tasks', 'reports', 'goals', 'my-account'
 ]);
 const COMPANY_DATA_ACCESS = 'company-data';
@@ -17,20 +17,21 @@ const RETIRED_SCREENS_BY_ROLE = Object.freeze({
   project_manager: Object.freeze(['my-leads', 'tasks'])
 });
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
-  super_admin: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
-  sales_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
-  sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
+  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
+  sales_manager: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
+  sales_agent: ['dashboard', 'my-leads', 'lead-bank', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account'],
   // Project Managers operate the same sales workspace as Sales Managers.
   // Keep this role distinct for reporting/identity, but give it the same
   // operational screens and team-scoped data rules.
-  project_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account']
+  project_manager: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account']
 });
 const ROUTE_PERMISSIONS = Object.freeze({
   dashboard: CRM_ROLES,
   'all-leads': ['super_admin', 'sales_manager', 'project_manager'],
   'meta-inbox': ['super_admin', 'sales_manager', 'project_manager'],
   'my-leads': ['sales_agent'],
+  'lead-bank': ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
   'add-lead': ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
   customers: ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
   'follow-ups': ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'],
@@ -91,6 +92,7 @@ function operationalScreensForPath(pathname, method = 'GET') {
   if (path.startsWith('/api/dashboard')) return ['dashboard'];
   if (path.startsWith('/api/goals')) return ['goals'];
   if (path.startsWith('/api/meta/')) return ['meta-inbox'];
+  if (path.startsWith('/api/lead-bank')) return ['lead-bank'];
   if (path.startsWith('/api/reports')) return ['reports'];
   if (path === '/api/leads/my') return ['my-leads'];
   if (path === '/api/leads') return verb === 'POST' ? ['add-lead'] : ['leads'];

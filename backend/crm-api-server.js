@@ -9,7 +9,7 @@ const { canViewOwnedRecord, validateEmail, validatePhone, validateIsoDate, safeT
 const { syncCrmSnapshot } = require('./db/neon-state-sync');
 const { createNeonRepository } = require('./db/neon-repository');
 const { createRelationalApi } = require('./db/relational-api');
-const { spreadsheetToCsv } = require('./spreadsheet-parser');
+const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
@@ -2006,7 +2006,7 @@ async function handle(req, res) {
         sendMemoryPush(userId, notification, '/(tabs)/tasks', task.id);
       }
     });
-    const handled = await createRelationalApi({ repository, workspaceId: user.workspace_id || 'local', json, readBody, safeText, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET }).handle(req, res, url, user);
+    const handled = await createRelationalApi({ repository, workspaceId: user.workspace_id || 'local', json, readBody, readBodyLimited, safeText, spreadsheetToCsv, spreadsheetToRows, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET }).handle(req, res, url, user);
     if (handled === false) json(res, 405, { error: 'Method not allowed' });
     return;
   }
@@ -3314,7 +3314,7 @@ async function initializeDatabase() {
     ADD COLUMN IF NOT EXISTS locked_until timestamptz`);
   NEON_WORKSPACE_ID = await NEON_REPOSITORY.workspaceId(NEON_WORKSPACE_LEGACY_ID);
   if (!NEON_WORKSPACE_ID) throw new Error('Aureum CRM workspace is missing; run the database migration before starting the API.');
-  RELATIONAL_API = createRelationalApi({ repository: NEON_REPOSITORY, workspaceId: NEON_WORKSPACE_ID, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword, temporaryPasswordExpiry, leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, crmTimezone: CRM_TIMEZONE, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET });
+  RELATIONAL_API = createRelationalApi({ repository: NEON_REPOSITORY, workspaceId: NEON_WORKSPACE_ID, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword, temporaryPasswordExpiry, leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, spreadsheetToRows, crmTimezone: CRM_TIMEZONE, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET });
   // The normalized crm schema is authoritative whenever a database is configured.
   // Do not hydrate the legacy compatibility snapshot here: doing so can load
   // stale users/records and overwrite newer relational data during a cold
