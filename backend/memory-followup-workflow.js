@@ -135,6 +135,11 @@ function createMemoryFollowUpWorkflow({ leads, customers, followUps, users, noti
       for (const record of [lead,customer].filter(Boolean)) record.last_contacted_at=entry.created_at;
       if (target) { target.outcome=terminalCommand ? plan.terminal_status : 'Contacted';target.contacted_at=entry.created_at; }
     }
+    if (plan.temperature && lead) {
+      lead.lead_temperature = plan.temperature;
+      if (customer) customer.lead_temperature = plan.temperature;
+      if (target) target.lead_temperature = plan.temperature;
+    }
     if (target && !terminalCommand && (plan.contacted || plan.schedule)) {
       for (const item of related) if (item !== target && !['Completed','Cancelled'].includes(item.status)) {
         item.status='Cancelled';item.consolidated_into=target?.id;item.consolidation_reason='Combined into the customer follow-up.';

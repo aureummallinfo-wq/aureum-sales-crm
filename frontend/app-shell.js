@@ -823,19 +823,9 @@ function legacyRenderDrawer() {
   return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">CRM record</div><h2>${escapeProfileText(state.drawerName || 'Record')}</h2><p class="page-subtitle">Open the record from its current registry to view permitted details.</p></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="drawer-section"><button class="btn btn-secondary" data-close-drawer>Close</button></div></aside>`;
 }
 
-function customerIdForLead(leadId) {
-  const match = String(leadId || '').match(/lead_(\d+)/);
-  return match ? `customer_${String(Number(match[1])).padStart(3, '0')}` : '';
-}
 
-function renderLeadDrawer() {
-  const detail = state.leadDetail;
-  if (!detail) return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Lead profile</div><h2>Loading.</h2></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="empty-state">Loading the permitted lead.</div></aside>`;
-  if (detail.error) return profileErrorDrawer(detail, { kind: 'lead', closeAttr: 'data-close-drawer' });
-  const lead = detail.data;
-  const customerId = customerIdForLead(lead.id);
-  return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Lead profile</div><h2>${lead.full_name}</h2><p class="page-subtitle">${badge(lead.status)} ? ${lead.agent}</p></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="drawer-section"><div class="header-actions"><button class="btn btn-gold btn-sm" data-lead-toast="Call opened">${icons.phone} Call</button><button class="btn btn-secondary btn-sm" data-lead-toast="WhatsApp opened">${icons.whatsapp} WhatsApp</button>${customerId ? `<button class="btn btn-secondary btn-sm" data-lead-customer="${customerId}">Open customer</button>` : ''}</div></div><div class="drawer-section"><div class="detail-grid"><div><div class="detail-label">Phone / WhatsApp</div><div class="detail-value">${protectedContactList(lead, lead.full_name)}</div></div><div><div class="detail-label">Email</div><div class="detail-value">${lead.email || '-'}</div></div><div><div class="detail-label">City / area</div><div class="detail-value">${lead.city} ? ${lead.area}</div></div><div><div class="detail-label">Interested in</div><div class="detail-value">${lead.interest}</div></div><div><div class="detail-label">Budget</div><div class="detail-value">${lead.budget || '-'}</div></div></div></div><form id="lead-status-form" class="drawer-section"><div class="form-field"><label>Update lead status</label><select name="status">${["New","Contacted","Hot","Cold","Follow-up","Visit Scheduled","Visit Completed","Negotiation","Closed Won","No Response","Not Interested","Invalid"].map(status => `<option ${status === lead.status ? 'selected' : ''}>${status}</option>`).join('')}</select></div><button class="btn btn-gold" type="submit">Save status</button></form><form id="lead-note-form" class="drawer-section"><div class="form-field"><label>Add note</label><textarea name="note" rows="3" required placeholder="Capture the next useful detail."></textarea></div><button class="btn btn-secondary" type="submit">Save note</button></form><div class="drawer-section"><h3>Activity history</h3><div class="timeline" style="margin-top:15px">${(detail.activity || []).map(item => `<div class="timeline-item"><div class="timeline-dot"></div><div><div class="timeline-title">${item.activity_type}</div><div class="timeline-copy">${item.description}</div><div class="timeline-time">${window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(item.created_at) : item.created_at}</div></div></div>`).join('') || '<div class="empty-state">No activity recorded yet.</div>'}</div></div></aside>`;
-}
+
+
 
 // Only a 403 is a permission problem; 404, timeouts and server failures get their
 // own wording so a broken API is never presented as "Access denied".
@@ -873,14 +863,10 @@ async function openLead(id) {
   window.AureumSidebarBadges?.markLeadSeen((state.leads?.items || []).find(item => String(item.id) === String(id)) || id);
   const request = state.leadDetailRequest = (state.leadDetailRequest || 0) + 1;
   state.drawer = 'lead'; state.leadDetail = null; render();
-  const [detail, activity, notes] = await Promise.allSettled([apiFetch(`/api/leads/${id}`), apiFetch(`/api/leads/${id}/activity`), apiFetch(`/api/leads/${id}/notes`)]);
+  const [detail] = await Promise.allSettled([apiFetch(`/api/leads/${id}`)]);
   if (request !== state.leadDetailRequest) return;
   state.leadDetail = detail.status === 'rejected' ? profileLoadError(detail.reason, id) : {
-    data: detail.value.data,
-    activity: activity.status === 'fulfilled' ? activity.value.data || [] : [],
-    notes: notes.status === 'fulfilled' ? notes.value.data || [] : [],
-    activityError: activity.status === 'rejected',
-    notesError: notes.status === 'rejected'
+    data: detail.value.data
   };
   render();
 }
@@ -901,8 +887,6 @@ function bind() {
   document.querySelectorAll('[data-lead-customer]').forEach(el => el.addEventListener('click', () => openCustomer(el.dataset.leadCustomer)));
   const leadStatusForm = document.querySelector('#lead-status-form');
   if (leadStatusForm) leadStatusForm.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(leadStatusForm).entries()); try { await apiFetch(`/api/leads/${state.leadDetail.data.id}/status`, { method: 'PATCH', body: JSON.stringify(data) }); await openLead(state.leadDetail.data.id); await loadLeads(state.screen === 'my-leads'); } catch (error) { showToast(error.message); } });
-  const leadNoteForm = document.querySelector('#lead-note-form');
-  if (leadNoteForm) leadNoteForm.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(leadNoteForm).entries()); try { await apiFetch(`/api/leads/${state.leadDetail.data.id}/notes`, { method: 'POST', body: JSON.stringify(data) }); await openLead(state.leadDetail.data.id); } catch (error) { showToast(error.message); } });
   const addLeadForm = document.querySelector('#add-lead-form');
   if (addLeadForm) addLeadForm.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(addLeadForm).entries()); try { await apiFetch('/api/leads', { method: 'POST', body: JSON.stringify(data) }); showToast('Lead saved to registry'); navigate(state.role === 'SALES_AGENT' ? 'my-leads' : 'leads'); } catch (error) { showToast(error.message); } });
 }
@@ -1044,18 +1028,6 @@ function followupDateLabel(date, time) {
   return window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(parsed) : parsed.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
-function followupDateMatches(item, filter) {
-  if (filter === 'all') return true;
-  if (filter === 'overdue') return item.status === 'Overdue';
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const d = new Date(`${item.due_date}T00:00:00`);
-  if (filter === 'today') return d.toDateString() === today.toDateString();
-  if (filter === 'tomorrow') { const target = new Date(today); target.setDate(target.getDate() + 1); return d.toDateString() === target.toDateString(); }
-  if (filter === 'week') { const end = new Date(today); end.setDate(end.getDate() + 7); return d >= today && d < end; }
-  if (filter === 'month') return d.getMonth() === today.getMonth() && d.getFullYear() === today.getFullYear();
-  return true;
-}
-
 async function loadFollowups(force = false) {
   if (!state.authUser) return;
   const sessionKey = portalSessionKey();
@@ -1096,43 +1068,8 @@ async function loadFollowups(force = false) {
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-followup-module-search], [data-followup-search]'); else render();
 }
 
-function followupTable(items) {
-  if (!items.length) return '<div class="empty-state"><strong>No follow-ups in this view</strong>Try another date or status filter, or schedule a new client touchpoint.</div>';
-  return `<div class="table-wrap"><table><thead><tr><th>Customer</th><th>Type</th><th>Advisor</th><th>Lead status</th><th>Due date / time</th><th>Priority</th><th>Status</th><th>Actions</th></tr></thead><tbody>${items.map(item => `<tr><td>${person(item.customer, customerInitials(item.customer), protectedPhoneMarkup(item.phone, item, `phone number for ${item.customer || 'customer'}`))}</td><td><b>${item.type}</b><div class="person-meta">${item.notes || 'No note added'}</div></td><td>${item.agent}</td><td>${badge(item.lead_status || 'Active')}</td><td>${followupDateLabel(item.due_date, item.due_time)}</td><td>${badge(item.priority)}</td><td>${badge(item.status)}</td><td><div class="header-actions"><button class="table-action" data-followup-open="${item.id}">Open</button>${!['Completed', 'Cancelled'].includes(item.status) ? `<button class="table-action" data-followup-complete="${item.id}">Done</button>` : ''}<button class="table-action" data-followup-customer="${item.customer_id}">Customer</button></div></td></tr>`).join('')}</tbody></table></div>`;
-}
-
 function renderFollowups() {
-  const all = (state.followups.items || []).filter(item =>
-    !window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags)
-    && !item.cancelled_by_closure
-  );
-  const visible = all.filter(item => (state.followupTab === 'all' || item.status === state.followupTab) && followupDateMatches(item, state.followupDateFilter));
-  const today = all.filter(item => followupDateMatches(item, 'today') && !['Completed', 'Cancelled'].includes(item.status)).length;
-  const overdue = all.filter(item => item.status === 'Overdue').length;
-  const completed = all.filter(item => item.status === 'Completed').length;
-  const missed = all.filter(item => item.status === 'Missed').length;
-  const upcoming = all.filter(item => ['Pending', 'Rescheduled'].includes(item.status) && !followupDateMatches(item, 'overdue')).length;
-  const dateButtons = [['all', 'All dates'], ['today', 'Today'], ['tomorrow', 'Tomorrow'], ['week', 'This week'], ['month', 'This month'], ['overdue', 'Overdue']];
-  const error = state.followups.error ? `<div class="empty-state"><strong>Unable to load follow-ups</strong>${state.followups.error}<br/><button class="btn btn-secondary btn-sm" data-reload-followups>Retry</button></div>` : '';
-  return pageHeader('Daily rhythm', 'Follow-ups', 'Protect the next conversation with a clear owner, due time, priority, and outcome.', '<button class="btn btn-secondary" data-toast="Calendar view is ready for the next release">Calendar view</button><button class="btn btn-gold" data-create-followup>+ New Customer Follow-up</button>') + `<section class="grid grid-4">${kpi('Today', String(today), 'Due now', today ? 'down' : 'up')} ${kpi('Overdue', String(overdue), overdue ? 'Action required' : 'Clear', overdue ? 'down' : 'up')} ${kpi('Upcoming', String(upcoming), 'Pending touchpoints')} ${kpi('Completed', String(completed), '+14%')} </section><section class="grid grid-2" style="margin-top:18px">${kpi('Missed', String(missed), missed ? 'Needs recovery' : 'None', missed ? 'down' : 'up')} ${kpi('Total follow-ups', String(all.length), state.role === 'SALES_AGENT' ? 'Assigned to me' : 'Permitted scope')}</section><section class="card table-card" style="margin-top:18px"><div class="tabs">${dateButtons.map(([id, label]) => `<button class="tab ${state.followupDateFilter === id ? 'active' : ''}" data-followup-date="${id}">${label}</button>`).join('')}</div><div class="tabs">${followupStatuses.map(status => `<button class="tab ${state.followupTab === status.toLowerCase() ? 'active' : ''}" data-followup-status="${status.toLowerCase()}">${status}</button>`).join('')}</div><div class="filter-bar"><div class="search-box">${icons.search}<input data-followup-search placeholder="Search customer, phone, advisor, or note" /></div><select class="select" data-followup-type><option value="">All types</option>${followupTypes.map(type => `<option>${type}</option>`).join('')}</select><select class="select" data-followup-priority><option value="">All priorities</option><option>High</option><option>Medium</option><option>Low</option></select><button class="btn btn-secondary btn-sm" data-reload-followups>Refresh</button></div>${state.followups.loading ? '<div class="empty-state"><strong>Loading follow-up rhythm</strong>Syncing the permitted schedule.</div>' : error || followupTable(visible)}</section>`;
-}
-
-function followupCustomerOptions() {
-  const items = state.customers.items?.length ? state.customers.items : leadRows.slice(0, 5).map((item, index) => ({ id: `customer_${String(index + 1).padStart(3, '0')}`, full_name: item.name, phone: item.meta.split(' ? ')[0] }));
-  return items.map(item => `<option value="${item.id}">${item.full_name} ? ${window.AureumContactPrivacy?.mask(item.phone) || 'Number hidden'}</option>`).join('');
-}
-
-function renderFollowupDrawer() {
-  if (state.drawer === 'create-followup') return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">New commitment</div><h2>New Customer Follow-up</h2><p class="page-subtitle">Create a dated next action for a permitted customer.</p></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><form id="create-followup-form"><div class="drawer-section"><div class="form-field"><label>Customer</label><select name="customer_id" required>${followupCustomerOptions()}</select></div><div class="form-grid"><div class="form-field"><label>Type</label><select name="follow_up_type">${followupTypes.map(type => `<option>${type}</option>`).join('')}</select></div><div class="form-field"><label>Priority</label><select name="priority"><option>High</option><option selected>Medium</option><option>Low</option></select></div><div class="form-field"><label>Due date</label><input name="due_date" type="date" required value="${new Date().toISOString().slice(0, 10)}" /></div><div class="form-field"><label>Due time</label><input name="due_time" type="time" required value="10:00" /></div><div class="form-field full"><label>Notes</label><textarea name="notes" rows="4" placeholder="What should happen next?"></textarea></div></div></div><div class="drawer-section"><button class="btn btn-gold" type="submit">Schedule follow-up</button></div></form></aside>`;
-  const detail = state.followupDetail;
-  if (!detail) return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Follow-up detail</div><h2>Loading.</h2></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="empty-state">Loading the permitted follow-up.</div></aside>`;
-  if (detail.error) return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Protected follow-up</div><h2>Access denied</h2></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="empty-state"><strong>${detail.error}</strong></div></aside>`;
-  const f = detail.data;
-  const activity = (detail.activity || []).map(item => `<div class="timeline-item"><div class="timeline-dot"></div><div><div class="timeline-title">${item.activity_type}</div><div class="timeline-copy">${item.description}</div><div class="timeline-time">${window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(item.created_at) : item.created_at}</div></div></div>`).join('') || '<div class="empty-state">No activity recorded yet.</div>';
-  let actionForm = '';
-  if (state.followupMode === 'reschedule') actionForm = `<form id="reschedule-followup-form" class="drawer-section"><div class="form-grid"><div class="form-field"><label>New date</label><input name="due_date" type="date" value="${f.due_date}" required /></div><div class="form-field"><label>New time</label><input name="due_time" type="time" value="${f.due_time}" required /></div><div class="form-field full"><label>Reason</label><textarea name="reason" rows="3" required placeholder="Why is this moving?"></textarea></div></div><button class="btn btn-gold" type="submit">Reschedule</button></form>`;
-  if (state.followupMode === 'complete') actionForm = `<form id="complete-followup-form" class="drawer-section"><div class="form-field"><label>Completion note</label><textarea name="completion_note" rows="3" required placeholder="What happened on the call or visit?"></textarea></div><div class="form-field"><label>Customer response</label><input name="customer_response" placeholder="Optional response or objection" /></div><div class="form-grid"><div class="form-field"><label>Next date</label><input name="next_due_date" type="date" /></div><div class="form-field"><label>Next time</label><input name="next_due_time" type="time" /></div></div><button class="btn btn-gold" type="submit">Mark completed</button></form>`;
-  return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Follow-up detail</div><h2>${f.customer}</h2><p class="page-subtitle">${badge(f.status)} ? ${f.type} ? ${f.agent}</p></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="drawer-section"><div class="header-actions"><button class="btn btn-gold btn-sm" data-followup-complete="${f.id}">${icons.phone} Mark done</button><button class="btn btn-secondary btn-sm" data-followup-reschedule="${f.id}">Reschedule</button><button class="btn btn-secondary btn-sm" data-followup-missed="${f.id}">Mark missed</button></div></div><div class="drawer-section"><div class="detail-grid"><div><div class="detail-label">Phone</div><div class="detail-value">${protectedPhoneMarkup(f.phone, f, `phone number for ${f.customer || 'customer'}`)}</div></div><div><div class="detail-label">Due</div><div class="detail-value">${followupDateLabel(f.due_date, f.due_time)}</div></div><div><div class="detail-label">Priority</div><div class="detail-value">${badge(f.priority)}</div></div><div><div class="detail-label">Lead status</div><div class="detail-value">${badge(f.lead_status || 'Active')}</div></div></div><div class="timeline-copy" style="margin-top:16px">${f.notes || 'No note added.'}</div></div>${actionForm}<div class="drawer-section"><h3>Activity history</h3><div class="timeline" style="margin-top:15px">${activity}</div></div></aside>`;
+  return pageHeader('Daily rhythm', 'Follow-ups', 'The Task Centre could not load.') + '<section class="card empty-state" role="alert"><h2>Follow-ups unavailable</h2><p>Reload the CRM to restore the current Follow-ups screen.</p></section>';
 }
 
 function openFollowup(id) {
@@ -1148,7 +1085,8 @@ async function refreshFollowupDetail() {
 function renderDrawer() {
   if (state.drawer === 'meta-staging' && window.renderMetaStagingDrawer) return window.renderMetaStagingDrawer();
   if (state.drawer === 'customer') return renderCustomerDrawer();
-  if (state.drawer === 'followup' || state.drawer === 'create-followup') return renderFollowupDrawer();
+  if (state.drawer === 'followup' || state.drawer === 'create-followup') return window.renderFollowupDrawer ? window.renderFollowupDrawer() : legacyRenderDrawer();
+  if (state.drawer === 'lead') return window.renderLeadDrawer ? window.renderLeadDrawer() : legacyRenderDrawer();
   return legacyRenderDrawer();
 }
 
