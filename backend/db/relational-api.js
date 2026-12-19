@@ -1,6 +1,6 @@
 const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
-const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess, isSalesManagerScopeRole } = require('../security-utils');
+const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess, normalizeScreenAccessForRole, HR_ACCESS_CONTROLLED_SCREENS, isSalesManagerScopeRole } = require('../security-utils');
 const { deriveAureumEmail } = require('../user-email');
 const { notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
 const { parsePagination, PaginationValidationError } = require('../pagination');
@@ -184,7 +184,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
   function webhookView(item) {
     if (!item) return null;
     const status = String(item.status || 'inactive').toLowerCase();
-    return { id: item.legacy_id || item.id, connectionName: item.connection_name, sourceType: item.source_type || item.source_platform, sourcePlatform: item.source_platform, intakeMode: item.intake_mode === 'staging' ? 'Staging inbox' : 'Direct to CRM', webhookUrl: `/api/webhooks/leads/${item.legacy_id || item.id}`, secretTokenMasked: '••••••••', status: status === 'active' ? 'Active' : 'Inactive', defaultLeadSource: item.default_lead_source || (item.source_platform === 'meta' ? 'Meta Lead Ads' : 'Webhook'), defaultLeadStatus: item.default_lead_status || 'New', defaultTags: item.default_tags || ['Imported Lead', 'Webhook Lead'], defaultAssignedTeam: item.default_assigned_team_id || null, defaultAssignedAgent: item.default_assigned_agent_id || null, autoAssignLead: Boolean(item.auto_assign_lead), duplicateCheckRule: item.duplicate_check_rule || 'externalLeadId', fieldMappings: item.field_mappings || {}, createdBy: item.created_by, createdAt: item.created_at, updatedAt: item.updated_at, lastReceivedAt: item.last_received_at || null, failedAttempts: item.failed_attempts || 0, unauthorizedAttempts: item.unauthorized_attempts || 0, healthStatus: status === 'active' ? (item.last_received_at ? 'Healthy' : 'No Recent Data') : 'Disabled' };
+    return { id: item.legacy_id || item.id, connectionName: item.connection_name, sourceType: item.source_type || item.source_platform, sourcePlatform: item.source_platform, intakeMode: item.intake_mode === 'staging' ? 'Staging inbox' : 'Direct to CRM', webhookUrl: `/api/webhooks/leads/${item.legacy_id || item.id}`, secretTokenMasked: '', status: status === 'active' ? 'Active' : 'Inactive', defaultLeadSource: item.default_lead_source || (item.source_platform === 'meta' ? 'Meta Lead Ads' : 'Webhook'), defaultLeadStatus: item.default_lead_status || 'New', defaultTags: item.default_tags || ['Imported Lead', 'Webhook Lead'], defaultAssignedTeam: item.default_assigned_team_id || null, defaultAssignedAgent: item.default_assigned_agent_id || null, autoAssignLead: Boolean(item.auto_assign_lead), duplicateCheckRule: item.duplicate_check_rule || 'externalLeadId', fieldMappings: item.field_mappings || {}, createdBy: item.created_by, createdAt: item.created_at, updatedAt: item.updated_at, lastReceivedAt: item.last_received_at || null, failedAttempts: item.failed_attempts || 0, unauthorizedAttempts: item.unauthorized_attempts || 0, healthStatus: status === 'active' ? (item.last_received_at ? 'Healthy' : 'No Recent Data') : 'Disabled' };
   }
 
   function taskView(item) {
@@ -1285,7 +1285,11 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!target) return json(res, 404, { error: 'User not found.' });
       if (target.role === 'super_admin') return json(res, 422, { error: 'Super Admin access is always enabled and cannot be changed here.' });
       const body = await readBody(req);
-      const screenAccess = normalizeScreenAccess(body.screenAccess ?? body.screen_access);
+      const requestedScreenAccess = normalizeScreenAccess(body.screenAccess ?? body.screen_access);
+      if (String(target.role || '').toLowerCase() !== 'hr' && requestedScreenAccess?.some(screen => HR_ACCESS_CONTROLLED_SCREENS.includes(screen))) {
+        return json(res, 422, { error: 'HR Portal access can only be assigned to HR users.' });
+      }
+      const screenAccess = normalizeScreenAccessForRole(requestedScreenAccess, target.role);
       if (!screenAccess?.length) return json(res, 422, { error: 'Choose at least one screen before saving access.' });
       const updated = await repository.setUserScreenAccess(workspaceId, user, target.id, screenAccess);
       return updated ? json(res, 200, { user: userManagementView(user, updated), data: userManagementView(user, updated) }) : json(res, 404, { error: 'User not found.' });
@@ -1577,4 +1581,5 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
 module.exports = { createRelationalApi };
 const { publicKey: webPushPublicKey, validSubscription } = require('../web-push-notifications');
+
 
