@@ -605,7 +605,7 @@
   // Boot: if the URL is an HR path, navigate to the right screen.
   (function () {
     const screen = HR_PATH_TO_SCREEN[window.location.pathname];
-    if (screen && state.screen !== screen) {
+    if (screen) {
       if (window.canAccess(screen)) {
         state.screen = screen;
       } else {
