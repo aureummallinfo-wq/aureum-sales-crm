@@ -75,7 +75,13 @@ const REQUIRED_OBJECTS = [
   ['047_lead_bank.sql', 'table', 'crm.lead_bank_phones'],
   ['047_lead_bank.sql', 'table', 'crm.lead_bank_claim_receipts'],
   ['047_lead_bank.sql', 'function', 'crm.publish_lead_bank_batch(uuid,uuid,uuid)'],
-  ['047_lead_bank.sql', 'function', 'crm.claim_lead_bank_record(uuid,uuid,uuid,text,text,integer,text,boolean)']
+  ['047_lead_bank.sql', 'function', 'crm.claim_lead_bank_record(uuid,uuid,uuid,text,text,integer,text,boolean)'],
+  ['048_affiliate_portal.sql', 'table', 'crm.affiliates'],
+  ['048_affiliate_portal.sql', 'table', 'crm.affiliate_members'],
+  ['048_affiliate_portal.sql', 'table', 'crm.affiliate_deals'],
+  ['048_affiliate_portal.sql', 'table', 'crm.affiliate_leads'],
+  ['048_affiliate_portal.sql', 'table', 'crm.affiliate_visits'],
+  ['048_affiliate_portal.sql', 'table', 'crm.affiliate_documents']
 ];
 const REQUIRED_INVARIANTS = [
   {
