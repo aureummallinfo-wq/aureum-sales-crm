@@ -134,6 +134,81 @@ test('relational follow-up paths persist canonical task data and return activity
   assert.equal(taggedLead.next_task_notes, 'SMS was delivered to the customer.\nSales Remarks: Saved next reminder.');
   assert.equal(taggedCustomer.next_task_notes, 'SMS was delivered to the customer.\nSales Remarks: Saved next reminder.');
 
+  await sql.query(`INSERT INTO crm.notification_definitions (event_key,event_name) VALUES
+    ('follow_up_due','Follow-up due'),('follow_up_overdue','Follow-up overdue')
+    ON CONFLICT (event_key) DO NOTHING`);
+  const [lifecycleLead] = await sql.query(`INSERT INTO crm.leads
+    (workspace_id,legacy_id,full_name,status_id,assigned_agent_id,assigned_team_id)
+    VALUES ($1,'lifecycle-contacted-lead','Lifecycle Contacted',
+      (SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name='New' LIMIT 1),$2,$3)
+    RETURNING id`, [workspace.id, user.id, team.id]);
+  const [lifecycleCustomer] = await sql.query(`INSERT INTO crm.customers
+    (workspace_id,legacy_id,lead_id,full_name,assigned_agent_id,assigned_team_id)
+    VALUES ($1,'lifecycle-contacted-customer',$2,'Lifecycle Contacted',$3,$4)
+    RETURNING id`, [workspace.id, lifecycleLead.id, user.id, team.id]);
+  const [lifecycleFollowUp] = await sql.query(`INSERT INTO crm.follow_ups
+    (workspace_id,legacy_id,lead_id,customer_id,assigned_agent_id,assigned_team_id,follow_up_type,due_at,status,notes,created_by)
+    VALUES ($1,'lifecycle-contacted-followup',$2,$3,$4,$5,'Call',now()-interval '1 day','Pending','Overdue contact task.',$4)
+    RETURNING id`, [workspace.id, lifecycleLead.id, lifecycleCustomer.id, user.id, team.id]);
+  await sql.query(`INSERT INTO crm.notifications
+    (user_id,event_key,title,message,related_entity_type,related_entity_id,dedupe_key)
+    VALUES
+      ($1,'follow_up_due','Follow-up due','Old due reminder.','follow_up',$2,'lifecycle-contacted-due'),
+      ($1,'follow_up_overdue','Follow-up overdue','Old overdue reminder.','follow_up',$2,'lifecycle-contacted-overdue')`,
+  [user.id, lifecycleFollowUp.id]);
+
+  const contactedLifecycle = await repository.saveFollowUpTaskCentre(workspace.id, 'lifecycle-contacted-followup', actor, {
+    recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', notes: 'Reached the overdue customer.' },
+    next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later', notes: 'Call after the customer reviews the plan.', due_date: '2099-11-01', due_time: '11:15' }
+  });
+  assert.equal(contactedLifecycle.id, 'lifecycle-contacted-followup', 'Task Centre must update the same follow-up row');
+  assert.equal(contactedLifecycle.lifecycle_status, 'Rescheduled');
+  assert.equal(contactedLifecycle.status, 'Contacted');
+  const [storedContactedLifecycle] = await sql.query('SELECT status FROM crm.follow_ups WHERE id=$1', [lifecycleFollowUp.id]);
+  assert.equal(storedContactedLifecycle.status, 'Rescheduled', 'Contacted is the public outcome while the future task remains rescheduled');
+  assert.ok((await repository.getLead(workspace.id, 'lifecycle-contacted-lead')).last_contacted_at);
+  const [contactedNotificationState] = await sql.query(`SELECT
+    count(*) FILTER (WHERE NOT is_read)::integer AS unread,
+    count(*) FILTER (WHERE is_read)::integer AS read
+    FROM crm.notifications
+    WHERE related_entity_id=$1 AND event_key IN ('follow_up_due','follow_up_overdue')`, [lifecycleFollowUp.id]);
+  assert.deepEqual(contactedNotificationState, { unread: 1, read: 2 }, 'successful recovery must retire both stale reminders and publish exactly one reminder for the new commitment');
+  const [activeContactedReminder] = await sql.query(`SELECT dedupe_key FROM crm.notifications
+    WHERE related_entity_id=$1 AND event_key='follow_up_due' AND NOT is_read`, [lifecycleFollowUp.id]);
+  assert.match(activeContactedReminder.dedupe_key, /2099-11-01:11:15$/, 'the unread reminder must belong to the new future task');
+  await repository.saveFollowUpTaskCentre(workspace.id, 'lifecycle-contacted-followup', actor, {
+    recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', notes: 'Recorded another conversation without moving the commitment.' },
+    next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later', notes: 'Keep the agreed callback.', due_date: '2099-11-01', due_time: '11:15' }
+  });
+  const [sameScheduleNotifications] = await sql.query(`SELECT
+    count(*)::integer AS total,
+    count(*) FILTER (WHERE NOT is_read)::integer AS unread
+    FROM crm.notifications
+    WHERE related_entity_id=$1 AND event_key IN ('follow_up_due','follow_up_overdue')`, [lifecycleFollowUp.id]);
+  assert.deepEqual(sameScheduleNotifications, { total: 3, unread: 1 }, 'keeping the same commitment must reactivate exactly one unread due reminder');
+
+  const [busyLead] = await sql.query(`INSERT INTO crm.leads
+    (workspace_id,legacy_id,full_name,status_id,assigned_agent_id,assigned_team_id)
+    VALUES ($1,'lifecycle-busy-lead','Lifecycle Busy',
+      (SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name='New' LIMIT 1),$2,$3)
+    RETURNING id`, [workspace.id, user.id, team.id]);
+  const [busyCustomer] = await sql.query(`INSERT INTO crm.customers
+    (workspace_id,legacy_id,lead_id,full_name,assigned_agent_id,assigned_team_id)
+    VALUES ($1,'lifecycle-busy-customer',$2,'Lifecycle Busy',$3,$4)
+    RETURNING id`, [workspace.id, busyLead.id, user.id, team.id]);
+  await sql.query(`INSERT INTO crm.follow_ups
+    (workspace_id,legacy_id,lead_id,customer_id,assigned_agent_id,assigned_team_id,follow_up_type,due_at,status,notes,created_by)
+    VALUES ($1,'lifecycle-busy-followup',$2,$3,$4,$5,'Call',now()-interval '1 day','Pending','Overdue busy task.',$4)`,
+  [workspace.id, busyLead.id, busyCustomer.id, user.id, team.id]);
+  const busyLifecycle = await repository.saveFollowUpTaskCentre(workspace.id, 'lifecycle-busy-followup', actor, {
+    recent: { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy', notes: 'The customer line was busy.' },
+    next: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Asked to call later', notes: 'Try the customer again.', due_date: '2099-11-02', due_time: '12:15' }
+  });
+  assert.equal(busyLifecycle.id, 'lifecycle-busy-followup');
+  assert.equal(busyLifecycle.lifecycle_status, 'Rescheduled');
+  assert.equal(busyLifecycle.status, 'Rescheduled', 'a failed contact attempt must not be reported as Contacted');
+  assert.equal((await repository.getLead(workspace.id, 'lifecycle-busy-lead')).last_contacted_at, null);
+
   const evidence = await repository.createFollowUpEvidence(workspace.id, created.id, actor, {
     storage_key: 'outside-meeting.png', original_file_name: 'باہر میٹنگ 📷.png', mime_type: 'image/png',
     byte_size: 8, sha256: 'a'.repeat(64)

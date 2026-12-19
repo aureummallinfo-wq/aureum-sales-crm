@@ -81,8 +81,8 @@ test('SQL store keeps partner data inside its workspace and affiliate', async t 
   const sql = { query: async (text, params) => (await db.query(text, params)).rows };
   const [workspace] = await sql.query("INSERT INTO crm.workspaces (name, legacy_id) VALUES ('Main','workspace_default') RETURNING id");
   const [other] = await sql.query("INSERT INTO crm.workspaces (name, legacy_id) VALUES ('Other','other') RETURNING id");
-  await db.exec(read('044_affiliate_portal.sql'));
-  await db.exec(read('044_affiliate_portal.sql'));
+  await db.exec(read('048_affiliate_portal.sql'));
+  await db.exec(read('048_affiliate_portal.sql'));
   assert.equal((await sql.query('SELECT count(*)::int AS n FROM crm.affiliates WHERE workspace_id = $1', [workspace.id]))[0].n, 84);
 
   const [user] = await sql.query("INSERT INTO crm.users (workspace_id, legacy_id, email, full_name, password_hash, role_key) VALUES ($1,'usr_p','p@x.test','Partner','x','affiliate_manager') RETURNING id", [workspace.id]);

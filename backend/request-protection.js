@@ -97,6 +97,7 @@ function ratePolicy(req, pathname, user, limits = {}) {
   if (pathname === '/api/auth/login') return { name: 'login', limit: limits.login || 30, identity: 'ip' };
   if (/^\/api\/webhooks\/leads\/[^/]+$/.test(pathname)) return { name: `webhook:${pathname.split('/').pop()}`, limit: limits.webhook || 120, identity: 'ip' };
   if (!user) return { name: 'anonymous', limit: 120, identity: 'ip' };
+  if (pathname === '/api/lead-bank/search') return { name: 'lead-bank-search', limit: limits.leadBankSearch || 60, identity: 'user' };
   if (/(?:^|\/)(?:import|export|import-preview)(?:\/|$)/.test(pathname)) return { name: 'bulk', limit: limits.bulk || 10, identity: 'user' };
   return ['GET', 'HEAD'].includes(req.method)
     ? { name: 'read', limit: limits.read || 300, identity: 'user' }

@@ -3,7 +3,7 @@ const CRM_ROLES = Object.freeze(['super_admin', 'sales_manager', 'sales_agent', 
 // person.  Administration screens deliberately stay outside this list: a
 // screen switch must never silently grant account-management authority.
 const ACCESS_CONTROLLED_SCREENS = Object.freeze([
-  'dashboard', 'leads', 'my-leads', 'meta-inbox', 'add-lead', 'customers',
+  'dashboard', 'leads', 'my-leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers',
   'follow-ups', 'tasks', 'reports', 'goals', 'my-account'
 ]);
 const COMPANY_DATA_ACCESS = 'company-data';
@@ -17,20 +17,21 @@ const RETIRED_SCREENS_BY_ROLE = Object.freeze({
   project_manager: Object.freeze(['my-leads', 'tasks'])
 });
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
-  super_admin: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
-  sales_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
-  sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
+  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
+  sales_manager: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
+  sales_agent: ['dashboard', 'my-leads', 'lead-bank', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account'],
   // Project Managers operate the same sales workspace as Sales Managers.
   // Keep this role distinct for reporting/identity, but give it the same
   // operational screens and team-scoped data rules.
-  project_manager: ['dashboard', 'leads', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account']
+  project_manager: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account']
 });
 const ROUTE_PERMISSIONS = Object.freeze({
   dashboard: CRM_ROLES,
   'all-leads': ['super_admin', 'sales_manager', 'project_manager'],
   'meta-inbox': ['super_admin', 'sales_manager', 'project_manager'],
   'my-leads': ['sales_agent'],
+  'lead-bank': ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
   'add-lead': ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
   customers: ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
   'follow-ups': ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'],
@@ -91,6 +92,7 @@ function operationalScreensForPath(pathname, method = 'GET') {
   if (path.startsWith('/api/dashboard')) return ['dashboard'];
   if (path.startsWith('/api/goals')) return ['goals'];
   if (path.startsWith('/api/meta/')) return ['meta-inbox'];
+  if (path.startsWith('/api/lead-bank')) return ['lead-bank'];
   if (path.startsWith('/api/reports')) return ['reports'];
   if (path === '/api/leads/my') return ['my-leads'];
   if (path === '/api/leads') return verb === 'POST' ? ['add-lead'] : ['leads'];
@@ -136,7 +138,16 @@ function validatePhone(value) {
   const digitCount = (baseNumber.match(/\d/g) || []).length;
   return digitCount >= 7 && digitCount <= 15;
 }
-function validateIsoDate(value) { return /^\d{4}-\d{2}-\d{2}$/.test(String(value || '')) && !Number.isNaN(new Date(`${value}T00:00:00Z`).getTime()); }
+function validateIsoDate(value) {
+  const text = String(value || '');
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return false;
+  const date = new Date(`${text}T00:00:00Z`);
+  return !Number.isNaN(date.getTime())
+    && date.getUTCFullYear() === Number(match[1])
+    && date.getUTCMonth() + 1 === Number(match[2])
+    && date.getUTCDate() === Number(match[3]);
+}
 function safeText(value, maxLength = 5000) { return String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, maxLength); }
 
 module.exports = { CRM_ROLES, ROUTE_PERMISSIONS, ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS, ADMIN_ONLY_SCREENS, RETIRED_SCREENS_BY_ROLE, DEFAULT_SCREEN_ACCESS, canAccessRoute, isKnownRole, normalizeScreenAccess, defaultScreenAccess, effectiveScreenAccess, hasCustomScreenAccess, canAccessScreen, operationalScreensForPath, canAccessOperationalRequest, hasCompanyDataAccess, isSalesManagerScopeRole, canViewOwnedRecord, validatePasswordPolicy, validateEmail, validatePhone, validateIsoDate, safeText };

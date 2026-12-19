@@ -10,18 +10,21 @@ const { syncCrmSnapshot } = require('./db/neon-state-sync');
 const { createNeonRepository } = require('./db/neon-repository');
 const { createRelationalApi } = require('./db/relational-api');
 const { createAffiliateApi, createMemoryAffiliateStore, createSqlAffiliateStore, isAffiliateRole, affiliateMayCall } = require('./affiliate-portal');
-const { spreadsheetToCsv } = require('./spreadsheet-parser');
+const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
 const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
+const { FollowUpDomainError, createFollowUpDomainError, classifyFollowUpError, hashFollowUpCommandRequest, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('./followup-command-reliability');
 const messageFormat = require('../frontend/shared/followup-message-format');
 const { customerCreationPlan } = require('./customer-creation');
 const statusTags = require('../frontend/shared/crm-status-tags');
 const { createMemoryTaskRepository } = require('./memory-task-repository');
-const { clientTypeForPhone } = require('./phone-quality');
+const { clientTypeForPhone, normalizePhoneEntries } = require('./phone-quality');
+const contactGeo = require('../frontend/shared/contact-geo');
 const { CoachingInputError, effectiveCoachingStatus, normalizeCoachingAction, transitionCoachingAction } = require('./manager-coaching');
 const { deriveAureumEmail } = require('./user-email');
+const { parsePagination, paginationMeta, PaginationValidationError } = require('./pagination');
 const { sendExpoPushMessages } = require('./push-notifications');
 const { publicKey: webPushPublicKey, validSubscription, sendWebPushMessages } = require('./web-push-notifications');
 const appReleaseStorage = require('./app-release-storage');
@@ -33,6 +36,7 @@ const {
   reportDateBounds: salesReportDateBounds,
   snapshotIdentity,
   sortAgentRows,
+  workingActivitySnapshot,
   validateReportFilters
 } = require('./report-domain');
 
@@ -265,6 +269,7 @@ let followUps = followUpSeed.map(item => {
 });
 const followUpActivities = new Map(followUps.map(item => [item.id, [{ id: `${item.id}_activity_1`, activity_type: 'Follow-up scheduled', description: `${item.follow_up_type} scheduled for ${item.due_date} at ${item.due_time}`, user_id: item.assigned_agent_id, created_at: item.created_at }]]));
 const followUpEvidence = new Map();
+const followUpCommandReceipts = new Map();
 
 function publicUser(user) {
   const { password_hash, screen_access, screenAccess, ...safe } = user;
@@ -291,7 +296,7 @@ function userActivityStatus(user, now = Date.now()) {
 }
 function userManagementView(actor, target) {
   const safe = publicUser(target);
-  return { ...safe, fullName: target.full_name, avatarUrl: target.avatar_url, roleLabel: USER_ROLE_LABELS[target.role] || target.role, teamId: target.team_id || undefined, teamName: userTeamName(target.team_id) || target.team_name || '', status: USER_STATUS_LABELS[target.status] || target.status, inviteStatus: target.invite_status || 'Not Sent', activityStatus: userActivityStatus(target), mustChangePassword: Boolean(target.must_change_password), hasTemporaryPassword: Boolean(target.has_temporary_password), temporaryPasswordExpiresAt: target.temporary_password_expires_at, accessEmailSentAt: target.access_email_sent_at, inviteAcceptedAt: target.invite_accepted_at, lastLoginAt: target.last_login_at, lastActivityAt: target.last_activity_at, createdBy: target.created_by || 'usr_001', createdByName: target.created_by_name || 'Mian Waqas Ashraf', createdAt: target.created_at, updatedAt: target.updated_at, canManage: userScopedTo(actor, target), canDelete: actor?.role === 'super_admin' && target.role !== 'super_admin' && target.id !== actor.id, reportPath: `/reports?agentId=${encodeURIComponent(target.id)}` };
+  return { ...safe, fullName: target.full_name, avatarUrl: target.avatar_url, roleLabel: USER_ROLE_LABELS[target.role] || target.role, teamId: target.team_id || undefined, teamName: userTeamName(target.team_id) || target.team_name || '', status: USER_STATUS_LABELS[target.status] || target.status, inviteStatus: target.invite_status || 'Not Sent', activityStatus: userActivityStatus(target), mustChangePassword: Boolean(target.must_change_password), hasTemporaryPassword: Boolean(target.has_temporary_password), temporaryPasswordExpiresAt: target.temporary_password_expires_at, accessEmailSentAt: target.access_email_sent_at, inviteAcceptedAt: target.invite_accepted_at, lastLoginAt: target.last_login_at, lastActivityAt: target.last_activity_at, createdBy: target.created_by || 'usr_001', createdByName: target.created_by_name || 'Mian Waqas Ashraf', createdAt: target.created_at, updatedAt: target.updated_at, canManage: userScopedTo(actor, target), canDelete: actor?.role === 'super_admin' && target.role !== 'super_admin' && target.id !== actor.id, reportPath: `/reports/kpi?report_agentId=${encodeURIComponent(target.id)}` };
 }
 function userManagementTeams(actor) { return teams.filter(team => actor.role === 'super_admin' || team.id === actor.team_id).map(team => ({ id: team.id, name: team.name, description: team.description, managerId: team.manager_id, managerName: users.find(user => user.id === team.manager_id)?.full_name || '', memberCount: users.filter(user => user.team_id === team.id).length })); }
 function generateTemporaryPassword() { return `Aureum${crypto.randomBytes(Math.max(8, Math.ceil((Number(systemSettings.security?.minimum_password_length) || 8) / 2))).toString('hex')}!9`; }
@@ -304,10 +309,116 @@ function canViewLead(user, lead) {
   return canViewOwnedRecord(reportingScopeUser(user), lead, 'assigned_agent_id', 'assigned_team_id');
 }
 
+function normalizeMemoryContact(input = {}, fallback = {}) {
+  const owns = key => Object.prototype.hasOwnProperty.call(input, key);
+  const explicitPhoneNumbers = Array.isArray(input.phone_numbers);
+  let phoneNumbers = (explicitPhoneNumbers
+    ? input.phone_numbers
+    : Array.isArray(fallback.phone_numbers) ? fallback.phone_numbers : [])
+    .map(entry => typeof entry === 'string' ? { number: entry } : { ...entry });
+  if (!phoneNumbers.length && !explicitPhoneNumbers) {
+    if (fallback.phone) phoneNumbers.push({ number: fallback.phone, label: 'Primary', is_primary: true });
+    if (fallback.whatsapp_number) phoneNumbers.push({ number: fallback.whatsapp_number, label: 'WhatsApp', is_whatsapp: true });
+  }
+  if (owns('phone')) {
+    const requested = String(input.phone || '').trim();
+    if (explicitPhoneNumbers) {
+      phoneNumbers.forEach(entry => { entry.is_primary = false; });
+      if (requested) phoneNumbers.unshift({ number: requested, label: 'Primary', is_primary: true });
+    } else {
+      const primaryIndex = Math.max(0, phoneNumbers.findIndex(entry => entry.is_primary));
+      if (requested) {
+        const replacement = { ...(phoneNumbers[primaryIndex] || {}), number: requested, label: phoneNumbers[primaryIndex]?.label || 'Primary', is_primary: true };
+        if (phoneNumbers.length) phoneNumbers.splice(primaryIndex, 1, replacement); else phoneNumbers.push(replacement);
+      } else if (phoneNumbers.length) phoneNumbers.splice(primaryIndex, 1);
+    }
+  }
+  if (owns('whatsapp_number')) {
+    phoneNumbers.forEach(entry => { entry.is_whatsapp = false; });
+    const requested = String(input.whatsapp_number || '').trim();
+    if (requested) phoneNumbers.push({ number: requested, label: 'WhatsApp', is_whatsapp: true });
+  }
+  const entries = normalizePhoneEntries({ phoneNumbers, maxEntries: 5 });
+  const primary = entries.find(entry => entry.is_primary) || entries[0] || null;
+  const whatsapp = entries.find(entry => entry.is_whatsapp) || null;
+  const authoritativeCollection = explicitPhoneNumbers || (Array.isArray(fallback.phone_numbers) && fallback.phone_numbers.length > 0);
+  const countryCode = primary?.country_code || fallback.phone_country_code || input.country_code || fallback.country_code || 'PK';
+  const city = contactGeo.normalizeCity(input.city !== undefined ? input.city : fallback.city, { countryCode });
+  return {
+    phone_numbers: entries,
+    phone: primary?.normalized_number || '',
+    whatsapp_number: whatsapp?.normalized_number || (authoritativeCollection ? null : primary?.normalized_number || ''),
+    phone_country_code: primary?.country_code || null,
+    phone_country_name: primary?.country_name || null,
+    phone_dial_code: primary?.dial_code || null,
+    city: city.canonical,
+    city_key: city.key,
+    city_province: city.province
+  };
+}
+
+function memoryContactView(record = {}) {
+  try {
+    return normalizeMemoryContact({}, record);
+  } catch {
+    const city = contactGeo.normalizeCity(record.city, { countryCode: record.phone_country_code || 'PK' });
+    const number = String(record.phone || record.whatsapp_number || '').trim();
+    return {
+      phone_numbers: Array.isArray(record.phone_numbers) ? record.phone_numbers : number ? [{ number, normalized_number: number, label: 'Primary', is_primary: true, is_whatsapp: number === record.whatsapp_number, sort_order: 0 }] : [],
+      phone: record.phone || number,
+      whatsapp_number: record.whatsapp_number || number,
+      phone_country_code: record.phone_country_code || null,
+      phone_country_name: record.phone_country_name || null,
+      phone_dial_code: record.phone_dial_code || null,
+      city: city.canonical,
+      city_key: city.key,
+      city_province: city.province
+    };
+  }
+}
+
+
+function memoryNeedsAction(record) {
+  if (!record) return false;
+  if (record.needs_action !== undefined) return Boolean(record.needs_action);
+  return statusTags.normalize(record.customer_status || record.status) === 'New'
+    && Boolean(record.assigned_agent_id)
+    && String(record.last_contacted_at || '').toLowerCase() === 'not contacted';
+}
+function memoryWorkActivity(activityType) {
+  return /^(Note added|Call|Meeting|Message|SMS|WhatsApp|Email|Site Visit|Follow-up|Task)/i.test(String(activityType || '').trim());
+}
+function markMemoryOpportunityWorked(user, lead, customer = null, { transitionStatus = true } = {}) {
+  if (!lead) return;
+  const now = new Date().toISOString();
+  const normalizedStatus = statusTags.normalize(lead.status);
+  const hasNewTag = Array.isArray(lead.tags) && lead.tags.some(tag => String(tag).toLowerCase() === 'new');
+  const wasNew = normalizedStatus === 'New' || hasNewTag;
+  if (!statusTags.isTerminal(lead.status, lead.tags) && transitionStatus && normalizedStatus === 'New') {
+    lead.status = 'Contacted';
+    lead.tags = statusTags.withStatus(lead.tags, ['Contacted']);
+    if (customer) {
+      customer.customer_status = 'Contacted';
+      customer.tags = statusTags.withStatus(customer.tags, ['Contacted']);
+    }
+  }
+  if (!transitionStatus && hasNewTag && normalizedStatus !== 'New') lead.tags = lead.tags.filter(tag => String(tag).toLowerCase() !== 'new');
+  lead.needs_action = false;
+  lead.first_action_at = lead.first_action_at || now;
+  lead.assignment_first_action_at = lead.assignment_first_action_at || now;
+  lead.updated_at = now;
+  if (customer) {
+    customer.needs_action = false;
+    customer.first_action_at = customer.first_action_at || now;
+    customer.updated_at = now;
+  }
+}
 function leadView(lead) {
   lead.status = statusTags.normalize(lead.status);
   lead.tags = statusTags.withStatus([], lead.tags);
+  lead.needs_action = memoryNeedsAction(lead);
   const customerId = NEON_SQL ? lead.customer_id : customers.find(item => item.lead_id === lead.id && item.assigned_agent_id === lead.assigned_agent_id && item.assigned_team_id === lead.assigned_team_id)?.id;
+  Object.assign(lead, memoryContactView(lead));
   const assignedTeamName = lead.assigned_team_name || teams.find(team => team.id === lead.assigned_team_id)?.name || '';
   return { ...lead, assigned_team_name: assignedTeamName, customer_id: customerId || null, meta: `${lead.phone} · ${lead.city}`, interest: lead.interested_in, budget: lead.budget, source: lead.lead_source, agent: lead.assigned_agent || 'Unassigned', tag: lead.tags?.[0] || '', next: lead.next_follow_up_at, contacted: lead.last_contacted_at };
 }
@@ -316,6 +427,10 @@ function addLeadActivity(leadId, userId, activityType, description, metadata = {
   const entries = leadActivities.get(leadId) || [];
   entries.unshift({ id: crypto.randomUUID(), lead_id: leadId, user_id: userId, activity_type: activityType, description, metadata, created_at: new Date().toISOString() });
   leadActivities.set(leadId, entries);
+  const lead = leads.find(item => item.id === leadId);
+  const customer = customers.find(item => item.lead_id === leadId) || null;
+  const user = users.find(item => item.id === userId);
+  if (lead && user && memoryWorkActivity(activityType)) markMemoryOpportunityWorked(user, lead, customer, { transitionStatus: activityType === 'Note added' });
   memoryFollowUpWorkflow().touch(leadId,null,userId,activityType,description);
 }
 
@@ -330,7 +445,7 @@ function findExistingMemoryContact({ fullName = '', phone = '', whatsapp = '', e
   const hasStrongIdentity = Boolean(digits(phone) || digits(whatsapp) || normalizedEmail || normalizedExternalId || normalizedFormId);
   const matches = item => {
     const phoneValues = [phone, whatsapp].map(digits).filter(Boolean);
-    const itemPhones = [item.phone, item.whatsapp_number].map(digits).filter(Boolean);
+    const itemPhones = [item.phone, item.whatsapp_number, ...(Array.isArray(item.phone_numbers) ? item.phone_numbers.map(entry => entry?.normalized_number || entry?.number || entry) : [])].map(digits).filter(Boolean);
     return ((!hasStrongIdentity && normalizedName) && String(item.full_name || '').trim().toLowerCase() === normalizedName)
       || (normalizedEmail && String(item.email || '').trim().toLowerCase() === normalizedEmail)
       || phoneValues.some(value => itemPhones.includes(value))
@@ -356,8 +471,14 @@ function ensureCustomerForLead(user, lead) {
     full_name: lead.full_name,
     phone: lead.phone,
     whatsapp_number: lead.whatsapp_number || lead.phone,
+    phone_numbers: Array.isArray(lead.phone_numbers) ? lead.phone_numbers.map(entry => ({ ...entry })) : [],
+    phone_country_code: lead.phone_country_code || null,
+    phone_country_name: lead.phone_country_name || null,
+    phone_dial_code: lead.phone_dial_code || null,
     email: lead.email,
     city: lead.city,
+    city_key: lead.city_key || '',
+    city_province: lead.city_province || null,
     area: lead.area,
     preferred_contact_method: lead.preferred_contact_method || 'Phone call',
     interested_in: lead.interested_in,
@@ -417,6 +538,8 @@ function canViewCustomer(user, customer) { return canViewOwnedRecord(reportingSc
 function customerView(customer) {
   customer.customer_status = statusTags.normalize(customer.customer_status);
   customer.tags = statusTags.withStatus([], customer.tags);
+  Object.assign(customer, memoryContactView(customer));
+  customer.needs_action = memoryNeedsAction(customer) || memoryNeedsAction(findLead(customer.lead_id));
   return { ...customer, meta: `${customer.phone} · ${customer.city}`, interest: customer.interested_in, budget: customer.budget, status: customer.customer_status, source: customer.lead_source, agent: customer.assigned_agent, next: customer.next_follow_up_at, last_activity: customer.last_activity_description || '', last_activity_at: customer.last_activity_at || customer.updated_at };
 }
 
@@ -484,7 +607,19 @@ function refreshFollowUpStatuses() {
 
 function followUpView(item) {
   const related=NEON_REPOSITORY ? {} : customers.find(record=>record.id===item.customer_id) || leads.find(record=>record.id===item.lead_id) || {};
-  return { ...item, ...pendingTaskMetadata(item), followup_tags: Array.isArray(related.tags) ? related.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: statusTags.normalize(related.customer_status || related.status || item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
+  const contact = memoryContactView({ ...related, phone: related.phone || item.customer_phone, city: related.city || item.city });
+  Object.assign(item, {
+    customer_phone: contact.phone || item.customer_phone,
+    phone_numbers: contact.phone_numbers,
+    phone_country_code: contact.phone_country_code,
+    phone_country_name: contact.phone_country_name,
+    phone_dial_code: contact.phone_dial_code,
+    city: contact.city,
+    city_key: contact.city_key,
+    city_province: contact.city_province
+  });
+  item.needs_action = memoryNeedsAction(related);
+  return { ...item, ...pendingTaskMetadata(item), needs_action: Boolean(related.needs_action || item.needs_action), followup_tags: Array.isArray(related.tags) ? related.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: statusTags.normalize(related.customer_status || related.status || item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
 }
 function pendingTaskMetadata(item = {}) {
   if (item.cancelled_by_closure) return {};
@@ -528,8 +663,24 @@ function memoryFollowUpActivityView(activity) {
   return { ...activity, evidence };
 }
 
-function saveMemoryTaskCentre(user, item, input = {}) {
-  const { recent, next, selectedNext, terminal, terminalStatus, terminalDisposition, temperature, evidenceIds } = taskCentreContext(input);
+function saveMemoryTaskCentre(user, item, input = {}, command = {}) {
+  const idempotencyKey = normalizeFollowUpIdempotencyKey(command.idempotencyKey, { required: false });
+  const requestHash = idempotencyKey ? hashFollowUpCommandRequest(input) : '';
+  const receiptKey = idempotencyKey ? `${user.id}:task_centre_save:${idempotencyKey}` : '';
+  const existingReceipt = receiptKey ? followUpCommandReceipts.get(receiptKey) : null;
+  if (existingReceipt) {
+    if (existingReceipt.followUpId !== item.id || existingReceipt.requestHash !== requestHash) throw createFollowUpDomainError('IDEMPOTENCY_KEY_REUSED');
+    existingReceipt.replayCount += 1;
+    existingReceipt.lastReplayedAt = new Date().toISOString();
+    return { ...JSON.parse(JSON.stringify(existingReceipt.response)), idempotent_replay: true, command_id: existingReceipt.id };
+  }
+  const expectedUpdatedAt = String(command.expectedUpdatedAt || input.expected_updated_at || '').trim();
+  if (expectedUpdatedAt && Number.isNaN(Date.parse(expectedUpdatedAt))) throw createFollowUpDomainError('FOLLOW_UP_VALIDATION_FAILED', 'expected_updated_at must be a valid timestamp.');
+  if (expectedUpdatedAt && Date.parse(item.updated_at) !== Date.parse(expectedUpdatedAt)) {
+    throw createFollowUpDomainError('FOLLOW_UP_CHANGED', undefined, { details: { current: followUpView(item) } });
+  }
+  const commandId = idempotencyKey ? crypto.randomUUID() : null;
+  const { recent, next, selectedNext, terminal, terminalStatus, terminalDisposition, temperature, evidenceIds, successfulContact } = taskCentreContext(input);
   assertManagerRemarksAccess(recent, user);
   if (!terminal) assertManagerRemarksAccess(selectedNext, user);
   const recentInput = input.recent;
@@ -543,8 +694,8 @@ function saveMemoryTaskCentre(user, item, input = {}) {
   const dueDate = String(nextInput.due_date ?? nextInput.next_due_date ?? '').trim();
   const dueTime = String(nextInput.due_time ?? nextInput.next_due_time ?? '').trim();
   const schedule = terminal ? null : validateFollowUpSchedule(dueDate, dueTime);
-  if (['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at)) throw new Error('This follow-up is closed. Schedule a new follow-up from the customer profile.');
-  if (item.cancelled_by_closure) throw new Error('Cancelled follow-up cannot be restored; create a new follow-up.');
+  if (['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || Boolean(item.completed_at)) throw createFollowUpDomainError('FOLLOW_UP_CLOSED', 'This follow-up is closed. Schedule a new follow-up from the customer profile.');
+  if (item.cancelled_by_closure) throw createFollowUpDomainError('FOLLOW_UP_CLOSED', 'Cancelled follow-up cannot be restored; create a new follow-up.');
 
   const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
   const lead = leads.find(record => record.id === (item.lead_id || customer?.lead_id));
@@ -562,8 +713,11 @@ function saveMemoryTaskCentre(user, item, input = {}) {
   const recentMetadata = metadataForTask(recent);
   const terminalDispositionMetadata = terminalDisposition ? metadataForTask(terminalDisposition) : null;
   const terminalDispositionNote = terminalDisposition?.notes || '';
-  const combinedTaskMetadata = { ...recentMetadata, ...(terminal ? {} : next) };
+  const combinedTaskMetadata = { ...recentMetadata, ...(terminal ? {} : next), ...(commandId ? { command_id: commandId } : {}) };
   let metadata = replaceTaskMetadata(item.metadata || {}, recent);
+  delete metadata.outcome;
+  delete metadata.contacted_at;
+  delete item.outcome;
   TASK_METADATA_KEYS.forEach(key => { delete item[key]; });
   Object.assign(item, recentMetadata);
 
@@ -609,6 +763,11 @@ function saveMemoryTaskCentre(user, item, input = {}) {
       reschedule_reason: 'Task Centre updated.',
       reschedule_history: [...(item.reschedule_history || []), { fromDate: item.due_date, fromTime: item.due_time, toDate: dueDate, toTime: dueTime, reason: 'Task Centre updated.', changedBy: user.id, createdAt: now }]
     };
+    if (successfulContact) {
+      metadata.outcome = 'Contacted';
+      metadata.contacted_at = now;
+      item.outcome = 'Contacted';
+    }
     Object.assign(item, {
       follow_up_type: selectedNext.task_type,
       due_date: schedule.due_date,
@@ -619,7 +778,7 @@ function saveMemoryTaskCentre(user, item, input = {}) {
       notes: recentNote,
       metadata
     });
-    if (lead && statusTags.normalize(lead.status) === 'New') {
+    if (successfulContact && lead && statusTags.normalize(lead.status) === 'New') {
       lead.status = 'Contacted';
       lead.tags = statusTags.withStatus(lead.tags, ['Contacted']);
       if (customer) {
@@ -629,6 +788,18 @@ function saveMemoryTaskCentre(user, item, input = {}) {
     }
   }
 
+  if (successfulContact) {
+    if (lead) {
+      lead.last_contacted_at = now;
+      lead.metadata = { ...(lead.metadata || {}), last_contacted_at: now };
+    }
+    if (customer) {
+      customer.last_contacted_at = now;
+      customer.metadata = { ...(customer.metadata || {}), last_contacted_at: now };
+    }
+  }
+
+  markMemoryOpportunityWorked(user, lead, customer);
   if (temperature && lead) {
     lead.lead_temperature = temperature;
     if (customer) customer.lead_temperature = temperature;
@@ -657,7 +828,9 @@ function saveMemoryTaskCentre(user, item, input = {}) {
   memoryFollowUpWorkflow().refresh(lead?.id, customer?.id);
   if (!terminal) addFollowUpNotification(item, 'follow_up_due');
   persistState();
-  return followUpView(item);
+  const response = followUpView(item);
+  if (receiptKey) followUpCommandReceipts.set(receiptKey, { id: commandId, followUpId: item.id, requestHash, response: JSON.parse(JSON.stringify(response)), replayCount: 0, createdAt: now });
+  return { ...response, idempotent_replay: false, command_id: commandId };
 }
 
 function addFollowUpNotification(item, eventKey = 'follow_up_due') {
@@ -668,12 +841,18 @@ function addFollowUpNotification(item, eventKey = 'follow_up_due') {
   if (accountPreferences.get(userId)?.notifications?.[eventKey] === false) return;
   const list = notifications.get(userId) || [];
   const dedupeKey = `${eventKey}:${item.id}:${item.due_date}:${item.due_time}`;
-  if (list.some(entry => entry.dedupe_key === dedupeKey)) return;
   const customer = item.customer_name || 'Customer';
   const type = item.follow_up_type || item.type || 'Follow-up';
   const due = item.due_date ? ` due ${item.due_date}${item.due_time ? ` at ${item.due_time}` : ''}` : '';
   const title = eventKey === 'follow_up_overdue' ? 'Follow-up overdue' : eventKey === 'follow_up_completed' ? 'Follow-up completed' : 'Follow-up scheduled';
   const message = eventKey === 'follow_up_overdue' ? `${customer} — ${type} is overdue.` : eventKey === 'follow_up_completed' ? `${customer} — ${type} was completed.` : `${customer} — ${type} scheduled${due}.`;
+  const existing = list.find(entry => entry.dedupe_key === dedupeKey);
+  if (existing) {
+    const changed = existing.is_read || existing.title !== title || existing.message !== message;
+    Object.assign(existing, { event_type: eventKey, title, message, related_entity_type: 'follow_up', related_entity_id: item.id, is_read: false, read_at: null, ...(changed ? { created_at: new Date().toISOString() } : {}) });
+    if (changed) sendMemoryPush(userId, existing, '/(tabs)/follow-ups', item.id);
+    return;
+  }
   const notification = { id: `${userId}_${dedupeKey}`, dedupe_key: dedupeKey, event_type: eventKey, title, message, related_entity_type: 'follow_up', related_entity_id: item.id, is_read: false, created_at: new Date().toISOString() };
   list.unshift(notification);
   notifications.set(userId, list.slice(0, 100));
@@ -1154,26 +1333,35 @@ function salesActivityResponseFor(user, searchParams = new URLSearchParams()) {
     && (filters.leadSource === 'all' || lead.lead_source === filters.leadSource)
     && (filters.clientType === 'all' || clientTypeForPhone(lead.phone || lead.whatsapp_number) === filters.clientType)
     && (filters.city === 'all' || String(lead.city || '').trim().toLowerCase() === filters.city.trim().toLowerCase()));
+  const activityEligibleLeads = leads.filter(lead => canViewLead(reportUser, lead)
+    && (filters.leadStatus === 'all' || lead.status === filters.leadStatus)
+    && (filters.leadSource === 'all' || lead.lead_source === filters.leadSource)
+    && (filters.clientType === 'all' || clientTypeForPhone(lead.phone || lead.whatsapp_number) === filters.clientType)
+    && (filters.city === 'all' || String(lead.city || '').trim().toLowerCase() === filters.city.trim().toLowerCase()));
   const visibleLeads = eligibleLeads.filter(lead => insideRange(lead.received_at || lead.created_at || lead.updated_at));
   const leadIds = new Set(visibleLeads.map(lead => String(lead.id)));
-  const activityLeadIds = new Set(eligibleLeads.map(lead => String(lead.id)));
+  const activityLeadIds = new Set(activityEligibleLeads.map(lead => String(lead.id)));
   const visibleFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => canViewFollowUp(reportUser, item)
     && agentIds.has(String(item.assigned_agent_id))
     && (!item.lead_id || leadIds.has(String(item.lead_id)))
     && insideRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`)
     && (filters.followUpStatus === 'all' || item.status === filters.followUpStatus));
   const activities = [];
+  const workingActivities = [];
+  const hasActivityDimensionFilters = [filters.leadStatus, filters.leadSource, filters.clientType, filters.city].some(value => value !== 'all');
   for (const [leadId, entries] of leadActivities.entries()) {
-    if (!activityLeadIds.has(String(leadId))) continue;
     for (const activity of entries || []) {
       const agentId = String(activity.user_id || activity.actor_user_id || '');
       if (!agentIds.has(agentId) || !insideRange(activity.created_at)) continue;
-      activities.push({ ...activity, lead_id: leadId, agent_id: agentId });
+      const attributed = { ...activity, lead_id: leadId, agent_id: agentId };
+      if (!hasActivityDimensionFilters || activityLeadIds.has(String(leadId))) workingActivities.push(attributed);
+      if (activityLeadIds.has(String(leadId))) activities.push(attributed);
     }
   }
   const cohortActivities = activities.filter(activity => leadIds.has(String(activity.lead_id)));
   const cohortMetrics = activityMetrics(cohortActivities, visibleLeads);
   const periodMetrics = activityMetrics(activities, eligibleLeads);
+  const workingActivity = workingActivitySnapshot(workingActivities, { timezone: REPORT_TIMEZONE });
   const statuses = ['Pending', 'Contacted', 'Completed', 'Overdue', 'Missed', 'Rescheduled', 'Cancelled'];
   const followUpHealth = Object.fromEntries(statuses.map(status => [status, visibleFollowUps.filter(item => item.status === status).length]));
   const leadOverview = {
@@ -1246,7 +1434,23 @@ function salesActivityResponseFor(user, searchParams = new URLSearchParams()) {
     scope: { role: user.role, scopeType: hasCompanyReportScope(user) ? 'company' : 'team', teamIds, agentIds: scopedAgents.map(agent => agent.id), label: hasCompanyReportScope(user) ? 'Company report' : 'Sales team report' },
     summary: { assignedLeads: visibleLeads.length, contactedLeads: cohortMetrics.contactedLeads, contactCoveragePercent: cohortMetrics.contactCoveragePercent, responseSlaRatePercent: cohortMetrics.responseSlaRatePercent, averageResponseSeconds: cohortMetrics.averageResponseSeconds, responseSlaSeconds: cohortMetrics.responseSlaSeconds, overdueFollowUps: followUpHealth.Overdue, closedWonCount: visibleLeads.filter(lead => lead.status === 'Closed Won').length, notInterestedCount: visibleLeads.filter(lead => lead.status === 'Not Interested').length, totalActivities: periodMetrics.total, completedFollowUps: followUpHealth.Completed, missedFollowUps: followUpHealth.Missed, rescheduledFollowUps: followUpHealth.Rescheduled },
     agents,
-    activity: { total: periodMetrics.total, byType: periodMetrics.byType, byHour: hourlyActivity(activities) },
+    activity: {
+      total: periodMetrics.total,
+      byType: periodMetrics.byType,
+      byHour: workingActivity.rows,
+      workingTotal: workingActivity.workingTotal,
+      inputSourceEventTotal: workingActivity.inputSourceEventTotal,
+      uniqueSourceEventTotal: workingActivity.uniqueSourceEventTotal,
+      rawSourceEventTotal: workingActivity.rawSourceEventTotal,
+      mappedSourceEventTotal: workingActivity.mappedSourceEventTotal,
+      outsideWorkingHoursTotal: workingActivity.outsideWorkingHoursTotal,
+      unmappedTotal: workingActivity.unmappedTotal,
+      excludedSystemEventTotal: workingActivity.excludedSystemEventTotal,
+      invalidTimestampTotal: workingActivity.invalidTimestampTotal,
+      exactDuplicateIdTotal: workingActivity.exactDuplicateIdTotal,
+      duplicateSourceEventTotal: workingActivity.duplicateSourceEventTotal,
+      workingWindow: workingActivity.workingWindow
+    },
     followUpHealth,
     leadOverview,
     nextContactPerformance,
@@ -1532,7 +1736,7 @@ async function handle(req, res) {
   res.__aureumRequest = req;
   if (req.method === 'OPTIONS' && url.pathname.startsWith('/api/')) {
     if (!isAllowedFrontendOrigin(req.headers.origin, req)) { json(res, 403, { error: 'Request origin is not allowed.' }); return; }
-    res.writeHead(204, { ...corsHeaders(req), 'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, X-Aureum-Webhook-Secret, X-Aureum-Portal-Scope, X-Aureum-File-Name', 'Access-Control-Max-Age': '600' });
+    res.writeHead(204, { ...corsHeaders(req), 'Access-Control-Allow-Methods': 'GET,POST,PATCH,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type, Idempotency-Key, If-Match, X-Aureum-Webhook-Secret, X-Aureum-Portal-Scope, X-Aureum-File-Name', 'Access-Control-Max-Age': '600' });
     res.end();
     return;
   }
@@ -1815,7 +2019,7 @@ async function handle(req, res) {
         sendMemoryPush(userId, notification, '/(tabs)/tasks', task.id);
       }
     });
-    const handled = await createRelationalApi({ repository, workspaceId: user.workspace_id || 'local', json, readBody, safeText, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET }).handle(req, res, url, user);
+    const handled = await createRelationalApi({ repository, workspaceId: user.workspace_id || 'local', json, readBody, readBodyLimited, safeText, spreadsheetToCsv, spreadsheetToRows, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET }).handle(req, res, url, user);
     if (handled === false) json(res, 405, { error: 'Method not allowed' });
     return;
   }
@@ -2043,14 +2247,15 @@ async function handle(req, res) {
         const tokens = q.split(' ').filter(Boolean);
         const compact = value => normalizeLeadSearch(value).replace(/[\s().-]/g, '');
         data = data.filter(lead => {
-          const haystack = normalizeLeadSearch([lead.full_name, lead.phone, lead.whatsapp_number, lead.email, lead.city, lead.area, lead.interested_in, lead.property_type, lead.assigned_agent, lead.lead_source, lead.status].join(' '));
+          const extraPhones = Array.isArray(lead.phone_numbers) ? lead.phone_numbers.map(entry => entry?.number || entry?.normalized_number || '').join(' ') : '';
+          const haystack = normalizeLeadSearch([lead.full_name, lead.phone, lead.whatsapp_number, extraPhones, lead.email, lead.city, lead.area, lead.interested_in, lead.property_type, lead.assigned_agent, lead.lead_source, lead.status].join(' '));
           return tokens.every(token => haystack.includes(token)) || compact(haystack).includes(compact(q));
         });
       }
       if (status) data = data.filter(lead => lead.status === status);
       if (source) data = data.filter(lead => lead.lead_source === source);
       if (clientType) data = data.filter(lead => clientTypeForPhone(lead.phone || lead.whatsapp_number) === clientType);
-      if (city) data = data.filter(lead => String(lead.city || '').trim().toLowerCase() === String(city).trim().toLowerCase());
+      if (city) data = data.filter(lead => contactGeo.normalizeCity(lead.city, { countryCode: lead.phone_country_code || 'PK' }).key === contactGeo.normalizeCity(city, { countryCode: lead.phone_country_code || 'PK' }).key);
       if (agentId) data = data.filter(lead => lead.assigned_agent_id === agentId);
       if (dateFrom || dateTo) data = data.filter(lead => filterDateInRange(lead.created_at, dateFrom, dateTo));
       if (imported === 'true' || imported === 'imported') data = data.filter(lead => lead.is_imported);
@@ -2104,10 +2309,12 @@ async function handle(req, res) {
           const fullName = safeText(value(row, 'full_name', 'fullName', 'name'), 120); const phone = safeText(value(row, 'phone', 'phone_number', 'mobile'), 32); const email = safeText(value(row, 'email'), 160).toLowerCase(); const interestedIn = safeText(value(row, 'interested_in', 'interestedIn', 'interest'), 160);
           if (!fullName || !phone || !interestedIn) { failed.push({ row: rowNumber, error: 'Full name, phone, and interested in are required.' }); continue; }
           if (!validatePhone(phone) || (email && !validateEmail(email))) { failed.push({ row: rowNumber, error: 'Enter a valid phone number and email address.' }); continue; }
-          const key = `${phone.replace(/\D/g, '')}|${email}`;
+          let contact;
+          try { contact = normalizeMemoryContact({ phone, whatsapp_number: value(row, 'whatsapp_number', 'whatsapp') || phone, city: value(row, 'city') }); } catch (error) { failed.push({ row: rowNumber, error: error.message || 'Enter valid phone numbers.' }); continue; }
+          const key = `${contact.phone.replace(/\D/g, '')}|${email}`;
           if (seen.has(key) && duplicateMode === 'skip') { skipped.push({ row: rowNumber, reason: 'Duplicate row in this file.' }); continue; }
           seen.add(key);
-          const duplicate = duplicateMode === 'skip' ? leads.find(item => (phone && item.phone === phone) || (email && item.email && item.email.toLowerCase() === email)) : null;
+          const duplicate = duplicateMode === 'skip' ? leads.find(item => (contact.phone && memoryContactView(item).phone === contact.phone) || (email && item.email && item.email.toLowerCase() === email)) : null;
           if (duplicate) { skipped.push({ row: rowNumber, reason: `Matches existing lead ${duplicate.full_name || duplicate.id}.` }); continue; }
           const requestedAssignedAgentId = safeText(value(row, 'assigned_agent_id', 'assignedAgentId'), 120);
           const assignToImporter = ['sales_agent', 'sales_manager'].includes(user.role) && !requestedAssignedAgentId;
@@ -2117,7 +2324,7 @@ async function handle(req, res) {
           const source = safeText(value(row, 'lead_source', 'leadSource') || 'Manual Entry', 80); const status = safeText(value(row, 'status') || 'New', 80);
           if (!leadSources.some(item => item.name === source && item.is_active !== false) || !leadStatuses.some(item => item.name === status && item.is_active !== false)) { failed.push({ row: rowNumber, error: 'Lead source or status is not valid.' }); continue; }
           const rawTags = value(row, 'tags', 'tag'); const tags = [...new Set(String(rawTags || '').split(/[|;]/).map(tag => safeText(tag, 40)).filter(Boolean))].slice(0, 20);
-          const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fullName, initials: fullName.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), phone, whatsapp_number: safeText(value(row, 'whatsapp_number', 'whatsapp') || phone, 32), email, city: safeText(value(row, 'city'), 80), area: safeText(value(row, 'area'), 80), interested_in: interestedIn, property_type: safeText(value(row, 'property_type', 'propertyType'), 80), budget: safeText(value(row, 'budget'), 80), preferred_location: safeText(value(row, 'preferred_location', 'preferredLocation'), 120), purpose: safeText(value(row, 'purpose'), 80), buying_timeline: safeText(value(row, 'buying_timeline', 'buyingTimeline'), 80), financing_required: ['true', 'yes', '1'].includes(String(value(row, 'financing_required', 'financingRequired')).toLowerCase()), lead_source: source, status, priority: ['Low', 'Medium', 'High', 'VIP'].includes(value(row, 'priority')) ? value(row, 'priority') : 'Medium', tags, assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || (['sales_agent', 'sales_manager'].includes(user.role) ? user.team_id : null), created_by: user.id, last_contacted_at: 'Not contacted', next_follow_up_at: 'Not scheduled', created_at: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString().slice(0, 10), is_imported: true, imported_from: 'CSV' };
+          const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fullName, initials: fullName.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), ...contact, email, area: safeText(value(row, 'area'), 80), interested_in: interestedIn, property_type: safeText(value(row, 'property_type', 'propertyType'), 80), budget: safeText(value(row, 'budget'), 80), preferred_location: safeText(value(row, 'preferred_location', 'preferredLocation'), 120), purpose: safeText(value(row, 'purpose'), 80), buying_timeline: safeText(value(row, 'buying_timeline', 'buyingTimeline'), 80), financing_required: ['true', 'yes', '1'].includes(String(value(row, 'financing_required', 'financingRequired')).toLowerCase()), lead_source: source, status, priority: ['Low', 'Medium', 'High', 'VIP'].includes(value(row, 'priority')) ? value(row, 'priority') : 'Medium', tags, assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || (['sales_agent', 'sales_manager'].includes(user.role) ? user.team_id : null), created_by: user.id, last_contacted_at: 'Not contacted', next_follow_up_at: 'Not scheduled', created_at: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString().slice(0, 10), is_imported: true, imported_from: 'CSV' };
           leads.unshift(lead); leadActivities.set(lead.id, []); addLeadActivity(lead.id, user.id, 'Lead imported', `Lead imported by ${user.full_name}`); if (hasActiveMemoryCustomerTag(lead.tags) && !statusTags.isTerminal(lead.status, lead.tags)) ensureCustomerForLead(user, lead); syncTaggedLeadFollowUp(user, lead); created.push({ row: rowNumber, id: lead.id, name: lead.full_name });
         }
         if (created.length) persistState();
@@ -2213,6 +2420,7 @@ async function handle(req, res) {
     if (!customer) { json(res, 422, { error: 'Closed opportunities do not create customer profiles.' }); return; }
     // Creation inherits the lead's ownership; the caller cannot reassign it through this form.
     Object.assign(customer, plan.profile, { assigned_agent_id: lead.assigned_agent_id, assigned_agent: lead.assigned_agent, assigned_team_id: lead.assigned_team_id });
+    try { Object.assign(customer, normalizeMemoryContact(customer, lead)); } catch (error) { json(res, 422, { error: error.message || 'Enter valid phone numbers.' }); return; }
     let reminder = null;
     if (plan.schedule) {
       const now = new Date().toISOString();
@@ -2232,12 +2440,22 @@ async function handle(req, res) {
     if (!user || !canViewLead(user, lead)) { if (user) json(res, 403, { error: 'Access denied — lead is outside your ownership scope' }); return; }
     const body = await readBody(req);
     if (body.email !== undefined && body.email && !validateEmail(body.email)) { json(res, 422, { error: 'Enter a valid email address.' }); return; }
-    if (body.phone !== undefined && !validatePhone(body.phone)) { json(res, 422, { error: 'Enter a valid phone number.' }); return; }
+    const contactFieldsTouched = ['phone', 'whatsapp_number', 'phone_numbers', 'city'].some(field => body[field] !== undefined);
+    let contactPatch = null;
+    if (contactFieldsTouched) {
+      try { contactPatch = normalizeMemoryContact(body, lead); } catch (error) { json(res, 422, { error: error.message || 'Enter valid phone numbers.' }); return; }
+      if (!contactPatch.phone) { json(res, 422, { error: 'A primary phone number is required.' }); return; }
+    }
     if (body.lead_source !== undefined && !leadSources.some(item => item.name === body.lead_source && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead source.' }); return; }
     if (body.status !== undefined && !leadStatuses.some(item => item.name === body.status && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead status.' }); return; }
     if (applyMemoryLifecycle(user,lead,body)) { ensureCustomerForLead(user, lead); persistState(); json(res,200,{data:leadView(lead)}); return; }
-    const editable = ['full_name', 'phone', 'whatsapp_number', 'email', 'city', 'area', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline', 'lead_source', 'priority', 'next_follow_up_at'];
+    const editable = ['full_name', 'email', 'area', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline', 'lead_source', 'priority', 'next_follow_up_at'];
     editable.forEach(field => { if (body[field] !== undefined) lead[field] = typeof body[field] === 'string' ? safeText(body[field], 240) : body[field]; });
+    if (contactPatch) {
+      Object.assign(lead, contactPatch);
+      const linkedContact = customers.find(item => item.lead_id === lead.id);
+      if (linkedContact) Object.assign(linkedContact, contactPatch, { updated_at: new Date().toISOString() });
+    }
     if (body.financing_required !== undefined) lead.financing_required = Boolean(body.financing_required);
     if (body.status !== undefined) { const linked = customers.find(item => item.lead_id === lead.id); if (linked) linked.customer_status = body.status; }
     if (body.tags !== undefined) { lead.tags = Array.isArray(body.tags) ? body.tags.map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20) : lead.tags; const linkedForTags = customers.find(item => item.lead_id === lead.id); if (linkedForTags) linkedForTags.tags = [...lead.tags]; if (!statusTags.isTerminal(lead.status, lead.tags)) ensureCustomerForLead(user, lead); }
@@ -2249,16 +2467,19 @@ async function handle(req, res) {
     if (user) {
       try {
         const body = await readBody(req);
-        const fullName = safeText(body.full_name, 120); const phone = safeText(body.phone, 32); const email = safeText(body.email, 160).toLowerCase();
+        const fullName = safeText(body.full_name, 120); const email = safeText(body.email, 160).toLowerCase();
+        let contact;
+        try { contact = normalizeMemoryContact(body); } catch (error) { json(res, 422, { error: error.message || 'Enter valid phone numbers.' }); return; }
+        const phone = contact.phone;
         if (!fullName || !phone || !safeText(body.interested_in, 160)) { json(res, 400, { error: 'Full name, phone, and interested in are required' }); return; }
         if (!validatePhone(phone) || (email && !validateEmail(email))) { json(res, 422, { error: 'Enter a valid phone number and email address.' }); return; }
-         const existingContact = findExistingMemoryContact({ fullName, phone, whatsapp: safeText(body.whatsapp_number, 32), email, externalLeadId: safeText(body.external_lead_id || body.meta_lead_id, 160), formId: safeText(body.form_id, 160) });
+         const existingContact = findExistingMemoryContact({ fullName, phone, whatsapp: contact.whatsapp_number, email, externalLeadId: safeText(body.external_lead_id || body.meta_lead_id, 160), formId: safeText(body.form_id, 160) });
          if (existingContact) { json(res, 409, { code: 'DUPLICATE_CONTACT', error: existingContact.customer ? `This contact already exists as a Customer assigned to ${existingContact.customer.assigned_agent || 'Unassigned'}.` : `This contact already exists as a Lead assigned to ${existingContact.lead?.assigned_agent || 'Unassigned'}.`, existingCustomer: existingContact.customer ? customerView(existingContact.customer) : null, existingLead: existingContact.lead ? leadView(existingContact.lead) : null }); return; }
         const requestedAssignedAgentId = user.role === 'sales_agent' ? user.id : body.assigned_agent_id;
         const assigned = users.find(item => item.id === requestedAssignedAgentId && item.status === 'active' && ['sales_agent', 'sales_manager'].includes(item.role) && (user.role === 'super_admin' || item.team_id === user.team_id));
         const source = safeText(body.lead_source || 'Manual Entry', 80); const status = safeText(body.status || 'New', 80);
         if (!leadSources.some(item => item.name === source && item.is_active !== false) || !leadStatuses.some(item => item.name === status && item.is_active !== false)) { json(res, 422, { error: 'Lead source or status is not valid.' }); return; }
-        const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fullName, initials: fullName.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), phone, whatsapp_number: safeText(body.whatsapp_number || phone, 32), email, city: safeText(body.city, 80), area: safeText(body.area, 80), interested_in: safeText(body.interested_in, 160), property_type: safeText(body.property_type, 80), budget: safeText(body.budget, 80), preferred_location: safeText(body.preferred_location, 120), purpose: safeText(body.purpose, 80), buying_timeline: safeText(body.buying_timeline, 80), financing_required: Boolean(body.financing_required), lead_source: source, status, priority: ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : 'Medium', tags: Array.isArray(body.tags) ? body.tags.map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20) : [], assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || user.team_id || null, created_by: user.id, last_contacted_at: 'Not contacted', next_follow_up_at: safeText(body.next_follow_up_at || 'Not scheduled', 80), created_at: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString().slice(0, 10) };
+        const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fullName, initials: fullName.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), ...contact, email, area: safeText(body.area, 80), interested_in: safeText(body.interested_in, 160), property_type: safeText(body.property_type, 80), budget: safeText(body.budget, 80), preferred_location: safeText(body.preferred_location, 120), purpose: safeText(body.purpose, 80), buying_timeline: safeText(body.buying_timeline, 80), financing_required: Boolean(body.financing_required), lead_source: source, status, priority: ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : 'Medium', tags: Array.isArray(body.tags) ? body.tags.map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20) : [], assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || user.team_id || null, created_by: user.id, last_contacted_at: 'Not contacted', next_follow_up_at: safeText(body.next_follow_up_at || 'Not scheduled', 80), created_at: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString().slice(0, 10) };
         leads.unshift(lead); leadActivities.set(lead.id, []); addLeadActivity(lead.id, user.id, 'Lead created', `Lead created by ${user.full_name}`); if (hasActiveMemoryCustomerTag(lead.tags) && !statusTags.isTerminal(lead.status, lead.tags)) ensureCustomerForLead(user, lead); syncTaggedLeadFollowUp(user, lead); persistState(); json(res, 201, { data: leadView(lead) });
       } catch (error) { json(res, 400, { error: error.message }); }
     }
@@ -2308,11 +2529,11 @@ async function handle(req, res) {
       const city = url.searchParams.get('city');
       const dateFrom = url.searchParams.get('dateFrom') || '';
       const dateTo = url.searchParams.get('dateTo') || '';
-      if (q) data = data.filter(customer => [customer.full_name, customer.phone, customer.whatsapp_number, customer.email, customer.city].some(value => String(value || '').toLowerCase().includes(q)));
+      if (q) data = data.filter(customer => [customer.full_name, customer.phone, customer.whatsapp_number, ...(Array.isArray(customer.phone_numbers) ? customer.phone_numbers.map(entry => entry?.number || entry?.normalized_number || '') : []), customer.email, customer.city].some(value => String(value || '').toLowerCase().includes(q)));
       if (status) data = data.filter(customer => customer.customer_status === status);
       if (source) data = data.filter(customer => customer.lead_source === source);
       if (clientType) data = data.filter(customer => clientTypeForPhone(customer.phone || customer.whatsapp_number) === clientType);
-      if (city) data = data.filter(customer => String(customer.city || '').trim().toLowerCase() === String(city).trim().toLowerCase());
+      if (city) data = data.filter(customer => contactGeo.normalizeCity(customer.city, { countryCode: customer.phone_country_code || 'PK' }).key === contactGeo.normalizeCity(city, { countryCode: customer.phone_country_code || 'PK' }).key);
       if (dateFrom || dateTo) data = data.filter(customer => filterDateInRange(customer.created_at, dateFrom, dateTo));
       json(res, 200, { scope: user.role === 'super_admin' ? 'company' : 'team', data: data.map(customerView), meta: { total: data.length, page: 1, pageSize: data.length, totalPages: data.length ? 1 : 0 } });
     }
@@ -2321,7 +2542,7 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && url.pathname === '/api/customers/my') {
     const user = requireAuth(req, res);
-     if (user) { const clientType = url.searchParams.get('clientType'); const city = url.searchParams.get('city'); const dateFrom = url.searchParams.get('dateFrom') || ''; const dateTo = url.searchParams.get('dateTo') || ''; json(res, 200, { scope: 'assigned', data: customers.filter(customer => customer.assigned_agent_id === user.id && (!clientType || clientTypeForPhone(customer.phone || customer.whatsapp_number) === clientType) && (!city || String(customer.city || '').trim().toLowerCase() === String(city).trim().toLowerCase()) && (!(dateFrom || dateTo) || filterDateInRange(customer.created_at, dateFrom, dateTo))).map(customerView) }); }
+     if (user) { const clientType = url.searchParams.get('clientType'); const city = url.searchParams.get('city'); const dateFrom = url.searchParams.get('dateFrom') || ''; const dateTo = url.searchParams.get('dateTo') || ''; json(res, 200, { scope: 'assigned', data: customers.filter(customer => customer.assigned_agent_id === user.id && (!clientType || clientTypeForPhone(customer.phone || customer.whatsapp_number) === clientType) && (!city || contactGeo.normalizeCity(customer.city, { countryCode: customer.phone_country_code || 'PK' }).key === contactGeo.normalizeCity(city, { countryCode: customer.phone_country_code || 'PK' }).key) && (!(dateFrom || dateTo) || filterDateInRange(customer.created_at, dateFrom, dateTo))).map(customerView) }); }
     return;
   }
 
@@ -2340,10 +2561,20 @@ async function handle(req, res) {
     const body = await readBody(req);
     if (body.customer_status !== undefined && !statusTags.isValid(body.customer_status)) { json(res,422,{error:'Invalid customer status.'}); return; }
     if (body.email !== undefined && body.email && !validateEmail(String(body.email))) { json(res, 422, { error: 'Enter a valid email address.' }); return; }
-    if (body.phone !== undefined && !validatePhone(String(body.phone))) { json(res, 422, { error: 'Enter a valid phone number.' }); return; }
+    const contactFieldsTouched = ['phone', 'whatsapp_number', 'phone_numbers', 'city'].some(field => body[field] !== undefined);
+    let contactPatch = null;
+    if (contactFieldsTouched) {
+      try { contactPatch = normalizeMemoryContact(body, customer); } catch (error) { json(res, 422, { error: error.message || 'Enter valid phone numbers.' }); return; }
+      if (!contactPatch.phone) { json(res, 422, { error: 'A primary phone number is required.' }); return; }
+    }
     if(applyMemoryLifecycle(user,findLead(customer.lead_id),body)) {json(res,200,{data:customerView(customer)});return;}
-    const textFields = ['full_name', 'phone', 'whatsapp_number', 'email', 'city', 'area', 'preferred_contact_method', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline'];
+    const textFields = ['full_name', 'email', 'area', 'preferred_contact_method', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline'];
     textFields.forEach(field => { if (body[field] !== undefined) customer[field] = safeText(body[field], field === 'full_name' ? 120 : 240); });
+    if (contactPatch) {
+      Object.assign(customer, contactPatch);
+      const linkedContact = findLead(customer.lead_id);
+      if (linkedContact) Object.assign(linkedContact, contactPatch, { updated_at: new Date().toISOString() });
+    }
     if (body.financing_required !== undefined) customer.financing_required = Boolean(body.financing_required);
     if (body.customer_status !== undefined) { customer.customer_status = body.customer_status; const linked = findLead(customer.lead_id); if (linked) linked.status = body.customer_status; }
     if (Array.isArray(body.tags)) { customer.tags = body.tags.map(tag => safeText(tag, 60)).filter(Boolean).slice(0, 20); const linked = findLead(customer.lead_id); if (linked) linked.tags = [...customer.tags]; }
@@ -2483,11 +2714,22 @@ async function handle(req, res) {
     if (user) {
       const body = await readBody(req);
       const params = new URLSearchParams();
-      ['dateRange', 'teamId', 'agentId', 'leadStatus', 'leadSource', 'followUpStatus', 'clientType', 'city', 'sortBy', 'sortDirection', 'startDate', 'endDate'].forEach(key => { if (body[key] && body[key] !== 'all') params.set(key, String(body[key])); });
+      const activityExport = body.reportSection === 'activity';
+      const exportFilterKeys = activityExport
+        ? ['dateRange', 'teamId', 'agentId', 'startDate', 'endDate']
+        : ['dateRange', 'teamId', 'agentId', 'leadStatus', 'leadSource', 'followUpStatus', 'clientType', 'city', 'sortBy', 'sortDirection', 'startDate', 'endDate'];
+      exportFilterKeys.forEach(key => { if (body[key] && body[key] !== 'all') params.set(key, String(body[key])); });
       const report = salesActivityResponseFor(user, params);
-      const csv = ['Agent,Assigned,Contacted,ART %,Overdue,Closed Won,Not Interested,Last Activity', ...report.agents.map(row => [row.agentName, row.assignedLeads, row.contactedLeads, `${row.responseSlaRatePercent}%`, row.overdueFollowUps, row.closedWonCount, row.notInterestedCount, row.lastActivityAt || ''].map(csvCell).join(','))].join('\n');
+      let csv;
+      if (activityExport) {
+        const totals = (report.activity.byHour || []).reduce((sum, row) => ({ call: sum.call + Number(row.call || 0), meeting: sum.meeting + Number(row.meeting || 0), message: sum.message + Number(row.message || 0), visit: sum.visit + Number(row.visit || 0), followUps: sum.followUps + Number(row.followUps || 0), total: sum.total + Number(row.total || 0) }), { call: 0, meeting: 0, message: 0, visit: 0, followUps: 0, total: 0 });
+        const hourLabel = hour => `${Number(hour) % 12 || 12} ${Number(hour) < 12 ? 'AM' : 'PM'}`;
+        csv = ['Hour,Calls,Meetings,Messages,Visits,Follow-ups,Total', ...(report.activity.byHour || []).map(row => [hourLabel(row.hour), row.call || 0, row.meeting || 0, row.message || 0, row.visit || 0, row.followUps || 0, row.total || 0].map(csvCell).join(',')), ['Working-day total', totals.call, totals.meeting, totals.message, totals.visit, totals.followUps, totals.total].map(csvCell).join(',')].join('\n');
+      } else {
+        csv = ['Agent,Assigned,Contacted,ART %,Overdue,Closed Won,Not Interested,Last Activity', ...report.agents.map(row => [row.agentName, row.assignedLeads, row.contactedLeads, `${row.responseSlaRatePercent}%`, row.overdueFollowUps, row.closedWonCount, row.notInterestedCount, row.lastActivityAt || ''].map(csvCell).join(','))].join('\n');
+      }
       const stamp = new Date().toISOString().slice(0, 10);
-      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="aureum-sales-activity-${stamp}.csv"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Report-Snapshot-Id': report.snapshotId });
+      res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${activityExport ? 'aureum-activity-report' : 'aureum-kpi-report'}-${stamp}.csv"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'X-Report-Snapshot-Id': report.snapshotId });
       res.end(csv);
     }
     return;
@@ -2712,18 +2954,31 @@ async function handle(req, res) {
   refreshFollowUpStatuses();
 
   if (req.method === 'GET' && (url.pathname === '/api/follow-ups' || url.pathname === '/api/follow-ups/my')) {
-    const user = url.pathname.endsWith('/my') ? requireAuth(req, res) : requireRole(req, res, ['super_admin', 'sales_manager', 'hr']);
+    const user = url.pathname.endsWith('/my') ? requireAuth(req, res) : requireRole(req, res, ['super_admin', 'sales_manager', 'project_manager', 'hr']);
     if (user) {
-      let data = uniqueFollowUps(followUps.filter(item => canViewFollowUp(user,item) && (!url.pathname.endsWith('/my') || item.assigned_agent_id === user.id)));
-      const status = url.searchParams.get('status');
+      let paging;
+      try { paging = parsePagination(url.searchParams); }
+      catch (error) {
+        if (error instanceof PaginationValidationError) { json(res, 400, { error: error.message }); return; }
+        throw error;
+      }
+      const requestedDates = ['customStart', 'customEnd', 'selectedDate'].map(name => [name, url.searchParams.get(name) || '']);
+      const invalidDate = requestedDates.find(([, value]) => value && !validateIsoDate(value));
+      if (invalidDate) { json(res, 422, { error: `${invalidDate[0]} must use YYYY-MM-DD.` }); return; }
+      const date = url.searchParams.get('date') || '';
+      if (date && !['all', 'today', 'yesterday', 'tomorrow', 'week', 'month', 'overdue', 'custom'].includes(date)) { json(res, 422, { error: 'Choose a valid follow-up date filter.' }); return; }
+      const authorized = uniqueFollowUps(followUps.filter(item => canViewFollowUp(user,item) && (!url.pathname.endsWith('/my') || item.assigned_agent_id === user.id)));
+      let data = [...authorized];
+      const status = url.searchParams.get('status') || '';
       const type = url.searchParams.get('type');
       const taskType = canonicalTaskType(url.searchParams.get('taskType') || '');
       const taskGroup = String(url.searchParams.get('taskGroup') || '');
       const overdueTask = canonicalTaskType(url.searchParams.get('overdueTask') || '');
       const priority = url.searchParams.get('priority');
+      const agentId = url.searchParams.get('agentId') || '';
+      const leadStatus = url.searchParams.get('leadStatus') || '';
       const clientType = url.searchParams.get('clientType');
       const city = url.searchParams.get('city');
-      const date = url.searchParams.get('date');
       const customStart = url.searchParams.get('customStart') || '';
       const customEnd = url.searchParams.get('customEnd') || '';
       const rangeStart = customStart && customEnd && customEnd < customStart ? customEnd : customStart;
@@ -2734,6 +2989,7 @@ async function handle(req, res) {
       const sortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(requestedSortKey) ? requestedSortKey : 'dueDate';
       const sortDirection = url.searchParams.get('sortDirection') === 'desc' ? 'desc' : 'asc';
       if (status) data = data.filter(item => displayStatus(item) === status);
+      if (agentId) data = data.filter(item => String(item.assigned_agent_id || '') === String(agentId));
       if (type) data = data.filter(item => item.follow_up_type === type);
       if (taskType) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskType);
       if (taskGroup === 'Meeting') data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === 'Meeting');
@@ -2744,14 +3000,26 @@ async function handle(req, res) {
       });
       if (priority) data = data.filter(item => item.priority === priority);
       const followUpContact = item => customers.find(customer => customer.id === item.customer_id || (!item.customer_id && customer.lead_id === item.lead_id)) || {};
+      const followUpLead = item => leads.find(lead => lead.id === (item.lead_id || followUpContact(item).lead_id)) || {};
+      if (leadStatus) data = data.filter(item => statusTags.normalize(followUpContact(item).customer_status || followUpLead(item).status || item.lead_status) === statusTags.normalize(leadStatus));
       if (clientType) data = data.filter(item => clientTypeForPhone(followUpContact(item).phone || followUpContact(item).whatsapp_number) === clientType);
-      if (city) data = data.filter(item => String(followUpContact(item).city || '').trim().toLowerCase() === String(city).trim().toLowerCase());
+      if (city) data = data.filter(item => String(followUpContact(item).city || followUpLead(item).city || '').trim().toLowerCase() === String(city).trim().toLowerCase());
       if (q) data = data.filter(item => [item.customer_name, item.customer_phone, item.assigned_agent, item.notes].some(value => String(value || '').toLowerCase().includes(q)));
-      if (date === 'overdue') data = data.filter(item => item.status === 'Overdue');
+      const todayKey = followUpDates.todayInTimezone();
+      const summarySource = [...data];
+      const summary = {
+        all: summarySource.length,
+        overdue: summarySource.filter(item => displayStatus(item) === 'Overdue').length,
+        today: summarySource.filter(item => item.due_date === todayKey).length,
+        tomorrow: summarySource.filter(item => {
+          const target = new Date(`${todayKey}T12:00:00Z`); target.setUTCDate(target.getUTCDate() + 1);
+          return item.due_date === target.toISOString().slice(0, 10) && !['Completed', 'Cancelled'].includes(displayStatus(item));
+        }).length
+      };
+      if (date === 'overdue') data = data.filter(item => displayStatus(item) === 'Overdue');
       if (selectedDate) data = data.filter(item => item.due_date === selectedDate);
       if (date === 'custom') data = data.filter(item => (!rangeStart || item.due_date >= rangeStart) && (!rangeEnd || item.due_date <= rangeEnd));
-      if (date && !['overdue', 'custom'].includes(date)) {
-        const todayKey = followUpDates.todayInTimezone();
+      if (date && !['all', 'overdue', 'custom'].includes(date)) {
         const target = new Date(`${todayKey}T12:00:00Z`);
         if (date === 'yesterday') target.setUTCDate(target.getUTCDate() - 1);
         if (date === 'tomorrow') target.setUTCDate(target.getUTCDate() + 1);
@@ -2775,7 +3043,35 @@ async function handle(req, res) {
         if (nameOrder) return sortDirection === 'desc' ? -nameOrder : nameOrder;
         return String(left.id).localeCompare(String(right.id)) * (sortDirection === 'desc' ? -1 : 1);
       });
-      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: uniqueFollowUps(data.map(followUpView)) });
+      const facetList = (values, label = value => value) => [...values.entries()].map(([value, count]) => ({ value, label: label(value), count })).sort((left, right) => String(left.label).localeCompare(String(right.label), undefined, { sensitivity: 'base' }));
+      const counts = selector => {
+        const map = new Map();
+        for (const item of authorized) {
+          const selected = selector(item);
+          if (!selected) continue;
+          const values = Array.isArray(selected) ? selected : [selected];
+          for (const value of values) map.set(value, (map.get(value) || 0) + 1);
+        }
+        return map;
+      };
+      const agentLabels = new Map(authorized.filter(item => item.assigned_agent_id).map(item => [String(item.assigned_agent_id), item.assigned_agent || 'Unassigned']));
+      const facets = {
+        agents: facetList(counts(item => String(item.assigned_agent_id || '')), value => agentLabels.get(value) || 'Unassigned'),
+        cities: facetList(counts(item => String(followUpContact(item).city || followUpLead(item).city || '').trim())),
+        clientTypes: facetList(counts(item => clientTypeForPhone(followUpContact(item).phone || followUpContact(item).whatsapp_number)), value => value.charAt(0).toUpperCase() + value.slice(1)),
+        priorities: facetList(counts(item => item.priority || '')),
+        leadStatuses: facetList(counts(item => statusTags.normalize(followUpContact(item).customer_status || followUpLead(item).status || item.lead_status))),
+        statuses: facetList(counts(item => displayStatus(item))),
+        taskGroups: facetList(counts(item => canonicalTaskType(item.next_task_type || item.task_type || item.follow_up_type)))
+      };
+      const total = data.length;
+      const effectivePaging = paging || { page: 1, pageSize: total || 25, offset: 0 };
+      const pageRows = paging ? data.slice(paging.offset, paging.offset + paging.pageSize) : data;
+      const meta = paging ? paginationMeta(effectivePaging, total) : { page: 1, pageSize: effectivePaging.pageSize, total, totalPages: total ? 1 : 0, hasNextPage: false, hasPreviousPage: false };
+      meta.summary = summary;
+      meta.facets = facets;
+      meta.filters = { cities: facets.cities.map(item => item.value), clientTypes: facets.clientTypes.map(item => item.value) };
+      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: pageRows.map(followUpView), meta });
     }
     return;
   }
@@ -2924,8 +3220,20 @@ async function handle(req, res) {
     if (action === 'activity' && req.method === 'GET') { json(res, 200, { data: (followUpActivities.get(item.id) || []).map(memoryFollowUpActivityView) }); return; }
     const body = await readBody(req);
     if (action === 'task-centre' && req.method === 'PATCH') {
-      try { json(res, 200, { data: saveMemoryTaskCentre(user, item, body) }); }
-      catch (error) { json(res, /closed|cancelled|cannot be restored/i.test(error.message || '') ? 409 : 422, { error: error.message }); }
+      try {
+        const suppliedKey = req.headers?.['idempotency-key'] || body.idempotency_key || '';
+        const idempotencyKey = normalizeFollowUpIdempotencyKey(suppliedKey || legacyFollowUpIdempotencyKey(item.id, body));
+        const rawIfMatch = String(req.headers?.['if-match'] || body.expected_updated_at || item.updated_at || '').trim();
+        const expectedUpdatedAt = rawIfMatch.replace(/^W\//i, '').replace(/^"|"$/g, '');
+        const saved = saveMemoryTaskCentre(user, item, body, { idempotencyKey, expectedUpdatedAt });
+        json(res, 200, { data: saved, meta: { idempotentReplay: Boolean(saved.idempotent_replay), commandId: saved.command_id || null } });
+      } catch (error) {
+        const failure = error instanceof FollowUpDomainError
+          ? classifyFollowUpError(error)
+          : createFollowUpDomainError('FOLLOW_UP_VALIDATION_FAILED', error.message || undefined, { cause: error });
+        if (failure.retryable) res.setHeader?.('Retry-After', '2');
+        json(res, failure.status, failure.toResponse());
+      }
       return;
     }
     if (item.cancelled_by_closure && action !== 'notes') {json(res,409,{error:'Cancelled follow-up cannot be restored; create a new follow-up'});return;}
@@ -3041,7 +3349,7 @@ async function initializeDatabase() {
   NEON_WORKSPACE_ID = await NEON_REPOSITORY.workspaceId(NEON_WORKSPACE_LEGACY_ID);
   if (!NEON_WORKSPACE_ID) throw new Error('Aureum CRM workspace is missing; run the database migration before starting the API.');
   AFFILIATE_API = createAffiliateApi({ store: createSqlAffiliateStore(NEON_SQL), json, readBody, createLogin: createAffiliateLogin, passwordPolicySatisfied });
-  RELATIONAL_API = createRelationalApi({ repository: NEON_REPOSITORY, workspaceId: NEON_WORKSPACE_ID, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword, temporaryPasswordExpiry, leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, crmTimezone: CRM_TIMEZONE, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET });
+  RELATIONAL_API = createRelationalApi({ repository: NEON_REPOSITORY, workspaceId: NEON_WORKSPACE_ID, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword, temporaryPasswordExpiry, leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, spreadsheetToRows, crmTimezone: CRM_TIMEZONE, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET });
   // The normalized crm schema is authoritative whenever a database is configured.
   // Do not hydrate the legacy compatibility snapshot here: doing so can load
   // stale users/records and overwrite newer relational data during a cold

@@ -101,7 +101,7 @@ const SCHEMAS = {
   }
 };
 const RECORD_KINDS = Object.freeze(['deals', 'leads', 'visits', 'documents']);
-// Mirrors the column defaults in 044_affiliate_portal.sql so both stores agree.
+// Mirrors the column defaults in 048_affiliate_portal.sql so both stores agree.
 const DEFAULTS = {
   affiliates: { category: 'Active partner', is_existing_partner: true, rebate_percent: 0, budget_status: 'Non allocated' },
   deals: { amount: 0, stage: 'Referred', rebate_percent: null, rebate_status: 'Pending' },

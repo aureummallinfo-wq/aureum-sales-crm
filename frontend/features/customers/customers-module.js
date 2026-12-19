@@ -365,6 +365,39 @@
     state.role = 'SALES_MANAGER';
     try { return renderCustomersForRole(); } finally { state.role = previousRole; }
   };
+  function actionMenu(customer) {
+    const id = escape(customer.id);
+    return `<details class="customer-action-menu"><summary class="table-action" aria-label="Actions for ${escape(customerName(customer))}">Actions <span aria-hidden="true">?</span></summary><div class="customer-action-options"><button data-customer-module-open="${id}">Open profile</button><button data-customer-module-action="edit" data-customer-id="${id}">Edit customer</button><button data-customer-module-action="call" data-customer-id="${id}">Call</button><button data-customer-module-action="whatsapp" data-customer-id="${id}">WhatsApp</button><button data-customer-module-action="note" data-customer-id="${id}">Add note</button><button data-customer-module-action="add-task" data-customer-id="${id}">Add task</button><button data-customer-module-action="task-history" data-customer-id="${id}">Task history</button><button data-customer-module-action="status" data-customer-id="${id}">Change status</button>${customer.lead_id ? `<button data-customer-module-action="lead" data-customer-id="${id}">Open linked lead</button>` : ''}</div></details>`;
+  }
+
+
+  const baseCustomerDrawerRenderer = renderCustomerDrawerModule;
+  renderCustomerDrawerModule = function renderCustomerDrawerWithTaskNavigation() {
+    const html = baseCustomerDrawerRenderer();
+    const customer = currentCustomer();
+    if (!customer || !html.includes('customer-detail-drawer')) return html;
+    const id = escape(customer.id);
+    const taskButtons = `<div class="drawer-section"><div class="drawer-section-label">Client work</div><div class="drawer-action-row"><button class="btn btn-gold btn-sm" data-customer-module-action="add-task" data-customer-id="${id}">Add task</button><button class="btn btn-secondary btn-sm" data-customer-module-action="task-history" data-customer-id="${id}">Task history</button></div></div>`;
+    return html
+      .replace(/<button class="btn btn-secondary btn-sm" data-customer-module-action="follow-up"[^>]*>Schedule follow-up<\/button>/g, '')
+      .replace('>Timeline <span>', '>Task History <span>')
+      .replace('</aside>', `${taskButtons}</aside>`);
+  };
+  const baseCustomerRegistryRenderer = renderCustomersModule;
+  renderCustomersModule = function renderCustomersWithNeedsActionCard() {
+    const html = baseCustomerRegistryRenderer();
+    const records = typeof visibleCustomers === 'function' ? visibleCustomers() : (state.customers?.items || []);
+    const noActivity = records.filter(customer => Boolean(customer.needs_action)).length;
+    return html.replace('<section class="grid grid-4 customer-summary-grid">', `<section class="grid grid-4 customer-summary-grid">${summaryCard('New / No Activity', noActivity, 'Current page - needs first action', noActivity ? 'warning' : '')}`);
+  };
+  document.addEventListener('click', event => {
+    const action = event.target.closest?.('[data-customer-module-action="add-task"], [data-customer-module-action="task-history"]');
+    if (!action) return;
+    event.preventDefault();
+    const id = action.dataset.customerId || '';
+    const customer = (state.customers?.items || []).find(item => String(item.id) === String(id)) || {};
+    window.AureumTaskNavigation?.openForRecord?.({ customerId: id, leadId: customer.lead_id || customer.leadId || '', view: action.dataset.customerModuleAction === 'task-history' ? 'history' : 'add' });
+  });
   window.renderCustomers = renderCustomersModule;
   window.renderCustomerDrawer = renderCustomerDrawerModule;
   window.AureumCustomerFilterEnhancer = () => {

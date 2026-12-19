@@ -1,0 +1,148 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { startApiServer } = require('../helpers/api-test-server');
+
+function requestFor(api, cookie) {
+  return route => api.request(route, { headers: { cookie } });
+}
+
+test('memory Follow-ups list keeps pagination, summary, facets, validation, and Project Manager access server-authoritative', async t => {
+  const api = await startApiServer(t);
+  const adminCookie = await api.login('waqas@aureum.com');
+  const get = requestFor(api, adminCookie);
+
+  const baseline = await get('/api/follow-ups?page=1&pageSize=10');
+  assert.equal(baseline.response.status, 200, baseline.text);
+  const baselineTotal = baseline.body.meta.total;
+  const agentCookie = await api.login('adan@aureum.com');
+  const postAsAgent = (route, body) => api.request(route, {
+    method: 'POST',
+    headers: { cookie: agentCookie, 'content-type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const createdCount = 17;
+  for (let index = 0; index < createdCount; index += 1) {
+    const suffix = String(index).padStart(3, '0');
+    const lead = await postAsAgent('/api/leads', {
+      full_name: `Pagination customer ${suffix}`,
+      phone: `+923101234${suffix}`,
+      email: `pagination-${suffix}@example.test`,
+      interested_in: 'Commercial',
+      city: ['Lahore', 'Karachi', 'Islamabad'][index % 3],
+      tags: ['Contacted']
+    });
+    assert.equal(lead.response.status, 201, lead.text);
+    assert.ok(lead.body.data.customer_id, 'fixture lead must auto-link to a customer');
+
+    const scheduled = await postAsAgent('/api/follow-ups', {
+      customer_id: lead.body.data.customer_id,
+      assigned_agent_id: 'usr_003',
+      follow_up_type: 'General Follow-up',
+      priority: ['Low', 'Medium', 'High'][index % 3],
+      due_date: `2099-01-${String(index + 1).padStart(2, '0')}`,
+      due_time: '10:00',
+      notes: `Pagination contract ${suffix}`
+    });
+    assert.equal(scheduled.response.status, 201, scheduled.text);
+  }
+
+  const expectedTotal = baselineTotal + createdCount;
+
+  const pageOne = await get('/api/follow-ups?page=1&pageSize=10&sortKey=dueDate&sortDirection=asc');
+  const pageTwo = await get('/api/follow-ups?page=2&pageSize=10&sortKey=dueDate&sortDirection=asc');
+  const pageThree = await get('/api/follow-ups?page=3&pageSize=10&sortKey=dueDate&sortDirection=asc');
+
+  for (const result of [pageOne, pageTwo, pageThree]) {
+    assert.equal(result.response.status, 200, result.text);
+    assert.ok(Array.isArray(result.body.data), 'Follow-ups response must expose a data array');
+    assert.ok(result.body.meta, 'Follow-ups response must expose pagination metadata');
+  }
+
+  assert.equal(pageOne.body.data.length, 10, 'pageSize=10 must cap the first page at ten rows');
+  assert.equal(pageTwo.body.data.length, 10, 'pageSize=10 must cap the second page at ten rows');
+  assert.equal(pageThree.body.data.length, expectedTotal - 20, 'the final page must contain the remaining rows');
+  assert.deepEqual(
+    [pageOne.body.meta.page, pageTwo.body.meta.page, pageThree.body.meta.page],
+    [1, 2, 3],
+    'the API must honor the requested page number'
+  );
+  assert.deepEqual(
+    [pageOne.body.meta.pageSize, pageTwo.body.meta.pageSize, pageThree.body.meta.pageSize],
+    [10, 10, 10],
+    'the API must echo the effective page size'
+  );
+  assert.equal(pageOne.body.meta.total, expectedTotal, 'pagination total must describe the full authorized result set');
+  assert.equal(pageTwo.body.meta.total, pageOne.body.meta.total);
+  assert.equal(pageThree.body.meta.total, pageOne.body.meta.total);
+  assert.equal(pageOne.body.meta.totalPages, Math.ceil(expectedTotal / 10));
+  assert.equal(pageOne.body.meta.hasNextPage, true);
+  assert.equal(pageThree.body.meta.hasNextPage, false);
+  assert.equal(pageThree.body.meta.hasPreviousPage, true);
+
+  const ids = [pageOne, pageTwo, pageThree].flatMap(result => result.body.data.map(item => item.id));
+  assert.equal(new Set(ids).size, ids.length, 'stable sorting and offsets must not duplicate rows across pages');
+
+  const selectedDate = '2099-01-01';
+  const selectedDateView = await get(`/api/follow-ups?page=1&pageSize=10&selectedDate=${encodeURIComponent(selectedDate)}`);
+  const overdueView = await get('/api/follow-ups?page=1&pageSize=10&date=overdue');
+  for (const result of [selectedDateView, overdueView]) {
+    assert.equal(result.response.status, 200, result.text);
+    assert.deepEqual(
+      result.body.meta.summary,
+      pageOne.body.meta.summary,
+      'hero summary must be stable across pages and date views'
+    );
+    assert.deepEqual(
+      result.body.meta.facets,
+      pageOne.body.meta.facets,
+      'facets must describe the full authorized scope rather than the current page/date view'
+    );
+  }
+  assert.deepEqual(pageTwo.body.meta.summary, pageOne.body.meta.summary, 'hero summary must not change on page 2');
+  assert.deepEqual(pageThree.body.meta.summary, pageOne.body.meta.summary, 'hero summary must not change on page 3');
+  assert.deepEqual(pageTwo.body.meta.facets, pageOne.body.meta.facets, 'facets must not change on page 2');
+  assert.deepEqual(pageThree.body.meta.facets, pageOne.body.meta.facets, 'facets must not change on page 3');
+
+  for (const facet of ['agents', 'cities', 'clientTypes', 'priorities', 'leadStatuses', 'statuses', 'taskGroups']) {
+    assert.ok(Array.isArray(pageOne.body.meta.facets[facet]), `meta.facets.${facet} must be an array`);
+    assert.ok(pageOne.body.meta.facets[facet].length > 0, `meta.facets.${facet} must contain authorized values`);
+  }
+
+  const invalidSelectedDate = await get('/api/follow-ups?page=1&pageSize=10&selectedDate=2026-02-30');
+  assert.equal(invalidSelectedDate.response.status, 422, invalidSelectedDate.text);
+  assert.match(invalidSelectedDate.body.error, /selectedDate.*YYYY-MM-DD/i);
+
+  const invalidCustomStart = await get('/api/follow-ups?page=1&pageSize=10&date=custom&customStart=not-a-date&customEnd=2026-10-09');
+  assert.equal(invalidCustomStart.response.status, 422, invalidCustomStart.text);
+  assert.match(invalidCustomStart.body.error, /customStart.*YYYY-MM-DD/i);
+
+  const invalidCustomEnd = await get('/api/follow-ups?page=1&pageSize=10&date=custom&customStart=2026-10-08&customEnd=2026-02-30');
+  assert.equal(invalidCustomEnd.response.status, 422, invalidCustomEnd.text);
+  assert.match(invalidCustomEnd.body.error, /customEnd.*YYYY-MM-DD/i);
+
+  const createProjectManager = await api.request('/api/users', {
+    method: 'POST',
+    headers: { cookie: adminCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      fullName: 'Follow-up Contract Project Manager',
+      email: 'followup-contract-pm@example.test',
+      phone: '03001234569',
+      role: 'project_manager',
+      teamId: 'team_a',
+      status: 'Active',
+      sendAccessEmail: false,
+      requirePasswordChangeOnFirstLogin: false,
+      temporaryPassword: 'FollowupProject1!'
+    })
+  });
+  assert.equal(createProjectManager.response.status, 201, createProjectManager.text);
+
+  const projectManagerCookie = await api.login('followup-contract-pm@example.test', 'FollowupProject1!');
+  const projectManagerView = await api.request('/api/follow-ups?page=1&pageSize=10', {
+    headers: { cookie: projectManagerCookie }
+  });
+  assert.equal(projectManagerView.response.status, 200, projectManagerView.text);
+  assert.equal(projectManagerView.body.scope, 'team');
+  assert.ok(projectManagerView.body.meta.total > 0, 'Project Manager must receive permitted team follow-ups');
+  assert.ok(Array.isArray(projectManagerView.body.meta.facets.agents));
+});

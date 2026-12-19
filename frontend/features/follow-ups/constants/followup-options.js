@@ -16,7 +16,7 @@
     recentTaskTypes: ['Call', 'Meeting', 'Message', 'Closed Won'],
     nextTaskTypes: ['Call', 'Meeting', 'Message'],
     meetingRecentSubtypes: ['Company', 'Outside', 'Video Meeting'],
-    meetingNextSubtypes: ['Meet Client', 'Follow-up', 'Not Interested Client'],
+    meetingNextSubtypes: ['Arrange Meeting', 'Meet Client', 'Follow-up', 'Not Interested Client'],
     meetingEvidenceRequired: ['Outside', 'Video Meeting'],
     // Priority order: the hottest opportunities are intentionally first.
     temperatures: ['Very Hot', 'Hot', 'Moderate', 'Cold', 'Very Cold'],

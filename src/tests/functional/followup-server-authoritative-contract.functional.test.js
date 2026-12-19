@@ -1,0 +1,182 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { PGlite } = require('@electric-sql/pglite');
+const { createNeonRepository } = require('../../../backend/db/neon-repository');
+
+const TIMEZONE = 'Asia/Karachi';
+
+function pakistanDate(offsetDays = 0) {
+  const instant = new Date(Date.now() + offsetDays * 24 * 60 * 60 * 1000);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(instant);
+  const values = Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function dueAt(offsetDays, time = '10:00') {
+  return `${pakistanDate(offsetDays)}T${time}:00+05:00`;
+}
+
+test('follow-up pages expose stable database totals, complete facets, and computed status filters', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  const migration = name => fs.readFileSync(path.join(__dirname, '../../../db/migrations', name), 'utf8');
+  await db.exec(migration('002_production_crm_schema.sql').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', ''));
+  await db.exec(migration('003_workspace_settings.sql'));
+  await db.exec(migration('012_opportunity_closure.sql'));
+
+  const sql = { query: async (text, params) => (await db.query(text, params)).rows };
+  const repository = createNeonRepository(sql);
+  const [workspace] = await sql.query("INSERT INTO crm.workspaces (name,legacy_id) VALUES ('Follow-up contract','followup-contract') RETURNING id");
+  const [team] = await sql.query("INSERT INTO crm.teams (workspace_id,legacy_id,name) VALUES ($1,'sales','Sales') RETURNING id", [workspace.id]);
+  const [newStatus] = await sql.query("INSERT INTO crm.lead_statuses (workspace_id,legacy_id,name,slug) VALUES ($1,'new','New','new') RETURNING id", [workspace.id]);
+  const [contactedStatus] = await sql.query("INSERT INTO crm.lead_statuses (workspace_id,legacy_id,name,slug) VALUES ($1,'contacted','Contacted','contacted') RETURNING id", [workspace.id]);
+  const statusIds = [newStatus.id, contactedStatus.id];
+  const cities = ['Lahore', 'Karachi', 'Islamabad', 'Faisalabad'];
+  const agentRows = [];
+  for (let index = 0; index < 4; index += 1) {
+    const [agent] = await sql.query(`INSERT INTO crm.users
+      (workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id)
+      VALUES ($1,$2,$3,$4,'test','sales_agent',$5) RETURNING id`,
+    [workspace.id, `agent-${index + 1}`, `agent-${index + 1}@example.test`, `Agent ${index + 1}`, team.id]);
+    agentRows.push(agent);
+  }
+
+  const priorities = ['Low', 'Medium', 'High', 'VIP'];
+  const taskTypes = ['Call', 'Message', 'Meeting'];
+  for (let index = 0; index < 68; index += 1) {
+    const agentIndex = Math.floor(index / 17);
+    const agent = agentRows[agentIndex];
+    const legacySuffix = String(index).padStart(3, '0');
+    const [lead] = await sql.query(`INSERT INTO crm.leads
+      (workspace_id,legacy_id,full_name,phone,city,status_id,priority,assigned_agent_id,assigned_team_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, [
+      workspace.id,
+      `lead-${legacySuffix}`,
+      `Customer ${legacySuffix}`,
+      `0300${String(index).padStart(7, '0')}`,
+      cities[agentIndex],
+      statusIds[index % statusIds.length],
+      priorities[index % priorities.length],
+      agent.id,
+      team.id
+    ]);
+    const [customer] = await sql.query(`INSERT INTO crm.customers
+      (workspace_id,legacy_id,lead_id,full_name,phone,assigned_agent_id,assigned_team_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [
+      workspace.id,
+      `customer-${legacySuffix}`,
+      lead.id,
+      `Customer ${legacySuffix}`,
+      `0300${String(index).padStart(7, '0')}`,
+      agent.id,
+      team.id
+    ]);
+
+    let status = 'Pending';
+    let completedAt = null;
+    let schedule = dueAt(agentIndex + 1);
+    let metadata = {};
+    if (index === 0) schedule = dueAt(-1);
+    if (index === 1) {
+      status = 'Completed';
+      schedule = dueAt(0, '12:00');
+      completedAt = new Date().toISOString();
+    }
+    if (index === 2) {
+      status = 'Rescheduled';
+      schedule = dueAt(1, '14:30');
+      metadata = { outcome: 'Contacted' };
+    }
+    const taskType = taskTypes[index % taskTypes.length];
+    metadata = { task_type: taskType, ...metadata };
+    await sql.query(`INSERT INTO crm.follow_ups
+      (workspace_id,legacy_id,lead_id,customer_id,assigned_agent_id,assigned_team_id,follow_up_type,due_at,priority,status,metadata,completed_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12)`, [
+      workspace.id,
+      `followup-${legacySuffix}`,
+      lead.id,
+      customer.id,
+      agent.id,
+      team.id,
+      taskType,
+      schedule,
+      priorities[index % priorities.length],
+      status,
+      JSON.stringify(metadata),
+      completedAt
+    ]);
+  }
+
+  const user = { id: 'super-admin', role: 'super_admin', workspace_id: workspace.id };
+  const page = (pageNumber, options = {}) => repository.listFollowUps({
+    workspaceId: workspace.id,
+    user,
+    notify: false,
+    pagination: { page: pageNumber, pageSize: 25, offset: (pageNumber - 1) * 25 },
+    ...options
+  });
+
+  const [pageOne, pageTwo, pageThree, tomorrowView, overdueView] = await Promise.all([
+    page(1),
+    page(2),
+    page(3),
+    page(1, { dateFilter: 'tomorrow' }),
+    page(1, { dateFilter: 'overdue' })
+  ]);
+
+  assert.deepEqual([pageOne.rows.length, pageTwo.rows.length, pageThree.rows.length], [25, 25, 18]);
+  assert.equal(pageOne.meta.total, 68);
+  assert.equal(pageTwo.meta.total, 68);
+  assert.equal(pageThree.meta.total, 68);
+
+  const [truth] = await sql.query(`SELECT
+    COUNT(*)::integer AS all_count,
+    COUNT(*) FILTER (WHERE status NOT IN ('Completed','Cancelled') AND completed_at IS NULL AND due_at <= now())::integer AS overdue_count,
+    COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date)::integer AS today_count,
+    COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date+1 AND status NOT IN ('Completed','Cancelled'))::integer AS tomorrow_count
+    FROM crm.follow_ups WHERE workspace_id=$1 AND deleted_at IS NULL`, [workspace.id]);
+  const expectedSummary = {
+    all: truth.all_count,
+    overdue: truth.overdue_count,
+    today: truth.today_count,
+    tomorrow: truth.tomorrow_count
+  };
+  for (const result of [pageOne, pageTwo, pageThree, tomorrowView, overdueView]) {
+    assert.deepEqual(result.meta.summary, expectedSummary, 'hero totals must not depend on page or selected date bucket');
+  }
+  assert.equal(tomorrowView.meta.total, expectedSummary.tomorrow);
+  assert.equal(overdueView.meta.total, expectedSummary.overdue);
+
+  const pageOneAgentIds = new Set(pageOne.rows.map(row => row.assigned_agent_id));
+  assert.equal(pageOneAgentIds.has('agent-4'), false, 'test fixture keeps Agent 4 outside page 1');
+  const expectedAgentFacets = ['agent-1', 'agent-2', 'agent-3', 'agent-4'];
+  assert.deepEqual(pageOne.meta.facets.agents.map(facet => facet.value), expectedAgentFacets);
+  assert.deepEqual(pageOne.meta.facets.agents.map(facet => facet.count), [17, 17, 17, 17]);
+  assert.deepEqual(pageOne.meta.facets.cities.map(facet => facet.value).sort(), [...cities].sort());
+  for (const result of [pageThree, tomorrowView, overdueView]) {
+    assert.deepEqual(result.meta.facets, pageOne.meta.facets, 'facets must be authorized-scope values, not current-page values');
+  }
+  for (const key of ['agents', 'cities', 'clientTypes', 'priorities', 'leadStatuses', 'statuses', 'taskGroups']) {
+    assert.ok(Array.isArray(pageOne.meta.facets[key]), `missing ${key} facet`);
+    assert.ok(pageOne.meta.facets[key].length > 0, `${key} facet should contain database values`);
+  }
+
+  const overdueStatus = await page(1, { status: 'Overdue' });
+  assert.equal(overdueStatus.meta.total, 1);
+  assert.deepEqual(overdueStatus.rows.map(row => [row.id, row.lifecycle_status, row.status]), [
+    ['followup-000', 'Pending', 'Overdue']
+  ]);
+
+  const contactedStatusResult = await page(1, { status: 'Contacted' });
+  assert.equal(contactedStatusResult.meta.total, 1);
+  assert.deepEqual(contactedStatusResult.rows.map(row => [row.id, row.lifecycle_status, row.status]), [
+    ['followup-002', 'Rescheduled', 'Contacted']
+  ]);
+});

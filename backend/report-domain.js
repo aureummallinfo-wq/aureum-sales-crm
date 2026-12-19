@@ -52,6 +52,74 @@ function canonicalActivityKey(value) {
   return 'unmapped';
 }
 
+function activityMetadata(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value.metadata : null;
+  if (!source) return {};
+  if (typeof source === 'object' && !Array.isArray(source)) return source;
+  try {
+    const parsed = JSON.parse(String(source));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function workingActivityClassification(value) {
+  const activity = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const rawType = activity.activity_type || activity.activityType || value;
+  const type = normalizeText(rawType);
+  const metadata = activityMetadata(activity);
+  const taskType = normalizeText(metadata.task_type);
+  const action = normalizeText(metadata.task_action);
+  const subtype = normalizeText(metadata.task_subtype);
+  const outcome = normalizeText(metadata.task_outcome);
+  const terminal = normalizeText(metadata.terminal_status);
+
+  const administrativeEvent = /\b(profile created|lead created|lead assigned|assigned|reassigned|status|tags? updated|import(?:ed)?|sync(?:ed)?|note added|scheduled|reminder|booking|duplicate webhook received)\b/.test(type)
+    || /^(?:follow up|followup) (?:created|updated|rescheduled|combined|cancelled|canceled|missed|overdue|due|deleted|restored)$/.test(type)
+    || /^(?:lead|customer) (?:updated|imported|merged|deleted)$/.test(type);
+  if (administrativeEvent) {
+    return { key: 'excluded', reason: 'system_or_scheduled' };
+  }
+  if (terminal || taskType === 'closed won' || type === 'closed won') return { key: 'excluded', reason: 'terminal' };
+  if (taskType === 'call') return { key: 'call', reason: 'task_metadata' };
+  if (taskType === 'message') return { key: 'message', reason: 'task_metadata' };
+  if (['follow up', 'follow ups', 'followup'].includes(taskType)) return { key: 'follow_ups', reason: 'task_metadata' };
+  if (taskType === 'meeting') {
+    if (action === 'arrange meeting' || subtype === 'not interested client' || outcome === 'not interested') {
+      return { key: 'excluded', reason: 'scheduled_or_terminal_meeting' };
+    }
+    if (/\b(outside|outdoor|site visit|client visit|meet client|visit completed)\b/.test(subtype)) {
+      return { key: 'meet_client', reason: 'task_metadata' };
+    }
+    return { key: 'arrange_meeting', reason: 'task_metadata' };
+  }
+
+  if (/\bcustomer contacted\b/.test(type)) return { key: 'follow_ups', reason: 'legacy_contact' };
+  if (/\b(call|phone)\b/.test(type)) return { key: 'call', reason: 'legacy_type' };
+  if (/\b(message|whatsapp|sms|email|catalog|catalogue)\b/.test(type)) return { key: 'message', reason: 'legacy_type' };
+  if (/\b(outside|outdoor|site visit|client visit|meet client|visit completed)\b/.test(type)) return { key: 'meet_client', reason: 'legacy_type' };
+  if (/\b(meeting|meet)\b/.test(type)) return { key: 'arrange_meeting', reason: 'legacy_type' };
+  if (/\b(follow up|followup|payment plan)\b/.test(type)) return { key: 'follow_ups', reason: 'legacy_type' };
+  return { key: 'unmapped', reason: 'unknown' };
+}
+
+function canonicalWorkingActivityKey(value) {
+  const key = workingActivityClassification(value).key;
+  return ['call', 'message', 'arrange_meeting', 'meet_client', 'follow_ups'].includes(key) ? key : 'unmapped';
+}
+
+function uniqueSourceActivities(activities = []) {
+  const seen = new Set();
+  return activities.filter((activity, index) => {
+    const id = String(activity?.id || '').trim();
+    if (!id) return true;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
 function qualifyingContactActivity(value) {
   return canonicalActivityKey(value) !== 'unmapped';
 }
@@ -190,16 +258,40 @@ function activityMetrics(activities = [], leads = [], { slaSeconds = RESPONSE_SL
 }
 
 function hourlyActivity(activities = [], { timezone = REPORT_TIMEZONE, startHour = WORKING_HOURS.start, endHour = WORKING_HOURS.end } = {}) {
+  return workingActivitySnapshot(activities, { timezone, startHour, endHour }).rows;
+}
+
+function workingActivitySnapshot(activities = [], { timezone = REPORT_TIMEZONE, startHour = WORKING_HOURS.start, endHour = WORKING_HOURS.end } = {}) {
   const formatter = new Intl.DateTimeFormat('en-US', { timeZone: timezone, hour: '2-digit', hourCycle: 'h23' });
   const rows = Array.from({ length: endHour - startHour }, (_, index) => ({ hour: startHour + index, call: 0, meeting: 0, message: 0, visit: 0, followUps: 0, total: 0 }));
-  for (const activity of activities) {
+  const sourceActivities = uniqueSourceActivities(activities);
+  let outsideWorkingHoursTotal = 0;
+  let unmappedTotal = 0;
+  let excludedSystemEventTotal = 0;
+  let invalidTimestampTotal = 0;
+  for (const activity of sourceActivities) {
+    const classification = workingActivityClassification(activity);
+    if (classification.key === 'excluded') {
+      excludedSystemEventTotal += 1;
+      continue;
+    }
+    if (classification.key === 'unmapped') {
+      unmappedTotal += 1;
+      continue;
+    }
     const occurredAt = activity.created_at || activity.createdAt || activity.occurredAt;
     const date = new Date(occurredAt);
-    if (!Number.isFinite(date.getTime())) continue;
+    if (!Number.isFinite(date.getTime())) {
+      invalidTimestampTotal += 1;
+      continue;
+    }
     const hour = Number(formatter.formatToParts(date).find(part => part.type === 'hour')?.value);
     const row = rows.find(item => item.hour === hour);
-    if (!row) continue;
-    const key = canonicalActivityKey(activity.activity_type || activity.activityType);
+    if (!row) {
+      outsideWorkingHoursTotal += 1;
+      continue;
+    }
+    const key = classification.key;
     if (key === 'call') row.call += 1;
     else if (key === 'message') row.message += 1;
     else if (key === 'arrange_meeting') row.meeting += 1;
@@ -208,7 +300,22 @@ function hourlyActivity(activities = [], { timezone = REPORT_TIMEZONE, startHour
     else continue;
     row.total += 1;
   }
-  return rows;
+  const workingTotal = rows.reduce((sum, row) => sum + row.total, 0);
+  return {
+    rows,
+    workingTotal,
+    inputSourceEventTotal: activities.length,
+    uniqueSourceEventTotal: sourceActivities.length,
+    rawSourceEventTotal: activities.length,
+    mappedSourceEventTotal: workingTotal + outsideWorkingHoursTotal,
+    outsideWorkingHoursTotal,
+    unmappedTotal,
+    excludedSystemEventTotal,
+    invalidTimestampTotal,
+    exactDuplicateIdTotal: Math.max(0, activities.length - sourceActivities.length),
+    duplicateSourceEventTotal: Math.max(0, activities.length - sourceActivities.length),
+    workingWindow: { timezone, startHour, endHour, startLocal: `${String(startHour).padStart(2, '0')}:00`, endLocal: `${String(endHour).padStart(2, '0')}:00` }
+  };
 }
 
 function sortAgentRows(rows = [], sortBy = 'overdue', direction = 'desc') {
@@ -250,11 +357,13 @@ module.exports = {
   ReportFilterError,
   activityMetrics,
   canonicalActivityKey,
+  canonicalWorkingActivityKey,
   hourlyActivity,
   qualifyingContactActivity,
   reportDateBounds,
   roundPercent,
   snapshotIdentity,
   sortAgentRows,
+  workingActivitySnapshot,
   validateReportFilters
 };
