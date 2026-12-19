@@ -47,6 +47,10 @@ test('IP identity ignores untrusted forwarding headers and policies separate exp
   assert.equal(clientAddress(request, true), '203.0.113.7');
   assert.equal(ratePolicy(request, '/api/auth/login', null).name, 'login');
   assert.equal(ratePolicy(request, '/api/leads/import', { id: 'user' }).name, 'bulk');
+  const leadBankSearch = ratePolicy({ method: 'GET' }, '/api/lead-bank/search', { id: 'user' });
+  assert.equal(leadBankSearch.name, 'lead-bank-search');
+  assert.equal(leadBankSearch.limit, 60);
+  assert.equal(leadBankSearch.identity, 'user');
   assert.equal(ratePolicy({ method: 'GET' }, '/api/reports/export', { id: 'user' }).name, 'bulk');
   assert.equal(ratePolicy(request, '/api/leads', { id: 'user' }).name, 'write');
 });
