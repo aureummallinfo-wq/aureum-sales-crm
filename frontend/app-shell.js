@@ -7,6 +7,26 @@ const icons = {
 };
 const icon = (name) => `<span class="nav-icon" aria-hidden="true">${icons[name] || '&#8226;'}</span>`;
 
+// HR routes must be known before authentication boot resolves the current URL.
+// Feature modules may render these screens, but the application shell remains the
+// single owner of URL-to-screen routing and baseline authorization.
+const HR_ROUTE_PATHS = Object.freeze({
+  'hr-overview': '/hr',
+  'hr-employees': '/hr/employees',
+  'hr-roster': '/hr/roster',
+  'hr-attendance': '/hr/attendance',
+  'hr-corrections': '/hr/corrections',
+  'hr-overtime': '/hr/overtime',
+  'hr-shift-swaps': '/hr/shift-swaps',
+  'hr-leave': '/hr/leave',
+  'hr-leave-quotas': '/hr/leave-quotas',
+  'hr-payroll': '/hr/payroll',
+  'hr-reports': '/hr/reports',
+  'hr-devices': '/hr/devices'
+});
+const HR_SCREEN_IDS = Object.freeze(Object.keys(HR_ROUTE_PATHS));
+window.AureumHrRouteRegistry = Object.freeze({ paths: HR_ROUTE_PATHS, screens: HR_SCREEN_IDS });
+
 const routePermissions = {
   dashboard: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   leads: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
@@ -16,6 +36,18 @@ const routePermissions = {
   customers: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   'follow-ups': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   tasks: ['SALES_AGENT', 'HR'],
+  'hr-overview': ['SUPER_ADMIN', 'HR'],
+  'hr-employees': ['SUPER_ADMIN', 'HR'],
+  'hr-roster': ['SUPER_ADMIN', 'HR'],
+  'hr-attendance': ['SUPER_ADMIN', 'HR'],
+  'hr-corrections': ['SUPER_ADMIN', 'HR'],
+  'hr-overtime': ['SUPER_ADMIN', 'HR'],
+  'hr-shift-swaps': ['SUPER_ADMIN', 'HR'],
+  'hr-leave': ['SUPER_ADMIN', 'HR'],
+  'hr-leave-quotas': ['SUPER_ADMIN', 'HR'],
+  'hr-payroll': ['SUPER_ADMIN', 'HR'],
+  'hr-reports': ['SUPER_ADMIN', 'HR'],
+  'hr-devices': ['SUPER_ADMIN', 'HR'],
   reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'],
   'meta-inbox': ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
   agents: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
@@ -46,7 +78,7 @@ function reportSectionForLocation(pathname = window.location?.pathname || '', se
   }
   return 'activity';
 }
-const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'lead-bank': '/lead-bank', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', reports: REPORT_SECTION_PATHS.activity, agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings' };
+const routePaths = { dashboard: '/dashboard', leads: '/all-leads', 'my-leads': '/my-leads', 'lead-bank': '/lead-bank', 'meta-inbox': '/meta-inbox', 'add-lead': '/add-lead', customers: '/customers', 'follow-ups': '/follow-ups', tasks: '/tasks', reports: REPORT_SECTION_PATHS.activity, agents: '/users', 'access-control': '/access-control', 'my-account': '/my-account', 'change-password': '/change-password', 'access-denied': '/access-denied', settings: '/settings', ...(window.AureumHrRouteRegistry?.paths || {}) };
 const screenForPath = Object.fromEntries(Object.entries(routePaths).map(([screen, path]) => [path, screen]));
 screenForPath['/reports'] = 'reports';
 REPORT_NAV_SECTIONS.forEach(section => { screenForPath[section.path] = 'reports'; });
@@ -191,6 +223,9 @@ function renderPortalContent() {
   // Evaluate only the active screen. A dashboard rendering error must not
   // execute again when a user opens a healthy screen such as Customers.
   try {
+    if (HR_SCREEN_IDS.includes(state.screen)) {
+      return `<section class="card card-pad"><div class="eyebrow">HR Portal</div><h1>Preparing HR workspace</h1><p class="page-subtitle">Loading the protected HR screen…</p></section>`;
+    }
     switch (state.screen) {
       case 'leads': return renderLeads(false);
       case 'my-leads': return renderLeads(true);
@@ -962,7 +997,10 @@ function render() {
   if (!state.authUser || state.screen === 'login') { app.innerHTML = renderLogin(); bind(); return; }
   if (state.screen !== 'unauthorized' && !canAccess(state.screen)) { state.deniedPath = state.screen; state.screen = 'unauthorized'; }
   if (state.screen === 'unauthorized') { app.innerHTML = layout(renderAccessDenied()); syncSidebarCollapsedDom(); bind(); return; }
-  const content = renderPortalContent();
+  // Feature modules can register a page renderer, while the shell retains
+  // lifecycle, layout, access-denied, and event-binding responsibility.
+  const contentRenderer = typeof window.renderPortalContent === 'function' ? window.renderPortalContent : renderPortalContent;
+  const content = contentRenderer();
   app.innerHTML = layout(content);
   syncSidebarCollapsedDom();
   bind();
