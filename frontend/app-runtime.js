@@ -116,6 +116,7 @@ function navigate(screen) {
   if (screen === 'add-lead' || screen === 'leads') window.loadLeadAgents?.();
   if (screen === 'customers') loadCustomers();
   if (screen === 'follow-ups') loadFollowups();
+  if (screen === 'lead-bank') window.loadLeadBank?.();
 }
 
 function bind() {
@@ -181,6 +182,7 @@ async function initializePortal() {
   if (state.authUser && state.screen === 'my-leads') loadLeads(true);
   if (state.authUser && (state.screen === 'add-lead' || state.screen === 'leads')) window.loadLeadAgents?.();
   if (state.authUser && state.screen === 'customers') loadCustomers();
+  if (state.authUser && state.screen === 'lead-bank') window.loadLeadBank?.();
   if (state.authUser) loadFollowups();
 }
 

@@ -111,10 +111,12 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (roles.includes(user.role)) return true;
     deny(res); return false;
   }
-  function strictRole(user, roles, res) {
+  function strictRole(user, roles, res, screen = '') {
     if (!user) { unauthenticated(res); return false; }
-    if (roles.includes(user.role)) return true;
-    deny(res); return false;
+    if (!roles.includes(user.role) || (screen && !canAccessScreen(user, screen))) {
+      deny(res); return false;
+    }
+    return true;
   }
   async function cleanupExpiredFollowUpEvidence() {
     if (!followUpEvidenceStorage || !repository.claimExpiredFollowUpEvidence || !repository.purgeDeletedFollowUpEvidence) return;
@@ -580,7 +582,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (pathname === '/api/lead-bank/import/preview' && req.method === 'POST') {
-      if (!role(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
       try {
         const parsed = parseLeadBankWorkbook(await readBodyLimited(req, 15_000_000));
         const reviewRows = parsed.preview.rows
@@ -604,7 +606,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (pathname === '/api/lead-bank/import/commit' && req.method === 'POST') {
-      if (!role(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
       if (typeof repository.createLeadBankImportBatch !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
       try {
         const parsed = parseLeadBankWorkbook(await readBodyLimited(req, 15_000_000));
@@ -626,14 +628,14 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (pathname === '/api/lead-bank/import-batches' && req.method === 'GET') {
-      if (!role(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
       if (typeof repository.listLeadBankImportBatches !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
       return json(res, 200, { data: await repository.listLeadBankImportBatches(workspaceId) });
     }
 
     const leadBankPublish = pathname.match(/^\/api\/lead-bank\/import-batches\/([^/]+)\/publish$/);
     if (leadBankPublish && req.method === 'POST') {
-      if (!role(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
       if (typeof repository.publishLeadBankBatch !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
       try {
         const data = await repository.publishLeadBankBatch(workspaceId, user, leadBankPublish[1]);
@@ -647,7 +649,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (pathname === '/api/lead-bank/search' && req.method === 'GET') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent'], res, 'lead-bank')) return true;
+      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'], res, 'lead-bank')) return true;
       if (typeof repository.searchLeadBank !== 'function') return json(res, 503, { error: 'Lead Bank search is unavailable.' });
       const query = safeText(url.searchParams.get('q'), 80);
       const membershipCandidate = normalizeMembershipNo(query);
@@ -684,7 +686,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
     const leadBankClaim = pathname.match(/^\/api\/lead-bank\/([^/]+)\/claim$/);
     if (leadBankClaim && req.method === 'POST') {
-      if (!role(user, ['sales_agent'], res, 'lead-bank')) return true;
+      if (!strictRole(user, ['sales_agent'], res, 'lead-bank')) return true;
       if (typeof repository.claimLeadBankRecord !== 'function') return json(res, 503, { error: 'Lead Bank claiming is unavailable.' });
       const body = await readBody(req);
       const authorization = verifyLeadBankClaimToken(body.claim_token || body.claimToken);

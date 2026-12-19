@@ -121,6 +121,20 @@ test('Lead Bank relational flow stages, publishes and atomically claims without 
   assert.ok(phoneMatches.every(row => row.sharedPhoneCount === 2));
   assert.ok(phoneMatches.every(row => row.maskedPhone === '*** *** 4567'));
 
+  const membershipMatches = await repository.searchLeadBank(workspace.id, agentA, { membershipNo: 'S-100' });
+  assert.equal(membershipMatches.length, 1);
+  assert.equal(membershipMatches[0].sharedPhoneCount, 2, 'membership search must surface a shared phone');
+  await assert.rejects(
+    repository.claimLeadBankRecord(workspace.id, agentA, {
+      recordId: membershipMatches[0].id,
+      expectedVersion: membershipMatches[0].version,
+      matchedPhoneE164: null,
+      allowSharedPhone: false,
+      idempotencyKey: 'claim-membership-shared-001'
+    }),
+    /LEAD_BANK_SHARED_PHONE_CONFIRMATION_REQUIRED/
+  );
+
   await assert.rejects(
     repository.claimLeadBankRecord(workspace.id, agentA, {
       recordId: phoneMatches[0].id,

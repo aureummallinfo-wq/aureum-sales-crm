@@ -986,6 +986,7 @@ window.addEventListener('popstate', () => {
   render();
   if (state.screen === 'leads') loadLeads(false);
   if (state.screen === 'my-leads') loadLeads(true);
+  if (state.screen === 'lead-bank') window.loadLeadBank?.();
   if (state.screen === 'meta-inbox') window.loadMetaIntake?.();
   if (state.screen === 'customers') loadCustomers();
   if (state.screen === 'follow-ups') loadFollowups();

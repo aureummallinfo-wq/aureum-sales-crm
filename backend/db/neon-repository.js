@@ -3820,17 +3820,22 @@ function createNeonRepository(sql) {
                    AND bank_phone.lead_bank_record_id=r.id
                    AND bank_phone.searchable
               ) AS existing_crm_contact,
-              CASE WHEN $3::text IS NULL THEN 0 ELSE (
+              (
                 SELECT count(DISTINCT shared.lead_bank_record_id)::integer
-                  FROM crm.lead_bank_phones shared
-                  JOIN crm.lead_bank_records sr ON sr.id=shared.lead_bank_record_id
-                 WHERE shared.workspace_id=$1
+                  FROM crm.lead_bank_phones selected_phone
+                  JOIN crm.lead_bank_phones shared
+                    ON shared.workspace_id=selected_phone.workspace_id
                    AND shared.searchable
-                   AND shared.normalized_e164=$3
+                   AND shared.normalized_e164=selected_phone.normalized_e164
+                  JOIN crm.lead_bank_records sr
+                    ON sr.id=shared.lead_bank_record_id
                    AND sr.workspace_id=$1
                    AND sr.state='available'
                    AND sr.qa_status='ready'
-              ) END AS shared_phone_count
+                 WHERE selected_phone.workspace_id=$1
+                   AND selected_phone.lead_bank_record_id=r.id
+                   AND selected_phone.searchable
+              ) AS shared_phone_count
          FROM crm.lead_bank_records r
          LEFT JOIN crm.leads linked ON linked.id=r.crm_lead_id
          LEFT JOIN LATERAL (

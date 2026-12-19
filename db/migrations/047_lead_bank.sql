@@ -263,7 +263,9 @@ BEGIN
     RAISE EXCEPTION 'LEAD_BANK_STALE_VERSION';
   END IF;
 
-  IF input_matched_phone_e164 IS NOT NULL AND NOT input_allow_shared_phone THEN
+  -- A member can be found by membership number or by phone. In either case,
+  -- every searchable phone on the record must be considered before claiming.
+  IF NOT input_allow_shared_phone THEN
     SELECT count(DISTINCT other.lead_bank_record_id)::integer INTO shared_count
     FROM crm.lead_bank_phones selected
     JOIN crm.lead_bank_phones other
@@ -277,8 +279,7 @@ BEGIN
      AND candidate.qa_status='ready'
     WHERE selected.workspace_id=input_workspace_id
       AND selected.lead_bank_record_id=input_record_id
-      AND selected.searchable
-      AND selected.normalized_e164=input_matched_phone_e164;
+      AND selected.searchable;
     IF shared_count > 1 THEN RAISE EXCEPTION 'LEAD_BANK_SHARED_PHONE_CONFIRMATION_REQUIRED'; END IF;
   END IF;
 

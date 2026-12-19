@@ -50,3 +50,12 @@ test('claimed Lead Bank records are part of the canonical Lead source vocabulary
   const sources = read('frontend/features/leads/constants/lead-sources.js');
   assert.match(sources, /'Lead Bank'/);
 });
+
+
+test('Lead Bank reloads after final navigation, initial boot, and browser history changes', () => {
+  const runtime = read('frontend/app-runtime.js');
+  const shell = read('frontend/app-shell.js');
+  assert.match(runtime, /function navigate\(screen\)[\s\S]*?if \(screen === 'lead-bank'\) window\.loadLeadBank\?\.\(\);/);
+  assert.match(runtime, /async function initializePortal\(\)[\s\S]*?if \(state\.authUser && state\.screen === 'lead-bank'\) window\.loadLeadBank\?\.\(\);/);
+  assert.match(shell, /window\.addEventListener\('popstate',[\s\S]*?if \(state\.screen === 'lead-bank'\) window\.loadLeadBank\?\.\(\);/);
+});
