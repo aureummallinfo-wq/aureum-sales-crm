@@ -209,6 +209,12 @@ assert_supported_container_config() {
   test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$container_name")" = null || die 'Unexpected live OOM-killer setting.'
   test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$candidate_name")" = false || die 'Unexpected candidate OOM-killer setting.'
   current_host_config="${current_host_config/\"OomKillDisable\":null/\"OomKillDisable\":false}"
+  # Docker records an unset DNS configuration as either [] on older containers
+  # or null for CLI-created containers. Both mean no explicit resolver exists.
+  # Normalize only this exact default representation before parity comparison.
+  test "$(docker inspect -f '{{json .HostConfig.Dns}}' "$container_name")" = '[]' || die 'Unexpected live DNS default representation.'
+  test "$(docker inspect -f '{{json .HostConfig.Dns}}' "$candidate_name")" = null || die 'Unexpected candidate DNS default representation.'
+  current_host_config="${current_host_config/\"Dns\":[]/\"Dns\":null}"
   test "$current_host_config" = "$candidate_host_config" || die 'Current HostConfig contains an unsupported security, resource, log, restart, mount, network, or runtime setting; candidate parity failed closed.'
   for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr; do
     current_value="$(container_config_value "$container_name" "$field")"
