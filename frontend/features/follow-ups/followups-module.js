@@ -1363,13 +1363,6 @@
   }
   window.openFollowupComposer = openFollowupComposer;
   window.AureumTaskNavigation = { openForRecord: openTaskForRecord };
-  const baseFollowupsRenderer = renderFollowupsModule;
-  renderFollowupsModule = function renderFollowupsWithNoActivityCard() {
-    const html = baseFollowupsRenderer();
-    const noActivity = items().filter(item => Boolean(item.needs_action)).length;
-    const stat = `<div class="followup-summary-stat followup-summary-stat-needs-action"><span>New / No Activity</span><small>Needs first action</small><strong>${esc(noActivity)}</strong></div>`;
-    return html.replace('<div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">', `<div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${stat}`);
-  };
   const baseFollowupDrawerRenderer = renderFollowupDrawerModule;
   renderFollowupDrawerModule = function renderFollowupDrawerWithTaskHistoryOnly() {
     const html = baseFollowupDrawerRenderer();
