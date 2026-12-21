@@ -204,6 +204,19 @@ function valueObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 }
 
+function sourceKind(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function isMetaSource(value) {
+  return ['meta', 'facebook', 'instagram'].includes(sourceKind(value));
+}
+
+function isLeadBankRecord({ metadata = {}, externalSource = '' } = {}) {
+  return sourceKind(externalSource || metadata.external_source) === 'lead-bank'
+    || Boolean(metadata.lead_bank_record_id || metadata.lead_bank_membership_no);
+}
+
 function metaAttributionRecord(source = {}, overrides = {}) {
   const row = valueObject(source);
   const nested = valueObject(row.meta_attribution);
@@ -238,16 +251,19 @@ function metaAttributionRecord(source = {}, overrides = {}) {
     match_method: pick('match_method')
   };
   const compact = Object.fromEntries(Object.entries(attribution).filter(([, value]) => value !== null && value !== undefined && String(value).trim() !== ''));
-  const hasMetaEvidence = Boolean(
-    compact.external_lead_id || compact.form_id || compact.form_name || compact.staging_id ||
-    String(row.external_source || '').toLowerCase() === 'meta' || compact.source_channel
-  );
+  const externalSource = sourceKind(overrides.external_source || row.external_source || nested.external_source);
+  if (isLeadBankRecord({ metadata: { ...row, ...nested }, externalSource })) return null;
+  const hasMetaEvidence = isMetaSource(externalSource)
+    || Boolean(compact.staging_id || compact.campaign_id || compact.adset_id || compact.ad_id || compact.page_id);
   return hasMetaEvidence ? compact : null;
 }
 
 function leadOriginRecord({ metadata = {}, externalSource = '', metaAttribution = null } = {}) {
-  const external = String(externalSource || metadata.external_source || '').trim().toLowerCase();
-  const hasMetaEvidence = Boolean(metaAttribution || external === 'meta' || external === 'facebook' || external === 'instagram' || metadata.form_id || metadata.form_name || metadata.external_lead_id || metadata.meta_lead_id);
+  const external = sourceKind(externalSource || metadata.external_source);
+  if (isLeadBankRecord({ metadata, externalSource: external })) {
+    return { lead_origin: 'lead_bank', lead_origin_label: 'Lead Bank', is_meta_lead: false };
+  }
+  const hasMetaEvidence = Boolean(metaAttribution || isMetaSource(external));
   if (hasMetaEvidence) return { lead_origin: 'meta', lead_origin_label: 'Meta Lead Ads', is_meta_lead: true };
   if (external) return { lead_origin: 'other', lead_origin_label: 'Other inbound', is_meta_lead: false };
   return { lead_origin: 'manual', lead_origin_label: 'Manual / CRM', is_meta_lead: false };
@@ -1201,10 +1217,12 @@ function createNeonRepository(sql) {
     const clientTypeExpression = clientTypeSqlExpression('l');
     if (status) { params.push(status); conditions.push('ls.name = $' + params.length); }
     if (source) { params.push(source); conditions.push('src.name = $' + params.length); }
-    const metaOriginClause = `(lower(coalesce(l.external_source, l.metadata->>'external_source','')) IN ('meta','facebook','instagram') OR jsonb_typeof(l.metadata->'meta_attribution')='object' OR l.metadata ? 'form_id' OR l.metadata ? 'form_name' OR l.metadata ? 'external_lead_id' OR l.metadata ? 'meta_lead_id')`;
+    const leadBankOriginClause = `(lower(coalesce(l.external_source, l.metadata->>'external_source','')) = 'lead-bank' OR l.metadata ? 'lead_bank_record_id' OR l.metadata ? 'lead_bank_membership_no')`;
+    const metaOriginClause = `(NOT ${leadBankOriginClause} AND (lower(coalesce(l.external_source, l.metadata->>'external_source','')) IN ('meta','facebook','instagram') OR jsonb_typeof(l.metadata->'meta_attribution')='object' OR l.metadata ? 'form_id' OR l.metadata ? 'form_name' OR l.metadata ? 'meta_lead_id'))`;
     if (origin === 'meta') conditions.push(metaOriginClause);
-    if (origin === 'manual') conditions.push(`NOT ${metaOriginClause} AND nullif(trim(coalesce(l.external_source,'')),'') IS NULL`);
-    if (origin === 'other') conditions.push(`NOT ${metaOriginClause} AND nullif(trim(coalesce(l.external_source,'')),'') IS NOT NULL`);
+    if (origin === 'lead_bank') conditions.push(leadBankOriginClause);
+    if (origin === 'manual') conditions.push(`NOT ${metaOriginClause} AND NOT ${leadBankOriginClause} AND nullif(trim(coalesce(l.external_source,'')),'') IS NULL`);
+    if (origin === 'other') conditions.push(`NOT ${metaOriginClause} AND NOT ${leadBankOriginClause} AND nullif(trim(coalesce(l.external_source,'')),'') IS NOT NULL`);
     if (interest) { params.push(interest); conditions.push('l.interested_in = $' + params.length); }
     if (priority) { params.push(priority); conditions.push('l.priority = $' + params.length); }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`${clientTypeExpression} = $${params.length}`); }
