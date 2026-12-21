@@ -43,6 +43,23 @@ test('profile changes clear customer records, follow-ups, details and cached res
   assert.equal(current.data[0].id, 'result-2');
 });
 
+test('Follow-ups requests ignore retired client type and lead status filters', async () => {
+  const urls = [];
+  const app = browser(async url => { urls.push(url); return response('reminder'); });
+  app.state.authUser = user('agent');
+  Object.assign(app.state.followupModule, {
+    leadStatus: 'Contacted', clientType: 'international', status: 'Pending', priority: 'High', city: 'Lahore'
+  });
+  await app.loadFollowups();
+  assert.equal(urls.length, 1);
+  const params = new URL(urls[0], 'https://crm.example.test').searchParams;
+  assert.equal(params.has('leadStatus'), false);
+  assert.equal(params.has('clientType'), false);
+  assert.equal(params.get('status'), 'Pending');
+  assert.equal(params.get('priority'), 'High');
+  assert.equal(params.get('city'), 'Lahore');
+});
+
 test('late follow-up and customer responses cannot overwrite the new profile', async () => {
   const pending = [];
   const app = browser(() => new Promise(resolve => pending.push(resolve)));

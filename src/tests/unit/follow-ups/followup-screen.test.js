@@ -164,9 +164,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       && taskMatches(item, moduleState.taskType)
       && taskMatches(item, moduleState.taskGroup)
       && (!moduleState.overdueType || (item.status === 'Overdue' && taskMatches(item, moduleState.overdueType)))
-      && (!moduleState.leadStatus || item.lead_status === moduleState.leadStatus)
       && (!moduleState.priority || item.priority === moduleState.priority)
-      && (!moduleState.clientType || item.client_type === moduleState.clientType)
       && (!moduleState.city || String(item.city || '').trim().toLowerCase() === String(moduleState.city).trim().toLowerCase())
       && (!query || [item.customer, item.customer_name, item.phone, item.agent, item.assigned_agent, item.type,
         item.follow_up_type, item.task_type, item.notes, item.last_activity_description, item.city]
@@ -692,7 +690,7 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.equal((html.match(/followup-command-summary/g) || []).length, 1);
   assert.match(html, /Salesperson portal report/i);
   assert.match(html, /<h2>Follow-up command center<\/h2>/);
-  assert.match(html, /Review overdue and upcoming work, then filter the report by client scope and city\./);
+  assert.match(html, /Review overdue and upcoming work by date, task, priority, status, and city\./);
   const hero = html.slice(html.indexOf('followup-command-summary'), html.indexOf('followup-registry-card'));
   assert.ok((hero.match(/followup-summary-stat/g) || []).length >= 5);
   for (const date of ['all', 'overdue', 'today', 'tomorrow']) assert.match(hero, new RegExp(`data-followup-module-hero-date="${date}"`));
@@ -704,7 +702,9 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.match(html, /data-followup-module-task-group="Message"/);
   assert.match(html, /data-followup-module-status-filter/);
   assert.match(html, />All statuses</);
-  assert.match(html, />All clients</);
+  assert.doesNotMatch(html, />All clients<|data-followup-module-client-type/);
+  assert.doesNotMatch(html, />All lead statuses<|data-followup-module-lead-status/);
+  assert.match(html, />All priorities</);
   assert.match(html, />All cities</);
   assert.doesNotMatch(html, /followup-filter-more/);
   assert.doesNotMatch(html, />More filters</);
@@ -715,6 +715,21 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.doesNotMatch(html, /Completion rate/);
   assert.doesNotMatch(html, /data-followup-module-calendar-toggle/);
   assert.doesNotMatch(html, />Calendar view</);
+});
+
+test('retired client type and lead status filters never exclude otherwise eligible follow-ups', () => {
+  const app = screen(undefined, [
+    { ...reminder('Local contacted', '2026-10-20'), lead_status: 'Contacted', client_type: 'local' },
+    { ...reminder('International new', '2026-10-20'), lead_status: 'New', client_type: 'international' }
+  ]);
+  assert.equal(Object.hasOwn(app.state.followupModule, 'leadStatus'), false);
+  assert.equal(Object.hasOwn(app.state.followupModule, 'clientType'), false);
+  Object.assign(app.state.followupModule, { leadStatus: 'Qualified', clientType: 'unknown' });
+  app.load();
+  assert.equal(app.state.followups.meta.total, 2);
+  const html = app.render();
+  assert.match(html, /Open tasks for Local contacted/);
+  assert.match(html, /Open tasks for International new/);
 });
 
 test('a predefined message note uses the approved channel wording', () => {
