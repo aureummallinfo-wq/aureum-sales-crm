@@ -320,7 +320,7 @@ function clearPortalData() {
     leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
     customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', source: '', city: '', clientType: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
-    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', leadStatus: '', priority: '', clientType: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
+    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', priority: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
     tasks: { ...collection(), users: [], leads: [], customers: [], followUps: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 }, formOpen: false, editing: null },
     users: { ...collection(), teams: [], detail: null, filters: { search: '', role: 'All', status: 'All', inviteStatus: 'All', teamId: 'All', activityStatus: 'All' }, drawer: '' },
     account: { loading: false, error: '', data: null },
@@ -1052,9 +1052,7 @@ async function loadFollowups(force = false) {
     if (moduleState.taskType) query.set('taskType', moduleState.taskType);
     if (moduleState.taskGroup) query.set('taskGroup', moduleState.taskGroup);
     if (moduleState.overdueType) query.set('overdueTask', moduleState.overdueType);
-    if (moduleState.leadStatus) query.set('leadStatus', moduleState.leadStatus);
     if (moduleState.priority) query.set('priority', moduleState.priority);
-    if (moduleState.clientType) query.set('clientType', moduleState.clientType);
     if (moduleState.city) query.set('city', moduleState.city);
     if (moduleState.sortKey) query.set('sortKey', moduleState.sortKey);
     if (moduleState.sortDirection) query.set('sortDirection', moduleState.sortDirection);

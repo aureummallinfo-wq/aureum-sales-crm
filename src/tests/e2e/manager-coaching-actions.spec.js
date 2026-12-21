@@ -2,7 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startApiServer, createFixturePassword } = require('../helpers/api-test-server');
 
-const payload = { agentId: 'usr_003', metricKey: 'art_percent', metricValue: 42, reportSnapshotId: 'sales-report-test-snapshot', actionText: 'Contact new leads within one hour and record the outcome.', priority: 'high', dueDate: '2026-12-20' };
+// Keep this lifecycle fixture in the future relative to the API's Pakistan business date.
+const futureDueDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+const payload = { agentId: 'usr_003', metricKey: 'art_percent', metricValue: 42, reportSnapshotId: 'sales-report-test-snapshot', actionText: 'Contact new leads within one hour and record the outcome.', priority: 'high', dueDate: futureDueDate };
 const jsonHeaders = cookie => ({ cookie, 'content-type': 'application/json' });
 
 test('manager coaching action lifecycle, team scope, acknowledgement, notification and audit history', async t => {
