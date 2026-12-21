@@ -15,14 +15,19 @@ test('CRM exposes a stable Meta versus manual lead origin contract', () => {
   const index = read('frontend/index.html');
 
   assert.match(repository, /lead_origin_label: 'Meta Lead Ads'/);
+  assert.match(repository, /lead_origin_label: 'Lead Bank'/);
   assert.match(repository, /lead_origin_label: 'Manual \/ CRM'/);
   assert.match(repository, /if \(origin === 'meta'\)/);
+  assert.match(repository, /if \(origin === 'lead_bank'\)/);
   assert.match(repository, /if \(origin === 'manual'\)/);
+  assert.match(repository, /leadBankOriginClause/);
   assert.match(api, /origin: url\.searchParams\.get\('origin'\)/);
   assert.match(shell, /if \(filters\.origin\) query\.set\('origin', filters\.origin\)/);
   assert.match(leads, /data-leads-origin/);
   assert.match(leads, /Meta Lead Ads/);
+  assert.match(leads, /\['lead_bank', 'Lead Bank'\]/);
   assert.match(leads, /lead-origin-badge/);
+  assert.match(css, /\.lead-origin-lead_bank/);
   assert.match(leads, /primaryStatuses\.filter\(status => status !== 'New'\)/);
   assert.match(css, /\.lead-origin-meta/);
   assert.match(index, /aureum-design-system\.css\?v=20261209-report-figma-complete/);

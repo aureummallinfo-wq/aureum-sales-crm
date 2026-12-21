@@ -78,6 +78,11 @@ test('preflight and candidate parity fail before the live container changes', ()
   assert.match(script, /current_host_config="\$\(docker inspect -f '\{\{json \.HostConfig\}\}'/);
   assert.match(script, /test "\$current_host_config" = "\$candidate_host_config"/);
   assert.match(script, /current_host_config="\$\{current_host_config\/\\"OomKillDisable\\":null\/\\"OomKillDisable\\":false\}"/);
+  assert.match(script, /for dns_container in "\$container_name" "\$candidate_name"; do/);
+  assert.match(script, /case "\$dns_value" in[\s\S]*?null\|'\[\]'/);
+  assert.match(script, /explicit or unsupported DNS configuration/);
+  assert.match(script, /current_host_config=.*Dns/);
+  assert.match(script, /candidate_host_config=.*Dns/);
   for (const field of ['Entrypoint', 'Cmd', 'Healthcheck', 'Labels', 'StopSignal']) assert.match(script, new RegExp(`\\b${field}\\b`));
 });
 
