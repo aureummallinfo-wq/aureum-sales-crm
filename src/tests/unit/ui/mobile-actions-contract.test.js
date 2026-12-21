@@ -62,3 +62,11 @@ test('All Leads task assets force the updated drawer and action handlers to load
     assert.match(index, new RegExp(`${escaped}\\?[^"']*all-leads-task-qa=20261219-1`));
   }
 });
+
+test('First Task Centre assets refresh the shared task forms and client navigation', () => {
+  const index = read('frontend/index.html');
+  for (const asset of ['features/follow-ups/followups-module.js', 'features/follow-ups/utils/followup-note-ui.js', 'features/customers/customers-module.js']) {
+    const escaped = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(index, new RegExp(`${escaped}\\?[^"']*first-task-centre=20261221-1`));
+  }
+});

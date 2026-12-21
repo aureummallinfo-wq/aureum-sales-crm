@@ -12,7 +12,7 @@ const { createRelationalApi } = require('./db/relational-api');
 const { createHrApi, createMemoryHrStore, createSqlHrStore, isIclockPath } = require('./hr-attendance');
 const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
-const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp } = require('./followup-workflow');
+const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
 const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
 const { FollowUpDomainError, createFollowUpDomainError, classifyFollowUpError, hashFollowUpCommandRequest, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('./followup-command-reliability');
@@ -689,6 +689,140 @@ function memoryFollowUpActivityView(activity) {
   return { ...activity, evidence };
 }
 
+function activeMemoryTaskForLead(user, lead, linkedCustomer) {
+  return followUps.find(item => !item.cancelled_by_closure && !item.consolidated_into
+    && !['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) && !item.completed_at
+    && (item.lead_id === lead.id || (linkedCustomer && item.customer_id === linkedCustomer.id))
+    && canViewFollowUp(user, item, true));
+}
+
+async function purgeExpiredMemoryEvidence() {
+  for (const [evidenceId, evidence] of followUpEvidence) {
+    if (evidence.state !== 'staged' || Date.parse(evidence.expires_at || '') > Date.now()) continue;
+    try {
+      await followUpEvidenceStorage.remove(evidence.storage_key);
+      followUpEvidence.delete(evidenceId);
+    } catch (error) { console.warn('Unable to remove expired meeting evidence file:', error.message); }
+  }
+}
+
+function saveMemoryFirstTaskCentre(user, lead, linkedCustomer, input = {}, command = {}) {
+  const idempotencyKey = normalizeFollowUpIdempotencyKey(command.idempotencyKey);
+  const requestHash = hashFollowUpCommandRequest(input);
+  const receiptKey = `${user.id}:task_centre_create:${idempotencyKey}`;
+  const existingReceipt = followUpCommandReceipts.get(receiptKey);
+  if (existingReceipt) {
+    if (existingReceipt.leadId !== lead.id || existingReceipt.requestHash !== requestHash) {
+      throw createFollowUpDomainError('IDEMPOTENCY_KEY_REUSED');
+    }
+    existingReceipt.replayCount += 1;
+    existingReceipt.lastReplayedAt = new Date().toISOString();
+    return { ...JSON.parse(JSON.stringify(existingReceipt.response)), idempotentReplay: true, commandId: existingReceipt.id };
+  }
+
+  const { recent, next, selectedNext, terminal, terminalStatus, terminalDisposition, temperature, evidenceIds, successfulContact } = taskCentreContext(input);
+  assertManagerRemarksAccess(recent, user);
+  if (!terminal) assertManagerRemarksAccess(selectedNext, user);
+  const recentRawNote = input.recent.notes ?? input.recent.note ?? '';
+  const nextInput = terminal ? {} : input.next;
+  const nextRawNote = nextInput.notes ?? nextInput.note ?? nextInput.next_task_notes ?? '';
+  if (!String(recentRawNote).trim() && recent.task_type !== 'Message') throw new Error('Recent Task notes are required.');
+  if (!terminal && !String(nextRawNote).trim() && selectedNext.task_type !== 'Message') throw new Error('Next Pending Task notes are required.');
+  const recentNote = messageFormat.normalizeTaskNote(recent, safeText(recentRawNote, 2000));
+  const nextNote = terminal ? '' : messageFormat.normalizeTaskNote(selectedNext, safeText(nextRawNote, 2000));
+  const dueDate = String(nextInput.due_date ?? nextInput.next_due_date ?? '').trim();
+  const dueTime = String(nextInput.due_time ?? nextInput.next_due_time ?? '').trim();
+  const schedule = terminal ? null : validateFollowUpSchedule(dueDate, dueTime);
+  if (statusTags.isTerminal(lead.status, lead.tags) || (linkedCustomer && statusTags.isTerminal(linkedCustomer.customer_status, linkedCustomer.tags))) {
+    throw createFollowUpDomainError('FOLLOW_UP_CLOSED', 'Reactivate this opportunity before adding another task.');
+  }
+  if (!lead.assigned_agent_id || !users.some(agent => agent.id === lead.assigned_agent_id && agent.status === 'active')) {
+    throw new Error('Assign this lead to an active advisor before adding a task.');
+  }
+  const active = activeMemoryTaskForLead(user, lead, linkedCustomer);
+  if (active) throw createFollowUpDomainError('FOLLOW_UP_CHANGED', 'A task already exists for this lead. Open its Task Centre to continue.', { details: { current: followUpView(active) } });
+
+  const stagedEvidence = evidenceIds.map(id => followUpEvidence.get(id));
+  if (stagedEvidence.some(evidence => !evidence || evidence.follow_up_id || evidence.lead_id !== lead.id
+    || evidence.uploaded_by !== user.id || evidence.state !== 'staged'
+    || !evidence.expires_at || Date.parse(evidence.expires_at) <= Date.now())) {
+    throw new Error('Meeting evidence is missing, expired, already used, or outside your access scope.');
+  }
+
+  // Every validation above finishes before a customer, reminder, history, or
+  // notification is changed. The in-memory server handles this commit without awaits.
+  const customer = linkedCustomer || ensureCustomerForLead(user, lead, { scheduledTask: true });
+  if (!customer) throw new Error('A linked customer profile is required for task history.');
+  const now = new Date().toISOString();
+  const local = followUpDates.zonedNowParts(new Date(now));
+  const recentMetadata = metadataForTask(recent);
+  const dispositionMetadata = terminalDisposition ? metadataForTask(terminalDisposition) : null;
+  const commandId = crypto.randomUUID();
+  const combinedMetadata = { ...recentMetadata, ...(terminal ? {} : next), command_id: commandId };
+  const item = {
+    id: `followup_${crypto.randomUUID()}`,
+    lead_id: lead.id, customer_id: customer.id,
+    customer_name: customer.full_name, customer_phone: customer.phone,
+    assigned_agent_id: customer.assigned_agent_id, assigned_agent: customer.assigned_agent,
+    assigned_team_id: customer.assigned_team_id, created_by: user.id,
+    follow_up_type: terminal ? recent.task_type : selectedNext.task_type,
+    due_date: schedule?.due_date || `${local.year}-${local.month}-${local.day}`,
+    due_time: schedule?.due_time || `${local.hour}:${local.minute}`,
+    status: terminal ? 'Cancelled' : 'Pending',
+    cancelled_by_closure: terminal,
+    priority: nextInput.priority || lead.priority || 'Medium',
+    notes: recentNote, created_at: now, updated_at: now,
+    ...(terminal ? {} : { ...next, next_task_notes: nextNote }),
+    ...recentMetadata,
+    metadata: { ...combinedMetadata, ...(terminal
+      ? { terminal_status: terminalStatus, cancellation_reason: `Opportunity ${terminalStatus}`, cancelled_at: now }
+      : { next_task_notes: nextNote, due_date: schedule.due_date, due_time: schedule.due_time }) }
+  };
+  followUps.unshift(item);
+  followUpActivities.set(item.id, []);
+  const activity = addFollowUpActivity(item, user.id, recent.task_type, recentNote, combinedMetadata);
+  if (stagedEvidence.length) {
+    activity.evidence = stagedEvidence.map(evidence => {
+      Object.assign(evidence, { follow_up_id: item.id, state: 'attached', follow_up_activity_id: activity.id, attached_at: now, expires_at: null });
+      return { id: evidence.id, file_name: evidence.original_file_name, mime_type: evidence.mime_type, byte_size: evidence.byte_size };
+    });
+  }
+  if (dispositionMetadata) addFollowUpActivity(item, user.id, 'Meeting',
+    terminalDisposition.notes || 'Arrange Meeting - Not Interested Client - Not Interested',
+    { ...dispositionMetadata, terminal_status: 'Not Interested' });
+  if (successfulContact) {
+    lead.last_contacted_at = now;
+    customer.last_contacted_at = now;
+    item.outcome = 'Contacted';
+  }
+  if (temperature) {
+    lead.lead_temperature = temperature;
+    customer.lead_temperature = temperature;
+  }
+  if (lead.lead_temperature) item.lead_temperature = lead.lead_temperature;
+  if (terminal) {
+    lead.status = terminalStatus;
+    customer.customer_status = terminalStatus;
+    for (const record of [lead, customer]) {
+      record.lifecycle_version = Math.max(Number(record.lifecycle_version || 0), 1);
+      record.tags = statusTags.withStatus(record.tags, [terminalStatus]);
+      record.next_follow_up_at = null;
+    }
+    if (terminalStatus === 'Not Interested') addOpportunityNotInterestedNotification(lead, user);
+  }
+  markMemoryOpportunityWorked(user, lead, customer, { transitionStatus: successfulContact });
+  Object.assign(item, activitySummary(recent.task_type, recentNote, user), { lead_status: lead.status });
+  item.metadata = { ...item.metadata, ...activitySummary(recent.task_type, recentNote, user) };
+  memoryFollowUpWorkflow().refresh(lead.id, customer.id);
+  if (!terminal) addFollowUpNotification(item, 'follow_up_due');
+  const data = terminal ? null : followUpView(item);
+  const response = { data, terminal, terminalStatus: terminalStatus || null };
+  followUpCommandReceipts.set(receiptKey, { id: commandId, leadId: lead.id, requestHash,
+    response: JSON.parse(JSON.stringify(response)), replayCount: 0, createdAt: now });
+  persistState();
+  return { ...response, idempotentReplay: false, commandId };
+}
+
 function saveMemoryTaskCentre(user, item, input = {}, command = {}) {
   const idempotencyKey = normalizeFollowUpIdempotencyKey(command.idempotencyKey, { required: false });
   const requestHash = idempotencyKey ? hashFollowUpCommandRequest(input) : '';
@@ -1042,6 +1176,7 @@ function persistenceSnapshot() {
     followUps,
     followUpActivities: [...followUpActivities.entries()],
     followUpEvidence: [...followUpEvidence.entries()],
+    followUpCommandReceipts: [...followUpCommandReceipts.entries()],
     userActivities: [...userActivities.entries()],
     systemSettings,
     accountPreferences: [...accountPreferences.entries()],
@@ -1119,6 +1254,7 @@ function applyStoredState(saved) {
   if (Array.isArray(saved.followUps)) followUps = saved.followUps;
   replaceMap(followUpActivities, saved.followUpActivities);
   replaceMap(followUpEvidence, saved.followUpEvidence);
+  replaceMap(followUpCommandReceipts, saved.followUpCommandReceipts);
   replaceMap(userActivities, saved.userActivities);
   if (saved.systemSettings && typeof saved.systemSettings === 'object') {
     Object.keys(systemSettings).forEach(key => {
@@ -2662,7 +2798,7 @@ async function handle(req, res) {
     if (action === 'timeline' && req.method === 'GET') { json(res, 200, { data: customerActivities.get(customer.id) || [] }); return; }
     if (action === 'notes' && req.method === 'GET') { json(res, 200, { data: customerNotes.get(customer.id) || [] }); return; }
     if (action === 'notes' && req.method === 'POST') { const body=await readBody(req);const noteText=safeText(body.note,2000);if(!noteText){json(res,400,{error:'Note is required'});return;}let saved;try{saved=memoryFollowUpWorkflow().saveNote(user,{customerId:customer.id,note:noteText,input:body});}catch(error){json(res,422,{error:error.message});return;}json(res,201,{data:saved.entry});return; }
-    if (action === 'follow-ups' && req.method === 'GET') { json(res, 200, { data: uniqueFollowUps(followUps.filter(item => (item.customer_id===customer.id || (!item.customer_id && item.lead_id===customer.lead_id)) && canViewFollowUp(user,item,true))).map(followUpView) }); return; }
+    if (action === 'follow-ups' && req.method === 'GET') { json(res, 200, { data: followUps.filter(item => (item.customer_id===customer.id || (!item.customer_id && item.lead_id===customer.lead_id)) && canViewFollowUp(user,item,true)).map(followUpView) }); return; }
     if (action === 'follow-ups' && req.method === 'POST') {
       const body = await readBody(req);
       const raw = String(body.due_date || '');
@@ -3165,6 +3301,78 @@ async function handle(req, res) {
     json(res,result.created ? 201 : 200,{data:followUpView(result.item)}); return;
   }
 
+  const firstTaskCentre = url.pathname.match(/^\/api\/(leads|customers)\/([^/]+)\/task-centre(\/evidence)?$/);
+  if (firstTaskCentre && req.method === 'POST') {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    if (!canAccessScreen(user, 'follow-ups')) { json(res, 403, { error: 'Access denied - insufficient permission' }); return; }
+    const kind = firstTaskCentre[1];
+    const customer = kind === 'customers' ? customers.find(item => item.id === firstTaskCentre[2]) : null;
+    const lead = kind === 'leads' ? findLead(firstTaskCentre[2]) : findLead(customer?.lead_id);
+    if (!lead || (kind === 'customers' && !customer)) { json(res, 404, { error: kind === 'leads' ? 'Lead not found' : 'Customer not found' }); return; }
+    const linkedCustomer = customer || customers.find(item => item.lead_id === lead.id) || null;
+    if (!canViewLead(user, lead) || (linkedCustomer && !canViewCustomer(user, linkedCustomer))) {
+      json(res, 403, { error: 'Access denied - record is outside your ownership scope' }); return;
+    }
+
+    if (firstTaskCentre[3]) {
+      if (statusTags.isTerminal(lead.status, lead.tags) || statusTags.isTerminal(linkedCustomer?.customer_status, linkedCustomer?.tags)) {
+        json(res, 409, { error: 'This opportunity is closed.' }); return;
+      }
+      if (!lead.assigned_agent_id || !users.some(agent => agent.id === lead.assigned_agent_id && agent.status === 'active')) {
+        json(res, 422, { error: 'Assign this lead to an active advisor before adding a task.' }); return;
+      }
+      if (activeMemoryTaskForLead(user, lead, linkedCustomer)) {
+        json(res, 409, { error: 'A task already exists for this lead. Open its Task Centre to continue.' }); return;
+      }
+      await purgeExpiredMemoryEvidence();
+      const contentType = String(req.headers['content-type'] || '');
+      const extension = contentType.toLowerCase().startsWith('image/png') ? '.png' : contentType.toLowerCase().startsWith('image/webp') ? '.webp' : '.jpg';
+      const storageKey = `${crypto.randomUUID()}${extension}`;
+      const originalFileName = followUpEvidenceStorage.originalFileName(req.headers['x-aureum-file-name'], `meeting-evidence${extension}`);
+      const uploadContext = createFollowUpEvidenceUploadContext(req);
+      try {
+        let stored;
+        try { stored = await followUpEvidenceStorage.writeImageRequest(req, storageKey, contentType, { signal: uploadContext.signal }); }
+        finally { uploadContext.dispose(); }
+        if (!canViewLead(user, lead) || (linkedCustomer && !canViewCustomer(user, linkedCustomer))) {
+          await followUpEvidenceStorage.remove(stored.storageKey);
+          json(res, 403, { error: 'Access denied - record is outside your ownership scope' }); return;
+        }
+        const now = new Date();
+        const evidence = { id: crypto.randomUUID(), lead_id: lead.id, customer_id: linkedCustomer?.id || null,
+          follow_up_id: null, uploaded_by: user.id, storage_key: stored.storageKey,
+          original_file_name: originalFileName, mime_type: stored.mimeType, byte_size: stored.byteSize,
+          sha256: stored.sha256, state: 'staged', expires_at: new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+          follow_up_activity_id: null, attached_at: null, created_at: now.toISOString() };
+        followUpEvidence.set(evidence.id, evidence);
+        persistState();
+        json(res, 201, { data: { id: evidence.id, file_name: evidence.original_file_name, mime_type: evidence.mime_type, byte_size: evidence.byte_size } });
+      } catch (error) {
+        const status = error.code === 'PAYLOAD_TOO_LARGE' ? 413
+          : error.code === 'UNSUPPORTED_MEDIA_TYPE' ? 415
+            : ['UPLOAD_TIMEOUT', 'UPLOAD_ABORTED'].includes(error.code) ? 408 : 422;
+        json(res, status, { error: error.message, code: error.code });
+      }
+      return;
+    }
+
+    const body = await readBody(req);
+    try {
+      const saved = saveMemoryFirstTaskCentre(user, lead, linkedCustomer, body,
+        { idempotencyKey: req.headers?.['idempotency-key'] || body.idempotency_key || '' });
+      json(res, saved.terminal ? 200 : 201, { data: saved.data,
+        meta: { idempotentReplay: saved.idempotentReplay, commandId: saved.commandId,
+          ...(saved.terminal ? { terminal: true, terminalStatus: saved.terminalStatus } : {}) } });
+    } catch (error) {
+      const failure = error instanceof FollowUpDomainError ? classifyFollowUpError(error)
+        : createFollowUpDomainError('FOLLOW_UP_VALIDATION_FAILED', error.message || undefined, { cause: error });
+      if (failure.retryable) res.setHeader?.('Retry-After', '2');
+      json(res, failure.status, failure.toResponse());
+    }
+    return;
+  }
+
   const memoryEvidenceDownload = url.pathname.match(/^\/api\/follow-up-evidence\/([^/]+)$/);
   if (memoryEvidenceDownload && req.method === 'GET') {
     const user = requireAuth(req, res);
@@ -3205,15 +3413,7 @@ async function handle(req, res) {
     if (item.cancelled_by_closure || ['Completed', 'Cancelled'].includes(item.lifecycle_status || item.status) || item.completed_at) {
       json(res, 409, { error: 'This follow-up is closed.' }); return;
     }
-    for (const [evidenceId, evidence] of followUpEvidence) {
-      if (evidence.state !== 'staged' || Date.parse(evidence.expires_at || '') > Date.now()) continue;
-      try {
-        await followUpEvidenceStorage.remove(evidence.storage_key);
-        followUpEvidence.delete(evidenceId);
-      } catch (error) {
-        console.warn('Unable to remove expired meeting evidence file:', error.message);
-      }
-    }
+    await purgeExpiredMemoryEvidence();
     const contentType = String(req.headers['content-type'] || '');
     const extension = contentType.toLowerCase().startsWith('image/png') ? '.png' : contentType.toLowerCase().startsWith('image/webp') ? '.webp' : '.jpg';
     const storageKey = `${crypto.randomUUID()}${extension}`;

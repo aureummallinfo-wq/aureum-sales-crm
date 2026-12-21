@@ -1061,6 +1061,32 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const assigned=await repository.findUser(workspaceId,user.role==='sales_agent' ? user.id : body.assigned_agent_id || customer?.assigned_agent_id || lead?.assigned_agent_id || user.id);
       if (!assigned || assigned.status!=='active' || (user.role==='sales_manager' && assigned.team_id!==user.team_id)) return json(res,422,{error:'Choose an active advisor from your permitted scope.'});
       let item; try { item = await repository.createFollowUp(workspaceId, user, {...body,assigned_agent_id:assigned.id,assigned_team_id:assigned.team_id}); } catch (error) { return json(res,/closed opportunity/i.test(error.message) ? 409 : 422,{error:error.message}); } return item ? json(res, 201, { data: followUpView(item) }) : json(res, 400, { error: 'A valid customer or lead is required' }); }
+    const firstTaskCommand = pathname.match(/^\/api\/(leads|customers)\/([^/]+)\/task-centre$/);
+    if (firstTaskCommand && req.method === 'POST') {
+      if (!user) return unauthenticated(res);
+      if (!canAccessScreen(user, 'follow-ups')) return deny(res);
+      const kind = firstTaskCommand[1] === 'leads' ? 'lead' : 'customer';
+      const record = kind === 'lead'
+        ? await repository.getLead(workspaceId, firstTaskCommand[2])
+        : await repository.getCustomer(workspaceId, firstTaskCommand[2]);
+      if (!record) return json(res, 404, { error: `${kind === 'lead' ? 'Lead' : 'Customer'} not found.` });
+      if (!canView(user, record)) return deny(res, 'Access denied - record is outside your ownership scope');
+      const body = await readBody(req);
+      try {
+        const idempotencyKey = normalizeFollowUpIdempotencyKey(req.headers?.['idempotency-key'] || body.idempotency_key);
+        const updated = await repository.saveFirstTaskCentre(workspaceId, kind, record.id, user, body, { idempotencyKey });
+        if (!updated) return json(res, 404, { error: 'Lead or customer not found.' });
+        return json(res, updated.terminal ? 200 : 201, {
+          data: updated.terminal ? null : followUpView(updated),
+          meta: { terminal: Boolean(updated.terminal), terminalStatus: updated.terminal_status || null,
+            idempotentReplay: Boolean(updated.idempotent_replay), commandId: updated.command_id || null }
+        });
+      } catch (error) {
+        const failure = classifyFollowUpError(error);
+        if (failure.retryable) res.setHeader?.('Retry-After', '2');
+        return json(res, failure.status, failure.toResponse());
+      }
+    }
     const evidenceDownload = pathname.match(/^\/api\/follow-up-evidence\/([^/]+)$/);
     if (evidenceDownload && req.method === 'GET') {
       if (!user) return unauthenticated(res);
@@ -1077,8 +1103,10 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
           return deny(res, 'Access denied - staged meeting evidence belongs to another user');
         }
       }
-      const evidenceFollowUp = await repository.getFollowUp(workspaceId, evidence.follow_up_id);
-      if (!evidenceFollowUp || !canView(user, evidenceFollowUp)) return deny(res, 'Access denied - meeting evidence is outside your ownership scope');
+      const evidenceRecord = evidence.follow_up_id
+        ? await repository.getFollowUp(workspaceId, evidence.follow_up_id)
+        : evidence.lead_id ? await repository.getLead(workspaceId, evidence.lead_id) : null;
+      if (!evidenceRecord || !canView(user, evidenceRecord)) return deny(res, 'Access denied - meeting evidence is outside your ownership scope');
       if (!followUpEvidenceStorage?.fileExists(evidence.storage_key)) return json(res, 404, { error: 'Meeting evidence file is unavailable.' });
       const downloadName = String(evidence.original_file_name || 'meeting-evidence').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 180);
       res.writeHead(200, { 'Content-Type': evidence.mime_type, 'Content-Length': String(evidence.byte_size), 'Content-Disposition': `inline; filename="${downloadName}"`, 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -1086,12 +1114,17 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       return true;
     }
     const evidenceUpload = pathname.match(/^\/api\/follow-ups\/([^/]+)\/evidence$/);
-    if (evidenceUpload && req.method === 'POST') {
+    const firstEvidenceUpload = pathname.match(/^\/api\/(leads|customers)\/([^/]+)\/task-centre\/evidence$/);
+    if ((evidenceUpload || firstEvidenceUpload) && req.method === 'POST') {
       if (!user) return unauthenticated(res);
       if (!canAccessScreen(user, 'follow-ups')) return deny(res);
-      const evidenceFollowUp = await repository.getFollowUp(workspaceId, evidenceUpload[1]);
-      if (!evidenceFollowUp) return json(res, 404, { error: 'Follow-up not found' });
-      if (!canView(user, evidenceFollowUp)) return deny(res, 'Access denied - follow-up is outside your ownership scope');
+      const recordKind = firstEvidenceUpload ? (firstEvidenceUpload[1] === 'leads' ? 'lead' : 'customer') : 'follow-up';
+      const recordId = firstEvidenceUpload ? firstEvidenceUpload[2] : evidenceUpload[1];
+      const evidenceRecord = recordKind === 'lead' ? await repository.getLead(workspaceId, recordId)
+        : recordKind === 'customer' ? await repository.getCustomer(workspaceId, recordId)
+          : await repository.getFollowUp(workspaceId, recordId);
+      if (!evidenceRecord) return json(res, 404, { error: `${recordKind} not found` });
+      if (!canView(user, evidenceRecord)) return deny(res, 'Access denied - evidence is outside your ownership scope');
       if (!followUpEvidenceStorage) return json(res, 503, { error: 'Meeting evidence storage is unavailable.' });
       try { await cleanupExpiredFollowUpEvidence(); }
       catch (error) { console.warn('Meeting evidence cleanup failed:', error.message); }
@@ -1113,10 +1146,15 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         }
         try {
           const persistEvidence = async () => {
-            const evidence = await repository.createFollowUpEvidence(workspaceId, evidenceFollowUp.id, user, {
+            const evidence = await (firstEvidenceUpload
+              ? repository.createInitialTaskEvidence(workspaceId, recordKind, evidenceRecord.id, user, {
+                storage_key: stored.storageKey, original_file_name: originalFileName, mime_type: stored.mimeType,
+                byte_size: stored.byteSize, sha256: stored.sha256
+              })
+              : repository.createFollowUpEvidence(workspaceId, evidenceRecord.id, user, {
               storage_key: stored.storageKey, original_file_name: originalFileName, mime_type: stored.mimeType,
               byte_size: stored.byteSize, sha256: stored.sha256
-            });
+              }));
             try { await cleanupExpiredFollowUpEvidence(); }
             catch (error) { console.warn('Meeting evidence cleanup failed:', error.message); }
             return evidence;

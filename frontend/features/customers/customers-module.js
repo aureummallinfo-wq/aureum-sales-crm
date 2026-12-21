@@ -227,7 +227,7 @@
     const statusEditor = ['SUPER_ADMIN', 'SALES_MANAGER'].includes(state.role) ? `<form id="customer-module-status-form" class="customer-status-editor"><label for="customer-module-status">Change customer status</label><div><select id="customer-module-status" name="status">${selectOptions(statuses, customerStatus(customer))}</select><input name="closure_reason" maxlength="1000" aria-label="Closure reason" placeholder="Closure reason (default: Not Interested)" /><button class="btn btn-gold btn-sm" type="submit">Save status</button></div></form>` : '';
     const overview = `<div class="drawer-section"><div class="drawer-section-label">Contact information</div><div class="detail-grid">${detailItem('Full name', customerName(customer))}${contactDetailItem(customer)}${detailItem('Email', customer.email)}${detailItem('City / area', `${field(customer, 'city')} · ${field(customer, 'area')}`)}${detailItem('Preferred contact', customer.preferred_contact_method || 'Phone')}</div></div><div class="drawer-section"><div class="drawer-section-label">Interest information</div><div class="detail-grid">${detailItem('Interested in', customerInterest(customer))}${detailItem('Property type', customer.property_type)}${detailItem('Budget', customer.budget)}${detailItem('Preferred location', customer.preferred_location)}${detailItem('Purpose', customer.purpose)}${detailItem('Buying timeline', customer.buying_timeline)}</div></div>${customerMetaAttributionView(customer)}<div class="drawer-section"><div class="drawer-section-label">CRM information</div><div class="detail-grid">${detailItem('Customer status', customerStatus(customer))}${customer.closure_reason ? detailItem('Closure reason',customer.closure_reason) : ''}${detailItem('Lead source', customerSource(customer))}${detailItem('Assigned agent', customerAgent(customer))}${detailItem('Last contacted', customer.last_contacted_at)}${detailItem('Last activity', customer.last_activity_description || customer.last_activity || 'No activity yet')}${detailItem('Next follow-up', customer.next_follow_up_at)}${detailItem('Created date', customer.created_at)} </div><div class="customer-drawer-tags">${tags(customer)}</div>${statusEditor}</div>`;
     const notesView = `<div class="drawer-section"><form id="customer-module-note-form">${window.AureumFollowUpNoteUI.fields({closed:customerStatus(customer) === 'Not Interested'})}<button class="btn btn-gold btn-sm" type="submit">Save note</button></form></div><div class="customer-note-list">${noteList(notes)}</div>`;
-    const followupsView = `<div class="drawer-section"><div class="customer-placeholder"><strong>Follow-up history</strong><p>Review completed and upcoming touchpoints, or schedule the next customer commitment.</p><button class="btn btn-gold btn-sm" data-customer-module-action="follow-up" data-customer-id="${escape(customer.id)}">Create follow-up</button></div></div><div class="customer-followup-list">${followUpList(followUps)}</div>`;
+    const followupsView = `<div class="drawer-section"><div class="customer-placeholder"><strong>Follow-up history</strong><p>Review completed and upcoming touchpoints, or schedule the next customer commitment.</p><button class="btn btn-gold btn-sm" data-customer-module-action="follow-up" data-customer-id="${escape(customer.id)}">Add task</button></div></div><div class="customer-followup-list">${followUpList(followUps)}</div>`;
     const body = state.customerModule.editing ? renderCustomerEditForm(customer) : tab === 'timeline' ? `<div class="drawer-section customer-activity-timeline">${activityList(timeline)}</div>` : tab === 'notes' ? notesView : tab === 'follow-ups' ? followupsView : overview;
     return `<div class="drawer-backdrop" data-customer-module-close></div><aside class="drawer customer-detail-drawer"><div class="drawer-header"><div><div class="eyebrow">Customer relationship</div><h2>${escape(customerName(customer))}</h2><p class="page-subtitle">${statusBadge(customerStatus(customer))} · ${escape(customerAgent(customer))} · ${escape(customerSource(customer))}</p></div><button class="drawer-close" data-customer-module-close aria-label="Close customer profile">×</button></div>${state.customerModule.editing ? '' : `<div class="drawer-section customer-quick-actions"><button class="btn btn-gold btn-sm" data-customer-module-action="call" data-customer-id="${escape(customer.id)}">Call</button><button class="btn btn-secondary btn-sm" data-customer-module-action="whatsapp" data-customer-id="${escape(customer.id)}">WhatsApp</button><button class="btn btn-secondary btn-sm" data-customer-module-action="note" data-customer-id="${escape(customer.id)}">Add note</button><button class="btn btn-secondary btn-sm" data-customer-module-action="follow-up" data-customer-id="${escape(customer.id)}">Schedule follow-up</button><button class="btn btn-secondary btn-sm" data-customer-module-action="edit" data-customer-id="${escape(customer.id)}">Edit</button></div><div class="customer-drawer-tabs"><button class="${tab === 'overview' ? 'active' : ''}" data-customer-module-drawer-tab="overview">Overview</button><button class="${tab === 'timeline' ? 'active' : ''}" data-customer-module-drawer-tab="timeline">Timeline <span>${timeline.length}</span></button><button class="${tab === 'notes' ? 'active' : ''}" data-customer-module-drawer-tab="notes">Notes <span>${notes.length}</span></button><button class="${tab === 'follow-ups' ? 'active' : ''}" data-customer-module-drawer-tab="follow-ups">Follow-ups <span>${followUps.length}</span></button></div>`}${body}</aside>`;
   }
@@ -296,12 +296,22 @@
     } catch (error) { showToast(`Unable to clean unused Leads: ${error.message}`); }
   }
   async function customerAction(action, id) {
-    const customer = (state.customers?.items || []).find(item => item.id === id) || currentCustomer();
+    const detailCustomer = currentCustomer();
+    const customer = String(detailCustomer?.id || '') === String(id) ? detailCustomer
+      : (state.customers?.items || []).find(item => String(item.id) === String(id));
     if (!customer) return;
     if (action === 'call') { window.location.href = `tel:${String(customer.phone || '').replace(/[^+\d]/g, '')}`; return; }
     if (action === 'whatsapp') { const phone = String(customer.whatsapp_number || customer.phone || '').replace(/\D/g, ''); window.open(`https://wa.me/${phone}`, '_blank', 'noopener'); return; }
-    if (action === 'follow-up' && customerStatus(customer) === 'Not Interested') {showToast('Reactivate this opportunity by choosing an active status before scheduling.');return;}
-    if (action === 'follow-up') { window.openFollowupComposer?.({ customer_id: id, lead_id: customer.lead_id || customer.leadId || '' }); return; }
+    if (['follow-up', 'add-task', 'task-history'].includes(action)) {
+      await window.AureumTaskNavigation?.openForRecord?.({
+        customerId: id,
+        leadId: customer.lead_id || customer.leadId || '',
+        leadName: customerName(customer),
+        leadStatus: customerStatus(customer),
+        view: action === 'task-history' ? 'history' : 'add'
+      });
+      return;
+    }
     if (action === 'edit') {
       if (currentCustomer()?.id !== id) await openCustomer(id);
       if (currentCustomer()?.id === id) { state.customerModule.editing = true; render(); }
@@ -390,14 +400,6 @@
     const noActivity = records.filter(customer => Boolean(customer.needs_action)).length;
     return html.replace('<section class="grid grid-4 customer-summary-grid">', `<section class="grid grid-4 customer-summary-grid">${summaryCard('New / No Activity', noActivity, 'Current page - needs first action', noActivity ? 'warning' : '')}`);
   };
-  document.addEventListener('click', event => {
-    const action = event.target.closest?.('[data-customer-module-action="add-task"], [data-customer-module-action="task-history"]');
-    if (!action) return;
-    event.preventDefault();
-    const id = action.dataset.customerId || '';
-    const customer = (state.customers?.items || []).find(item => String(item.id) === String(id)) || {};
-    window.AureumTaskNavigation?.openForRecord?.({ customerId: id, leadId: customer.lead_id || customer.leadId || '', view: action.dataset.customerModuleAction === 'task-history' ? 'history' : 'add' });
-  });
   window.renderCustomers = renderCustomersModule;
   window.renderCustomerDrawer = renderCustomerDrawerModule;
   window.AureumCustomerFilterEnhancer = () => {
