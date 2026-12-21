@@ -109,8 +109,9 @@
   function choiceFor(group, choiceId, mode = 'recent') {
     return group.choices.find(choice => choice.id === choiceId) || neutralChoice(group, mode);
   }
-  function workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode = 'recent', simplifiedNext = false } = {}) {
+  function workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode = 'recent', simplifiedNext = false, startUnselected = false } = {}) {
     const groups = workflowGroups(mode, { simplifiedNext });
+    if (startUnselected) return { mode, group: null, choice: { ...neutralChoice(groups[0], mode), taskType: '', action: '' }, outcome: '' };
     const canonical = taskDefinition(taskType).label;
     let group = groups.find(item => item.key === canonical) || groups.find(item => item.key === 'Meeting') || groups[0];
     let choice = neutralChoice(group, mode);
@@ -156,7 +157,7 @@
       <input type="hidden" name="follow_up_type" value="${escape(apiType)}" data-followup-legacy-follow-up-type />`;
   };
   function workflowPanel(group, selection) {
-    const selectedGroup = group.key === selection.group.key;
+    const selectedGroup = group.key === selection.group?.key;
     const cards = group.choices.map((choice, index) => {
       const selected = selectedGroup && choice.id === selection.choice.id;
       const tabbable = selectedGroup && (selected || (!selection.choice.id && index === 0));
@@ -174,10 +175,10 @@
     const required = Boolean(selection.choice.evidenceRequired);
     return `<div class="followup-evidence-field" data-followup-evidence-field ${required ? '' : 'hidden'}><div class="followup-evidence-head"><span class="followup-section-label">Meeting evidence <strong>Required</strong></span><small>Attach one JPG, PNG, or WebP image (maximum 5 MB).</small></div><label class="followup-evidence-drop"><input name="task_evidence" type="file" accept="image/jpeg,image/png,image/webp" data-followup-evidence-input ${required ? 'required' : ''} /><span>Choose meeting image</span></label><div class="followup-evidence-preview" data-followup-evidence-preview hidden><img alt="Selected meeting evidence preview" data-followup-evidence-image /><span data-followup-evidence-name></span><button type="button" class="table-action" data-followup-evidence-remove>Remove</button></div></div>`;
   }
-  function taskFields({ taskType = 'Meeting', taskAction = '', taskSubtype = '', taskChannel = '', taskOutcome = '', mode = 'recent', simplifiedNext = false } = {}) {
-    const selection = workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode, simplifiedNext });
+  function taskFields({ taskType = 'Meeting', taskAction = '', taskSubtype = '', taskChannel = '', taskOutcome = '', mode = 'recent', simplifiedNext = false, startUnselected = false } = {}) {
+    const selection = workflowSelection(taskType, taskAction, taskSubtype, taskChannel, taskOutcome, { mode, simplifiedNext, startUnselected });
     const groups = workflowGroups(mode, { simplifiedNext });
-    const taskTabs = simplifiedNext ? '' : `<div class="followup-workflow-tabs ${groups.length === 4 ? 'is-four-column' : 'is-three-column'}" role="radiogroup" aria-label="Activity type">${groups.map(group => { const selected = group.key === selection.group.key; return `<button type="button" class="followup-workflow-tab ${selected ? 'is-selected' : ''}" role="radio" tabindex="${selected ? '0' : '-1'}" aria-checked="${selected}" aria-pressed="${selected}" data-followup-workflow-type="${escape(group.key)}"><span aria-hidden="true">${group.icon}</span><strong>${escape(group.label)}</strong></button>`; }).join('')}</div>`;
+    const taskTabs = simplifiedNext ? '' : `<div class="followup-workflow-tabs ${groups.length === 4 ? 'is-four-column' : 'is-three-column'}" role="radiogroup" aria-label="Activity type">${groups.map((group, index) => { const selected = group.key === selection.group?.key; return `<button type="button" class="followup-workflow-tab ${selected ? 'is-selected' : ''}" role="radio" tabindex="${selected || (!selection.group && index === 0) ? '0' : '-1'}" aria-checked="${selected}" aria-pressed="${selected}" data-followup-workflow-type="${escape(group.key)}"><span aria-hidden="true">${group.icon}</span><strong>${escape(group.label)}</strong></button>`; }).join('')}</div>`;
     return `<div class="followup-task-fields followup-workflow-fields" data-followup-task-fields data-followup-mode="${escape(mode)}" data-followup-simplified-next="${simplifiedNext}">${hiddenTaskInputs(selection)}
       ${taskTabs}
       ${groups.map(group => workflowPanel(group, selection)).join('')}
