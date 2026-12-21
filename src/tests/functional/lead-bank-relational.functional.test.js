@@ -156,6 +156,12 @@ test('Lead Bank relational flow stages, publishes and atomically claims without 
   assert.ok(lead);
   assert.equal(lead.assigned_agent_id, 'agent-a');
   assert.equal(lead.lead_source, 'Lead Bank');
+  assert.equal(lead.external_source, 'lead-bank');
+  assert.equal(lead.external_lead_id, 'S-100');
+  assert.equal(lead.lead_origin, 'lead_bank');
+  assert.equal(lead.lead_origin_label, 'Lead Bank');
+  assert.equal(lead.is_meta_lead, false);
+  assert.equal(lead.meta_attribution, null);
   assert.equal(lead.status, 'New');
   assert.equal(lead.lead_temperature, 'very_cold');
 
