@@ -87,7 +87,8 @@ test('real relational route integrates both verified candidates only with two tr
     assert.equal(exported.status,200,JSON.stringify(exported.body));
     assert.equal(exported.headers['X-Report-Snapshot-Id'],idSnapshot);
     const lines=exported.body.split('\r\n').map(cellLine);
-    for(const metric of ['salesCount','salesValue','averageSale','targetQty','targetValue','targetQtyPct','targetValuePct','targetAchieved']){
+    assert.ok(!lines[0].some(x=>x.endsWith('[averageSale]')));
+    for(const metric of ['salesCount','salesValue','targetQty','targetValue','targetQtyPct','targetValuePct','targetAchieved']){
       const column=lines[0].findIndex(x=>x.endsWith('['+metric+']'));
       assert.ok(column>=0,metric);assert.equal(lines.at(-1)[column],String(report.totals[metric].value),metric);
     }

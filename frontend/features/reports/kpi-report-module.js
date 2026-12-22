@@ -2,17 +2,17 @@
 (function(root) {
   'use strict';
   const GROUPS = [
- {id:'leads',title:'Leads',metrics:['total','assigned','worked','eligiblePool','workedInception','workedPct','art','overdue','lost']},
- {id:'calls',title:'Calls',metrics:['calling','connected','attemptCalls','initialCall','followupCall','unknownCall','unknownPurpose']},
- {id:'meetings',title:'Meetings',metrics:['totalMeeting','done','attemptMeeting','company','outside','video','scheduled','meetClient','meetingUnknownOutcome','meetingUnknownMode']},
- {id:'messages',title:'Messages',metrics:['messageTotal','whatsapp','sms','email','catalogue','messageReply','messageFail','messageOther','messageUnknownChannel','messageUnknownOutcome']},
- {id:'followups',title:'Follow-ups',metrics:['nextTasks','followupScheduled','callScheduled','messageScheduled','otherNext','openNext']},
- {id:'sales',title:'Closed Won',metrics:['won','salesCount','salesValue','averageSale','targetQty','targetValue','targetQtyPct','targetValuePct','targetAchieved']}
+ {id:'leads',title:'Leads',metrics:['total','assigned','worked','workedPct','art','overdue','lost']},
+ {id:'calls',title:'Calls',metrics:['calling','connected','attemptCalls']},
+ {id:'meetings',title:'Meetings',metrics:['totalMeeting','done','attemptMeeting','company','outside','video','scheduled','meetClient']},
+ {id:'messages',title:'Messages',metrics:['messageTotal','whatsapp','sms','email','catalogue']},
+ {id:'followups',title:'Follow-ups',metrics:['nextTasks','followupScheduled','openNext','overdueTasks']},
+ {id:'sales',title:'Closed Won',metrics:['salesCount','salesValue','targetQty','targetValue','targetQtyPct','targetValuePct','targetAchieved']}
 ];
   const METRICS = {
  total:{label:'Total Leads',desc:'Unique leads created in the selected date range, attributed to the owner as of the period end.'},
  assigned:{label:'Assigned Leads',desc:'Leads from the selected intake cohort assigned by period end.'},
- worked:{label:'Worked Leads (intake)',desc:'Assigned leads from the selected intake cohort with a qualifying performed sales action by period end.'},
+ worked:{label:'Worked Leads (Intake)',desc:'Assigned leads from the selected intake cohort with a qualifying performed sales action by period end.'},
  eligiblePool:{label:'Eligible Leads (Inception)',desc:'All unique leads created since inception through the selected end date, excluding current Not Interested (including legacy Closed Lost); ownership as of period end.'},
  workedInception:{label:'Worked Since Inception',desc:'Unique leads in the same eligible lifetime pool with a qualifying action through period end; excludes Not Interested including legacy Closed Lost.'},
  workedPct:{label:'% Lead Worked',desc:'Worked since inception divided by the eligible lifetime lead pool (total unique leads less Not Interested/legacy Closed Lost), through the selected end date. Closed Won remains eligible. The selected start date does not reset this coverage KPI.'},
@@ -20,8 +20,8 @@
  overdue:{label:'Overdue',desc:'Distinct open leads with an unresolved next task past its due time at the selected period end.',color:'red'},
  lost:{label:'Not Interested',desc:'Unique leads transitioned to Not Interested (including legacy Closed Lost) in the selected date range.',color:'red'},
  calling:{label:'Total Call',desc:'All performed, logged calls in the selected period. Every call counts once.'},
- connected:{label:'Connected Calls',desc:'Recorded answered calls. Connection outcome is independent of initial/follow-up purpose.',color:'green'},
- attemptCalls:{label:'Attempt Calls',desc:'Unanswered calls: no answer, busy, wrong number, switched off or rejected.'},
+ connected:{label:'Answered',desc:'Recorded answered calls. Connection outcome is independent of initial/follow-up purpose.',color:'green'},
+ attemptCalls:{label:'Not Answered',desc:'Unanswered calls: no answer, busy, wrong number, switched off or rejected.'},
  initialCall:{label:'Initial Attempt',desc:'Performed calls explicitly categorized as Initial Attempt (purpose), whether answered or not.'},
  followupCall:{label:'Follow-up Call',desc:'Performed calls explicitly categorized as Follow-up Call (purpose), whether answered or not.'},
  unknownCall:{label:'Unclassified Outcome',desc:'Historical calls without a reliably classified connection outcome; never guessed.'},
@@ -29,9 +29,9 @@
  totalMeeting:{label:'Total Meetings',desc:'All logged performed meetings (Done, Attempt and unclassified outcomes), not scheduling events.'},
  done:{label:'Done',desc:'Completed meetings in the selected date range.',color:'green'},
  attemptMeeting:{label:'Attempt',desc:'Performed meeting attempts where the meeting did not take place.'},
- company:{label:'Company / On-site',desc:'Completed meetings at the company (backend canonical On-site).'},
+ company:{label:'Company',desc:'Completed meetings at the company (backend canonical On-site).'},
  outside:{label:'Outside',desc:'Completed meetings at an outside location.'},
- video:{label:'Video',desc:'Completed video meetings.'},
+ video:{label:'Video Meeting',desc:'Completed video meetings.'},
  scheduled:{label:'Meeting Scheduled',desc:'Arrange Meeting next-task scheduling events in the period; not meeting completions.'},
  meetClient:{label:'Meet Client',desc:'Meet Client next-task scheduling events in the period; not meeting completions.'},
  meetingUnknownOutcome:{label:'Unclassified Outcome',desc:'Meeting records without a recognized Done or Attempt outcome.'},
@@ -46,23 +46,27 @@
  messageOther:{label:'Sent / Other',desc:'Other message outcomes such as sent, delivered, read, opened or no reply.'},
  messageUnknownChannel:{label:'Unclassified Channel',desc:'Message tasks with no recognized WhatsApp, SMS, Email or Catalogue channel.'},
  messageUnknownOutcome:{label:'Unclassified Outcome',desc:'Message tasks with no recognized delivery or response outcome.'},
- nextTasks:{label:'Next Tasks Scheduled',desc:'All scheduling events: Arrange Meeting, Meet Client, Follow-up, planned Call or Message and unclassified; these are not performed activities.'},
+ nextTasks:{label:'Total Next Tasks',desc:'All scheduling events: Arrange Meeting, Meet Client, Follow-up, planned Call or Message and unclassified; these are not performed activities.'},
  followupScheduled:{label:'Follow-up Scheduled',desc:'Next Task action Follow-up scheduled in the selected range.'},
  callScheduled:{label:'Call Scheduled',desc:'Planned Call next tasks, including the first-lead or legacy workflow. Not performed calls.'},
  messageScheduled:{label:'Message Scheduled',desc:'Planned Message next tasks, including the first-lead or legacy workflow. Not performed messages.'},
  otherNext:{label:'Other / Unclassified',desc:'Scheduled next tasks without a recognized action or channel.'},
- openNext:{label:'Pending Next Tasks',desc:'Distinct leads with the latest scheduled next task still unresolved as of period end.'},
+ openNext:{label:'Pending Tasks',desc:'Distinct latest scheduled next tasks that remain unresolved as of period end.'},
+ overdueTasks:{label:'Overdue Tasks',desc:'Distinct latest unresolved next tasks past their due date and time as of period end.',color:'red'},
  won:{label:'Closed Won',desc:'Unique opportunities transitioned to Closed Won in the selected period; not assumed to be a financial sale.',color:'green'},
  salesCount:{label:'No. of Sales',desc:'Distinct verified, noncancelled sales recognized on their formal verification date within the selected period.',color:'green'},
  salesValue:{label:'Value of Sales (PKR)',desc:'Total agreed PKR value of verified, noncancelled sales, not deposits or lead budgets.',color:'green',format:'money'},
  averageSale:{label:'Avg. Sale Value (PKR)',desc:'Value of sales divided by number of verified sales. This is an average, not a percentage.',format:'money'},
  targetQty:{label:'Target Sales (No.)',desc:'Approved sales quantity target prorated over the selected working days. Unavailable when no approved target exists.',format:'decimal'},
  targetValue:{label:'Target Value (PKR)',desc:'Approved PKR sales target prorated over the selected working days.',format:'money'},
- targetQtyPct:{label:'Target % (No.)',desc:'Verified sale count divided by the approved prorated sales count target, multiplied by 100; uncapped and calculated from aggregate totals.',format:'percent'},
+ targetQtyPct:{label:'Target % (Sales)',desc:'Verified sale count divided by the approved prorated sales count target, multiplied by 100; uncapped and calculated from aggregate totals.',format:'percent'},
  targetValuePct:{label:'Target % (Value)',desc:'Verified sales value divided by the approved prorated value target, multiplied by 100; uncapped and calculated from aggregate totals.',format:'percent'},
  targetAchieved:{label:'Target Achieved',desc:'Achieved when both count and value targets are met; N/A if either target is unavailable.',format:'status'}
 };
   const KEYS=GROUPS.flatMap(group=>group.metrics);
+  // Internal coverage metrics retain their existing chart evidence access even though
+  // the approved 34-column matrix no longer exposes them as standalone KPIs.
+  const EVIDENCE_KEYS=new Set([...KEYS,'eligiblePool','workedInception']);
   const PERCENT=new Set(['workedPct','art','targetQtyPct','targetValuePct']);
   const SALE_METRICS=new Set(['salesCount','salesValue','averageSale']);
   const TARGET_METRICS=new Set(['targetQty','targetValue']);
@@ -85,7 +89,7 @@
     return row.metrics?.[key];
   }
   function recordedOnly(report,key){return !isFinancial(key)&&report?.totals?.[key]?.status==='partial'&&finite(report.totals[key].value);}
-  const TREND={calls:['Calls',['calling','connected']],meetings:['Meetings',['done','attemptMeeting']],messages:['Messages',['messageTotal']],followups:['Follow-ups',['followupScheduled']],sales:['Closed Won',['won','salesCount']]};
+  const TREND={calls:['Calls',['calling','connected']],meetings:['Meetings',['done','attemptMeeting']],messages:['Messages',['messageTotal']],followups:['Follow-ups',['followupScheduled']],sales:['Closed Won',['salesCount']]};
   const PERIODS=[['today','Today'],['yesterday','Yesterday'],['this_week','This week'],['this_month','This month'],['last_month','Last month'],['custom','Custom range']];
   const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const list=value=>Array.isArray(value)?value:[];
@@ -309,19 +313,56 @@
     const notice=partial?'<p class="akpi-trend-partial" id="akpi-trend-partial-note">Partial source coverage: recorded events only. Zero means none recorded in that period, not proof of no activity.</p>':'';
     return `<section class="akpi-panel"><header class="akpi-panel-head"><div><h3>Performance trend</h3><p>Recorded events by date (Pakistan time)</p></div><label><span class="akpi-sr-only">Trend metric</span><select data-kpi-trend>${Object.entries(TREND).map(([id,[label]])=>`<option value="${id}" ${id===choice?'selected':''}>${label}</option>`).join('')}</select></label></header><div class="akpi-legend akpi-trend-legend">${keys.map((key,i)=>`<span><i class="akpi-swatch ${i?'green':'gold'}"></i>${label(key)}</span>`).join('')}</div>${notice}${active?`<div class="akpi-canvas-wrap"><canvas data-kpi-canvas role="slider" tabindex="0" aria-label="${esc(TREND[choice][0])} trend by date" aria-describedby="akpi-trend-instructions${partial?' akpi-trend-partial-note':''}" aria-valuemin="1" aria-valuemax="${rows.length}" aria-valuenow="${selected+1}" aria-valuetext="${esc(dayText)}"></canvas></div><p id="akpi-trend-instructions" class="akpi-sr-only">Explore dates with Left and Right arrow keys, Home or End. ${grouped?'Grouped period':'Daily'} values are listed below.</p><div class="akpi-trend-readout" data-kpi-trend-readout>${esc(dayText)}</div><details class="akpi-trend-data"><summary>${grouped?'View period values':'View daily values'}</summary><div class="akpi-scroll"><table><thead><tr><th scope="col">${grouped?'Date range':'Date'}</th>${keys.map(key=>`<th scope="col">${label(key)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><th scope="row">${esc(grouped?trendPeriodLabel(row):row.date||row.label)}</th>${keys.map(key=>`<td>${finite(trendValue(report,row,key,role))?num(trendValue(report,row,key,role)):'—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`:'<div class="akpi-empty">Trend data unavailable for this selection.</div>'}<footer class="akpi-chart-footer"><span>Selected period</span><strong>${esc(dateLabel(report.range.startDate))} – ${esc(dateLabel(report.range.endDate))}</strong></footer></section>`;
   }
-  const SUMMARY_LABELS={leads:'Worked / eligible',calls:'Total Call',meetings:'Total Meetings',messages:'Total Messages',followups:'Next Tasks Scheduled',sales:'Verified sales (PKR)'};
+  const MEETING_DISTRIBUTION=[
+    {id:'company',label:'Done - Company',color:'blue'},
+    {id:'outside',label:'Done - Outside',color:'green'},
+    {id:'video',label:'Done - Video Meeting',color:'gold'},
+    {id:'attempt',label:'Attempt',color:'red'},
+    {id:'unclassified',label:'Unclassified outcome / mode',color:'neutral'}
+  ];
+  function meetingDistribution(report){
+    const keys=['totalMeeting','done','attemptMeeting','company','outside','video','meetingUnknownOutcome','meetingUnknownMode'];
+    const metrics=report?.totals;
+    const unavailable=reason=>({status:'unavailable',total:null,segments:[],reason});
+    if(keys.some(key=>!['available','partial'].includes(metrics?.[key]?.status)||!Number.isSafeInteger(metrics[key].value)||metrics[key].value<0))return unavailable('One or more performed meeting counts are unavailable for this selection.');
+    const count=key=>metrics[key].value;
+    const total=count('totalMeeting'),done=count('done'),attempt=count('attemptMeeting'),unknownOutcome=count('meetingUnknownOutcome'),unknownMode=count('meetingUnknownMode');
+    if(done!==count('company')+count('outside')+count('video')+unknownMode||total!==done+attempt+unknownOutcome)return unavailable('Recorded meeting outcome and mode totals do not reconcile.');
+    const counts=[count('company'),count('outside'),count('video'),attempt,unknownMode+unknownOutcome];
+    // Combined unknown mode/outcome values are disjoint: unknown mode belongs only to Done.
+    if(counts.reduce((sum,value)=>sum+value,0)!==total)return unavailable('Recorded meeting composition does not reconcile.');
+    const partial=keys.some(key=>metrics[key].status==='partial');
+    return {status:partial?'partial':'available',total,segments:MEETING_DISTRIBUTION.map((segment,index)=>({...segment,count:counts[index]}))};
+  }
+  function meetingPieMarkup(report){
+    const data=meetingDistribution(report),partial=data.status==='partial';
+    const notice=partial?'<p class="akpi-meeting-notice">Partial source coverage: recorded meetings only. Zero means none recorded, not proof of no activity.</p>':'';
+    let position=0;
+    const present=data.segments.filter(segment=>segment.count>0);
+    const stops=present.map(segment=>{
+      const start=position/data.total*100;position+=segment.count;const end=position/data.total*100;
+      return `var(--akpi-meeting-${segment.color}) ${start}% ${end}%`;
+    });
+    // Explicit final stop also keeps a single 100% slice a valid conic gradient.
+    const ring=data.total>0?[...stops,`var(--akpi-meeting-${present.at(-1).color}) 100%`].join(', '):'';
+    const totalLabel=partial?'Recorded total':'Total meetings';
+    const chart=ring?`<div class="akpi-meeting-ring" data-kpi-meeting-ring aria-hidden="true" style="--akpi-meeting-gradient:conic-gradient(${ring})"><div><strong>${num(data.total)}</strong><span>${totalLabel}</span></div></div>`:`<div class="akpi-meeting-zero" role="status">${partial?'No meetings recorded for this selection.':'No performed meetings for this selection.'}</div>`;
+    const legend=data.segments.map(segment=>`<li><i class="akpi-meeting-swatch ${segment.color}" aria-hidden="true"></i><span>${esc(segment.label)}</span><strong>${num(segment.count)}</strong>${data.total>0?`<small>${num(segment.count/data.total*100,1)}%</small>`:''}</li>`).join('');
+    return `<section class="akpi-panel akpi-meeting-panel" aria-labelledby="akpi-meeting-pie-title"><header class="akpi-panel-head"><div><h3 id="akpi-meeting-pie-title">Meeting task breakdown</h3><p>Performed meetings by result and completed mode</p></div></header>${data.status==='unavailable'?`<div class="akpi-empty"><strong>Meeting breakdown unavailable</strong><p>${esc(data.reason)}</p></div>`:`${notice}<div class="akpi-meeting-content">${chart}<div class="akpi-meeting-legend"><strong>${esc(totalLabel)}: ${num(data.total)}</strong><ul aria-label="Meeting task breakdown counts">${legend}</ul></div></div>`}<footer class="akpi-chart-footer"><span>Excludes Meeting Scheduled and Meet Client</span><span>${partial?'Share of recorded meetings only':'Performed tasks only'}</span></footer></section>`;
+  }
+  const SUMMARY_LABELS={leads:'% Lead Worked',calls:'Total Call',meetings:'Total Meetings',messages:'Total Messages',followups:'Total Next Tasks',sales:'Verified sales (PKR)'};
   function groupSummary(group,metrics,agentId,report,role){
     const value=key=>esc(metricDisplay(key,presentationMetric(key,metrics?.[key],report,role)));
     const main=key=>metricCell(key,metrics?.[key],agentId,report,role);
     let body='';
     if(group.id==='leads'){
       const pct=metrics?.workedPct?.value;
-      body=main('workedPct')+`<small>${value('workedInception')} / ${value('eligiblePool')} since inception</small>`+(finite(pct)?`<span class="akpi-mini-progress" aria-hidden="true"><i style="width:${Math.max(0,Math.min(100,pct))}%"></i></span>`:'');
-    }else if(group.id==='calls')body=main('calling')+`<small>${value('connected')} connected &#183; ${value('attemptCalls')} attempts</small>`;
+      body=main('workedPct')+`<small>${value('worked')} intake worked &#183; ${value('total')} received</small>`+(finite(pct)?`<span class="akpi-mini-progress" aria-hidden="true"><i style="width:${Math.max(0,Math.min(100,pct))}%"></i></span>`:'');
+    }else if(group.id==='calls')body=main('calling')+`<small>${value('connected')} answered &#183; ${value('attemptCalls')} not answered</small>`;
     else if(group.id==='meetings')body=main('totalMeeting')+`<small>${value('done')} done &#183; ${value('attemptMeeting')} attempts</small>`;
-    else if(group.id==='messages')body=main('messageTotal')+`<small>${value('messageReply')} replied &#183; ${value('messageFail')} failed</small>`;
-    else if(group.id==='followups')body=main('nextTasks')+`<small>${value('followupScheduled')} follow-ups &#183; ${value('openNext')} pending</small>`;
-    else body=main('salesValue')+`<small>${value('salesCount')} sales &#183; ${main('won')} won</small><small class="akpi-target-line">${value('targetValuePct')} value target</small>`;
+    else if(group.id==='messages')body=main('messageTotal')+`<small>${value('whatsapp')} WhatsApp &#183; ${value('sms')} SMS</small>`;
+    else if(group.id==='followups')body=main('nextTasks')+`<small>${value('followupScheduled')} follow-ups &#183; ${value('openNext')} pending</small><small>${value('overdueTasks')} overdue</small>`;
+    else body=main('salesValue')+`<small>${value('salesCount')} sales</small><small class="akpi-target-line">${value('targetValuePct')} value target</small>`;
     return '<div class="akpi-summary-cell">'+body+'</div>';
   }
   function tableMarkup(report,state,role){
@@ -337,7 +378,7 @@
     return `<section class="akpi-panel akpi-table-panel"><header class="akpi-panel-head"><div><h3>Agent-wise KPI performance</h3><p>${aggregate?'Permission-scoped aggregate totals.':'Expand groups to view each KPI. Select available values to view source records.'}</p></div><div class="akpi-actions"><button class="akpi-btn" data-kpi-expand aria-disabled="${state.expanded.size===GROUPS.length}">Expand all</button><button class="akpi-btn" data-kpi-collapse aria-disabled="${!state.expanded.size}">Collapse all</button></div></header><div class="akpi-scroll akpi-matrix-scroll" tabindex="0" aria-label="KPI matrix, scroll horizontally if needed"><table class="akpi-table"><caption class="akpi-sr-only">KPI metrics by agent with selected-scope totals</caption><thead><tr class="akpi-grouphead"><th class="akpi-agent-col" rowspan="2" scope="col">${aggregate?'Scope':'Sales agent'}</th>${GROUPS.map(group=>{const open=state.expanded.has(group.id);return `<th scope="colgroup" colspan="${open?group.metrics.length:1}" class="akpi-group-sep"><button data-kpi-group="${group.id}" aria-expanded="${open}" title="${open?'Collapse':'Expand'} ${esc(group.title)}"><span class="akpi-plus" aria-hidden="true">${open?'-':'+'}</span>${esc(group.title)}</button></th>`;}).join('')}</tr><tr class="akpi-subhead">${GROUPS.map(group=>state.expanded.has(group.id)?group.metrics.map((key,index)=>`<th scope="col" class="${index===group.metrics.length-1?'akpi-group-sep':''}" title="${esc(METRICS[key].desc)}">${esc(METRICS[key].label)}</th>`).join(''):`<th scope="col" class="akpi-group-sep akpi-summary-head">${SUMMARY_LABELS[group.id]}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><th class="akpi-agent-col" scope="row"><span class="akpi-agent-label">${agentName(row)}</span></th>${cells(row.metrics,row.agentId)}</tr>`).join('')}${!aggregate&&!rows.length?`<tr><td colspan="${columns}" class="akpi-no-rows">No agent rows available for this selection.</td></tr>`:''}</tbody><tfoot><tr class="akpi-total-row"><th class="akpi-agent-col" scope="row">Total<small>${aggregate?'Aggregate only':total}</small></th>${cells(report.totals,'all')}</tr></tfoot></table></div><div class="akpi-note">- unavailable or not measured &#183; N/A not applicable &#183; * partial source coverage. Totals are recalculated by the server, not averages of percentages.</div></section>`;
   }
   function definitionsMarkup(){
-    return `<details class="akpi-panel akpi-definitions"><summary>Metric definitions &amp; reporting rules</summary><div class="akpi-definition-grid"><div><h4>Leads</h4><dl><dt>% Lead Worked</dt><dd>${esc(METRICS.workedPct.desc)}</dd><dt>ART % on New Leads</dt><dd>${esc(METRICS.art.desc)}</dd><dt>Overdue</dt><dd>${esc(METRICS.overdue.desc)}</dd></dl></div><div><h4>Calls, meetings &amp; messages</h4><dl><dt>Call purpose and outcome</dt><dd>Connected, attempted and unclassified outcomes are distinct. Initial and follow-up are separate purpose categories.</dd><dt>Meeting and next task</dt><dd>Done and Attempt are performed meeting outcomes; Company, Outside and Video describe completed meeting modes. Arrange Meeting, Meet Client and Follow-up scheduling are separate from performed work.</dd><dt>Messages</dt><dd>Channels and outcomes describe different dimensions of performed messaging tasks and are not additive.</dd></dl></div><div><h4>Closed Won &amp; targets</h4><dl><dt>Verified sales</dt><dd>${esc(METRICS.won.desc)} ${esc(METRICS.salesValue.desc)}</dd><dt>Target achievement</dt><dd>${esc(METRICS.targetValuePct.desc)} ${esc(METRICS.targetAchieved.desc)}</dd></dl></div></div></details>`;
+    return `<details class="akpi-panel akpi-definitions"><summary>Metric definitions &amp; reporting rules</summary><div class="akpi-definition-grid"><div><h4>Leads</h4><dl><dt>% Lead Worked</dt><dd>${esc(METRICS.workedPct.desc)}</dd><dt>ART % on New Leads</dt><dd>${esc(METRICS.art.desc)}</dd><dt>Overdue</dt><dd>${esc(METRICS.overdue.desc)}</dd><dt>Pending Tasks / Overdue Tasks</dt><dd>${esc(METRICS.openNext.desc)} ${esc(METRICS.overdueTasks.desc)}</dd></dl></div><div><h4>Calls, meetings &amp; messages</h4><dl><dt>Call purpose and outcome</dt><dd>Answered and Not Answered are distinct recorded call outcomes. Historical unclassified outcomes remain in Total Call.</dd><dt>Meeting and next task</dt><dd>Done and Attempt are performed meeting outcomes; Company, Outside and Video Meeting describe completed meeting modes. Meeting Scheduled and Meet Client are planned work and excluded from the performed-meeting pie chart.</dd><dt>Messages</dt><dd>WhatsApp, SMS, Email and Catalogue are recorded message channels; unclassified channels remain in Total Messages.</dd></dl></div><div><h4>Closed Won &amp; targets</h4><dl><dt>Verified sales</dt><dd>${esc(METRICS.salesCount.desc)} ${esc(METRICS.salesValue.desc)}</dd><dt>Target achievement</dt><dd>${esc(METRICS.targetValuePct.desc)} ${esc(METRICS.targetAchieved.desc)}</dd></dl></div></div></details>`;
   }
   function recordText(value){return value==null||typeof value==='object'?'—':esc(value);}
   function evidenceTime(record){
@@ -396,7 +437,7 @@
     return rows?`<dl class="akpi-finance-breakdown">${rows}</dl>`:'';
   }
   function evidenceMarkup(drawer,report,role){
-    if(!drawer||!KEYS.includes(drawer.metric)||!financeReady(report,drawer.metric,role)||!allowedDetails(report,role))return'';
+    if(!drawer||!EVIDENCE_KEYS.has(drawer.metric)||!financeReady(report,drawer.metric,role)||!allowedDetails(report,role))return'';
     const row=list(report.rows).find(item=>String(item.agentId)===drawer.agentId),metrics=drawer.agentId==='all'?report.totals:row?.metrics,metric=presentationMetric(drawer.metric,metrics?.[drawer.metric],report,role),financial=isFinancial(drawer.metric),records=list(drawer.records).filter(record=>!financial||relevantFinancialEvidence(record,drawer.metric));
     return `<div class="akpi-overlay" data-kpi-close></div><aside class="akpi-drawer" role="dialog" aria-modal="true" aria-labelledby="akpi-evidence-title"><header class="akpi-drawer-head"><div><div class="akpi-eyebrow">KPI evidence · Read only</div><h2 id="akpi-evidence-title">${esc(METRICS[drawer.metric].label)}</h2><p>${esc(row?.name||'Selected scope')} · ${esc(dateLabel(report.range.startDate))} – ${esc(dateLabel(report.range.endDate))}</p></div><button class="akpi-btn" data-kpi-close aria-label="Close KPI evidence">×</button></header><div class="akpi-evidence-summary"><strong>${esc(metricDisplay(drawer.metric,metric))}</strong><p>${esc(metricTitle(drawer.metric,metric))}</p>${financial?financialDenominatorMarkup(drawer.metric,metrics):''}</div>${drawer.error?`<div class="akpi-empty" role="alert">${esc(drawer.error)}<button class="akpi-btn" data-kpi-reload>Refresh report</button></div>`:''}${records.length?(financial?financialEvidenceTable(records,report,drawer.metric):`<div class="akpi-scroll" tabindex="0" aria-label="Source evidence, scroll horizontally if needed"><table class="akpi-evidence-table"><thead><tr><th>Record</th><th>Agent</th><th>Date / time</th><th>Outcome</th></tr></thead><tbody>${records.map(record=>`<tr><td>${recordText(record.leadId||record.lead_id||record.entityId||record.recordId||record.eventId||record.planId||record.id)}${record.recordId&&record.leadId?`<small>${recordText(record.recordId)}</small>`:''}</td><td>${recordText(record.agentName||record.agent||record.agentId||record.actorId||record.ownerId)}</td><td>${evidenceTime(record)}</td><td>${evidenceOutcome(record)}</td></tr>`).join('')}</tbody></table></div>`):''}${drawer.loading?'<div class="akpi-empty" role="status">Loading permitted source records…</div>':!records.length&&!drawer.error?'<div class="akpi-empty">No source records available for this metric.</div>':''}${drawer.total!=null?`<p>Showing ${num(records.length)} of ${num(drawer.total)} records</p>`:''}${drawer.nextCursor!=null&&!drawer.loading&&!drawer.error?'<button class="akpi-btn" data-kpi-more>Load more records</button>':''}</aside>`;
   }
@@ -405,7 +446,7 @@
     if(ready)root.requestAnimationFrame?.(()=>{if(ui===state&&host.active())drawTrend();});
     const applied=ready?`<div class="akpi-snapshot" aria-live="polite"><span>${esc(dateLabel(report.range.startDate))} - ${esc(dateLabel(report.range.endDate))} &#183; Pakistan time</span><span>${esc(role==='HR'?'Aggregate only':filteredAgentText(state))}${report.range.asOf?' &#183; As of '+evidenceTime({at:report.range.asOf}):''} &#183; ${refreshEligible(state)?refreshBlocked(state)?'Auto refresh paused':'Auto refresh about every 2 min':'Historical snapshot: manual refresh'}</span></div>`:'';
     const drawer=ready?evidenceMarkup(state.drawer,report,role):'';
-    return `<section id="report-panel-kpi" class="aureum-kpi" aria-label="KPI report"><div class="akpi-workspace" ${drawer?'inert':''}><header class="akpi-title"><div><div class="akpi-eyebrow">Reports / KPI</div><h2>KPI Report</h2><p>Track agent performance, work coverage, task outcomes and sales.</p></div><div class="akpi-actions"><button class="akpi-btn" data-kpi-reload ${state.loading?'disabled':''}>Refresh</button><button class="akpi-btn akpi-primary" data-kpi-export ${ready&&report.snapshotId&&!state.exporting&&!draftChanged(state)?'':'disabled'}>${state.exporting?'Exporting...':'Download CSV'}</button></div></header>${filtersMarkup(state,role)}${state.loading?'<div class="akpi-panel akpi-empty" role="status">Loading permission-scoped KPI report.</div>':state.error?`<div class="akpi-panel akpi-empty" role="alert"><strong>Unable to load KPI report</strong><p>${esc(state.error)}</p><button class="akpi-btn" data-kpi-reload>Retry</button></div>`:ready?`${applied}<div class="akpi-charts ${role==='HR'?'akpi-aggregate':''}">${role==='HR'?'':coverageMarkup(report,role)}${trendMarkup(report,state.trend,role,state.trendIndex)}</div>${tableMarkup(report,state,role)}${definitionsMarkup()}`:'<div class="akpi-panel akpi-empty">Refresh to load the KPI report.</div>'}</div>${drawer}</section>`;
+    return `<section id="report-panel-kpi" class="aureum-kpi" aria-label="KPI report"><div class="akpi-workspace" ${drawer?'inert':''}><header class="akpi-title"><div><div class="akpi-eyebrow">Reports / KPI</div><h2>KPI Report</h2><p>Track agent performance, work coverage, task outcomes and sales.</p></div><div class="akpi-actions"><button class="akpi-btn" data-kpi-reload ${state.loading?'disabled':''}>Refresh</button><button class="akpi-btn akpi-primary" data-kpi-export ${ready&&report.snapshotId&&!state.exporting&&!draftChanged(state)?'':'disabled'}>${state.exporting?'Exporting...':'Download CSV'}</button></div></header>${filtersMarkup(state,role)}${state.loading?'<div class="akpi-panel akpi-empty" role="status">Loading permission-scoped KPI report.</div>':state.error?`<div class="akpi-panel akpi-empty" role="alert"><strong>Unable to load KPI report</strong><p>${esc(state.error)}</p><button class="akpi-btn" data-kpi-reload>Retry</button></div>`:ready?`${applied}<div class="akpi-charts ${role==='HR'?'akpi-aggregate':''}">${role==='HR'?'':coverageMarkup(report,role)}${trendMarkup(report,state.trend,role,state.trendIndex)}${meetingPieMarkup(report)}</div>${tableMarkup(report,state,role)}${definitionsMarkup()}`:'<div class="akpi-panel akpi-empty">Refresh to load the KPI report.</div>'}</div>${drawer}</section>`;
   }
   function drawTrend(){
     const canvas=root.document?.querySelector('[data-kpi-canvas]');
@@ -497,7 +538,7 @@
   function openEvidence(button){
     const metric=button.dataset.kpiMetric,agentId=button.dataset.kpiAgent,report=ui.report;
     const item=agentId==='all'?report?.totals?.[metric]:list(report?.rows).find(row=>String(row.agentId)===agentId)?.metrics?.[metric];
-    if(!allowedDetails(report,host.role)||!KEYS.includes(metric)||!financeReady(report,metric,host.role)||metricDisplay(metric,item)==='-'||item?.value==null||['unavailable','na'].includes(item.status))return;
+    if(!allowedDetails(report,host.role)||!EVIDENCE_KEYS.has(metric)||!financeReady(report,metric,host.role)||metricDisplay(metric,item)==='-'||item?.value==null||['unavailable','na'].includes(item.status))return;
     ui.picker=false;ui.drawer={metric:button.dataset.kpiMetric,agentId:button.dataset.kpiAgent,records:[],nextCursor:null,total:null,error:'',loading:false,triggerClass:button.classList?.contains('akpi-bar')?'akpi-bar':'akpi-value'};void moreEvidence(ui.drawer,ui);
   }
   function closeEvidence(){
@@ -585,6 +626,6 @@
       observer.observe(root.document.documentElement,{attributes:true,attributeFilter:['data-theme']});
     }
   }
-  const api={render,load,deactivate,GROUPS,METRICS,KEYS,parseFilters,periodDates,pktToday,metricDisplay,metricCell,chartScale,tableMarkup,coverageMarkup,trendMarkup,financeReady,evidenceMarkup};
+  const api={render,load,deactivate,GROUPS,METRICS,KEYS,parseFilters,periodDates,pktToday,metricDisplay,metricCell,chartScale,tableMarkup,coverageMarkup,trendMarkup,meetingDistribution,meetingPieMarkup,financeReady,evidenceMarkup};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.AureumKpiReport=api;
 })(typeof window!=='undefined'?window:globalThis);

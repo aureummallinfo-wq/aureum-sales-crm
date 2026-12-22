@@ -2,6 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {randomUUID}=require('node:crypto');
+const approved=require('../helpers/kpi-approved-visible');
 const {createKpiVerifiedFinanceFixture}=require('../helpers/kpi-verified-finance-fixture');
 const {createKpiReportRepository}=require('../../../backend/db/kpi-report-repository');
 const {createKpiReportApi}=require('../../../backend/kpi-report-api');
@@ -76,9 +77,13 @@ function verifyCsv(r,report){
  assert.equal(r.status,200,JSON.stringify(r.body));assert.equal(r.headers['X-Report-Snapshot-Id'],report.snapshotId);
  const rows=String(r.body).split('\r\n').map(parseCsvLine),columns=rows[0];
  assert.equal(rows.length,report.rows.length+2);
+ assert.equal(columns.length,72);
+ assert.deepEqual(columns,approved.csvColumns);
+ for(const key of approved.hidden)assert.ok(!columns.some(x=>x.endsWith(`[${key}]`)),key);
  for(const row of [...report.rows,{name:'Total',metrics:report.totals}]){
   const actual=rows.find(x=>x[0]===row.name);assert.ok(actual,`CSV row ${row.name}`);
-  for(const [key,metric] of Object.entries(row.metrics)){
+  for(const key of approved.keys){
+   const metric=row.metrics[key];
    const c=columns.findIndex(x=>x.endsWith(`[${key}]`));assert.ok(c>=0,key);
    assert.equal(actual[c],metric.value==null?'':String(metric.value),`${row.name}: ${key} CSV`);
    assert.equal(actual[c+1],metric.status,`${row.name}: ${key} status`);
@@ -150,7 +155,8 @@ test('Goal 7 independently reconciles CRM operational totals, lead cohort/SLA, a
   assert.equal(report.totals.won.value,1,'Closed Won stays operational only');
   assert.equal(report.totals.nextTasks.value,2,'performed+next and schedule-only, excluding receipt replay');
   assert.equal(report.totals.meetClient.value,1);assert.equal(report.totals.callScheduled.value,1);
-  assert.equal(report.totals.openNext.value,3);assert.equal(report.totals.overdue.value,1);
+  assert.equal(report.totals.openNext.value,3);assert.equal(report.totals.overdue.value,1);assert.equal(report.totals.overdueTasks.value,1);
+  const overdueEvidence=await drill(req,report,'overdueTasks');assert.equal(overdueEvidence.total,1);
   assert.equal(report.totals.salesValue.status,'unavailable');
   for(const agent of ['a','b']){
    const r=await getReport(req,'2026-12-01','2026-12-21',agent),oracle=(await q(SOURCE,[id.w1,START,CUT,agent])).rows[0];

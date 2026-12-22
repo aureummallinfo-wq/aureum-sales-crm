@@ -14,7 +14,9 @@ const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024;
 const SNAPSHOT_TTL_MS = 5 * 60 * 1000;
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,119}$/;
 const METRIC_KEYS = KPI_GROUPS.flatMap(group => group.metrics);
-const METRIC_SET = new Set(METRIC_KEYS);
+// CSV columns follow the approved visible registry. Existing scoped audit
+// evidence (including hidden chart and calculation dependencies) stays valid.
+const METRIC_SET = new Set(Object.keys(KPI_METRICS));
 const ACTUAL_KEYS = new Set(['salesCount', 'salesValue', 'averageSale']);
 const TARGET_KEYS = new Set(['targetQty', 'targetValue']);
 const ACHIEVEMENT_KEYS = new Set(['targetQtyPct', 'targetValuePct', 'targetAchieved']);

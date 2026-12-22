@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/reports-users-runtime.js'), 'utf8');
 const kpiSource = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/features/reports/kpi-report-module.js'), 'utf8');
 const kpi = require('../../../../frontend/features/reports/kpi-report-module.js');
+const approvedKpi = require('../../helpers/kpi-approved-visible.js');
 const v1Start = source.indexOf('/* Goal-based Sales Activity Report V1');
 const v1 = source.slice(v1Start, source.indexOf('/* MODULE_8_USERS_ACCESS_RUNTIME */', v1Start));
 
@@ -15,7 +16,9 @@ test('Activity and KPI consume their own source-backed snapshots and KPI exposes
   assert.match(v1, /return window\.AureumKpiReport\.load\(kpiReportHost\(\)\)/);
   assert.match(v1, /return window\.AureumKpiReport\.render\(kpiReportHost\(\)\)/);
   assert.match(kpiSource, /\/api\/reports\/kpi\?/);
-  for (const key of ['assigned','worked','workedPct','art','overdue','won','lost','salesCount']) assert.ok(kpi.KEYS.includes(key));
+  assert.deepEqual(kpi.KEYS, approvedKpi.keys);
+  assert.ok(kpi.METRICS.won, 'retain internal lifecycle metric distinct from verified sales');
+  assert.ok(!kpi.KEYS.includes('won'), 'do not display lifecycle transitions as verified sales');
   assert.equal(kpi.METRICS.calling.label, 'Total Call');
   assert.match(kpiSource, /akpi-total/);
   assert.doesNotMatch(v1, /<th>Team<\/th>|<th>Hot<\/th>|Follow-ups done|<th>Lost<\/th>/);

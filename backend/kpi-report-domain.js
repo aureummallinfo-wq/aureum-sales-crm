@@ -5,19 +5,22 @@ const {calculateTargetAchievement}=require('./verified-sales-target-domain');
 
 // KPI-only read model. Inputs are already workspace/authorization scoped by the repository.
 // No reads, mutations, fabricated historical values, or sample records are performed here.
+// Public/visible columns (including CSV) are intentionally a subset of the
+// calculated/evidenced metrics. Keep underlying facts for reconciliation, charts
+// and formula dependencies without displaying duplicate or unclassified columns.
 const KPI_GROUPS = Object.freeze([
- {id:'leads',title:'Leads',metrics:['total','assigned','worked','eligiblePool','workedInception','workedPct','art','overdue','lost']},
- {id:'calls',title:'Calls',metrics:['calling','connected','attemptCalls','initialCall','followupCall','unknownCall','unknownPurpose']},
- {id:'meetings',title:'Meetings',metrics:['totalMeeting','done','attemptMeeting','company','outside','video','scheduled','meetClient','meetingUnknownOutcome','meetingUnknownMode']},
- {id:'messages',title:'Messages',metrics:['messageTotal','whatsapp','sms','email','catalogue','messageReply','messageFail','messageOther','messageUnknownChannel','messageUnknownOutcome']},
- {id:'followups',title:'Follow-ups',metrics:['nextTasks','followupScheduled','callScheduled','messageScheduled','otherNext','openNext']},
- {id:'sales',title:'Closed Won',metrics:['won','salesCount','salesValue','averageSale','targetQty','targetValue','targetQtyPct','targetValuePct','targetAchieved']}
+ {id:'leads',title:'Leads',metrics:['total','assigned','worked','workedPct','art','overdue','lost']},
+ {id:'calls',title:'Calls',metrics:['calling','connected','attemptCalls']},
+ {id:'meetings',title:'Meetings',metrics:['totalMeeting','done','attemptMeeting','company','outside','video','scheduled','meetClient']},
+ {id:'messages',title:'Messages',metrics:['messageTotal','whatsapp','sms','email','catalogue']},
+ {id:'followups',title:'Follow-ups',metrics:['nextTasks','followupScheduled','openNext','overdueTasks']},
+ {id:'sales',title:'Closed Won',metrics:['salesCount','salesValue','targetQty','targetValue','targetQtyPct','targetValuePct','targetAchieved']}
 ].map(group=>Object.freeze({...group,metrics:Object.freeze(group.metrics)})));
 const metric = (label,desc,format='count') => Object.freeze({label,desc,format});
 const KPI_METRICS=Object.freeze({
  total:metric('Total Leads','Unique leads received in the selected date range, by owner at the cutoff.'),
  assigned:metric('Assigned Leads','Assigned subset of the period intake cohort.'),
- worked:metric('Worked Leads (intake)','Assigned intake leads with a qualifying performed action by the cutoff.'),
+ worked:metric('Worked Leads (Intake)','Assigned intake leads with a qualifying performed action by the cutoff.'),
  eligiblePool:metric('Eligible Leads (Inception)','Lifetime pool through the cutoff, excluding distinct canonical Not Interested (legacy Closed Lost inclusive).'),
  workedInception:metric('Worked Since Inception','Eligible lifetime leads with a qualifying performed action through the cutoff.'),
  workedPct:metric('% Lead Worked','Worked eligible lifetime leads divided by eligible lifetime leads.','percent'),
@@ -25,8 +28,8 @@ const KPI_METRICS=Object.freeze({
  overdue:metric('Overdue','Distinct open leads with their latest unresolved next task past its due time.'),
  lost:metric('Not Interested','Distinct opportunities transitioned to canonical Not Interested during the period.'),
  calling:metric('Total Call','All performed logged calls in the period, once per activity.'),
- connected:metric('Connected Calls','Explicit answered call state or recognized answered outcome.'),
- attemptCalls:metric('Attempt Calls','Explicit unanswered state or recognized failed connection outcome.'),
+ connected:metric('Answered','Explicit answered call state or recognized answered outcome.'),
+ attemptCalls:metric('Not Answered','Explicit unanswered state or recognized failed connection outcome.'),
  initialCall:metric('Initial Attempt','Explicit initial-attempt purpose, regardless of connection.'),
  followupCall:metric('Follow-up Call','Explicit follow-up call purpose, regardless of connection.'),
  unknownCall:metric('Unclassified Outcome','Calls lacking a reliable connection outcome.'),
@@ -34,9 +37,9 @@ const KPI_METRICS=Object.freeze({
  totalMeeting:metric('Total Meetings','All performed meeting tasks, including unknown outcomes.'),
  done:metric('Done','Completed performed meetings.'),
  attemptMeeting:metric('Attempt','Performed meeting attempts.'),
- company:metric('Company / On-site','Completed company or on-site meetings.'),
+ company:metric('Company','Completed company or on-site meetings.'),
  outside:metric('Outside','Completed outside meetings.'),
- video:metric('Video','Completed video meetings.'),
+ video:metric('Video Meeting','Completed video meetings.'),
  scheduled:metric('Meeting Scheduled','Arrange Meeting next-task scheduling events, not performed meetings.'),
  meetClient:metric('Meet Client','Meet Client next-task scheduling events, not performed meetings.'),
  meetingUnknownOutcome:metric('Unclassified Outcome','Performed meetings without a recognized Done/Attempt outcome.'),
@@ -51,23 +54,25 @@ const KPI_METRICS=Object.freeze({
  messageOther:metric('Sent / Other','Recognized sent/shared/delivered/read/opened/no reply outcomes.'),
  messageUnknownChannel:metric('Unclassified Channel','Unknown message channel.'),
  messageUnknownOutcome:metric('Unclassified Outcome','Unknown message delivery/response outcome.'),
- nextTasks:metric('Next Tasks Scheduled','Distinct new schedule events, not performed activities.'),
+ nextTasks:metric('Total Next Tasks','Distinct new schedule events, not performed activities.'),
  followupScheduled:metric('Follow-up Scheduled','Explicit Follow-up next-task scheduling events.'),
  callScheduled:metric('Call Scheduled','Explicit planned Call next-task scheduling events.'),
  messageScheduled:metric('Message Scheduled','Explicit planned Message next-task scheduling events.'),
  otherNext:metric('Other / Unclassified','Schedules with unclassified action/channel.'),
- openNext:metric('Pending Next Tasks','Distinct open leads with latest unresolved scheduled next task at the cutoff.'),
+ openNext:metric('Pending Tasks','Distinct canonical latest unresolved scheduled next tasks at the cutoff; one active next task per open lead.'),
+ overdueTasks:metric('Overdue Tasks','Canonical latest unresolved next tasks past their due time; the active queue has one task per open lead.'),
  won:metric('Closed Won','Distinct opportunities transitioned to Closed Won during period; separate from financial sales.'),
  salesCount:metric('No. of Sales','Distinct verified noncancelled unit sale transactions first independently approved in the period.'),
  salesValue:metric('Value of Sales (PKR)','Agreed PKR value of verified noncancelled sales.','money'),
  averageSale:metric('Avg. Sale Value (PKR)','Verified sale value divided by sale count, rounded once to PKR cents.','money'),
  targetQty:metric('Target Sales (No.)','Verified configured quantity target prorated over selected working days.','decimal'),
  targetValue:metric('Target Value (PKR)','Verified configured sales value target prorated over selected working days.','money'),
- targetQtyPct:metric('Target % (No.)','Verified sale count divided by matched quantity target, uncapped.','percent'),
+ targetQtyPct:metric('Target % (Sales)','Verified sale count divided by matched quantity target, uncapped.','percent'),
  targetValuePct:metric('Target % (Value)','Verified sale value divided by matched monetary target, uncapped.','percent'),
  targetAchieved:metric('Target Achieved','Achieved only when both applicable quantity and value targets are met.','status')
 });
-const KEYS=Object.freeze(KPI_GROUPS.flatMap(g=>g.metrics));
+// All internal metrics, including hidden dependencies and audit counters.
+const KEYS=Object.freeze(Object.keys(KPI_METRICS));
 const LEAD_KEYS=['total','assigned','worked','eligiblePool','workedInception','workedPct','art'];
 const WORK_KEYS=['worked','workedInception','workedPct','art'];
 const ACTIVITY_KEYS=['calling','connected','attemptCalls','initialCall','followupCall','unknownCall','unknownPurpose','totalMeeting','done','attemptMeeting','company','outside','video','meetingUnknownOutcome','meetingUnknownMode','messageTotal','whatsapp','sms','email','catalogue','messageReply','messageFail','messageOther','messageUnknownChannel','messageUnknownOutcome'];
@@ -292,8 +297,8 @@ function buildKpiReport(facts={},filters={}) {
  flagAvailability(WORK_KEYS,asStateAvailability(av,'workEvents',asStateAvailability(av,'events',Array.isArray(facts.events))),'Qualifying activity history is unavailable or incomplete');
  flagAvailability(PLAN_KEYS,asStateAvailability(av,'plans',Array.isArray(facts.plans)),'Scheduling event history is unavailable or incomplete');
  const pendingAvailable=current?asStateAvailability(av,'currentPending',Array.isArray(facts.currentPlans)||av.historicalPending===true):asStateAvailability(av,'historicalPending',false);
- flagAvailability(['openNext','overdue'],pendingAvailable,'Latest pending-task history unavailable or incomplete at the cutoff');
- flagAvailability(['openNext','overdue'],leadStateAvailable,'Lead lifecycle/ownership history unavailable or incomplete at the cutoff');
+ flagAvailability(['openNext','overdue','overdueTasks'],pendingAvailable,'Latest pending-task history unavailable or incomplete at the cutoff');
+ flagAvailability(['openNext','overdue','overdueTasks'],leadStateAvailable,'Lead lifecycle/ownership history unavailable or incomplete at the cutoff');
  flagAvailability(['lost','won'],asStateAvailability(av,'transitions',Array.isArray(facts.transitions)),'Terminal transition attribution/history unavailable or incomplete');
  // Defense in depth: an aggregate-only scope (e.g. HR) never receives any
  // financial output, even when supplied financial facts.
@@ -405,16 +410,21 @@ function buildKpiReport(facts={},filters={}) {
   }
   for(const [lid,p] of latest){
    const st=perLead.get(lid).state;
-   if(!st.known){flag(['openNext','overdue'],'partial','Some latest task owners/statuses cannot be proven');continue;}
+   if(!st.known){flag(['openNext','overdue','overdueTasks'],'partial','Some latest task owners/statuses cannot be proven');continue;}
    if(isNI(st.status)||isWon(st.status)||!planKey(p))continue;
    const resolvedAt=parseTime(p.completedAt??p.resolvedAt),cancelledAt=parseTime(p.cancelledAt??p.canceledAt);
    // Explicit snapshot statuses are sufficient for live, NEVER applied retroactively to history.
    if(resolvedAt!==null&&resolvedAt<cutoff||cancelledAt!==null&&cancelledAt<cutoff||
       current&&['completed','resolved','cancelled','canceled','closed','deleted'].includes(norm(p.status)))continue;
    const due=parseTime(p.dueAt??p.due_at);
-   if(due===null){flag(['overdue'],'partial','Some pending next tasks lack a due timestamp');}
+   if(due===null){flag(['overdue','overdueTasks'],'partial','Some pending next tasks lack a due timestamp');}
    const agent=st.ownerId,entry={id:planId(p),leadId:lid,at:due??eventTime(p),category:'pendingTask',state:due!=null&&due<cutoff?'overdue':'pending'};
-   add(agent,'openNext',entry);if(due!=null&&due<cutoff)add(agent,'overdue',entry);
+   add(agent,'openNext',entry);
+   // Latest is keyed by lead and plans are deduplicated by schedule ID, so
+   // the canonical overdue schedule count equals affected distinct leads.
+   // Expose separately for the Follow-ups group without counting superseded
+   // or duplicate legacy rows as extra tasks.
+   if(due!=null&&due<cutoff){add(agent,'overdue',entry);add(agent,'overdueTasks',entry);}
   }
  }
  const salesReady=facts.aggregateOnly!==true&&(av.sales===true||av.sales==='partial'),

@@ -3,6 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createKpiReportApi, csvCell } = require('../../../../backend/kpi-report-api');
 const { KPI_GROUPS } = require('../../../../backend/kpi-report-domain');
+const approved=require('../../helpers/kpi-approved-visible');
 
 const now = new Date('2026-12-21T14:00:00.000Z');
 const workspace = 'workspace-a';
@@ -49,7 +50,8 @@ test('KPI summary exposes only metric values and authorized options; financial f
   assert.equal(r.body.data.totals.targetQty.status,'unavailable');
   assert.equal(r.body.data.agents.find(a=>a.id==='agent-a').name,'=Agent A');
   assert.ok(!JSON.stringify(r.body).includes('PRIVATE REMARKS'));
-  assert.equal(KPI_GROUPS.flatMap(g=>g.metrics).length,51);
+  assert.deepEqual(KPI_GROUPS.flatMap(g=>g.metrics),approved.keys);
+  assert.deepEqual(Object.keys(r.body.data.totals).sort(),[...approved.keys,...approved.hidden].sort());
 });
 test('KPI refuses anonymous, agent, foreign workspace and revoked screen access',async()=>{
   const f=fixture();
@@ -80,6 +82,28 @@ test('snapshot evidence, scope recheck, CSV protection and changed-source refres
   assert.equal(download.headers['X-Report-Snapshot-Id'],id);
   f.change(data=>{data.leads[0].ownerId='agent-b';});
   const stale=await f.request(endpoint);assert.equal(stale.status,409);assert.equal(stale.body.error.code,'KPI_SNAPSHOT_CHANGED');
+});
+test('CSV exposes exactly the approved 34 metrics, while scoped hidden dependencies and overdue task evidence remain available',async()=>{
+  const f=fixture();
+  f.change(data=>{
+    data.availability.currentLeadState=true;data.availability.currentPending=true;
+    data.currentPlans=[{id:'pending-a',leadId:'lead-a',actorId:'agent-a',at:'2026-12-02T07:00:00Z',type:'Call',dueAt:'2026-12-20T08:00:00Z'}];
+    data.events.push({id:'legacy-meeting',leadId:'lead-a',actorId:'agent-a',at:'2026-12-02T09:00:00Z',type:'Meeting',metadata:{task_outcome:'Done'}});
+  });
+  const r=await f.request(path+'&agentIds=agent-a');assert.equal(r.status,200);
+  const report=r.body.data,id=report.snapshotId;
+  const download=await f.request('/api/reports/kpi/export',{method:'POST',body:{snapshotId:id}});
+  assert.equal(download.status,200);assert.equal(download.headers['X-Report-Snapshot-Id'],id);
+  const [header,...rows]=csvRows(download.csv);assert.equal(header.length,72);assert.deepEqual(header,approved.csvColumns);
+  const total=rows.find(row=>row[0]==='Total');
+  for(const key of approved.keys){const i=header.findIndex(c=>c.endsWith('['+key+']'));const metric=report.totals[key];assert.equal(total[i],metric.value==null?'':String(metric.value),key);assert.equal(total[i+1],metric.status,key);}
+  for(const key of approved.hidden)assert.ok(!header.some(c=>c.endsWith('['+key+']')),key);
+  const [overdue,unknown,worked]=await Promise.all(['overdueTasks','meetingUnknownMode','workedInception'].map(key=>f.request(drillPath(id,key))));
+  for(const result of [overdue,unknown,worked]){assert.equal(result.status,200);assert.equal(result.body.data.total,1);}
+  assert.equal(overdue.body.data.records[0].id,'pending-a');assert.equal(unknown.body.data.records[0].id,'activity:lead:legacy-meeting');
+  assert.equal((await f.request(drillPath(id,'meetingUnknownMode'),{user:manager})).status,403);
+  f.change(data=>{data.events[1].metadata.task_subtype='Company';});
+  assert.equal((await f.request(drillPath(id,'meetingUnknownMode'))).status,409);
 });
 test('HR aggregate response omits per-agent rows/options and coverage; no filter or evidence',async()=>{
   const f=fixture(),r=await f.request(path,{user:hr});
@@ -266,7 +290,8 @@ test('verified financial summary, exact sanitized paginated evidence, count char
   const exp=await f.request('/api/reports/kpi/export',{method:'POST',body:{snapshotId:id}});
   assert.equal(exp.status,200);assert.doesNotMatch(exp.csv,/PRIVATE-|sale-a|target-a|Fingerprint/);
   const [header,...rows]=csvRows(exp.csv);const total=rows.find(row=>row[0]==='Total');
-  for(const key of financialKeys) {
+  assert.ok(!header.some(c=>c.endsWith('[averageSale]'))); // preserved in protected facts, not displayed/exported
+  for(const key of financialKeys.filter(k=>approved.keys.includes(k))) {
     const i=header.findIndex(c=>c.endsWith('['+key+']'));assert.ok(i>=0,key);
     assert.equal(total[i],String(m[key].value),key);assert.equal(total[i+1],m[key].status,key);
   }
