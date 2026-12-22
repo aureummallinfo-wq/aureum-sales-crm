@@ -5,19 +5,19 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/reports-users-runtime.js'), 'utf8');
+const kpiSource = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/features/reports/kpi-report-module.js'), 'utf8');
+const kpi = require('../../../../frontend/features/reports/kpi-report-module.js');
 const v1Start = source.indexOf('/* Goal-based Sales Activity Report V1');
 const v1 = source.slice(v1Start, source.indexOf('/* MODULE_8_USERS_ACCESS_RUNTIME */', v1Start));
 
-test('production report UI consumes the source-backed snapshot and exposes the final agent columns', () => {
+test('Activity and KPI consume their own source-backed snapshots and KPI exposes the approved agent metrics', () => {
   assert.match(v1, /\/api\/reports\/sales-activity/);
-  assert.match(v1, /'Agent', 'agent'/);
-  assert.match(v1, /'Assigned', 'assigned'/);
-  assert.match(v1, /'Contacted', 'contacted'/);
-  assert.match(v1, /'ART%', 'artPercent'/);
-  assert.match(v1, /'Overdue', 'overdue'/);
-  assert.match(v1, /'Closed', 'closedWon'/);
-  assert.match(v1, /'Not Interested', 'notInterested'/);
-  assert.match(v1, /'Last Activity', 'lastActivityAt'/);
+  assert.match(v1, /return window\.AureumKpiReport\.load\(kpiReportHost\(\)\)/);
+  assert.match(v1, /return window\.AureumKpiReport\.render\(kpiReportHost\(\)\)/);
+  assert.match(kpiSource, /\/api\/reports\/kpi\?/);
+  for (const key of ['assigned','worked','workedPct','art','overdue','won','lost','salesCount']) assert.ok(kpi.KEYS.includes(key));
+  assert.equal(kpi.METRICS.calling.label, 'Total Call');
+  assert.match(kpiSource, /akpi-total/);
   assert.doesNotMatch(v1, /<th>Team<\/th>|<th>Hot<\/th>|Follow-ups done|<th>Lost<\/th>/);
 });
 
@@ -90,7 +90,9 @@ test('manager coaching stays outside the Activity matrix and agent metadata rema
   const hourlyStart = v1.indexOf('function renderGoalHourlyActivity(');
   const hourlyEnd = v1.indexOf('\nfunction renderActivityMix', hourlyStart);
   assert.doesNotMatch(v1.slice(hourlyStart, hourlyEnd), /Manager remarks|renderManagerCoachingPanel/);
-  assert.match(v1, /AureumUI\.escape\(\[row\.agentRole, row\.teamName \|\| 'Unassigned'\]/);
+  const rendered = kpi.tableMarkup({rows:[{agentId:'a',name:'<script>',metrics:{}}],totals:{},canDrilldown:false}, {expanded:new Set(['leads'])}, 'SALES_MANAGER');
+  assert.match(rendered, /&lt;script&gt;/);
+  assert.doesNotMatch(rendered, /<script>/);
 });
 
 test('agent activity detail keeps a manager remarks save surface and status history', () => {
@@ -170,6 +172,8 @@ test('Activity filter clearing preserves KPI-only state and report requests igno
   assert.match(v1, /state\.reports\.activeSection === 'activity'[\s\S]*?dateRange: SALES_REPORT_DEFAULT_FILTERS\.dateRange, teamId: 'all', agentId: 'all', startDate: '', endDate: ''/);
   assert.match(v1, /const requestId = Number\(state\.reports\.requestId \|\| 0\) \+ 1/);
   assert.match(v1, /state\.reports\.requestId !== requestId \|\| state\.reports\.activeSection !== requestedSection/);
-  assert.match(v1, /requestedSection === 'kpi'/);
+  assert.match(v1, /state\.reports\.activeSection === 'kpi'\) \{\s*if \(!kpiReportActive\(portalSessionKey\(\)\)\) return;\s*state\.reports\.requestId = Number\(state\.reports\.requestId \|\| 0\) \+ 1;\s*if \(typeof window\.AureumKpiReport\?\.load !== 'function'\) \{ render\(\); return; \}\s*return window\.AureumKpiReport\.load/);
+  assert.match(kpiSource, /activeOwner\(owner\)&&owner\.request===request/);
+  assert.match(kpiSource, /ui===owner&&host\?\.active\(\)&&host\.sessionKey===owner\.sessionKey&&owner\.locationKey===locationKey\(\)/);
   assert.doesNotMatch(v1, /document\.querySelector\(`\[data-report-section=/);
 });

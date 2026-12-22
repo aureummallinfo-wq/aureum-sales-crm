@@ -69,10 +69,8 @@ test('every stacked registry record keeps a visible label for every source field
   assert.match(followups, /class="crm-contact-cell"[^>]*data-label="Number"[^>]*>[\s\S]*?\$\{followupContactMarkup\(item\)\}/);
   assert.match(meta, /class="meta-contact-column crm-contact-cell"[^>]*data-label="Lead \/ Contact"[\s\S]*?\$\{metaContactMarkup\(item\)\}/);
 
-  [
-    'Agent', 'Assigned', 'Contacted', 'ART%', 'Overdue', 'Closed',
-    'Not Interested', 'Last Activity', 'Action'
-  ].forEach(label => assert.ok(reportsAndUsers.includes(`data-label="${label}"`), `missing Report label: ${label}`));
+  // KPI now uses its own wide semantic matrix, not the stacked legacy
+  // Agent/Assigned/Contacted table. Check the replacement layout below.
 
   [
     'User', 'Role', 'Team', 'Status', 'Invitation', 'Activity', 'Created', 'Action',
@@ -91,4 +89,27 @@ test('every stacked registry record keeps a visible label for every source field
     'Lead Name', 'Source', 'Interested In', 'Assigned Agent', 'Status', 'Created Date'
   ].forEach(label => assert.ok(dashboard.includes(`data-label="${label}"`), `missing Dashboard label: ${label}`));
   assert.match(dashboard, /data-label="Lead Name"[\s\S]*?dashboardPrivatePhone\(item, leadName\)/);
+});
+
+test('dedicated KPI responsive matrix retains every metric heading and keeps intrinsic overflow local', () => {
+  const kpi = require(path.join(ROOT, 'frontend/features/reports/kpi-report-module.js'));
+  const css = read('frontend/features/reports/kpi-report.css');
+  const index = read('frontend/index.html');
+  assert.ok(index.indexOf('/features/reports/kpi-report.css') > index.indexOf('/shared/data-grid.css'), 'scoped KPI layout follows shared grid');
+  const metric = { value: null, status: 'unavailable' };
+  const metrics = Object.fromEntries(kpi.KEYS.map(key => [key, metric]));
+  const markup = kpi.tableMarkup({ rows: [{agentId:'fixture', name:'Fixture Agent', metrics}], totals: metrics, canDrilldown:false }, { expanded:new Set(kpi.GROUPS.map(group => group.id)) }, 'SUPER_ADMIN');
+  assert.equal(kpi.GROUPS.length, 6);
+  assert.equal(kpi.KEYS.length, 51);
+  const escapeHtml = text => String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  const headings = [...markup.matchAll(/<th scope="col" class="[^"\n]*" title="[^"\n]*">([^<]*)<\/th>/g)].map(match => match[1]);
+  assert.deepEqual(headings,kpi.GROUPS.flatMap(group => group.metrics.map(key => escapeHtml(kpi.METRICS[key].label))), 'every expanded metric has a readable semantic column heading');
+  assert.match(markup,/class="akpi-agent-col" rowspan="2" scope="col">Sales agent/);
+  assert.match(markup,/<tbody><tr><th class="akpi-agent-col" scope="row">/);
+  assert.match(markup,/<tfoot><tr[^>]*><th[^>]*scope="row"/);
+  assert.match(markup,/class="akpi-scroll akpi-matrix-scroll" tabindex="0" aria-label="KPI matrix, scroll horizontally if needed"/);
+  assert.match(css,/\.akpi-scroll\s*\{[^}]*overflow:\s*auto;[^}]*max-width:\s*100%;[^}]*min-width:\s*0;/);
+  assert.match(css,/\.akpi-table thead\s*\{[^}]*position:\s*sticky;[^}]*top:\s*0;/);
+  assert.match(css,/\.akpi-table tfoot\s*\{[^}]*position:\s*sticky;[^}]*bottom:\s*0;/);
+  assert.match(css,/\.akpi-table \.akpi-agent-col\s*\{[^}]*position:\s*sticky;[^}]*left:\s*0;/);
 });

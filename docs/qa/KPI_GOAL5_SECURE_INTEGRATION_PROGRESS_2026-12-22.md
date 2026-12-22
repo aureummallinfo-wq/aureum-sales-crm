@@ -1,0 +1,29 @@
+# Goal 5 - Secure KPI financial integration candidate (22 December 2026, PKT)
+
+## Scope
+
+Isolated local continuation of the approved KPI report implementation, based on release source `19a6c8256e0b9e0d5c58354b643e68e8a85d9c82`. This is a combined candidate patch, not a branch, deployment, financial source sign-off, or production migration. The original concurrent CRM checkout, GitHub and VPS are untouched. Prior Goal 3/4 checkpoints document the proposal schemas and source limitations; the details below supersede their earlier statement that candidate readers were not referenced by the report repository.
+
+## Secure integration contract
+
+- The only new report connections are to the separate verified sales and verified sales target read candidates. The relational repository and dedicated KPI API each default off; the strict boolean constructor options and internal per-call intent must all be true. Ordinary HTTP input, environment configuration and the CRM server do not activate them. Report scope and the active DB-confirmed Super Admin identity are independently checked. HR receives aggregate operating data only; managers/project managers keep their permitted operational scope, and sales-agent report denial is unchanged.
+- Both verified financial projections and all operational facts use one read-only repeatable-read snapshot. Each proposal read is isolated by savepoint; missing/incompatible schema or unverified source coverage fails closed independently. A failed reader never joins facts from a different database connection or invents zeroes. No automatic migration or financial write path was added.
+- Verified count is distinct canonical sales, not opportunity Closed Won, and agreed PKR amount comes only from the immutable verified sales ledger. Approved quantity/value targets, versions, scope, and approved working-date allocation feed the target calculations. Raw ratios preserve precision; presentation may round. Sales count/value/average can be available separately from targets; achievement/ratios require complete matched facts and a valid denominator. Group percentages are weighted, not averaged across agents.
+- Financial evidence projects minimal safe fields (approved exact amount/quantity, typed records, dates, permissible agent attribution, exact allocation fractions), never raw source references, customer contact data, underlying unit identifiers, approvals or personal metadata. A financial chart cannot bypass availability and permission; sales counts may feed a count trend, not unapproved monetary data.
+- Summary, scoped page and CSV use one validated expiring snapshot. On evidence/export the source scope and fingerprints are re-read and compared, and incompatible filters are refused. All metric and availability columns export from the same summary and user-entered spreadsheet text remains escaped. Operational reports, follow-up writes and other screens retain their existing contracts.
+- Historical lead stock stays unavailable if the historical state cannot be proven. Performed historical calls, verified sales and approved target allocations can still be reported where the appropriate sources are present. No synthetic sample fallback on an API or DB failure.
+- The existing approved no-hero KPI UI exposes availability, read-only typed evidence and exact target allocation details, with stale detail removed when revalidation fails. UI contract tests are fixture/simulated DOM tests; actual browser visual quality is still a Goal 6 release gate.
+
+## Release blockers
+
+1. Reconcile canonical units, sale booking/cancellation evidence, actual coverage and authority with the Sales Director; no sales numbers inferred from Closed Won or lead budgets. Verify target beneficiary scope, approved real work calendars, quantity/PKR targets and historical versions. Proposal SQL must be reviewed, assigned migration versions and validated on isolated staging before any deliberate activation.
+2. Complete actual browser QA on the approved chart/report layout in both themes, dates/agents, keyboard/drawer, export and error states, responsive/zoom and real staging read-only reconciliation.
+3. Perform Goal 7 full system regression, release review/CI, integration with concurrent changes and rollback-ready VPS verification only when explicitly requested. No production action has been taken.
+
+## Final targeted QA
+
+- Combined report, route and permission unit regression: **163/163 PASS**. Includes financial proof/authorization, UI DTO, stale evidence, target configuration, exact arithmetic, guarded proposals, unchanged report permissions, and a bounded synthetic scale fixture with 912 leads, 2,500 call records, 16 agents, two evidence pages and export.
+- Combined E2E and schema-backed integration regression: **16/16 PASS**. Includes actual relational route and proposal schema, one-connection read consistency, independent source failures, role/tenant isolation and revocation, evidence/CSV parity, memory fail-closed, existing cross-screen Follow-up, Sales Activity, security, ledger and target proposal tests.
+- **179 distinct targeted tests passed; 0 failed.** `npm run check` passed after the last code changes. These results validate the isolated fixture code only, not full CRM CI, production data, production load, actual PostgreSQL concurrency or browser visual parity.
+- Fixed a snapshot authorization regression: foreign-workspace denial cannot evict a legitimate same-ID local snapshot. Genuine local role/permission revocation invalidates it. Foreign agent IDs fail authorization rather than reporting a misleading stale-filter error.
+- Combined patch covers 43 changed/new source, test and documentation files. Forward application check against the exact archived baseline and reverse check against the candidate tree both passed. No GitHub or VPS operation.

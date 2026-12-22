@@ -216,8 +216,10 @@ function restoreReportFiltersFromUrl() {
   if (!window.location || !/^\/reports(?:\/(?:activity|kpi|working))?\/?$/.test(window.location.pathname)) return false;
   const locationKey = `${window.location.pathname}${window.location.search}`;
   if (state.reports.reportUrlStateSource === locationKey) return false;
-  state.reports.filters = reportFiltersFromUrl(window.location.search);
-  state.reports.activeSection = reportSectionFromUrl(window.location.search, window.location.pathname);
+  const section = reportSectionFromUrl(window.location.search, window.location.pathname);
+  // KPI owns its multi-agent/date filter state. Do not copy it into Activity/Working.
+  if (section !== 'kpi') state.reports.filters = reportFiltersFromUrl(window.location.search);
+  state.reports.activeSection = section;
   state.reports.reportUrlStateSource = locationKey;
   return true;
 }
@@ -228,6 +230,7 @@ function syncReportUrlState(mode = 'replace') {
   url.pathname = `/reports/${activeSection}`;
   url.searchParams.delete('agentId');
   url.searchParams.delete('report_section');
+  url.searchParams.delete('report_agentIds');
   Object.keys(SALES_REPORT_DEFAULT_FILTERS).forEach(key => url.searchParams.delete(`report_${key}`));
   Object.entries(state.reports.filters || {}).forEach(([key, value]) => {
     if (state.reports.activeSection === 'activity' && !ACTIVITY_REPORT_FILTER_KEYS.has(key)) return;
@@ -292,9 +295,89 @@ function reportSortButton(label, key, filters) {
   const direction = active ? filters.sortDirection : 'desc';
   return `<button type="button" class="report-sort-button ${active ? 'active' : ''}" data-report-sort="${key}" aria-label="Sort by ${AureumUI.escape(label)}">${AureumUI.escape(label)}${active ? ` <span aria-hidden="true">${direction === 'asc' ? '↑' : '↓'}</span>` : ''}</button>`;
 }
+function kpiReportActive(sessionKey) {
+  return Boolean(state.authUser && !state.authUser.must_change_password && state.screen === 'reports' && state.reports.activeSection === 'kpi' &&
+    portalSessionKey() === sessionKey && canAccess('reports'));
+}
+async function readKpiReport(path, options, sessionKey) {
+  if (!kpiReportActive(sessionKey)) throw new Error('The report session or scope changed. Refresh to continue.');
+  try { return await apiFetch(path, options); }
+  catch (error) {
+    // The dedicated endpoint uses structured errors; the shared JSON adapter
+    // otherwise turns these safe, actionable messages into [object Object].
+    const detail = error?.details?.error;
+    if (typeof detail?.code === 'string' && /^KPI_[A-Z_]+$/.test(detail.code) && typeof detail.message === 'string') {
+      error.message = detail.message;
+      error.code = detail.code;
+    }
+    throw error;
+  }
+}
+async function requestKpiSnapshotCsv(snapshotId, sessionKey) {
+  if (!kpiReportActive(sessionKey)) throw new Error('The report session or scope changed. Refresh to continue.');
+  if (typeof snapshotId !== 'string' || !snapshotId) throw new Error('Refresh the report before downloading CSV.');
+  // The ordinary JSON adapter cannot read a CSV. Match its credentials,
+  // account binding, timeout, and stale-session behavior for this binary route.
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS);
+  const sameSession = () => state.authUser && portalSessionKey() === sessionKey;
+  try {
+    const response = await fetch(apiUrl('/api/reports/kpi/export'), {
+      method: 'POST', credentials: 'include', signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Accept: 'text/csv', 'X-Aureum-Portal-Scope': portalUserScope(state.authUser) },
+      body: JSON.stringify({ snapshotId })
+    });
+    if (!sameSession()) throw new Error('The signed-in account changed. Please retry.');
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      if (!sameSession()) throw new Error('The signed-in account changed. Please retry.');
+      if (response.status === 401 || body?.code === 'PORTAL_SESSION_CHANGED') {
+        window.aureumStopNotificationPolling?.();
+        state.authUser = null; state.ready = true; state.screen = 'login'; state.drawer = null;
+        state.loginError = body?.code === 'PORTAL_SESSION_CHANGED'
+          ? 'The account for this tab changed. Please sign in again.'
+          : 'Your session has expired. Please sign in again.';
+        window.history.replaceState({}, '', '/');
+        render();
+        throw new Error(state.loginError);
+      }
+      throw new Error(response.status === 409 ? 'Report snapshot changed or expired. Refresh and retry.'
+        : response.status === 403 ? 'CSV export is not permitted for this report scope.'
+        : 'CSV export failed. Please retry.');
+    }
+    if (response.headers.get('X-Report-Snapshot-Id') !== snapshotId ||
+        !/^text\/csv(?:;|$)/i.test(response.headers.get('Content-Type') || '')) {
+      throw new Error('The CSV did not match this report snapshot. Refresh and retry.');
+    }
+    const blob = await response.blob();
+    if (!kpiReportActive(sessionKey)) throw new Error('The report session or scope changed. Refresh to continue.');
+    return blob;
+  } catch (error) {
+    if (controller.signal.aborted || error?.name === 'AbortError') throw new Error('CSV export timed out. Please try again.');
+    throw error;
+  } finally { window.clearTimeout(timer); }
+}
+function kpiReportHost() {
+  const sessionKey = portalSessionKey();
+  return {
+    sessionKey,
+    role: state.role,
+    read: (path, options) => readKpiReport(path, options, sessionKey),
+    export: snapshotId => requestKpiSnapshotCsv(snapshotId, sessionKey),
+    render,
+    toast: showToast,
+    active: () => kpiReportActive(sessionKey)
+  };
+}
 async function loadReports(force = false) {
   if (!state.authUser || !['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'].includes(state.role)) return;
   restoreReportFiltersFromUrl();
+  if (state.reports.activeSection === 'kpi') {
+    if (!kpiReportActive(portalSessionKey())) return;
+    state.reports.requestId = Number(state.reports.requestId || 0) + 1;
+    if (typeof window.AureumKpiReport?.load !== 'function') { render(); return; }
+    return window.AureumKpiReport.load(kpiReportHost());
+  }
   const requestId = Number(state.reports.requestId || 0) + 1;
   const requestedSection = state.reports.activeSection;
   state.reports = { ...state.reports, requestId, loading: true, error: '' };
@@ -304,17 +387,6 @@ async function loadReports(force = false) {
     const result = await apiFetch(`/api/reports/sales-activity?${reportQueryString()}`, { cacheTtl: 0, force: true });
     if (state.reports.requestId !== requestId || state.reports.activeSection !== requestedSection) return;
     state.reports = { ...state.reports, loading: false, error: '', data: result.data, apiMeta: result.meta || {} };
-    if (requestedSection === 'kpi' && ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role)) {
-      try {
-        const agentId = state.reports.filters.agentId;
-        const coaching = await apiFetch(`/api/reports/coaching-actions${agentId && agentId !== 'all' ? `?agentId=${encodeURIComponent(agentId)}` : ''}`, { cacheTtl: 0, force: true });
-        if (state.reports.requestId !== requestId || state.reports.activeSection !== requestedSection) return;
-        state.reports = { ...state.reports, coachingActions: coaching.data || [], coachingError: '' };
-      } catch (coachingError) {
-        if (state.reports.requestId !== requestId || state.reports.activeSection !== requestedSection) return;
-        state.reports = { ...state.reports, coachingActions: state.reports.coachingActions || [], coachingError: coachingError.message };
-      }
-    }
   } catch (error) {
     if (state.reports.requestId !== requestId || state.reports.activeSection !== requestedSection) return;
     state.reports = { ...state.reports, loading: false, error: error.message, data: state.reports.data || null };
@@ -349,6 +421,12 @@ function renderActivityReportFilters(data, filters, dateOptions, teamOptions, ag
 }
 function renderReports() {
   ensureEnhancedReportEvents();
+  if (state.reports.activeSection === 'kpi') {
+    if (typeof window.AureumKpiReport?.render !== 'function') {
+      return '<section class="card report-loading-state" role="alert"><strong>KPI Report could not load</strong><p>Reload the CRM to restore the report workspace.</p></section>';
+    }
+    return window.AureumKpiReport.render(kpiReportHost());
+  }
   const data = state.reports.data;
   const filters = state.reports.filters;
   const activeSection = SALES_REPORT_SECTION_KEYS.has(state.reports.activeSection) ? state.reports.activeSection : 'activity';
@@ -370,36 +448,6 @@ function renderReports() {
   if (activeSection === 'working') {
     return `${sharedShell}<section id="report-panel-working" class="card report-goal-section report-section-boundary"><div class="section-title"><div><div class="eyebrow">SEPARATE REPORT WORKSPACE</div><h3>Working Report remains isolated</h3><p>Its queues, workload states, and coaching tools are unchanged while the Activity Report is completed. Working Report will be handled in its own implementation phase.</p></div></div></section>`;
   }
-  const table = agentRows.length ? `<div class="table-wrap report-table-wrap"><table class="report-goal-table"><thead><tr><th>${reportSortButton('Agent', 'agent', filters)}</th><th>${reportSortButton('Assigned', 'assigned', filters)}</th><th>${reportSortButton('Contacted', 'contacted', filters)}</th><th title="24-hour first-response SLA success rate">${reportSortButton('ART%', 'artPercent', filters)}</th><th>${reportSortButton('Overdue', 'overdue', filters)}</th><th>${reportSortButton('Closed', 'closedWon', filters)}</th><th>${reportSortButton('Not Interested', 'notInterested', filters)}</th><th>${reportSortButton('Last Activity', 'lastActivityAt', filters)}</th><th>Action</th></tr></thead><tbody>${agentRows.map(row => {
-    const id = AureumUI.escape(row.agentId);
-    const overdue = Number(row.overdueFollowUps || 0);
-    return `<tr data-report-agent-row="${id}">
-      <td class="report-sticky-agent" data-label="Agent"><button class="profile-link-button" data-report-agent-profile="${id}">${person(AureumUI.escape(row.agentName), customerInitials(row.agentName), AureumUI.escape([row.agentRole, row.teamName || 'Unassigned'].filter(Boolean).join(' | ')))}</button></td>
-      <td data-label="Assigned">${row.assignedLeads || 0}</td>
-      <td data-label="Contacted"><strong>${row.contactedLeads || 0}</strong><small class="report-cell-subtext">${row.contactCoveragePercent || 0}% coverage</small></td>
-      <td data-label="ART%"><strong title="Average response: ${AureumUI.escape(reportDuration(row.averageResponseSeconds))}">${row.responseSlaRatePercent || 0}%</strong><small class="report-cell-subtext">${AureumUI.escape(reportDuration(row.averageResponseSeconds))} avg</small></td>
-      <td class="${overdue ? 'report-overdue-cell' : ''}" data-label="Overdue"><button type="button" data-report-overdue-agent="${id}" ${overdue ? '' : 'disabled'}><strong>${overdue}</strong><small>${overdue ? 'Needs attention' : 'On track'}</small></button></td>
-      <td data-label="Closed">${row.closedWonCount || 0}</td>
-      <td data-label="Not Interested">${row.notInterestedCount || 0}</td>
-      <td data-label="Last Activity">${reportDateText(row.lastActivityAt)}</td>
-      <td data-label="Action"><button class="table-action" data-report-agent="${id}">View details ${icons.arrow}</button></td>
-    </tr>`;
-  }).join('')}</tbody></table></div>` : '<div class="empty-state"><strong>No agents match the selected filters</strong>Clear or change the report filters to view another scope.</div>';
-  const cards = [
-    reportMetricCard('Assigned leads', summary.assignedLeads, 'Current permitted ownership', 'gold'),
-    reportMetricCard('Contacted leads', summary.contactedLeads, `${summary.contactCoveragePercent || 0}% coverage`),
-    reportMetricCard('Contact coverage', `${summary.contactCoveragePercent || 0}%`, 'Distinct leads with contact'),
-    reportMetricCard('ART%', `${summary.responseSlaRatePercent || 0}%`, `24-hour first-response SLA | ${reportDuration(summary.averageResponseSeconds)} average`),
-    reportMetricCard('Overdue follow-ups', summary.overdueFollowUps, summary.overdueFollowUps ? 'Needs attention' : 'On track', summary.overdueFollowUps ? 'danger' : ''),
-    reportMetricCard('Closed Won', summary.closedWonCount, 'Successful outcomes', 'success'),
-    reportMetricCard('Not Interested', summary.notInterestedCount, 'Canonical terminal outcome'),
-    reportMetricCard('Recorded activities', summary.totalActivities, 'Distinct source events')
-  ].join('');
-  // Keep the production report focused on its decision-making surface. The
-  // extended activity, recovery, conversion, lead-overview, ranking, and
-  // coaching panels are intentionally excluded from the rendered page. Their
-  // source data and APIs remain available for drill-downs and CSV exports.
-  return `${sharedShell}<section id="report-panel-kpi"><section class="report-filter-bar card"><div class="report-filter-grid"><label>Date range<select data-report-date-range>${reportFilterOptions(dateOptions, filters.dateRange)}</select></label><label>Team<select data-report-team><option value="all">All teams</option>${teamOptions.map(team => `<option value="${AureumUI.escape(team)}" ${filters.teamId === team ? 'selected' : ''}>${AureumUI.escape(reportTeamLabel(team, data))}</option>`).join('')}</select></label><label>Agent<select data-report-agent-filter><option value="all">All agents</option>${agentOptions.map(agent => `<option value="${AureumUI.escape(agent.id)}" ${filters.agentId === agent.id ? 'selected' : ''}>${AureumUI.escape(agent.name)}</option>`).join('')}</select></label><label>Lead status<select data-report-lead-status>${reportFilterOptions(statusOptions, filters.leadStatus)}</select></label><label>Lead source<select data-report-lead-source>${reportFilterOptions(sourceOptions, filters.leadSource)}</select></label><label>Follow-up status<select data-report-followup-status>${reportFilterOptions(followUpOptions, filters.followUpStatus)}</select></label><label>Client type<select data-report-client-type>${reportFilterOptions([['all', 'All clients'], ['local', 'Local'], ['international', 'International'], ['unknown', 'Unknown']], filters.clientType)}</select></label><label>City<select data-report-city><option value="all">All cities</option>${cityOptions.map(city => `<option value="${AureumUI.escape(city)}" ${filters.city === city ? 'selected' : ''}>${AureumUI.escape(city)}</option>`).join('')}</select></label>${renderReportCustomDates(filters)}</div><div class="report-filter-footer"><span>Snapshot ${AureumUI.escape(data.snapshotId || '')}</span><button class="btn btn-secondary btn-sm" data-report-clear-filters>Clear all filters</button></div></section><section class="report-metric-grid report-goal-metrics">${cards}</section><section class="card report-table-card"><div class="table-head"><div><div class="eyebrow">GOAL 1 / ACCOUNTABILITY</div><h3>Agent-wise performance</h3><p>Overdue work appears first. ART% is the 24-hour first-response SLA success rate.</p></div><span class="badge badge-neutral">${agentRows.length} agents</span></div>${table}</section></section>`;
 }
 function reportInsightList(rows = []) {
   return `<div class="report-insight-list">${rows.map(([label, value, note, tone = '']) => `<div class="report-insight-row ${tone}"><div><strong>${AureumUI.escape(label)}</strong><small>${AureumUI.escape(note || '')}</small></div><b>${AureumUI.escape(String(value ?? 0))}</b></div>`).join('')}</div>`;
@@ -461,6 +509,9 @@ async function openReportAgent(id, tab = 'overview') {
 window.aureumOpenReportAgent = openReportAgent;
 async function downloadReport(agentId = '', reportSection = state.reports?.activeSection || 'activity') {
   const normalizedSection = SALES_REPORT_SECTION_KEYS.has(reportSection) ? reportSection : 'activity';
+  // KPI downloads must use the dedicated snapshot-bound export, never the
+  // legacy filters-only export (which may produce unrelated report metrics).
+  if (normalizedSection === 'kpi') throw new Error('Use Download CSV on the current KPI report snapshot.');
   const exportFilters = Object.fromEntries(Object.entries(state.reports?.filters || {}).filter(([key]) => normalizedSection !== 'activity' || ACTIVITY_REPORT_FILTER_KEYS.has(key)));
   if (agentId) exportFilters.agentId = agentId;
   exportFilters.reportSection = normalizedSection;
@@ -981,7 +1032,7 @@ function renderMyAccount() { const item = state.account.data || state.authUser |
 function renderChangePassword() { return pageHeader('Personal security', 'Change Password', 'Use a strong password to protect your Aureum CRM account.', '') + `<section class="card account-password-card"><div class="eyebrow">Required security step</div><h2>Set a new password</h2><p class="page-subtitle">Minimum 8 characters with uppercase, lowercase, number, and special character.</p><form id="change-password-form">${renderUserPasswordField("currentPassword", "Current password", "current-password")}${renderUserPasswordField("newPassword", "New password", "new-password")}${renderUserPasswordField("confirmPassword", "Confirm new password", "new-password")}<div class="password-policy">Your new password must not match the current temporary password.</div><div class="drawer-actions"><button class="btn btn-secondary" type="button" data-screen="my-account">Cancel</button><button class="btn btn-gold" type="submit">Update password</button></div></form></section>`; }
 function renderDrawer() { return renderProtectedDrawer(() => { if (['user-detail', 'user-create', 'user-edit', 'user-password', 'user-reset-password', 'user-temporary-access', 'user-screen-access'].includes(state.drawer)) return renderUserDrawer(); if (state.drawer === 'goal-form') return renderGoalDrawer(); if (state.drawer === 'customer') return window.renderCustomerDrawer ? window.renderCustomerDrawer() : renderCustomerDrawer(); if (state.drawer === 'followup' || state.drawer === 'create-followup') return window.renderFollowupDrawer ? window.renderFollowupDrawer() : renderFollowupUnavailable(); if (state.drawer === 'lead') return window.renderLeadDrawer ? window.renderLeadDrawer() : renderLeadUnavailable(); if (state.drawer === 'report-agent') return renderReportDrawer(); if (state.drawer === 'agent') return renderAgentDrawer(); if (state.drawer === 'create-agent') return renderAgentForm(); return legacyRenderDrawer(); }); }
   function navigate(screen) { if (screen === 'reports') { navigateReportSection('activity'); return; } state.mobileSidebarOpen = false; if (routePaths[screen]) window.history.pushState({}, '', routePaths[screen]); if (!canAccess(screen)) { state.drawer = null; state.deniedPath = screen; state.screen = 'unauthorized'; } else { state.drawer = null; state.screen = screen; } render(); if (screen === 'agents' || screen === 'access-control') loadUsers(); if (screen === 'add-lead' || screen === 'leads') window.loadLeadAgents?.(); if (screen === 'my-account') loadAccount(); if (screen === 'dashboard') loadDashboard(); if (screen === 'leads') loadLeads(false); if (screen === 'my-leads') loadLeads(true); if (screen === 'customers') loadCustomers(); if (screen === 'follow-ups') loadFollowups(); if (screen === 'tasks') loadTasks(); if (screen === 'goals') loadGoals(); }
-function render() { if (!state.ready) { app.innerHTML = '<div class="loading-screen"><div class="brand-mark">A</div><div>Loading Aureum CRM…</div></div>'; return; } if (state.startupError) { app.innerHTML = renderPortalStartupError(); return; } if (!state.authUser || state.screen === 'login') { app.innerHTML = renderLogin(); bind(); return; } if (state.authUser.must_change_password && state.screen !== 'change-password') { state.screen = 'change-password'; window.history.replaceState({}, '', routePaths['change-password']); } if (state.screen !== 'unauthorized' && !canAccess(state.screen)) { state.deniedPath = state.screen; state.screen = 'unauthorized'; } if (state.screen === 'unauthorized') { app.innerHTML = layout(renderAccessDenied()); bind(); return; } const content = renderPortalContent(); app.innerHTML = layout(content); bind(); ensureUsersEvents(); if (typeof ensureUserEmailAutofill === 'function') ensureUserEmailAutofill(); }
+function render() { if (typeof window.AureumKpiReport?.deactivate === 'function' && (!state.ready || state.startupError || typeof kpiReportActive !== 'function' || typeof portalSessionKey !== 'function' || !kpiReportActive(portalSessionKey()))) window.AureumKpiReport.deactivate(); if (!state.ready) { app.innerHTML = '<div class="loading-screen"><div class="brand-mark">A</div><div>Loading Aureum CRM…</div></div>'; return; } if (state.startupError) { app.innerHTML = renderPortalStartupError(); return; } if (!state.authUser || state.screen === 'login') { app.innerHTML = renderLogin(); bind(); return; } if (state.authUser.must_change_password && state.screen !== 'change-password') { state.screen = 'change-password'; window.history.replaceState({}, '', routePaths['change-password']); } if (state.screen !== 'unauthorized' && !canAccess(state.screen)) { state.deniedPath = state.screen; state.screen = 'unauthorized'; } if (state.screen === 'unauthorized') { app.innerHTML = layout(renderAccessDenied()); bind(); return; } const content = renderPortalContent(); app.innerHTML = layout(content); bind(); ensureUsersEvents(); if (typeof ensureUserEmailAutofill === 'function') ensureUserEmailAutofill(); }
 function userActionTarget(id) { return (state.users.items || []).find(item => item.id === id) || state.users.detail?.user; }
 async function handleUserAction(action, id) {
   const item = userActionTarget(id);
@@ -992,6 +1043,8 @@ async function handleUserAction(action, id) {
   if (action === 'reset') { await loadUserDetail(id); if (state.users.detail?.user?.id !== id) return; state.drawer = 'user-reset-password'; render(); return; }
   if (action === 'change-password') { await loadUserDetail(id); state.drawer = 'user-password'; render(); return; }
   if (action === 'report') {
+    if (!canAccess('reports')) { navigateReportSection('kpi'); return; }
+    state.drawer = null;
     window.history.pushState({}, '', `/reports/kpi?report_agentId=${encodeURIComponent(id)}`);
     state.reports = { ...state.reports, activeSection: 'kpi', reportUrlStateSource: '' };
     state.reportMenuOpen = true;
