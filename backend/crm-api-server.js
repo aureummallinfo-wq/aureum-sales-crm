@@ -1778,6 +1778,16 @@ function corsHeaders(req) {
   return { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Credentials': 'true', 'Access-Control-Expose-Headers': 'Retry-After, X-Request-Id', Vary: 'Origin' };
 }
 
+// Allowlisted separate frontends need to read the exact snapshot header on
+// the binary KPI response. Unlike JSON responses, CSV bypasses json().
+function applyKpiSnapshotExportCors(req, res, url) {
+  if (req.method !== 'POST' || url.pathname !== '/api/reports/kpi/export') return;
+  const headers = corsHeaders(req);
+  if (!headers['Access-Control-Allow-Origin']) return;
+  headers['Access-Control-Expose-Headers'] += ', X-Report-Snapshot-Id';
+  for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
+}
+
 function requireAuth(req, res) {
   const user = currentUser(req);
   if (!user) { json(res, 401, { error: 'Authentication required' }); return null; }
@@ -2170,6 +2180,7 @@ async function handle(req, res) {
   }
 
   if (RELATIONAL_API && url.pathname.startsWith('/api/')) {
+    applyKpiSnapshotExportCors(req, res, url);
     const handled = await RELATIONAL_API.handle(req, res, url, req.__aureumUser);
     if (handled !== false) { req.__aureumRelationalHandled = true; return; }
   }
@@ -2183,6 +2194,15 @@ async function handle(req, res) {
     return;
   }
 
+  // KPI reports require authoritative relational facts. Never display seed/demo totals.
+  if (url.pathname === '/api/reports/kpi' || url.pathname.startsWith('/api/reports/kpi/')) {
+    const user = requireAuth(req, res); if (!user) return;
+    if (!['super_admin', 'sales_manager', 'project_manager', 'hr'].includes(user.role) || !canAccessScreen(user, 'reports')) {
+      json(res, 403, { error: { code: 'KPI_FORBIDDEN', message: 'Access denied.' } }); return;
+    }
+    json(res, 503, { error: { code: 'KPI_SOURCE_UNAVAILABLE', message: 'The relational KPI source is not available.' } });
+    return;
+  }
   if (/^\/api\/tasks(?:\/[^/]+)?$/.test(url.pathname)) {
     const user = requireAuth(req, res); if (!user) return;
     const repository = createMemoryTaskRepository({ tasks, users,
@@ -2912,6 +2932,9 @@ async function handle(req, res) {
     const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']);
     if (user) {
       const body = await readBody(req);
+      if ([body?.reportSection, ...url.searchParams.getAll('reportSection')].some(section => typeof section === 'string' && section.trim().toLowerCase() === 'kpi')) {
+        return json(res, 400, { error: { code: 'KPI_SNAPSHOT_REQUIRED', message: 'Use the dedicated KPI snapshot and /api/reports/kpi/export endpoint.' } });
+      }
       const params = new URLSearchParams();
       const activityExport = body.reportSection === 'activity';
       const exportFilterKeys = activityExport

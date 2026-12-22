@@ -1,5 +1,6 @@
 const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
+const { createKpiReportApi } = require('../kpi-report-api');
 const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess, normalizeScreenAccessForRole, HR_ACCESS_CONTROLLED_SCREENS, isSalesManagerScopeRole } = require('../security-utils');
 const { deriveAureumEmail } = require('../user-email');
 const { notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
@@ -19,7 +20,9 @@ const {
   validateReportFilters
 } = require('../report-domain');
 
-function createRelationalApi({ repository, workspaceId, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword = () => `Aureum${crypto.randomBytes(8).toString('hex')}!9`, temporaryPasswordExpiry = () => new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(), leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, spreadsheetToRows, crmTimezone, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret = process.env.AUREUM_APP_RELEASE_DOWNLOAD_SECRET || process.env.AUREUM_SESSION_SECRET || process.env.SESSION_SECRET || 'aureum-sales-crm-development-session-secret' }) {
+// Financial candidate opt-in is a trusted constructor-only QA option; the server does not forward it.
+function createRelationalApi({ repository, workspaceId, json, readBody, readBodyLimited, enableVerifiedFinancialCandidates = false, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword = () => `Aureum${crypto.randomBytes(8).toString('hex')}!9`, temporaryPasswordExpiry = () => new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(), leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, spreadsheetToRows, crmTimezone, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret = process.env.AUREUM_APP_RELEASE_DOWNLOAD_SECRET || process.env.AUREUM_SESSION_SECRET || process.env.SESSION_SECRET || 'aureum-sales-crm-development-session-secret' }) {
+  const kpiReportApi = createKpiReportApi({ repository, workspaceId, json, readBodyLimited, enableVerifiedFinancialCandidates: enableVerifiedFinancialCandidates === true });
   const APP_RELEASE_DOWNLOAD_TTL_MS = 15 * 60 * 1000;
   function createAppReleaseDownloadToken(release) {
     const expiresAt = Date.now() + APP_RELEASE_DOWNLOAD_TTL_MS;
@@ -515,10 +518,15 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     // Managers: team-scoped leads, customers, follow-ups, Meta intake, and
     // assignment actions. Preserve the authenticated identity and team while
     // normalizing only the policy role used by the repository and route guards.
+    const authenticatedUser = user;
     if (user?.role === 'project_manager') user = { ...user, role: 'sales_manager' };
     if (user?.workspace_id && user.workspace_id !== workspaceId) return deny(res,'Access denied - account belongs to another portal.');
     if (user?.must_change_password && !pathname.startsWith('/api/account/') && !pathname.startsWith('/api/auth/')) return json(res, 403, { error: 'Password change required before accessing the workspace.', code: 'PASSWORD_CHANGE_REQUIRED' });
     if (user && !canAccessOperationalRequest(user, pathname, req.method)) return deny(res);
+    if (pathname === '/api/reports/kpi' || pathname.startsWith('/api/reports/kpi/')) {
+      const handled = await kpiReportApi.handle(req, res, url, authenticatedUser);
+      if (handled !== false) return handled;
+    }
     const releaseDownload = pathname.match(/^\/api\/app\/releases\/([^/]+)\/download$/);
     if (releaseDownload && req.method === 'GET') {
       const release = await repository.getAppRelease(workspaceId, releaseDownload[1]);
@@ -1565,6 +1573,9 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (req.method === 'POST' && pathname === '/api/reports/export') {
       if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res, 'reports')) return true;
       const body = await readBody(req);
+      if ([body?.reportSection, ...url.searchParams.getAll('reportSection')].some(section => typeof section === 'string' && section.trim().toLowerCase() === 'kpi')) {
+        return json(res, 400, { error: { code: 'KPI_SNAPSHOT_REQUIRED', message: 'Use the dedicated KPI snapshot and /api/reports/kpi/export endpoint.' } });
+      }
       try {
         const activityExport = body.reportSection === 'activity';
         const combinedInput = { ...Object.fromEntries(url.searchParams.entries()), ...body };

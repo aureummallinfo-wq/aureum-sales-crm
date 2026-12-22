@@ -639,6 +639,15 @@ function navigateReportSection(section, options = {}) {
     return;
   }
   const params = new URLSearchParams(wasReportScreen ? (window.location?.search || '') : '');
+  const previousSection = currentReportSection();
+  const crossesKpiBoundary = wasReportScreen && previousSection !== selected && (previousSection === 'kpi' || selected === 'kpi');
+  // KPI has its own filter contract. Preserve each history entry, but do not
+  // carry KPI multi-select/dates into Activity/Working (or vice versa).
+  if (crossesKpiBoundary) {
+    for (const key of Array.from(params.keys())) {
+      if (key.startsWith('report_') || key === 'agentId') params.delete(key);
+    }
+  }
   params.delete('report_section');
   const query = params.toString();
   const destination = `${REPORT_SECTION_PATHS[selected]}${query ? `?${query}` : ''}`;
@@ -648,7 +657,8 @@ function navigateReportSection(section, options = {}) {
   state.mobileSidebarOpen = false;
   state.screen = 'reports';
   state.reportMenuOpen = true;
-  state.reports = { ...(state.reports || {}), activeSection: selected, reportUrlStateSource: '' };
+  state.reports = { ...(state.reports || {}), activeSection: selected, reportUrlStateSource: '',
+    ...(crossesKpiBoundary ? { data: null, detail: null, error: '', loading: true, apiMeta: {}, requestId: Number(state.reports?.requestId || 0) + 1 } : {}) };
   render();
   if (typeof loadReports === 'function') loadReports(true);
 }
@@ -1000,9 +1010,14 @@ async function logout() {
 
 window.addEventListener('popstate', () => {
   if (!state.authUser) { state.screen = 'login'; render(); return; }
+  const previousSection = state.screen === 'reports' ? currentReportSection() : null;
   state.screen = routeScreenForLocation();
   if (state.screen === 'reports') {
-    state.reports = { ...(state.reports || {}), activeSection: reportSectionForLocation(), reportUrlStateSource: '' };
+    const activeSection = reportSectionForLocation();
+    const touchesKpi = previousSection === 'kpi' || activeSection === 'kpi';
+    if (touchesKpi) state.drawer = null;
+    state.reports = { ...(state.reports || {}), activeSection, reportUrlStateSource: '',
+      ...(touchesKpi ? { data: null, detail: null, error: '', loading: true, apiMeta: {}, requestId: Number(state.reports?.requestId || 0) + 1 } : {}) };
     state.reportMenuOpen = true;
   }
   render();
