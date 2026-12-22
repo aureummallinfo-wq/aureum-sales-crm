@@ -92,6 +92,49 @@ html[data-theme="light"] .aureum-kpi {
 .aureum-kpi .akpi-coverage-axis>div {display:flex;justify-content:space-between;padding-right:46px;}
 .aureum-kpi .akpi-chart-footer {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-top:1px solid var(--akpi-line);padding:11px 17px;margin-top:auto;font-size:11px;color:var(--akpi-muted);}
 .aureum-kpi .akpi-chart-footer strong {color:var(--akpi-text);}
+/* Mutually exclusive meeting slices reuse the report theme tokens. */
+.aureum-kpi .akpi-meeting-panel {
+  --akpi-meeting-blue: var(--akpi-blue);
+  --akpi-meeting-green: var(--akpi-green);
+  --akpi-meeting-gold: var(--akpi-gold);
+  --akpi-meeting-red: var(--akpi-red);
+  --akpi-meeting-neutral: var(--akpi-muted);
+  grid-column:1/-1;
+}
+.aureum-kpi .akpi-meeting-content {
+  display:grid;grid-template-columns:minmax(120px,190px) minmax(0,1fr);align-items:center;gap:clamp(16px,4vw,40px);
+  width:100%;max-width:740px;box-sizing:border-box;min-width:0;margin:0 auto;padding:8px 17px 17px;
+}
+.aureum-kpi .akpi-meeting-ring {position:relative;display:grid;place-items:center;width:100%;max-width:190px;aspect-ratio:1;margin-inline:auto;border-radius:50%;background:var(--akpi-meeting-gradient);}
+.aureum-kpi .akpi-meeting-ring>div {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;box-sizing:border-box;text-align:center;width:66%;aspect-ratio:1;padding:8px;background:var(--akpi-panel);border-radius:50%;}
+.aureum-kpi .akpi-meeting-ring strong {font-size:clamp(19px,2vw,29px);line-height:1.2;font-variant-numeric:tabular-nums;color:var(--akpi-text);overflow-wrap:anywhere;}
+.aureum-kpi .akpi-meeting-ring span {font-size:10px;color:var(--akpi-muted);line-height:1.25;}
+.aureum-kpi .akpi-meeting-zero {display:grid;place-items:center;min-height:100px;text-align:center;padding:12px;line-height:1.35;color:var(--akpi-muted);font-size:12px;}
+.aureum-kpi .akpi-meeting-notice {margin:2px 17px 8px;padding:6px 8px;border-left:2px solid var(--akpi-gold);font-size:11px;line-height:1.45;color:var(--akpi-text);}
+.aureum-kpi .akpi-meeting-legend {min-width:0;}
+.aureum-kpi .akpi-meeting-legend>strong {display:block;margin-bottom:7px;font-size:11px;color:var(--akpi-muted);font-weight:600;}
+.aureum-kpi .akpi-meeting-legend ul {padding:0;margin:0;list-style:none;display:grid;gap:5px;}
+.aureum-kpi .akpi-meeting-legend li {display:grid;align-items:center;grid-template-columns:10px minmax(0,1fr) minmax(25px,max-content) 41px;column-gap:7px;min-width:0;padding:4px 0;border-bottom:1px solid var(--akpi-line);font-size:11px;line-height:1.35;}
+.aureum-kpi .akpi-meeting-legend li:last-child {border-bottom:0;}
+.aureum-kpi .akpi-meeting-legend li>span {min-width:0;overflow-wrap:anywhere;}
+.aureum-kpi .akpi-meeting-legend li>strong,.aureum-kpi .akpi-meeting-legend li>small {text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.aureum-kpi .akpi-meeting-legend li>small {color:var(--akpi-muted);font-size:10px;}
+.aureum-kpi .akpi-meeting-swatch {display:inline-block;width:10px;height:10px;border-radius:3px;}
+.aureum-kpi .akpi-meeting-swatch.blue {background:var(--akpi-meeting-blue);}
+.aureum-kpi .akpi-meeting-swatch.green {background:var(--akpi-meeting-green);}
+.aureum-kpi .akpi-meeting-swatch.gold {background:var(--akpi-meeting-gold);}
+.aureum-kpi .akpi-meeting-swatch.red {background:var(--akpi-meeting-red);}
+.aureum-kpi .akpi-meeting-swatch.neutral {background:var(--akpi-meeting-neutral);}
+@media(min-width:1720px) {
+  .aureum-kpi .akpi-charts:not(.akpi-aggregate) {grid-template-columns:minmax(0,1fr) minmax(0,1.12fr) minmax(0,1fr);}
+  .aureum-kpi .akpi-charts:not(.akpi-aggregate) .akpi-meeting-panel {grid-column:auto;}
+  .aureum-kpi .akpi-charts:not(.akpi-aggregate) .akpi-meeting-content {grid-template-columns:minmax(100px,142px) minmax(0,1fr);gap:12px;}
+}
+@media(max-width:480px) {
+  .aureum-kpi .akpi-meeting-content {grid-template-columns:minmax(0,1fr);gap:12px;padding:8px 12px 12px;}
+  .aureum-kpi .akpi-meeting-ring {max-width:160px;}
+  .aureum-kpi .akpi-meeting-notice {margin-inline:12px;}
+}
 .aureum-kpi .akpi-trend-legend {padding:0 17px 6px;}
 .aureum-kpi .akpi-trend-partial {margin:2px 17px 8px;padding:6px 8px;border-left:2px solid var(--akpi-gold);font-size:11px;line-height:1.45;color:var(--akpi-text);}
 .aureum-kpi .akpi-canvas-wrap {padding:0 12px 0 8px;min-width:0;}

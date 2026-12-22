@@ -6,6 +6,7 @@ const vm=require('node:vm');
 const base=path.resolve(__dirname,'../../../..');
 const file=path.join(base,'frontend/features/reports/kpi-report-module.js');
 const kpi=require(file);
+const approved=require('../../helpers/kpi-approved-visible');
 const source=fs.readFileSync(file,'utf8');
 const metric=value=>({value,status:'available'});
 const unavailable={value:null,status:'unavailable',reason:'No verified record source'};
@@ -20,13 +21,13 @@ function browserFixture(url='https://example.test/reports/kpi?report_agentId=age
   vm.runInNewContext(source,{window,URL,URLSearchParams,Intl,setTimeout});
   return {window,module:window.AureumKpiReport};
 }
-test('the approved KPI tree has all 51 unique metric keys, including task categories and sales target metrics',()=>{
+test('the approved KPI matrix exposes exactly the finalized 34 columns; 18 hidden evidence dependencies remain',()=>{
   assert.equal(kpi.GROUPS.length,6);
-  assert.equal(kpi.KEYS.length,51);
-  assert.equal(new Set(kpi.KEYS).size,51);
-  assert.deepEqual(Object.keys(kpi.METRICS).sort(),[...kpi.KEYS].sort());
-  assert.equal(kpi.METRICS.calling.label,'Total Call');
-  assert.ok(kpi.KEYS.includes('workedInception')&&kpi.KEYS.includes('targetValuePct'));
+  assert.deepEqual(kpi.GROUPS.map(g=>[g.id,g.metrics]),Object.entries(approved.groups).map(([id,labels])=>[id,Object.keys(labels)]));
+  assert.deepEqual(kpi.KEYS,approved.keys);
+  assert.equal(new Set(kpi.KEYS).size,34);
+  for(const [key,label] of Object.entries(approved.labels))assert.equal(kpi.METRICS[key].label,label,key);
+  assert.deepEqual(Object.keys(kpi.METRICS).sort(),[...approved.keys,...approved.hidden].sort());
 });
 test('PKT dates and legacy single agent deep links map to a multi-agent query',()=>{
   assert.equal(kpi.pktToday(new Date('2026-12-20T19:00:00Z')),'2026-12-21');
@@ -62,6 +63,37 @@ test('coverage and trend charts are derived only from returned values',()=>{
   assert.match(kpi.coverageMarkup(report,'SALES_MANAGER'),/width:100%/);
   assert.match(kpi.trendMarkup(report,'calls'),/data-kpi-canvas/);
   assert.match(kpi.trendMarkup(report,'meetings'),/Trend data unavailable/);
+});
+function meetingFixture(counts={}){
+  const report=fixture();
+  Object.assign(report.totals,Object.fromEntries(Object.entries({totalMeeting:8,done:5,attemptMeeting:2,company:2,outside:1,video:1,meetingUnknownMode:1,meetingUnknownOutcome:1,scheduled:99,meetClient:77,...counts}).map(([key,value])=>[key,metric(value)])));
+  return report;
+}
+test('meeting pie has disjoint completed modes, attempts and unclassified records; planned tasks never count',()=>{
+  const report=meetingFixture(),pie=kpi.meetingDistribution(report);
+  assert.equal(pie.status,'available');assert.equal(pie.total,8);
+  assert.deepEqual(pie.segments.map(s=>[s.id,s.count]),[['company',2],['outside',1],['video',1],['attempt',2],['unclassified',2]]);
+  assert.equal(pie.segments.reduce((sum,s)=>sum+s.count,0),report.totals.totalMeeting.value);
+  const html=kpi.meetingPieMarkup(report);
+  assert.match(html,/aria-labelledby="akpi-meeting-pie-title"/);assert.match(html,/Meeting task breakdown/);
+  assert.match(html,/data-kpi-meeting-ring aria-hidden="true"/);assert.match(html,/conic-gradient\(/);
+  assert.match(html,/Total meetings: 8/);assert.match(html,/aria-label="Meeting task breakdown counts"/);
+  for(const segment of pie.segments)assert.ok(html.includes(`${segment.label}</span><strong>${segment.count}</strong>`),segment.label);
+  assert.match(html,/Excludes Meeting Scheduled and Meet Client/);assert.doesNotMatch(html,/>99<|>77</);
+});
+test('meeting pie handles recorded-only partial data, a verified zero, and unavailable or nonreconciling inputs separately',()=>{
+  const partial=meetingFixture();partial.totals.video.status='partial';
+  assert.equal(kpi.meetingDistribution(partial).status,'partial');assert.equal(kpi.meetingDistribution(partial).total,8);
+  const partialHtml=kpi.meetingPieMarkup(partial);assert.match(partialHtml,/Partial source coverage: recorded meetings only/);assert.match(partialHtml,/Recorded total: 8/);assert.match(partialHtml,/data-kpi-meeting-ring/);
+  const zero=meetingFixture({totalMeeting:0,done:0,attemptMeeting:0,company:0,outside:0,video:0,meetingUnknownMode:0,meetingUnknownOutcome:0});
+  assert.equal(kpi.meetingDistribution(zero).status,'available');assert.equal(kpi.meetingDistribution(zero).total,0);
+  assert.ok(kpi.meetingDistribution(zero).segments.every(s=>s.count===0));
+  const zeroHtml=kpi.meetingPieMarkup(zero);assert.match(zeroHtml,/No performed meetings/);assert.match(zeroHtml,/Total meetings: 0/);assert.doesNotMatch(zeroHtml,/data-kpi-meeting-ring|conic-gradient/);
+  zero.totals.video.status='partial';assert.match(kpi.meetingPieMarkup(zero),/No meetings recorded/);assert.doesNotMatch(kpi.meetingPieMarkup(zero),/data-kpi-meeting-ring/);
+  for(const report of [fixture(),meetingFixture({done:99}),meetingFixture({totalMeeting:5}),meetingFixture({video:-1}),meetingFixture({video:'1'}),meetingFixture({video:1.5}),meetingFixture({video:NaN}),meetingFixture({video:null}),{...meetingFixture(),totals:{...meetingFixture().totals,company:unavailable}},{...meetingFixture(),totals:{...meetingFixture().totals,company:{status:'partial',value:null}}}]){
+    const pie=kpi.meetingDistribution(report);assert.equal(pie.status,'unavailable');assert.equal(pie.total,null);assert.deepEqual(pie.segments,[]);
+    const html=kpi.meetingPieMarkup(report);assert.match(html,/Meeting breakdown unavailable/);assert.doesNotMatch(html,/data-kpi-meeting-ring|conic-gradient|Total meetings: 0/);
+  }
 });
 test('dedicated KPI load has no hero summary cards or mock fallback; HR is aggregate-only',async()=>{
   const {module}=browserFixture();
@@ -117,7 +149,7 @@ function financialFixture(availability={sales:true,targets:true}){
   return report;
 }
 
-test('financial readiness requires scoped super-admin and independent source booleans; operational wins remain visible',()=>{
+test('financial readiness requires scoped super-admin and independent source booleans; operational wins remain internal, distinct from sales',()=>{
   const report=financialFixture();
   const state={expanded:new Set(['sales'])};
   assert.equal(kpi.financeReady(report,'salesCount','SUPER_ADMIN'),true);
@@ -127,8 +159,9 @@ test('financial readiness requires scoped super-admin and independent source boo
     assert.equal(kpi.financeReady(report,'salesCount',role),false);
     const matrix=kpi.tableMarkup(report,state,role);
     assert.doesNotMatch(matrix,/3,000,000\.25|data-kpi-metric="salesValue"|data-kpi-metric="targetAchieved"/);
-    assert.match(matrix,/Closed Won/);
-    assert.match(matrix,/>3</);
+    assert.match(matrix,/Closed Won/); // group heading, not the hidden operational outcome column
+    assert.doesNotMatch(matrix,/data-kpi-metric="won"|>3<|Avg\. Sale Value/);
+    assert.equal(report.totals.won.value,3);
     assert.doesNotMatch(kpi.trendMarkup(report,'sales',role),/1,234,567/);
   }
   assert.match(kpi.trendMarkup(report,'sales','SUPER_ADMIN'),/1,234,567/);
@@ -313,12 +346,22 @@ test('all six approved group controls expand/collapse independently without any 
     assert.equal(b.activeElement,btn,'group interaction keeps keyboard focus');
   }
   b.click('data-kpi-expand');assert.ok(Object.values(groupExpansion(b.markup)).every(Boolean));
-  for(const label of ['Total Call','Connected Calls','Attempt Calls','Company / On-site','Meeting Scheduled','Message Scheduled','No. of Sales','Value of Sales (PKR)','Target % (No.)','Target % (Value)','Target Achieved'])assert.ok(b.markup.includes(label),label);
+  for(const label of Object.values(approved.labels))assert.ok(b.markup.includes(label),label);
   b.click('data-kpi-collapse');assert.ok(Object.values(groupExpansion(b.markup)).every(v=>!v));
   assert.equal(b.requests.length,1,'opening groups is a local presentation change');
   assert.doesNotMatch(b.markup,/report-metric-grid|report-goal-metrics/);
 });
 
+test('meeting pie reflects the loaded date-and-agent snapshot, not stale or separately loaded counts',async()=>{
+  const initial=meetingFixture(),filtered=meetingFixture({totalMeeting:1,done:0,attemptMeeting:1,company:0,outside:0,video:0,meetingUnknownMode:0,meetingUnknownOutcome:0});
+  filtered.snapshotId='filtered-meetings';filtered.range={startDate:'2025-01-01',endDate:'2025-01-31'};
+  let sequence=0;const b=interactiveFixture({url:'https://example.test/reports/kpi?report_agentId=agent1',read:async()=>({data:sequence++===0?initial:filtered})});
+  await b.module.load(b.host);assert.match(b.markup,/Total meetings: 8/);assert.equal(b.requests.length,1);
+  prepareDateInputs(b,'2025-01-01','2025-01-31');b.click('data-kpi-apply');await flushInteractions();
+  assert.match(b.markup,/Total meetings: 1/);assert.doesNotMatch(b.markup,/Total meetings: 8/);assert.equal(b.requests.length,2);
+  assert.equal(b.requests[1].query.get('startDate'),'2025-01-01');assert.equal(b.requests[1].query.get('agentIds'),'agent1');
+  assert.match(b.markup,/Attempt<\/span><strong>1<\/strong>/);assert.match(b.markup,/100%/);
+});
 test('invalid custom dates never trigger a query, while the latest applied date range wins over a slow old request',async()=>{
   const responses=[delayed(),delayed()];let seq=0;
   const b=interactiveFixture({read:()=>responses[seq++].promise});
@@ -556,8 +599,8 @@ test('trend day explorer is a keyboard and pointer accessible slider with no dat
   assert.match(b.markup,/Explore dates with Left and Right arrow keys, Home or End/);
   assert.match(b.markup,/View daily values/);
   canvas.focus();
-  assert.equal(b.key('Home'),true);assert.equal(attrs.get('aria-valuenow'),'1');assert.match(readout.textContent,/19 Dec 2026.*Total Call: 2.*Connected Calls: 1/);
-  assert.equal(b.key('ArrowRight'),true);assert.equal(attrs.get('aria-valuenow'),'2');assert.match(readout.textContent,/20 Dec 2026.*Total Call: 7.*Connected Calls: Unavailable/);
+  assert.equal(b.key('Home'),true);assert.equal(attrs.get('aria-valuenow'),'1');assert.match(readout.textContent,/19 Dec 2026.*Total Call: 2.*Answered: 1/);
+  assert.equal(b.key('ArrowRight'),true);assert.equal(attrs.get('aria-valuenow'),'2');assert.match(readout.textContent,/20 Dec 2026.*Total Call: 7.*Answered: Unavailable/);
   assert.equal(attrs.get('aria-valuetext'),readout.textContent);
   assert.equal(b.key('End'),true);assert.equal(attrs.get('aria-valuenow'),'3');
   assert.equal(b.key('ArrowRight'),true);assert.equal(attrs.get('aria-valuenow'),'3','arrow navigation clamps to the final recorded date');
@@ -639,8 +682,8 @@ test('manager numeric partial trend plots known recorded counts and exposes an a
  const html=kpi.trendMarkup(report,'calls','SALES_MANAGER',0);
  assert.match(html,/data-kpi-canvas/);assert.match(html,/Partial source coverage: recorded events only/);assert.match(html,/Zero means none recorded/);
  assert.match(html,/aria-describedby="akpi-trend-instructions akpi-trend-partial-note"/);
- assert.match(html,/Total Call: 0 recorded/);assert.match(html,/Connected Calls: 0 recorded/);
- assert.match(html,/Total Call \(recorded only\)/);assert.match(html,/Connected Calls \(recorded only\)/);assert.match(html,/>5<\/td>/);
+ assert.match(html,/Total Call: 0 recorded/);assert.match(html,/Answered: 0 recorded/);
+ assert.match(html,/Total Call \(recorded only\)/);assert.match(html,/Answered \(recorded only\)/);assert.match(html,/>5<\/td>/);
  const grouped={...report,charts:{...report.charts,trend:[{date:'2026-12-20',endDate:'2026-12-21',metrics:{calling:5,connected:2}}]}};
  assert.match(kpi.trendMarkup(grouped,'calls','SALES_MANAGER'),/View period values/);
  report.totals.calling={status:'unavailable',value:null};report.totals.connected={status:'unavailable',value:null};

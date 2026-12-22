@@ -100,7 +100,7 @@ test('dedicated KPI responsive matrix retains every metric heading and keeps int
   const metrics = Object.fromEntries(kpi.KEYS.map(key => [key, metric]));
   const markup = kpi.tableMarkup({ rows: [{agentId:'fixture', name:'Fixture Agent', metrics}], totals: metrics, canDrilldown:false }, { expanded:new Set(kpi.GROUPS.map(group => group.id)) }, 'SUPER_ADMIN');
   assert.equal(kpi.GROUPS.length, 6);
-  assert.equal(kpi.KEYS.length, 51);
+  assert.equal(kpi.KEYS.length, 34);
   const escapeHtml = text => String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
   const headings = [...markup.matchAll(/<th scope="col" class="[^"\n]*" title="[^"\n]*">([^<]*)<\/th>/g)].map(match => match[1]);
   assert.deepEqual(headings,kpi.GROUPS.flatMap(group => group.metrics.map(key => escapeHtml(kpi.METRICS[key].label))), 'every expanded metric has a readable semantic column heading');

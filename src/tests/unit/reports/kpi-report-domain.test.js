@@ -2,6 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {KPI_GROUPS,KPI_METRICS,parseKpiRange,buildKpiReport,getKpiEvidence}=require('../../../../backend/kpi-report-domain');
+const approved=require('../../helpers/kpi-approved-visible');
 const NOW='2026-12-21T10:00:00Z';
 const filter={startDate:'2026-12-01',endDate:'2026-12-21',asOf:NOW};
 const date=(d,h='12:00')=>'2026-12-'+String(d).padStart(2,'0')+'T'+h+':00Z';
@@ -73,14 +74,16 @@ function facts(){
 }
 const values=(m,keys)=>keys.map(k=>m[k].value);
 const row=(r,id)=>r.rows.find(a=>a.agentId===id).metrics;
-test('approved registry: six sections, exactly 51 distinct metrics, all defined',()=>{
- assert.equal(KPI_GROUPS.length,6);
+test('approved registry: six sections, 34 visible metrics, all 52 internal facts retained',()=>{
+ assert.deepEqual(KPI_GROUPS.map(g=>[g.id,g.metrics]),Object.entries(approved.groups).map(([id,labels])=>[id,Object.keys(labels)]));
  const keys=KPI_GROUPS.flatMap(x=>x.metrics);
- assert.equal(keys.length,51);assert.equal(new Set(keys).size,51);assert.deepEqual(new Set(keys),new Set(Object.keys(KPI_METRICS)));
- assert.equal(KPI_METRICS.calling.label,'Total Call');
+ assert.deepEqual(keys,approved.keys);assert.equal(new Set(keys).size,34);
+ for(const [key,label] of Object.entries(approved.labels))assert.equal(KPI_METRICS[key].label,label,key);
+ const internal=[...approved.keys,...approved.hidden].sort();
+ assert.deepEqual(Object.keys(KPI_METRICS).sort(),internal);
  const r=buildKpiReport(facts(),filter);
- assert.deepEqual(new Set(Object.keys(r.totals)),new Set(keys));
- for(const rr of r.rows)for(const k of keys)assert.ok(['available','partial','unavailable','na'].includes(rr.metrics[k].status));
+ assert.deepEqual(Object.keys(r.totals).sort(),internal);
+ for(const rr of r.rows){assert.deepEqual(Object.keys(rr.metrics).sort(),internal);for(const k of internal)assert.ok(['available','partial','unavailable','na'].includes(rr.metrics[k].status));}
 });
 test('PKT inclusive dates to half-open UTC, strict calendar/future validation, current-day now cutoff',()=>{
  const r=parseKpiRange(filter,NOW);
@@ -105,7 +108,7 @@ test('intake cohort, lifetime NI exclusion for numerator and denominator, weight
  assert.equal(m.art.value,500/6);
  assert.deepEqual(getKpiEvidence(r,'all','workedPct').filter(x=>x.numerator).length,5);
  const narrow=buildKpiReport(facts(),{...filter,startDate:'2026-12-20'});
- for(const k of ['eligiblePool','workedInception','workedPct','openNext','overdue'])assert.deepEqual(narrow.totals[k],m[k]);
+ for(const k of ['eligiblePool','workedInception','workedPct','openNext','overdue','overdueTasks'])assert.deepEqual(narrow.totals[k],m[k]);
  assert.equal(narrow.totals.total.value,1);
 });
 test('canonical performed calls, meetings, messages partition without scheduled or terminal rows',()=>{
@@ -118,14 +121,37 @@ test('canonical performed calls, meetings, messages partition without scheduled 
  assert.equal(row(r,'a').calling.value,2);
  assert.equal(getKpiEvidence(r,'b','calling').filter(x=>x.id==='work:command-1').length,1);
 });
+test('meeting chart reconciles the real domain snapshot and agent/date range without mixing plans or hidden unknowns',()=>{
+ const {meetingDistribution}=require('../../../../frontend/features/reports/kpi-report-module');
+ const all=buildKpiReport(facts(),filter),scoped=buildKpiReport(facts(),{...filter,agentIds:['b']}),narrow=buildKpiReport(facts(),{...filter,startDate:'2026-12-20'});
+ for(const [r,expected] of [[all,[1,1,1,1,2]],[scoped,[0,1,1,0,1]],[narrow,[0,0,0,0,0]]]){
+  const pie=meetingDistribution(r);assert.equal(pie.status,'available');assert.deepEqual(pie.segments.map(s=>s.count),expected);
+  assert.equal(pie.total,r.totals.totalMeeting.value);assert.equal(pie.total,expected.reduce((a,b)=>a+b,0));
+  assert.equal(pie.segments[4].count,r.totals.meetingUnknownOutcome.value+r.totals.meetingUnknownMode.value);
+ }
+});
 test('schedules, planned vs performed, latest unresolved current task and due boundary',()=>{
  const r=buildKpiReport(facts(),filter),m=r.totals;
  assert.deepEqual(values(m,['nextTasks','scheduled','meetClient','followupScheduled','callScheduled','messageScheduled','otherNext']),[6,1,1,1,1,1,1]);
- assert.deepEqual(values(m,['openNext','overdue']),[4,2]);
- assert.deepEqual(values(row(r,'a'),['openNext','overdue']),[2,1]);
- assert.deepEqual(values(row(r,'b'),['openNext','overdue']),[1,0]);
+ assert.deepEqual(values(m,['openNext','overdue','overdueTasks']),[4,2,2]);
+ assert.deepEqual(values(row(r,'a'),['openNext','overdue','overdueTasks']),[2,1,1]);
+ assert.deepEqual(values(row(r,'b'),['openNext','overdue','overdueTasks']),[1,0,0]);
  assert.deepEqual(getKpiEvidence(r,'all','overdue').map(e=>e.id).sort(),['q1-active','q7']);
- assert.equal(buildKpiReport(facts(),{...filter,agentIds:['b']}).totals.overdue.value,0);
+ assert.deepEqual(getKpiEvidence(r,'all','overdueTasks'),getKpiEvidence(r,'all','overdue'));
+ assert.equal(m.overdueTasks.status,m.overdue.status);
+ const scoped=buildKpiReport(facts(),{...filter,agentIds:['b']});
+ assert.equal(scoped.totals.overdue.value,0);assert.equal(scoped.totals.overdueTasks.value,0);
+ assert.deepEqual(getKpiEvidence(scoped,'all','overdueTasks'),[]);
+});
+test('overdue task availability is partial for missing due dates and unavailable without pending source history',()=>{
+ const f=facts();f.currentPlans.find(p=>p.id==='q2').dueAt=null;
+ const report=buildKpiReport(f,filter);
+ assert.equal(report.totals.openNext.value,4);assert.equal(report.totals.openNext.status,'available');
+ assert.equal(report.totals.overdueTasks.value,2);assert.equal(report.totals.overdueTasks.status,'partial');
+ assert.deepEqual(report.totals.overdueTasks,report.totals.overdue);
+ assert.deepEqual(getKpiEvidence(report,'all','overdueTasks').map(x=>x.id).sort(),['q1-active','q7']);
+ f.availability.currentPending=false;const unavailable=buildKpiReport(f,filter);
+ for(const key of ['overdue','overdueTasks','openNext']){assert.equal(unavailable.totals[key].status,'unavailable');assert.equal(unavailable.totals[key].value,null);assert.deepEqual(getKpiEvidence(unavailable,'all',key),[]);}
 });
 test('authorization and aggregate-only facts, no unapproved rows or private details in evidence',()=>{
  const f=facts();f.allowedAgentIds=['a'];f.events[1].description='private customer data';
@@ -138,14 +164,15 @@ test('authorization and aggregate-only facts, no unapproved rows or private deta
 });
 test('missing historical state and pending history never replace as-of values with current snapshots',()=>{
  const r=buildKpiReport(facts(),{...filter,endDate:'2026-12-19'});
- for(const k of ['total','assigned','worked','eligiblePool','workedInception','workedPct','art','openNext','overdue'])assert.equal(r.totals[k].status,'unavailable',k);
+ for(const k of ['total','assigned','worked','eligiblePool','workedInception','workedPct','art','openNext','overdue','overdueTasks'])assert.equal(r.totals[k].status,'unavailable',k);
  assert.equal(r.totals.calling.value,5);assert.equal(r.totals.salesCount.value,null);
  const f=facts();f.availability.historicalLeadState=true;f.availability.historicalPending=true;
  f.leads[1].assignments=[{at:date(20),fromOwnerId:'b',ownerId:'a'}];
  f.leads[1].statuses=[{at:date(20),fromStatus:'New',status:'Contacted'}];
  f.plans=[plan('prior','l1','b',date(5),'Call',null,date(18)),{...plan('latest','l1','a',date(10),'Call',null,date(18)),completedAt:date(20)}];
  const q=buildKpiReport(f,{...filter,endDate:'2026-12-19'});
- assert.equal(row(q,'b').openNext.value,1);assert.equal(row(q,'a').openNext.value,0);assert.equal(q.totals.overdue.value,1);
+ assert.equal(row(q,'b').openNext.value,1);assert.equal(row(q,'a').openNext.value,0);assert.equal(q.totals.overdue.value,1);assert.equal(q.totals.overdueTasks.value,1);
+ assert.deepEqual(getKpiEvidence(q,'all','overdueTasks'),getKpiEvidence(q,'all','overdue'));
 });
 test('unknown actor remains qualifying work but not fabricated credit; incomplete facts explicit',()=>{
  const f=facts();f.events.push(ev('unknown','l7',null,date(20,'10:10'),'Call',{task_outcome:'Connected'}));

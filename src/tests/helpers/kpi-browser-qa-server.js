@@ -33,7 +33,12 @@ async function seedVisualOperational(fx){
       const when=new Date(Date.parse(created)+(i%9)*86400000+3600000).toISOString();
       const metadata={task_type:'Call',task_subtype:i%3?'Answered':'Not answered',task_outcome:i%3?'Connected':'Not Answered'};
       await q("INSERT INTO crm.lead_activities(id,lead_id,actor_user_id,activity_type,description,metadata,created_at) VALUES($1,$2,$3,'Call','Synthetic QA activity',$4,$5)",[randomUUID(),leadId,id[agent],JSON.stringify(metadata),when]);
-      if(i%5===0)await q("INSERT INTO crm.lead_activities(id,lead_id,actor_user_id,activity_type,description,metadata,created_at) VALUES($1,$2,$3,'Meeting','Synthetic QA activity',$4,$5)",[randomUUID(),leadId,id[agent],JSON.stringify({task_type:'Meeting',task_subtype:'Company',task_outcome:'Done'}),when]);
+      if(i%5===0){
+        // Cycle through completed modes and unsuccessful attempts for the synthetic meeting pie chart.
+        const meetings=[['Company','Done'],['Outside','Done'],['Video Meeting','Done'],['Company','Attempt']];
+        const [task_subtype,task_outcome]=meetings[(Math.floor(i/5)+agentIndex)%meetings.length];
+        await q("INSERT INTO crm.lead_activities(id,lead_id,actor_user_id,activity_type,description,metadata,created_at) VALUES($1,$2,$3,'Meeting','Synthetic QA activity',$4,$5)",[randomUUID(),leadId,id[agent],JSON.stringify({task_type:'Meeting',task_subtype,task_outcome}),when]);
+      }
     }
   }
 }
