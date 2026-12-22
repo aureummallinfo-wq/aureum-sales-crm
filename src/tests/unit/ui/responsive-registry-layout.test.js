@@ -113,3 +113,13 @@ test('dedicated KPI responsive matrix retains every metric heading and keeps int
   assert.match(css,/\.akpi-table tfoot\s*\{[^}]*position:\s*sticky;[^}]*bottom:\s*0;/);
   assert.match(css,/\.akpi-table \.akpi-agent-col\s*\{[^}]*position:\s*sticky;[^}]*left:\s*0;/);
 });
+
+test('KPI script and stylesheet URLs contain the current content fingerprint', () => {
+  const { createHash } = require('node:crypto');
+  const index = read('frontend/index.html');
+  for (const relative of ['features/reports/kpi-report-module.js', 'features/reports/kpi-report.css']) {
+    const bytes = read(`frontend/${relative}`).replace(/\r\n/g, '\n');
+    const fingerprint = createHash('sha256').update(bytes, 'utf8').digest('hex').slice(0, 16);
+    assert.ok(index.includes(`/${relative}?v=kpi-${fingerprint}"`), `Update the cache fingerprint for changed KPI asset: ${relative}`);
+  }
+});
