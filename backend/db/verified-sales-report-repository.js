@@ -42,7 +42,9 @@ function authorizedAdmin(actor) {
 }
 
 function createVerifiedSalesReportRepository(sql, { enabled = false } = {}) {
-  if (!sql || typeof sql !== 'object') throw new TypeError('A relational query client is required.');
+  // The production PostgreSQL adapter is a callable tagged-query client.
+  // Keep object-style adapters and their unavailable-source behavior intact.
+  if (!sql || (typeof sql !== 'object' && !(typeof sql === 'function' && typeof sql.query === 'function'))) throw new TypeError('A relational query client is required.');
 
   function validateInput({workspaceId,user,range} = {}) {
     // Reports permission alone is not a financial permission. Only an explicit
