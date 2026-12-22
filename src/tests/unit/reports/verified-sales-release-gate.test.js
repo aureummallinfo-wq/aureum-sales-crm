@@ -57,3 +57,37 @@ test('candidate target reader uses the same guarded repository; configuration wr
   assert.match(reader,/\{\s*enabled\s*=\s*false\s*\}/);
   assert.match(reader,/if \(enabled !== true\) return unavailable/);
 });
+
+
+test('live PostgreSQL callable client constructs safely and leaves both financial readers disabled',async()=>{
+  const { randomUUID } = require('node:crypto');
+  const { createPostgresSql } = require('../../../../backend/db/sql-client');
+  const { createNeonRepository } = require('../../../../backend/db/neon-repository');
+  const { createVerifiedSalesReportRepository } = require('../../../../backend/db/verified-sales-report-repository');
+  const { createVerifiedSalesTargetReportRepository } = require('../../../../backend/db/verified-sales-target-report-repository');
+  const { parseKpiRange } = require('../../../../backend/kpi-report-domain');
+  // Construct the same lazy Pool-backed callable client used by production,
+  // but never allow a network connection or query in this test.
+  const sql = createPostgresSql('postgresql://fixture:fixture@127.0.0.1:9/fixture');
+  let attempts = 0;
+  sql.pool.connect = () => { attempts++; throw new Error('Network access is forbidden in startup regression'); };
+  try {
+    assert.equal(typeof sql,'function');
+    assert.equal(typeof sql.query,'function');
+    assert.equal(typeof createNeonRepository(sql).loadKpiFacts,'function');
+    const workspaceId=randomUUID(), user={id:randomUUID(),role:'super_admin',workspace_id:workspaceId};
+    const range=parseKpiRange({startDate:'2025-01-01',endDate:'2025-01-31'},new Date('2025-02-15T12:00:00.000Z'));
+    const req={workspaceId,user,range};
+    assert.equal((await createVerifiedSalesReportRepository(sql).loadFacts(req)).availability,'unavailable');
+    assert.equal((await createVerifiedSalesTargetReportRepository(sql).loadFacts(req)).availability,'unavailable');
+    assert.equal(attempts,0);
+  } finally { await sql.end(); }
+});
+
+test('production CRM server imports with a configured lazy PostgreSQL client',()=>{
+  const { execFileSync } = require('node:child_process');
+  const result=execFileSync(process.execPath,['-e','const s=require("./backend/crm-api-server.js");if(typeof s.requestHandler!=="function")process.exit(1);process.stdout.write("CRM_IMPORT_OK")'],{
+    cwd:root, encoding:'utf8', timeout:15000, env:{...process.env,NODE_ENV:'production',VERCEL_ENV:'',AUREUM_DATABASE_DRIVER:'postgres',DATABASE_URL:'postgresql://fixture:fixture@127.0.0.1:9/fixture',AUREUM_PERSISTENCE:'0',AUREUM_SESSION_SECRET:'synthetic-regression-only-session-secret',AUREUM_TEST_SOCKET:''}
+  });
+  assert.match(result,/CRM_IMPORT_OK/);
+});
