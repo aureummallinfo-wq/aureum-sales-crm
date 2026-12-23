@@ -3480,6 +3480,8 @@ html[data-theme] .app-shell .customer-summary-detail.is-green {
 .registry-filter-count { display: inline-flex; justify-content: center; align-items: center; min-width: 20px; height: 20px; padding: 0 5px; color: #fff; background: #74551d; border-radius: 12px; font-size: 11px; }
 .registry-filter-active { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .registry-filter-chip { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 34px; padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px; background: #fff; color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; text-align: left; }
+/* Active Client filters must use the theme's controls, not a literal white surface. */
+.customer-filter-bar .registry-filter-chip { background: var(--white); color: var(--ink); }
 .registry-filter-chip > span:last-child { flex: 0 0 auto; font-weight: 700; }
 .registry-filter-chip:hover { border-color: var(--gold); }
 .customer-status-tabs-wrap { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--line); }

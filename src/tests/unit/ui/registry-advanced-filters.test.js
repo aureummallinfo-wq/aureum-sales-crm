@@ -62,7 +62,7 @@ function app(kind, role = 'SALES_MANAGER') {
     }
   });
   vm.runInContext(read('shared/date-filter.js'), context);
-  if (kind === 'leads') vm.runInContext(read('features/follow-ups/utils/followup-note-ui.js'), context);
+  vm.runInContext(read('features/follow-ups/utils/followup-note-ui.js'), context);
   vm.runInContext(kind === 'leads' ? loadSource('loadLeads', 'function liveLeadTable') : loadSource('loadCustomers', 'async function openCustomer'), context);
   vm.runInContext(kind === 'leads' ? read('features/leads/leads-module.js') : read('features/customers/customers-module.js'), context);
 
@@ -302,16 +302,19 @@ test('Clients disclosure is UI-only; selected values persist with server pages a
   assert.equal(a.state.customerModule.pagination.page, 3);
   assert.equal(a.requests.length, 0);
   assert.equal(a.renders, 0);
-  const changes = { temperature: 'very_cold', source: 'Website', city: 'Karachi', 'client-type': 'international', interest: 'Office', priority: 'High', agent: 'agent-known' };
+  // A stale priority filter must not silently narrow Clients or its CSV export.
+  a.state.customerModule.filters.priority = 'High';
+  const changes = { source: 'Website', city: 'Karachi', 'client-type': 'international', interest: 'Office', agent: 'agent-known' };
   for (const [key, value] of Object.entries(changes)) a.change(`[data-customer-module-${key}]`, value);
+  a.click('[data-customer-module-temperature-chip]', { customerModuleTemperatureChip: 'very_cold' });
   await flush();
-  assert.equal(a.requests.length, Object.keys(changes).length);
+  assert.equal(a.requests.length, Object.keys(changes).length + 1);
   assert.equal(a.query().get('temperature'), 'very_cold');
   assert.match(a.render(), /data-customer-module-row="server-row"/);
   assert.match(a.render(), /data-customer-module-remove-filter="temperature"/);
   assert.match(a.render(), /data-customer-module-advanced-toggle aria-expanded="true"/);
-  a.change('[data-customer-module-temperature]', 'Warm');
-  assert.equal(a.requests.length, Object.keys(changes).length);
+  a.click('[data-customer-module-temperature-chip]', { customerModuleTemperatureChip: 'Warm' });
+  assert.equal(a.requests.length, Object.keys(changes).length + 1);
   a.state.customers.items = [];
   a.state.customers.meta.filters.cities = [];
   assert.match(a.render(), /value="Karachi" selected/);
@@ -320,7 +323,7 @@ test('Clients disclosure is UI-only; selected values persist with server pages a
   a.change('[data-date-start="customers"]', '2026-12-22');
   a.click('[data-date-apply="customers"]');
   assert.equal(a.toasts.length, 1);
-  assert.equal(a.requests.length, Object.keys(changes).length);
+  assert.equal(a.requests.length, Object.keys(changes).length + 1);
   a.change('[data-date-end="customers"]', '2026-12-01');
   assert.equal(a.query().has('dateFrom'), false);
   assert.match(a.render(), /Apply the custom dates to update results/);
@@ -342,7 +345,8 @@ test('Clients disclosure is UI-only; selected values persist with server pages a
   a.click('[data-customer-module-remove-filter]', { customerModuleRemoveFilter: 'city' });
   await flush();
   assert.equal(a.query().has('city'), false);
-  assert.equal(a.query().get('priority'), 'High');
+  assert.equal(a.query().has('priority'), false);
+  assert.doesNotMatch(a.render(), /data-customer-module-priority|Priority: High/);
   a.click('[data-customer-module-reset]');
   await flush();
   assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '50' });
@@ -382,6 +386,134 @@ test('Client lifecycle tab keyboard navigation keeps full labels and activates o
   assert.equal(a.query().has('agentId'), false);
   assert.match(a.requests[0].endpoint, /^\/api\/customers\/my\?/);
   assert.match(a.render(), /data-customer-module-tab="Hot"[^>]*aria-selected="true"/);
+});
+
+test('Clients share lead temperature and recent Task Centre main/sub-task filters across manager and personal scopes', async () => {
+  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('customers', role);
+    const html = a.render();
+    const chipValues = [...html.matchAll(/data-customer-module-temperature-chip="([^"]*)" aria-pressed="([^"]*)"/g)].map(([, value, pressed]) => [value, pressed]);
+    assert.deepEqual(chipValues, [['', 'true'], ['very_hot', 'false'], ['hot', 'false'], ['moderate', 'false'], ['cold', 'false'], ['very_cold', 'false']]);
+    assert.match(html, /data-customer-module-recent-task-subtype[^>]*disabled/);
+    assert.doesNotMatch(html, /data-customer-module-priority/);
+    a.change('[data-customer-module-recent-task-subtype]', 'Answered');
+    assert.equal(a.requests.length, 0);
+    a.click('[data-customer-module-tab]', { customerModuleTab: 'Hot' });
+    a.click('[data-customer-module-temperature-chip]', { customerModuleTemperatureChip: 'very_cold' });
+    await flush();
+    assert.equal(a.query().get('status'), 'Hot');
+    assert.equal(a.query().get('temperature'), 'very_cold');
+    assert.match(a.render(), /data-customer-module-temperature-chip="very_cold" aria-pressed="true"/);
+    assert.equal(a.state.customerModule.pagination.page, 1);
+    assert.match(a.requests.at(-1).endpoint, role === 'SALES_AGENT' ? /^\/api\/customers\/my\?/ : /^\/api\/customers\?/);
+    const tasks = [
+      ['Call', ['Answered', 'Not answered']],
+      ['Meeting', ['Company', 'Outside', 'Video Meeting']],
+      ['Message', ['WhatsApp', 'SMS', 'Email', 'Catalogue']],
+      ['Closed Won', []]
+    ];
+    for (const [type, subtypes] of tasks) {
+      a.change('[data-customer-module-recent-task-type]', type);
+      await flush();
+      assert.equal(a.query().get('recentTaskType'), type);
+      assert.equal(a.query().has('recentTaskSubtype'), false);
+      assert.equal(a.state.customerModule.filters.recentTaskSubtype, '');
+      const select = a.render().match(/<select[^>]*data-customer-module-recent-task-subtype[^>]*>(.*?)<\/select>/s)?.[0];
+      assert.ok(select);
+      assert.deepEqual([...select.matchAll(/<option value="([^"]+)"/g)].map(([, subtype]) => subtype), subtypes);
+      assert.equal(/\bdisabled\b/.test(select), subtypes.length === 0);
+      for (const subtype of subtypes) {
+        a.change('[data-customer-module-recent-task-subtype]', subtype);
+        await flush();
+        assert.equal(a.query().get('recentTaskSubtype'), subtype);
+        assert.equal(a.query().get('temperature'), 'very_cold');
+        assert.equal(a.query().get('status'), 'Hot');
+      }
+      const requests = a.requests.length;
+      a.change('[data-customer-module-recent-task-subtype]', 'Wrong subtype');
+      assert.equal(a.requests.length, requests);
+    }
+    assert.match(a.render(), /data-customer-module-row="server-row"/);
+    a.change('[data-customer-module-recent-task-type]', '');
+    await flush();
+    assert.equal(a.query().has('recentTaskType'), false);
+    assert.equal(a.query().has('recentTaskSubtype'), false);
+    const requestCount = a.requests.length;
+    a.click('[data-customer-module-temperature-chip]', { customerModuleTemperatureChip: 'Warm' });
+    a.change('[data-customer-module-recent-task-type]', 'Unknown');
+    assert.equal(a.requests.length, requestCount);
+    a.click('[data-customer-module-temperature-chip]', { customerModuleTemperatureChip: '' });
+    await flush();
+    assert.equal(a.query().has('temperature'), false);
+    assert.equal(a.query().get('status'), 'Hot');
+    Object.assign(a.state.customerModule.filters, { recentTaskType: 'Call', recentTaskSubtype: 'WhatsApp', priority: 'VIP' });
+    a.pagers.get('customers')({ page: 2, pageSize: 50 });
+    await flush();
+    assert.equal(a.query().get('recentTaskType'), 'Call');
+    assert.equal(a.query().has('recentTaskSubtype'), false);
+    assert.equal(a.query().has('priority'), false);
+    a.change('[data-customer-module-recent-task-subtype]', 'Answered');
+    await flush();
+    assert.equal(a.query().get('recentTaskSubtype'), 'Answered');
+    assert.match(a.render(), /data-customer-module-remove-filter="recentTaskType"/);
+    assert.match(a.render(), /data-customer-module-remove-filter="recentTaskSubtype"/);
+    const listQuery = a.query();
+    listQuery.delete('page'); listQuery.delete('pageSize');
+    a.click('[data-customer-module-export]');
+    await flush();
+    assert.deepEqual(Object.fromEntries(a.query()), Object.fromEntries(listQuery));
+    a.click('[data-customer-module-remove-filter]', { customerModuleRemoveFilter: 'recentTaskType' });
+    await flush();
+    assert.equal(a.query().has('recentTaskType'), false);
+    assert.equal(a.query().has('recentTaskSubtype'), false);
+    assert.equal(a.state.customerModule.filters.recentTaskSubtype, '');
+    a.click('[data-customer-module-reset]');
+    await flush();
+    assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '50' });
+  }
+});
+
+test('Clients preserve task and temperature controls on empty refresh and failure without announcing zero results', async () => {
+  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('customers', role);
+    a.state.customers.items = [];
+    a.state.customers.meta.total = 0;
+    assert.match(a.render(), /No clients found/);
+    assert.match(a.render(), /customer-summary-grid/);
+    const pending = [];
+    a.respondWith(() => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+    a.click('[data-customer-module-temperature-chip]', { customerModuleTemperatureChip: 'hot' });
+    assert.equal(a.query().get('temperature'), 'hot');
+    let html = a.render();
+    assert.match(html, /data-customer-module-temperature-chip="hot" aria-pressed="true"/);
+    assert.match(html, /data-customer-module-recent-task-type/);
+    assert.match(html, /data-customer-filter-loading role="status"/);
+    assert.doesNotMatch(html, /customer-summary-grid|No clients found|0 matching records/);
+    a.change('[data-customer-module-recent-task-type]', 'Call');
+    pending[0].resolve({ data: [], meta: { total: 0 } });
+    pending[1].reject(new Error('Temporary error'));
+    await flush();
+    html = a.render();
+    assert.match(html, /Could not update results/);
+    assert.match(html, /Temporary error/);
+    assert.match(html, /data-customer-module-reset/);
+    assert.match(html, /data-customer-module-reload>Retry/);
+    assert.match(html, /role="tablist"/);
+    assert.doesNotMatch(html, /customer-summary-grid|No clients found|0 matching records/);
+    a.click('[data-customer-module-reset]');
+    pending[2].resolve({ data: [], meta: { total: 0 } });
+    await flush();
+    assert.match(a.render(), /No clients found/);
+    assert.match(a.render(), /customer-summary-grid/);
+    assert.match(a.render(), /data-customer-module-temperature-chip="" aria-pressed="true"/);
+    assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '25' });
+    a.state.customers = { items: [], loading: true };
+    assert.match(a.render(), /customer-loading-grid/);
+    assert.doesNotMatch(a.render(), /data-customer-module-temperature-chip|customer-summary-grid/);
+    a.state.customers = { items: [], loading: false, error: 'Initial error' };
+    assert.match(a.render(), /Unable to load clients/);
+    assert.doesNotMatch(a.render(), /data-customer-module-temperature-chip|customer-summary-grid/);
+  }
 });
 
 test('Clients use the complete scoped owner facet, including owners absent from the page, and retain selection', async () => {

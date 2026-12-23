@@ -5,12 +5,25 @@
   const interests = options.interests || ['1 Bed Apartment', '2 Bed Apartment', 'Commercial Shop', 'Corporate Office', 'Food Court Space'];
   const propertyTypes = options.propertyTypes || ['Studio', '1 Bed Apartment', '2 Bed Apartment', 'Commercial', 'Office', 'Food Court Space', 'Other'];
   const tagOptions = options.tags || ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"];
-  const priorities = options.priorities || ['High', 'Medium', 'Low'];
-  const temperatures = [['very_cold', 'Very cold'], ['cold', 'Cold'], ['moderate', 'Moderate'], ['hot', 'Hot'], ['very_hot', 'Very hot']];
+  const temperatures = [['very_hot', 'Very Hot'], ['hot', 'Hot'], ['moderate', 'Moderate'], ['cold', 'Cold'], ['very_cold', 'Very Cold']];
+  // Share the Task Centre's recorded task vocabulary with the lead registry.
+  const recentTaskGroups = (window.AureumFollowUpNoteUI?.workflowGroups?.('recent') || []).map(group => ({
+    type: group.key, label: group.label,
+    subtypes: group.key === 'Closed Won' ? [] : group.choices.map(choice => choice.subtype).filter(Boolean)
+  }));
+  function recentTaskSelection(filters = {}) {
+    const group = recentTaskGroups.find(item => item.type === filters.recentTaskType);
+    return {
+      recentTaskType: group?.type || '',
+      recentTaskSubtype: group?.subtypes.includes(filters.recentTaskSubtype) ? filters.recentTaskSubtype : ''
+    };
+  }
   const userNames = { usr_001: 'Mian Waqas Ashraf', usr_002: 'Sales Manager', usr_003: 'Ali Raza' };
-  const defaultCustomerFilters = () => ({ search: '', status: '', temperature: '', source: '', city: '', clientType: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' });
+  const defaultCustomerFilters = () => ({ search: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', city: '', clientType: '', interestedIn: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' });
   state.customerModule = state.customerModule || { tab: 'overview', editing: false, filters: defaultCustomerFilters() };
   state.customerModule.filters = { ...defaultCustomerFilters(), ...(state.customerModule.filters || {}) };
+  delete state.customerModule.filters.priority; // The stored record field remains; the retired registry filter does not.
+  Object.assign(state.customerModule.filters, recentTaskSelection(state.customerModule.filters));
   state.customerModule.editing = Boolean(state.customerModule.editing);
   state.customerModule.pagination = { page: 1, pageSize: 25, ...(state.customerModule.pagination || {}) };
   const statuses = Array.isArray(state.customerModule.statuses) && state.customerModule.statuses.length ? state.customerModule.statuses : defaultStatuses;
@@ -30,11 +43,15 @@
   // One query contract for paginated registry and existing full scoped export.
   function buildCustomerFilterQuery(filters = {}, paging = null) {
     const query = new URLSearchParams();
-    const fields = { search: 'q', status: 'status', temperature: 'temperature', source: 'source', city: 'city', clientType: 'clientType', interestedIn: 'interest', priority: 'priority', agentId: 'agentId' };
+    const fields = { search: 'q', status: 'status', temperature: 'temperature', source: 'source', city: 'city', clientType: 'clientType', interestedIn: 'interest', agentId: 'agentId' };
     for (const [fieldName, queryKey] of Object.entries(fields)) {
       if (fieldName === 'agentId' && state.role === 'SALES_AGENT') continue;
+      if (fieldName === 'temperature' && !temperatures.some(([value]) => value === filters.temperature)) continue;
       if (filters[fieldName]) query.set(queryKey, String(filters[fieldName]));
     }
+    const task = recentTaskSelection(filters);
+    if (task.recentTaskType) query.set('recentTaskType', task.recentTaskType);
+    if (task.recentTaskSubtype) query.set('recentTaskSubtype', task.recentTaskSubtype);
     const date = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
     if (date) { query.set('dateFrom', date.start); query.set('dateTo', date.end); }
     if (paging) { query.set('page', String(paging.page)); query.set('pageSize', String(paging.pageSize)); }
@@ -259,13 +276,16 @@
     };
     add('search', 'Search');
     add('status', 'Status');
-    add('temperature', 'Temperature', temperatures.find(([value]) => value === filters.temperature)?.[1] || filters.temperature);
+    const temperatureLabel = temperatures.find(([value]) => value === filters.temperature)?.[1];
+    if (temperatureLabel) add('temperature', 'Temperature', temperatureLabel);
+    const task = recentTaskSelection(filters);
+    if (task.recentTaskType) add('recentTaskType', 'Main task', recentTaskGroups.find(group => group.type === task.recentTaskType)?.label || task.recentTaskType);
+    if (task.recentTaskSubtype) add('recentTaskSubtype', 'Sub-task', task.recentTaskSubtype);
     if (state.role !== 'SALES_AGENT') add('agentId', 'Agent', state.customerModule.agentOptions?.get(filters.agentId) || 'Selected agent');
     add('source', 'Source', filters.source, true);
     add('city', 'City', filters.city, true);
     add('clientType', 'Client type', ({ local: 'Local', international: 'International', unknown: 'Unknown' })[filters.clientType] || filters.clientType, true);
     add('interestedIn', 'Interest', filters.interestedIn, true);
-    add('priority', 'Priority', filters.priority, true);
     const dates = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
     if (dates) {
       const dateLabel = filters.dateRange === 'custom' ? `${dates.start} – ${dates.end}` : window.AureumDateFilter?.options?.find(([value]) => value === filters.dateRange)?.[1] || `${dates.start} – ${dates.end}`;
@@ -279,8 +299,19 @@
     const expanded = customerAdvancedOpen();
     const chips = customerFilterChips();
     const advancedCount = chips.filter(chip => chip.advanced).length;
-    const temperatureOptions = `<option value="">All temperatures</option>${temperatures.map(([value, label]) => `<option value="${value}" ${filters.temperature === value ? 'selected' : ''}>${label}</option>`).join('')}`;
-    return `<div class="customer-filter-bar registry-filter-panel"><div class="registry-filter-primary"><label class="customer-search-field"><span aria-hidden="true">⌕</span><input data-customer-module-search value="${escape(filters.search || '')}" placeholder="Search name, phone, WhatsApp, email." aria-label="Search clients" /></label><select class="select" data-customer-module-temperature aria-label="Filter by temperature">${temperatureOptions}</select>${agentFilter}<div class="registry-filter-actions"><button type="button" class="btn btn-secondary btn-sm registry-filter-toggle" data-customer-module-advanced-toggle aria-expanded="${expanded}" aria-controls="customer-advanced-filters">Advanced filters${advancedCount ? ` <span class="registry-filter-count">${advancedCount}</span>` : ''}</button><button type="button" class="btn btn-secondary btn-sm registry-filter-clear" data-customer-module-reset>Clear filters</button></div></div><div id="customer-advanced-filters" class="registry-filter-advanced" ${expanded ? '' : 'hidden'}><select class="select" data-customer-module-source aria-label="Filter by source">${selectOptions(sources, filters.source || '', 'All sources')}</select><select class="select" data-customer-module-city aria-label="Filter by city">${selectOptions(cityOptions, filters.city || '', 'All cities')}</select><select class="select" data-customer-module-client-type aria-label="Filter by client type">${clientTypeOptions}</select><select class="select" data-customer-module-interest aria-label="Filter by interest">${selectOptions(interests, filters.interestedIn || '', 'All interests')}</select><select class="select" data-customer-module-priority aria-label="Filter by priority">${selectOptions(priorities, filters.priority || '', 'All priorities')}</select>${dateFilter}</div><div class="registry-filter-active" ${chips.length ? '' : 'hidden'}><span class="registry-filter-active-label" aria-live="polite">${chips.length} active filter${chips.length === 1 ? '' : 's'}</span>${chips.map(chip => `<button type="button" class="registry-filter-chip" data-customer-module-remove-filter="${chip.name}" aria-label="Remove ${escape(chip.label)} filter">${escape(chip.label)} <span aria-hidden="true">×</span></button>`).join('')}</div></div>`;
+    const temperature = temperatures.some(([value]) => value === filters.temperature) ? filters.temperature : '';
+    const temperatureChips = [['', 'All temperatures'], ...temperatures].map(([value, label]) =>
+      `<button type="button" class="followup-choice-chip${value ? ` temperature-${value.replace(/_/g, '-')}` : ''}${temperature === value ? ' is-selected' : ''}" data-customer-module-temperature-chip="${value}" aria-pressed="${temperature === value}">${label}</button>`
+    ).join('');
+    const task = recentTaskSelection(filters);
+    const taskSubtypes = recentTaskGroups.find(group => group.type === task.recentTaskType)?.subtypes || [];
+    const pairedOptions = (choices, selected, placeholder) => `<option value="">${escape(placeholder)}</option>${choices.map(([value, label]) => `<option value="${escape(value)}" ${selected === value ? 'selected' : ''}>${escape(label)}</option>`).join('')}`;
+    const taskFilters = `<div class="lead-workflow-filters">
+      <div class="lead-temperature-filter"><span class="lead-workflow-label">Lead temperature</span><div class="followup-choice-chips" role="group" aria-label="Filter by lead temperature">${temperatureChips}</div></div>
+      <label class="lead-task-filter"><span class="lead-workflow-label">Main task (recent)</span><select class="select" data-customer-module-recent-task-type aria-label="Filter by recent main task">${pairedOptions(recentTaskGroups.map(group => [group.type, group.label]), task.recentTaskType, 'All tasks')}</select></label>
+      <label class="lead-task-filter"><span class="lead-workflow-label">Sub-task</span><select class="select" data-customer-module-recent-task-subtype aria-label="Filter by recent sub-task" ${taskSubtypes.length ? '' : 'disabled'}>${pairedOptions(taskSubtypes.map(subtype => [subtype, subtype]), task.recentTaskSubtype, taskSubtypes.length ? 'All sub-tasks' : task.recentTaskType ? 'No sub-task' : 'Choose main task first')}</select></label>
+    </div>`;
+    return `<div class="customer-filter-bar registry-filter-panel"><div class="registry-filter-primary"><label class="customer-search-field"><span aria-hidden="true">⌕</span><input data-customer-module-search value="${escape(filters.search || '')}" placeholder="Search name, phone, WhatsApp, email." aria-label="Search clients" /></label>${agentFilter}<div class="registry-filter-actions"><button type="button" class="btn btn-secondary btn-sm registry-filter-toggle" data-customer-module-advanced-toggle aria-expanded="${expanded}" aria-controls="customer-advanced-filters">Advanced filters${advancedCount ? ` <span class="registry-filter-count">${advancedCount}</span>` : ''}</button><button type="button" class="btn btn-secondary btn-sm registry-filter-clear" data-customer-module-reset>Clear filters</button></div></div>${taskFilters}<div id="customer-advanced-filters" class="registry-filter-advanced" ${expanded ? '' : 'hidden'}><select class="select" data-customer-module-source aria-label="Filter by source">${selectOptions(sources, filters.source || '', 'All sources')}</select><select class="select" data-customer-module-city aria-label="Filter by city">${selectOptions(cityOptions, filters.city || '', 'All cities')}</select><select class="select" data-customer-module-client-type aria-label="Filter by client type">${clientTypeOptions}</select><select class="select" data-customer-module-interest aria-label="Filter by interest">${selectOptions(interests, filters.interestedIn || '', 'All interests')}</select>${dateFilter}</div><div class="registry-filter-active" ${chips.length ? '' : 'hidden'}><span class="registry-filter-active-label" aria-live="polite">${chips.length} active filter${chips.length === 1 ? '' : 's'}</span>${chips.map(chip => `<button type="button" class="registry-filter-chip" data-customer-module-remove-filter="${chip.name}" aria-label="Remove ${escape(chip.label)} filter">${escape(chip.label)} <span aria-hidden="true">×</span></button>`).join('')}</div></div>`;
   }
 
   function actionMenu(customer) {
@@ -405,7 +436,16 @@
     const pager = window.AureumPagination?.render(state.customers?.meta || { page: state.customerModule.pagination.page, pageSize: state.customerModule.pagination.pageSize, total: matchingTotal }, 'customers', { busy: pending }) || '';
     restoreCustomerStatusTabView();
     const reconcileAction = state.role === 'SUPER_ADMIN' ? '<button class="btn btn-gold" data-customer-module-reconcile>Reconcile client profiles</button><button class="btn btn-secondary" data-customer-module-cleanup title="Preview eligible unused leads. Target: 912 active leads remaining. Changes require confirmation.">Preview lead cleanup (target: 912)</button>' : '';
-    return pageHeader('Client relationships', 'Clients', state.role === 'SALES_AGENT' ? 'Work only the client relationships assigned to your advisor account.' : state.role === 'SALES_MANAGER' ? 'Review the team client book, activity, and next commercial action.' : 'Review the complete Aureum client book, activity, and next commercial action.', `${reconcileAction}<button class="btn btn-secondary" data-customer-module-export>Export Clients CSV</button><button class="btn btn-secondary" data-customer-module-reload>Refresh</button><button class="btn btn-secondary" data-screen="${state.role === 'SALES_AGENT' ? 'my-leads' : 'leads'}">Open leads</button>`) + `<section class="grid grid-4 customer-summary-grid">${summaryCard('Matching Clients', matchingTotal, scopeDetail)}${summaryCard('Active on this page', active, 'Current page', 'green')}${summaryCard('Hot on this page', hot, 'Current page', hot ? 'hot' : '')}${summaryCard('Follow-ups on this page', due, 'Current page', due ? 'warm' : '')}${summaryCard('Negotiation on this page', booking, 'Current page', booking ? 'booking' : '')}${summaryCard('Closed on this page', closed, 'Current page', 'green')}</section><section class="card table-card customer-registry-card"><div class="customer-registry-head"><div><h2>Client registry</h2><p>${items.length} records on this page · ${matchingTotal} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SUPER_ADMIN' ? 'Company scope' : state.role === 'SALES_MANAGER' ? 'Team scope' : 'Assigned only'}</span></div>${customerStatusTabs()}${customerFilterPanel(cityOptions, clientTypeOptions, agentFilter, dateFilter)}${pending ? '<div data-customer-filter-loading role="status">Updating client results…</div>' : ''}<div id="customer-registry-results" class="table-wrap customer-table-wrap" role="tabpanel" aria-label="Matching Clients" aria-busy="${pending}"><table class="customer-data-table"><thead><tr><th>Client name</th><th>Phone / WhatsApp</th><th>Email</th><th>City</th><th>Interested in</th><th>Budget</th><th>Assigned agent</th><th>Status / tags</th><th>Last activity</th><th>Next follow-up</th><th>Actions</th></tr></thead><tbody>${tableRows(items)}</tbody></table></div>${pager}</section>`;
+    const header = pageHeader('Client relationships', 'Clients', state.role === 'SALES_AGENT' ? 'Work only the client relationships assigned to your advisor account.' : state.role === 'SALES_MANAGER' ? 'Review the team client book, activity, and next commercial action.' : 'Review the complete Aureum client book, activity, and next commercial action.', `${reconcileAction}<button class="btn btn-secondary" data-customer-module-export>Export Clients CSV</button><button class="btn btn-secondary" data-customer-module-reload>Refresh</button><button class="btn btn-secondary" data-screen="${state.role === 'SALES_AGENT' ? 'my-leads' : 'leads'}">Open leads</button>`);
+    // Keep the filter bar available while an empty previous page is being replaced. Do not announce stale zero totals.
+    const fetchError = pending ? '' : state.customers?.error;
+    const scopeBadge = `<span class="badge badge-neutral">${state.role === 'SUPER_ADMIN' ? 'Company scope' : state.role === 'SALES_MANAGER' ? 'Team scope' : 'Assigned only'}</span>`;
+    const pendingStatus = pending ? '<div data-customer-filter-loading role="status">Updating client results…</div>' : '';
+    const errorStatus = fetchError ? `<div class="customer-error-state" data-customer-filter-error role="status"><p>Could not update results. ${escape(fetchError)}</p><button type="button" class="btn btn-secondary" data-customer-module-reload>Retry</button></div>` : '';
+    if (!items.length && (pending || fetchError)) {
+      return header + `<section class="card table-card customer-registry-card"><div class="customer-registry-head"><h2>Client registry</h2>${scopeBadge}</div>${customerStatusTabs()}${customerFilterPanel(cityOptions, clientTypeOptions, agentFilter, dateFilter)}${pendingStatus}<div id="customer-registry-results" role="tabpanel" aria-label="Matching Clients" aria-busy="${pending}">${pending ? '<div class="customer-loading-grid" aria-hidden="true"><div class="customer-skeleton"></div></div>' : errorStatus}</div></section>`;
+    }
+    return header + `<section class="grid grid-4 customer-summary-grid">${summaryCard('Matching Clients', matchingTotal, scopeDetail)}${summaryCard('Active on this page', active, 'Current page', 'green')}${summaryCard('Hot on this page', hot, 'Current page', hot ? 'hot' : '')}${summaryCard('Follow-ups on this page', due, 'Current page', due ? 'warm' : '')}${summaryCard('Negotiation on this page', booking, 'Current page', booking ? 'booking' : '')}${summaryCard('Closed on this page', closed, 'Current page', 'green')}</section><section class="card table-card customer-registry-card"><div class="customer-registry-head"><div><h2>Client registry</h2><p>${items.length} records on this page · ${matchingTotal} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SUPER_ADMIN' ? 'Company scope' : state.role === 'SALES_MANAGER' ? 'Team scope' : 'Assigned only'}</span></div>${customerStatusTabs()}${customerFilterPanel(cityOptions, clientTypeOptions, agentFilter, dateFilter)}${pendingStatus}${errorStatus}<div id="customer-registry-results" class="table-wrap customer-table-wrap" role="tabpanel" aria-label="Matching Clients" aria-busy="${pending}"><table class="customer-data-table"><thead><tr><th>Client name</th><th>Phone / WhatsApp</th><th>Email</th><th>City</th><th>Interested in</th><th>Budget</th><th>Assigned agent</th><th>Status / tags</th><th>Last activity</th><th>Next follow-up</th><th>Actions</th></tr></thead><tbody>${tableRows(items)}</tbody></table></div>${pager}</section>`;
   }
 
   function detailItem(label, value) { const normalized = ['Last contacted', 'Next follow-up', 'Created date'].includes(label) ? formatCustomerAttributionDate(value) : value; return `<div><div class="detail-label">${escape(label)}</div><div class="detail-value">${escape(normalized ?? '-')}</div></div>`; }
@@ -439,10 +479,14 @@
     return `<div class="drawer-backdrop" data-customer-module-close></div><aside class="drawer customer-detail-drawer"><div class="drawer-header"><div><div class="eyebrow">Client relationship</div><h2>${escape(customerName(customer))}</h2><p class="page-subtitle">${statusBadge(customerStatus(customer))} · ${escape(customerAgent(customer))} · ${escape(customerSource(customer))}</p></div><button class="drawer-close" data-customer-module-close aria-label="Close client profile">×</button></div>${state.customerModule.editing ? '' : `<div class="drawer-section customer-quick-actions"><button class="btn btn-gold btn-sm" data-customer-module-action="call" data-customer-id="${escape(customer.id)}">Call</button><button class="btn btn-secondary btn-sm" data-customer-module-action="whatsapp" data-customer-id="${escape(customer.id)}">WhatsApp</button><button class="btn btn-secondary btn-sm" data-customer-module-action="note" data-customer-id="${escape(customer.id)}">Add note</button><button class="btn btn-secondary btn-sm" data-customer-module-action="follow-up" data-customer-id="${escape(customer.id)}">Schedule follow-up</button><button class="btn btn-secondary btn-sm" data-customer-module-action="edit" data-customer-id="${escape(customer.id)}">Edit</button></div><div class="customer-drawer-tabs"><button class="${tab === 'overview' ? 'active' : ''}" data-customer-module-drawer-tab="overview">Overview</button><button class="${tab === 'timeline' ? 'active' : ''}" data-customer-module-drawer-tab="timeline">Timeline <span>${timeline.length}</span></button><button class="${tab === 'notes' ? 'active' : ''}" data-customer-module-drawer-tab="notes">Notes <span>${notes.length}</span></button><button class="${tab === 'follow-ups' ? 'active' : ''}" data-customer-module-drawer-tab="follow-ups">Follow-ups <span>${followUps.length}</span></button></div>`}${body}</aside>`;
   }
 
-  async function refreshCustomers() {
+  async function refreshCustomers(options = {}) {
     window.clearTimeout?.(window.__aureumCustomerSearchTimer);
     state.customerModule.searchPending = false;
-    try { await loadCustomers(true); } catch { /* loadCustomers renders its own state */ }
+    try { await loadCustomers(true, options); } catch { /* loadCustomers renders its own state */ }
+  }
+  function reloadFilteredCustomerPage(filterFocus = '', filterFocusFrom = '') {
+    state.customerModule.pagination.page = 1;
+    return refreshCustomers({ filterFocus, filterFocusFrom });
   }
   async function exportCustomers() {
     try {
@@ -537,6 +581,16 @@
       if (tabs) tabs.scrollBy({ left: (tabScroll.dataset.customerStatusScroll === 'left' ? -1 : 1) * Math.max(120, tabs.clientWidth * .65), behavior: 'smooth' });
       return;
     }
+    const temperatureChip = event.target.closest('[data-customer-module-temperature-chip]');
+    if (temperatureChip) {
+      event.preventDefault();
+      const value = temperatureChip.dataset.customerModuleTemperatureChip;
+      if (value !== '' && !temperatures.some(([temperature]) => temperature === value)) return;
+      if ((state.customerModule.filters.temperature || '') === value) return;
+      state.customerModule.filters.temperature = value;
+      reloadFilteredCustomerPage(`[data-customer-module-temperature-chip="${value}"]`);
+      return;
+    }
     const removeFilter = event.target.closest('[data-customer-module-remove-filter]');
     if (removeFilter) {
       event.preventDefault();
@@ -545,8 +599,9 @@
       if (!Object.prototype.hasOwnProperty.call(defaults, key)) return;
       state.customerModule.filters[key] = defaults[key];
       if (key === 'dateRange') { state.customerModule.filters.startDate = ''; state.customerModule.filters.endDate = ''; state.customerModule.dateDraft = null; }
-      state.customerModule.pagination.page = 1;
-      refreshCustomers(); return;
+      if (key === 'recentTaskType') state.customerModule.filters.recentTaskSubtype = '';
+      const filterFocus = key === 'temperature' ? '[data-customer-module-temperature-chip=""]' : key === 'recentTaskType' ? '[data-customer-module-recent-task-type]' : key === 'recentTaskSubtype' ? '[data-customer-module-recent-task-subtype]' : '[data-customer-module-reset]';
+      reloadFilteredCustomerPage(filterFocus, `[data-customer-module-remove-filter="${key}"]`); return;
     }
     const cleanup = event.target.closest('[data-customer-module-cleanup]'); if (cleanup) { event.preventDefault(); cleanupUnusedLeads(); return; }
     const row = event.target.closest('[data-customer-module-row]');
@@ -561,7 +616,7 @@
     }
     const drawerTab = event.target.closest('[data-customer-module-drawer-tab]'); if (drawerTab) { state.customerModule.tab = drawerTab.dataset.customerModuleDrawerTab; render(); return; }
     const reset = event.target.closest('[data-customer-module-reset]');
-    if (reset) { event.preventDefault(); state.customerModule.filters = defaultCustomerFilters(); state.customerModule.dateDraft = null; state.customerModule.pagination.page = 1; refreshCustomers(); return; }
+    if (reset) { event.preventDefault(); state.customerModule.filters = defaultCustomerFilters(); state.customerModule.dateDraft = null; reloadFilteredCustomerPage('[data-customer-module-reset]'); return; }
     const dateApply = event.target.closest('[data-date-apply="customers"]');
     if (dateApply) {
       event.preventDefault();
@@ -644,8 +699,22 @@
     if (input.matches('[data-date-start="customers"]')) { ensureCustomerDateDraft().startDate = input.value; return; }
     if (input.matches('[data-date-end="customers"]')) { ensureCustomerDateDraft().endDate = input.value; return; }
     if (input.matches('[data-customer-module-agent]') && state.role === 'SALES_AGENT') return;
-    if (input.matches('[data-customer-module-temperature]') && input.value && !temperatures.some(([value]) => value === input.value)) return;
-    const listFilterKeys = { source: 'source', city: 'city', 'client-type': 'clientType', interest: 'interestedIn', priority: 'priority', agent: 'agentId', temperature: 'temperature' };
+    if (input.matches('[data-customer-module-recent-task-type]')) {
+      if (input.value && !recentTaskGroups.some(group => group.type === input.value)) return;
+      if ((filters.recentTaskType || '') === input.value) return;
+      Object.assign(filters, { recentTaskType: input.value, recentTaskSubtype: '' });
+      reloadFilteredCustomerPage('[data-customer-module-recent-task-type]');
+      return;
+    }
+    if (input.matches('[data-customer-module-recent-task-subtype]')) {
+      const group = recentTaskGroups.find(item => item.type === filters.recentTaskType);
+      if (!group?.subtypes.length || (input.value && !group.subtypes.includes(input.value))) return;
+      if ((filters.recentTaskSubtype || '') === input.value) return;
+      filters.recentTaskSubtype = input.value;
+      reloadFilteredCustomerPage('[data-customer-module-recent-task-subtype]');
+      return;
+    }
+    const listFilterKeys = { source: 'source', city: 'city', 'client-type': 'clientType', interest: 'interestedIn', agent: 'agentId' };
     for (const [attribute, key] of Object.entries(listFilterKeys)) {
       if (!input.matches(`[data-customer-module-${attribute}]`)) continue;
       if (filters[key] === input.value) return;

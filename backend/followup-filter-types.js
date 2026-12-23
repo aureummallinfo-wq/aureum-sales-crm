@@ -127,7 +127,7 @@ function sqlAliases(expression, aliases) {
 // subtask must match that same row; old task history must not match instead.
 // Parent aliases/column expressions are fixed by repository code and the only
 // user-provided values are bound SQL parameters.
-function sqlRecentLeadTask(alias, typeParameter, subtypeParameter = '') {
+function sqlRecentRecordedTaskMatch(source, condition, typeParameter, subtypeParameter = '') {
   const type = sqlAliases(sqlNormalized('act.activity_type'), Object.fromEntries(RECENT_TYPES.map(value => [value, recentLeadTypeAliases(value)])));
   const rawSubtype = sqlNormalized("act.metadata->>'task_subtype'");
   const rawOutcome = sqlNormalized("act.metadata->>'task_outcome'");
@@ -137,8 +137,31 @@ function sqlRecentLeadTask(alias, typeParameter, subtypeParameter = '') {
   })} END`;
   const subtype = `CASE (${type}) WHEN 'Call' THEN ${call} WHEN 'Meeting' THEN ${sqlAliases(rawSubtype, MEETING_SUBTYPE_ALIASES)} WHEN 'Message' THEN ${sqlAliases(`coalesce(nullif(${rawChannel},''),nullif(${rawSubtype},''),${sqlNormalized('act.activity_type')})`, MESSAGE_SUBTYPE_ALIASES)} ELSE NULL END`;
   const arranging = SCHEDULE_ONLY_MEETING_ACTIONS.map(sqlLiteral).join(',');
-  const select = `SELECT ${type} AS task_type${subtypeParameter ? `,${subtype} AS task_subtype` : ''} FROM crm.lead_activities act WHERE act.lead_id=${alias}.id AND (${type}) IS NOT NULL AND NOT ((${type})='Meeting' AND ${sqlNormalized("act.metadata->>'task_action'")} IN (${arranging})) ORDER BY act.created_at DESC,act.id DESC LIMIT 1`;
+  const select = `SELECT ${type} AS task_type${subtypeParameter ? `,${subtype} AS task_subtype` : ''} FROM ${source} act WHERE ${condition} AND (${type}) IS NOT NULL AND NOT ((${type})='Meeting' AND ${sqlNormalized("act.metadata->>'task_action'")} IN (${arranging})) ORDER BY act.created_at DESC,act.id DESC LIMIT 1`;
   return `EXISTS (SELECT 1 FROM (${select}) last_rec_task WHERE last_rec_task.task_type=${typeParameter}${subtypeParameter ? ` AND last_rec_task.task_subtype=${subtypeParameter}` : ''})`;
+}
+
+function sqlRecentLeadTask(alias, typeParameter, subtypeParameter = '') {
+  return sqlRecentRecordedTaskMatch('crm.lead_activities', `act.lead_id=${alias}.id`, typeParameter, subtypeParameter);
+}
+
+// Linked opportunities can contain work recorded before the Client profile was
+// created, while older imports may have customer-only history. Select the
+// latest actual event across both sources, not an arbitrary latest match from
+// either. Mirrored writes cannot increase the number of matching clients.
+// Never inherit activity from a deleted, cross-workspace, or stale-owner link.
+function sqlRecentCustomerTask(alias, typeParameter, subtypeParameter = '') {
+  const source = `(
+    SELECT ca.id,ca.activity_type,ca.metadata,ca.created_at FROM crm.customer_activities ca
+      WHERE ca.customer_id=${alias}.id
+    UNION ALL
+    SELECT la.id,la.activity_type,la.metadata,la.created_at FROM crm.lead_activities la
+      JOIN crm.leads linked ON linked.id=la.lead_id AND linked.workspace_id=${alias}.workspace_id
+      WHERE linked.id=${alias}.lead_id AND linked.deleted_at IS NULL
+        AND linked.assigned_agent_id IS NOT DISTINCT FROM ${alias}.assigned_agent_id
+        AND linked.assigned_team_id IS NOT DISTINCT FROM ${alias}.assigned_team_id
+  )`;
+  return sqlRecentRecordedTaskMatch(source, 'TRUE', typeParameter, subtypeParameter);
 }
 function sqlRecentType(alias) {
   const type = sqlType('act.activity_type', RECENT_TYPES);
@@ -155,4 +178,4 @@ function sqlLegacyGroup(alias, value) {
   return `(${sqlType(`${alias}.metadata->>'task_type'`, NEXT_TYPES)} = ${value} OR ${sqlType(`${alias}.follow_up_type`, NEXT_TYPES)} = ${value})`;
 }
 
-module.exports = { RECENT_TYPES, NEXT_TYPES, RECENT_SUBTYPES, readRecentTaskFilters, recentRecordedLeadTask, sqlRecentLeadTask, readTaskTypeFilters, recentRecordedType, nextPendingType, legacyTaskGroups, sqlRecentType, sqlNextType, sqlLegacyGroup };
+module.exports = { RECENT_TYPES, NEXT_TYPES, RECENT_SUBTYPES, readRecentTaskFilters, recentRecordedLeadTask, sqlRecentLeadTask, sqlRecentCustomerTask, readTaskTypeFilters, recentRecordedType, nextPendingType, legacyTaskGroups, sqlRecentType, sqlNextType, sqlLegacyGroup };

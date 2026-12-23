@@ -119,11 +119,16 @@ test('relational first Call records one attempt and future task, then replays wi
   const filteredIds = async (recentTaskType, recentTaskSubtype) => (await repository.listLeads({
     workspaceId, user: actor, recentTaskType, recentTaskSubtype
   })).map(row => row.id);
+  const clientLeadIds = async (recentTaskType, recentTaskSubtype, temperature) => (await repository.listCustomers({
+    workspaceId, user: actor, recentTaskType, recentTaskSubtype, temperature
+  })).map(row => row.lead_id);
   const [firstActivity] = await sql.query('SELECT activity_type,metadata FROM crm.lead_activities WHERE lead_id=$1', [lead.id]);
   assert.equal(firstActivity.activity_type, 'Call');
   assert.equal(firstActivity.metadata.task_subtype, 'Not answered');
   assert.deepEqual(await filteredIds('Call', 'Not answered'), ['new-prospect']);
   assert.deepEqual(await filteredIds('Call', 'Answered'), []);
+  assert.deepEqual(await clientLeadIds('Call', 'Not answered', 'hot'), ['new-prospect']);
+  assert.deepEqual(await clientLeadIds('Call', 'Answered', 'hot'), []);
   const updateRoute = `/api/follow-ups/${first.body.data.id}/task-centre`;
   const update = await request(updateRoute, {
     recent: { task_type: 'Message', task_subtype: 'WhatsApp', task_channel: 'WhatsApp', task_outcome: 'Customer replied', notes: 'Client replied.' },
@@ -134,6 +139,8 @@ test('relational first Call records one attempt and future task, then replays wi
   assert.equal(messageActivity.metadata.task_channel, 'WhatsApp');
   assert.deepEqual(await filteredIds('Message', 'WhatsApp'), ['new-prospect']);
   assert.deepEqual(await filteredIds('Call', 'Not answered'), []);
+  assert.deepEqual(await clientLeadIds('Message', 'WhatsApp', 'hot'), ['new-prospect']);
+  assert.deepEqual(await clientLeadIds('Call', 'Not answered'), []);
 
   // A separate terminal disposition is represented as an additional Meeting
   // activity, but was never an actual recent meeting with the client.
@@ -144,6 +151,8 @@ test('relational first Call records one attempt and future task, then replays wi
   assert.equal(terminal.status, 200, JSON.stringify(terminal.body));
   assert.deepEqual(await filteredIds('Call', 'Not answered'), ['new-prospect']);
   assert.deepEqual(await filteredIds('Meeting'), []);
+  assert.deepEqual(await clientLeadIds('Call', 'Not answered', 'cold'), ['new-prospect']);
+  assert.deepEqual(await clientLeadIds('Meeting'), []);
 });
 
 test('relational first terminal decision is history only, idempotent, and leaves no active reminder', { timeout: 60_000 }, async t => {

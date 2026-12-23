@@ -1015,7 +1015,10 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
       const temperature = canonicalTemperature(rawTemperature);
       if (rawTemperature && !temperature) return json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' });
-      const result = await repository.listCustomers({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', source: url.searchParams.get('source') || '', search: url.searchParams.get('q') || '', city: url.searchParams.get('city') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', temperature, agentId: url.searchParams.get('agentId') || '', clientType: url.searchParams.get('clientType') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
+      let taskFilters;
+      try { taskFilters = readRecentTaskFilters(url.searchParams); }
+      catch (error) { return json(res, 400, { error: error.message }); }
+      const result = await repository.listCustomers({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', source: url.searchParams.get('source') || '', search: url.searchParams.get('q') || '', city: url.searchParams.get('city') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', temperature, ...taskFilters, agentId: url.searchParams.get('agentId') || '', clientType: url.searchParams.get('clientType') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
       const data = paging.value ? result.rows : result;
       const meta = paging.value ? result.meta : { total: data.length, page: 1, pageSize: data.length || 25, totalPages: data.length ? 1 : 0, hasNextPage: false, hasPreviousPage: false };
       return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(customerView), meta });
