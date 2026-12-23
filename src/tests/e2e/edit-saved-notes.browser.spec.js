@@ -22,7 +22,7 @@ test('saved note editor: cancel, validation, saving, conflict, attribution, audi
   await page.evaluate(()=>document.querySelector('#notes').innerHTML=AureumSavedNotes.card(saved,'customers','fixture'));
   await page.getByRole('button',{name:'Edit saved note'}).click();await page.locator('textarea').fill('Discard this draft');await page.getByRole('button',{name:'Cancel',exact:true}).click();
   assert.equal(await page.locator('[data-note-content]').textContent(),'Original author text');assert.equal(await page.evaluate(()=>calls.length),0);
-  await page.getByRole('button',{name:'Edit saved note'}).click();await page.locator('textarea').fill('   ');await page.getByRole('button',{name:'Save Changes'}).click();assert.match(await page.getByRole('status').textContent(),/1–2000/);assert.equal(await page.evaluate(()=>calls.length),0);
+  await page.getByRole('button',{name:'Edit saved note'}).click();await page.locator('textarea').fill('   ');await page.getByRole('button',{name:'Save Changes'}).click();assert.match(await page.getByRole('status').textContent(),/1[-–]2000/);assert.equal(await page.evaluate(()=>calls.length),0);
   assert.equal(await page.locator('textarea').getAttribute('maxlength'),'2000');
   await page.locator('textarea').fill('<img src=x onerror="window.xss=1"> Corrected remark');await page.getByRole('button',{name:'Save Changes'}).click();
   assert.equal(await page.getByRole('button',{name:'Save Changes'}).isDisabled(),true);

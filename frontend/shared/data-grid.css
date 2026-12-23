@@ -87,15 +87,112 @@
 
 .app-shell .customer-data-table th:nth-child(1) { width: 11%; }
 .app-shell .customer-data-table th:nth-child(2) { width: 12%; }
-.app-shell .customer-data-table th:nth-child(3) { width: 13%; }
+.app-shell .customer-data-table th:nth-child(3) { width: 11%; }
 .app-shell .customer-data-table th:nth-child(4) { width: 6%; }
 .app-shell .customer-data-table th:nth-child(5) { width: 9%; }
 .app-shell .customer-data-table th:nth-child(6) { width: 7%; }
-.app-shell .customer-data-table th:nth-child(7) { width: 9%; }
+.app-shell .customer-data-table th:nth-child(7) { width: 8%; }
 .app-shell .customer-data-table th:nth-child(8) { width: 10%; }
-.app-shell .customer-data-table th:nth-child(9) { width: 11%; }
+.app-shell .customer-data-table th:nth-child(9) { width: 10%; }
 .app-shell .customer-data-table th:nth-child(10) { width: 7%; }
-.app-shell .customer-data-table th:nth-child(11) { width: 5%; }
+.app-shell .customer-data-table th:nth-child(11) { width: 9%; white-space: nowrap; overflow-wrap: normal; }
+
+/* Clients retain a readable, compact Actions column on the desktop grid.
+   A native disclosure remains usable without the Popover API. Browsers that
+   support popovers use the viewport top layer, outside the table's clipping
+   and containment, without changing the table or its scroll behaviour. */
+.app-shell .customer-data-table .customer-action-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  cursor: pointer;
+}
+.app-shell .customer-data-table .customer-action-trigger:hover,
+.app-shell .customer-data-table .customer-action-menu[open] > .customer-action-trigger {
+  border-color: var(--gold);
+  transform: none;
+}
+.app-shell .customer-data-table .customer-action-trigger:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.app-shell .customer-data-table .customer-action-chevron {
+  flex: 0 0 11px;
+  width: 11px;
+  height: 11px;
+}
+.app-shell .customer-data-table .customer-action-menu[open] > .customer-action-trigger .customer-action-chevron {
+  transform: rotate(180deg);
+}
+.app-shell .customer-data-table .customer-action-options {
+  position: relative;
+  inset: auto;
+  display: grid;
+  gap: 2px;
+  box-sizing: border-box;
+  width: min(14rem, calc(100vw - 16px));
+  min-width: 0;
+  max-width: none;
+  max-height: min(32rem, calc(100dvh - 16px));
+  margin: 6px 0 0;
+  margin-inline-start: min(0px, calc(100% - min(14rem, calc(100vw - 16px))));
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background: var(--paper);
+}
+.app-shell .customer-data-table .customer-action-menu:not([open]) > .customer-action-options:not([popover]) {
+  display: none;
+}
+.app-shell .customer-data-table .customer-action-options[popover]:not(:popover-open) {
+  display: none;
+}
+.app-shell .customer-data-table .customer-action-options[popover]:popover-open {
+  position: fixed;
+  inset: auto;
+  top: var(--customer-actions-y, 8px);
+  left: var(--customer-actions-x, 8px);
+  width: min(14rem, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: var(--customer-actions-max-height, calc(100dvh - 16px));
+  margin: 0;
+  display: grid;
+}
+.app-shell .customer-data-table .customer-action-options button {
+  width: 100%;
+  min-height: 34px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.app-shell .customer-data-table .customer-action-options button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+  background: var(--cream-deep);
+}
+
+@container (max-width: 1080px) {
+  .app-shell .customer-data-table .customer-action-options:not([popover]) {
+    width: min(14rem, 100%);
+    margin-inline-start: 0;
+  }
+}
+@media (pointer: coarse) {
+  .app-shell .customer-data-table .customer-action-trigger,
+  .app-shell .customer-data-table .customer-action-options button {
+    min-height: 40px;
+  }
+}
 
 .app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(1) { width: 3%; }
 .app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(2) { width: 13%; }
@@ -521,12 +618,12 @@
 }
 
 @container (max-width: 960px) {
-  .app-shell :is(.report-goal-table, .users-table-wrap > table) {
+  .app-shell .users-table-wrap > table {
     display: block;
     table-layout: auto;
   }
 
-  .app-shell :is(.report-goal-table, .users-table-wrap > table) thead {
+  .app-shell .users-table-wrap > table thead {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -537,13 +634,13 @@
     white-space: nowrap;
   }
 
-  .app-shell :is(.report-goal-table, .users-table-wrap > table) tbody {
+  .app-shell .users-table-wrap > table tbody {
     display: grid;
     gap: 12px;
     padding: 12px;
   }
 
-  .app-shell :is(.report-goal-table, .users-table-wrap > table) tbody tr {
+  .app-shell .users-table-wrap > table tbody tr {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0;
@@ -554,7 +651,7 @@
     box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
   }
 
-  .app-shell :is(.report-goal-table, .users-table-wrap > table) tbody td {
+  .app-shell .users-table-wrap > table tbody td {
     position: static;
     display: block;
     width: auto;
@@ -566,7 +663,7 @@
     white-space: normal;
   }
 
-  .app-shell :is(.report-goal-table, .users-table-wrap > table) tbody td::before {
+  .app-shell .users-table-wrap > table tbody td::before {
     display: block;
     margin-bottom: 5px;
     color: var(--muted);
@@ -697,67 +794,6 @@
   }
 }
 
-@container (max-width: 720px) {
-  .app-shell .report-hourly-table--summary {
-    display: block;
-    table-layout: auto;
-  }
-
-  .app-shell .report-hourly-table--summary thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
-  .app-shell .report-hourly-table--summary :is(tbody, tfoot) {
-    display: grid;
-    gap: 12px;
-    padding: 12px;
-  }
-
-  .app-shell .report-hourly-table--summary :is(tbody, tfoot) tr {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0;
-    overflow: visible;
-    border: 1px solid var(--line);
-    border-radius: 11px;
-    background: var(--paper);
-    box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
-  }
-
-  .app-shell .report-hourly-table--summary :is(tbody, tfoot) :is(th, td) {
-    position: static;
-    display: block;
-    left: auto;
-    width: auto;
-    min-width: 0;
-    max-width: none;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--line);
-    box-shadow: none;
-    text-align: left;
-    white-space: normal;
-  }
-
-  .app-shell .report-hourly-table--summary :is(tbody, tfoot) :is(th, td)::before {
-    display: block;
-    margin-bottom: 5px;
-    color: var(--muted);
-    content: attr(data-label);
-    font-size: 9px;
-    font-weight: 800;
-    letter-spacing: .07em;
-    line-height: 1.25;
-    text-transform: uppercase;
-  }
-}
-
 @media (max-width: 560px) {
   .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table, .meta-intake-table) tbody {
     padding: 9px;
@@ -771,15 +807,11 @@
     grid-column: auto;
   }
 
-  .app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) tbody {
+  .app-shell :is(.users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) tbody {
     padding: 9px;
   }
 
-  .app-shell :is(.report-goal-table, .users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) tbody tr {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .app-shell .report-hourly-table--summary :is(tbody, tfoot) tr {
+  .app-shell :is(.users-table-wrap > table, .report-detail-table > table, .dashboard-data-table) tbody tr {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -790,4 +822,61 @@
   .app-shell .dashboard-followup-time {
     grid-column: 1 / -1;
   }
+}
+
+/* Goal 4: primary analytical report columns scroll instead of clipping. */
+.app-shell :is(#report-panel-kpi, .report-goal-section, .report-table-card) { min-width: 0; max-width: 100%; }
+.app-shell .report-scroll-region {
+  position: relative; width: 100%; min-width: 0; max-width: 100%;
+  max-height: min(66vh, 560px); overflow: auto;
+  overscroll-behavior-inline: contain; -webkit-overflow-scrolling: touch;
+  scrollbar-width: auto; scrollbar-color: var(--gold) var(--cream-deep);
+  container-type: inline-size;
+}
+.app-shell .report-scroll-region:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+.app-shell .report-scroll-region > .report-scroll-cue {
+  display: none; position: sticky; left: 0; width: 100%;
+  align-items: center; justify-content: flex-end; gap: 6px; padding: 8px 12px;
+  color: var(--muted); background: var(--paper); border-bottom: 1px solid var(--line);
+  font-size: 11px; line-height: 1.3;
+}
+.app-shell .report-scroll-cue > span { color: var(--gold); font-size: 16px; font-weight: 800; }
+.app-shell .report-scroll-region > :is(.report-goal-table, .report-hourly-table--summary) {
+  display: table; width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0;
+}
+.app-shell .report-scroll-region > .report-goal-table { min-width: 1100px; }
+.app-shell .report-scroll-region > .report-hourly-table--summary { min-width: 720px; }
+.app-shell .report-scroll-region :is(.report-goal-table, .report-hourly-table--summary) :is(th, td) {
+  padding: 10px 12px; line-height: 1.4; overflow-wrap: normal; word-break: normal; font-variant-numeric: tabular-nums;
+}
+.app-shell .report-scroll-region :is(.report-goal-table, .report-hourly-table--summary) th { font-size: 11px; }
+.app-shell .report-scroll-region :is(.report-goal-table, .report-hourly-table--summary) td { font-size: 12px; }
+.app-shell .report-scroll-region :is(.report-goal-table, .report-hourly-table--summary) thead th {
+  position: sticky; top: 0; z-index: 3; background: var(--cream-deep);
+}
+.app-shell .report-scroll-region :is(.report-hourly-table--summary, .report-goal-table) :is(thead, tbody, tfoot) tr > :first-child {
+  position: sticky; left: 0; z-index: 2; background: var(--paper); box-shadow: 3px 0 6px rgba(16, 24, 32, .08);
+}
+.app-shell .report-scroll-region :is(.report-hourly-table--summary, .report-goal-table) thead th:first-child {
+  z-index: 5; background: var(--cream-deep);
+}
+.app-shell .report-scroll-region .report-hourly-table--summary tfoot :is(th, td) {
+  position: sticky; bottom: 0; z-index: 3; background: var(--paper); border-top: 1px solid var(--line);
+}
+.app-shell .report-scroll-region .report-hourly-table--summary tfoot th:first-child { z-index: 5; }
+.app-shell .report-scroll-region .report-goal-table th:nth-child(1) { width: 19%; }
+.app-shell .report-scroll-region .report-goal-table th:nth-child(8) { width: 12%; }
+.app-shell .report-scroll-region .report-goal-table th:nth-child(9) { width: 10%; }
+.app-shell .report-scroll-region .report-goal-table tr > :last-child .table-action { white-space: nowrap; font-size: 11px; }
+.app-shell .report-scroll-region .report-goal-table td:first-child { overflow-wrap: anywhere; }
+@container (max-width: 1099px) {
+  .app-shell .report-table-wrap.report-scroll-region > .report-scroll-cue { display: flex; }
+}
+@container (max-width: 719px) {
+  .app-shell .report-hourly-table-wrap.report-scroll-region > .report-scroll-cue { display: flex; }
+}
+/* On a phone, unpin the wider agent name column while retaining top headers. */
+@container (max-width: 480px) {
+  .app-shell .report-scroll-region .report-goal-table :is(thead, tbody) tr > :first-child { left: auto; box-shadow: none; }
+  .app-shell .report-scroll-region .report-goal-table tbody tr > :first-child { position: static; }
 }

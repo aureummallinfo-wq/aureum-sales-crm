@@ -25,17 +25,20 @@ test('a Super Admin can grant an HR user operational screens without granting ad
   assert.equal(hasCompanyDataAccess(hr), false);
 });
 
-test('HR screens are individually configurable only for HR and remain intrinsic for Super Admin', () => {
+test('HR screens are individually configurable only for HR; Super Admin retains administration but not HR', () => {
   const hr = { id: 'usr_hr', role: 'hr', screen_access: ['dashboard', 'hr-attendance', 'hr-leave'] };
   const salesAgent = { id: 'usr_sales', role: 'sales_agent', screen_access: ['dashboard', 'hr-attendance'] };
-  const superAdmin = { id: 'usr_admin', role: 'super_admin', screen_access: ['dashboard'] };
+  const superAdmin = { id: 'usr_admin', role: 'super_admin', screen_access: ['dashboard', 'hr-payroll'] };
 
   assert.equal(HR_ACCESS_CONTROLLED_SCREENS.length, 12);
   assert.equal(canAccessScreen(hr, 'hr-attendance'), true);
   assert.equal(canAccessScreen(hr, 'hr-payroll'), false);
   assert.deepEqual(normalizeScreenAccessForRole(['dashboard', 'hr-attendance'], 'sales_agent'), ['dashboard']);
   assert.equal(canAccessScreen(salesAgent, 'hr-attendance'), false);
-  assert.equal(canAccessScreen(superAdmin, 'hr-payroll'), true);
+  assert.equal(canAccessScreen(superAdmin, 'hr-payroll'), false);
+  assert.equal(canAccessScreen(superAdmin, 'access-control'), true);
+  assert.equal(canAccessScreen({ role: 'hr' }, 'hr-payroll'), true);
+  assert.deepEqual(normalizeScreenAccessForRole(['dashboard', 'hr-payroll'], 'super_admin'), ['dashboard']);
 });
 
 test('HR API resources map to the same screen permission enforced by the portal', () => {
@@ -46,6 +49,10 @@ test('HR API resources map to the same screen permission enforced by the portal'
   assert.deepEqual(operationalScreensForPath('/api/hr/holidays', 'POST'), ['hr-leave']);
   assert.equal(canAccessOperationalRequest(attendanceOnly, '/api/hr/attendance', 'GET'), true);
   assert.equal(canAccessOperationalRequest(attendanceOnly, '/api/hr/payroll', 'GET'), false);
+  assert.equal(canAccessOperationalRequest(attendanceOnly, '/api/hr/pay%72oll', 'GET'), false);
+  assert.equal(canAccessOperationalRequest(attendanceOnly, '/api/hr/%61ttendance', 'GET'), true);
+  assert.equal(canAccessOperationalRequest({ role: 'super_admin' }, '/api/hr/attendance', 'GET'), false);
+  assert.equal(canAccessOperationalRequest({ role: 'hr' }, '/api/hr/%zz', 'GET'), false);
 });
 
 test('saved company-data access never elevates team-scoped manager roles', () => {

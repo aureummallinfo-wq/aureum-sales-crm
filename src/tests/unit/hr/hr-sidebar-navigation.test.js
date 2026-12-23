@@ -31,8 +31,9 @@ test('HR Portal toggle changes only the local accordion state', () => {
 });
 
 test('HR Portal navigation and deep links honor per-user screen access', () => {
-  assert.match(hrModule, /const configured = state\.authUser\?\.screenAccess \?\? state\.authUser\?\.screen_access/);
-  assert.match(hrModule, /configured\.map\(item => String\(item \|\| ''\)\.toLowerCase\(\)\)\.includes/);
+  assert.match(appShell, /const configured = state\.authUser\?\.screenAccess \?\? state\.authUser\?\.screen_access/);
+  assert.match(appShell, /if \(HR_SCREEN_IDS\.includes\(requested\)\) return state\.role === 'HR'.*Array\.isArray\(configured\).*\.includes\(requested\)/);
+  assert.match(hrModule, /if \(state\.role !== 'HR'\) return main/);
   assert.match(hrModule, /HR_NAVIGATION_ITEMS\.filter\(\(\[id\]\) => window\.canAccess\(id\)\)/);
   assert.match(hrModule, /if \(!window\.canAccess\(screen\)\)/);
   assert.match(appShell, /if \(!canAccess\(screen\)\) \{ state\.drawer = null; state\.deniedPath = screen; state\.screen = 'unauthorized'; \}/);

@@ -35,17 +35,17 @@
   }
   function emptyState(message) { return `<div class="empty-state"><strong>${e(message)}</strong></div>`; }
   function loader() { return '<div class="empty-state"><strong>Loading…</strong></div>'; }
-  function errorState(message) { return `<div class="empty-state"><strong>${e(message)}</strong></div>`; }
+  function errorState(message) { return `<div class="empty-state"><strong>${e(message)}</strong><button type="button" class="btn btn-secondary btn-sm" data-hr-retry>Retry</button></div>`; }
   function today() { return new Date().toISOString().slice(0, 10); }
   function addDays(date, days) { return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10); }
   function weekdayName(date) { return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(`${date}T00:00:00Z`).getUTCDay()]; }
 
   // ---------------------------------------------------------------- state
-  const hrState = {
+  function createHrState() { return {
     overview: { loading: false, error: null, data: null, date: today() },
     employees: { loading: false, error: null, data: null },
     shifts: { loading: false, error: null, data: null },
-    roster: { loading: false, error: null, data: null, from: addDays(today(), -today().getDay === 0 ? 0 : -(new Date().getUTCDay())), to: addDays(today(), 6) },
+    roster: { loading: false, error: null, data: null, from: addDays(today(), -new Date().getUTCDay()), to: addDays(today(), 6 - new Date().getUTCDay()) },
     attendance: { loading: false, error: null, data: null, from: today(), to: today(), employeeId: '', status: '' },
     corrections: { loading: false, error: null, data: null },
     leave: { loading: false, error: null, data: null },
@@ -56,37 +56,44 @@
     leaveQuotas: { loading: false, error: null, data: null, year: new Date().getUTCFullYear() },
     shiftSwaps: { loading: false, error: null, data: null, from: addDays(today(), -30), to: today() },
     payroll: { loading: false, error: null, data: null, detail: null, detailLoading: false }
-  };
-  // safe week start
-  const dow = new Date().getUTCDay();
-  hrState.roster.from = addDays(today(), -dow);
-  hrState.roster.to = addDays(today(), 6 - dow);
+  }; }
+  let hrState = createHrState();
+  let hrSessionScope = null;
+  let enteredHrScreen = null;
+  function currentHrScope() {
+    if (!state.authUser || state.role !== 'HR') return '';
+    const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
+    if (!Array.isArray(configured)) return '';
+    const allowed = configured.map(item => String(item || '').toLowerCase()).filter(id => HR_SCREENS.includes(id)).sort();
+    if (!allowed.length) return '';
+    return `${window.aureumPortalSessionKey?.() || `${state.authUser.workspace_id || ''}:${state.authUser.id || ''}:${state.role}`}|${allowed.join(',')}`;
+  }
+  function syncHrSession() {
+    const scope = currentHrScope();
+    if (scope !== hrSessionScope) { hrSessionScope = scope; hrState = createHrState(); enteredHrScreen = null; }
+    return scope;
+  }
 
   // ---------------------------------------------------------------- API
   async function hrFetch(path, options = {}) {
-    const response = await apiFetch(`/api/hr${path}`, options);
-    if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.error || `Request failed (${response.status})`); }
-    return response.json();
+    const scope = currentHrScope();
+    if (!scope) throw new Error('HR Portal access is unavailable.');
+    // apiFetch returns the parsed body and already throws on HTTP errors.
+    try {
+      const body = await apiFetch(`/api/hr${path}`, { cacheTtl: 0, ...options });
+      if (scope !== currentHrScope()) throw new Error('HR session changed.');
+      return body;
+    } catch (error) {
+      if (scope !== currentHrScope()) { const stale = new Error('HR session changed.'); stale.code = 'HR_STALE_SESSION'; throw stale; }
+      throw error;
+    }
   }
 
   // ---------------------------------------------------------------- route
   Object.assign(routePaths, HR_PATHS);
   Object.assign(screenForPath, HR_PATH_TO_SCREEN);
 
-  HR_SCREENS.forEach(id => { routePermissions[id] = ['SUPER_ADMIN', 'HR']; });
-
-  // ---------------------------------------------------------------- canAccess
-  const _origCanAccess = window.canAccess;
-  window.canAccess = function (screen) {
-    if (HR_SCREENS.includes(screen)) {
-      if (state.role === 'SUPER_ADMIN') return true;
-      if (state.role !== 'HR') return false;
-      const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
-      if (!Array.isArray(configured)) return true;
-      return configured.map(item => String(item || '').toLowerCase()).includes(String(screen || '').toLowerCase());
-    }
-    return _origCanAccess ? _origCanAccess(screen) : false;
-  };
+  // The application shell owns HR authorization, including early deep links.
 
   // ---------------------------------------------------------------- screenLabel
   const HR_LABELS = { 'hr-overview': 'HR Overview', 'hr-employees': 'Employees', 'hr-roster': 'Roster', 'hr-attendance': 'Attendance', 'hr-corrections': 'Corrections', 'hr-leave': 'Leave', 'hr-reports': 'HR Reports', 'hr-devices': 'Devices', 'hr-overtime': 'Overtime', 'hr-leave-quotas': 'Leave Quotas', 'hr-shift-swaps': 'Shift Swaps', 'hr-payroll': 'Payroll' };
@@ -109,27 +116,48 @@
     ['hr-devices', 'Devices', 'settings']
   ]);
   let hrNavigationOpen = null;
+  let hrNavigationScope = null;
+  let hrNavigationScreen = null;
   function isHrNavigationExpanded() {
+    const scope = window.aureumPortalSessionKey?.() || `${state.role}:${state.authUser?.id || ''}`;
+    if (scope !== hrNavigationScope) {
+      hrNavigationScope = scope;
+      hrNavigationOpen = null;
+      hrNavigationScreen = null;
+    }
+    // Direct links, back/forward and new HR selections reveal the current
+    // destination; an explicit collapse remains respected on that same page.
+    if (hrNavigationScreen !== state.screen) {
+      hrNavigationScreen = state.screen;
+      if (HR_SCREENS.includes(state.screen)) hrNavigationOpen = true;
+    }
     return hrNavigationOpen === null ? HR_SCREENS.includes(state.screen) : Boolean(hrNavigationOpen);
   }
   function toggleHrNavigation() {
-    hrNavigationOpen = !isHrNavigationExpanded();
-    renderHrPortal();
+    if (window.isDesktopSidebarCollapsed?.() && typeof window.setSidebarCollapsed === 'function') {
+      isHrNavigationExpanded();
+      hrNavigationOpen = true;
+      window.setSidebarCollapsed(false);
+    } else {
+      hrNavigationOpen = !isHrNavigationExpanded();
+      renderHrPortal();
+    }
+    document.querySelector('[data-hr-nav-toggle]')?.focus?.();
   }
   const _origRenderSidebarNavigation = window.renderSidebarNavigation;
   window.renderSidebarNavigation = function () {
     const main = _origRenderSidebarNavigation ? _origRenderSidebarNavigation() : '';
-    if (!['SUPER_ADMIN', 'HR'].includes(state.role)) return main;
+    if (state.role !== 'HR') return main;
     const permittedItems = HR_NAVIGATION_ITEMS.filter(([id]) => window.canAccess(id));
     if (!permittedItems.length) return main;
     const ico = id => window.AureumUI?.icon ? AureumUI.icon(id) : '';
     const active = permittedItems.some(([id]) => id === state.screen);
-    const expanded = isHrNavigationExpanded();
+    const expanded = isHrNavigationExpanded() && !window.isDesktopSidebarCollapsed?.();
     const children = permittedItems.map(([id, label, iconKey]) => {
       const childActive = state.screen === id;
       return `<button type="button" class="nav-report-subitem ${childActive ? 'active' : ''}" data-screen="${id}" ${childActive ? 'aria-current="page"' : ''} title="${e(label)}"><span class="nav-report-dot" aria-hidden="true"></span><span>${e(label)}</span></button>`;
     }).join('');
-    const hrGroup = `<div class="nav-report-group ${expanded ? 'expanded' : ''}"><button type="button" class="nav-item nav-report-parent ${active ? 'active' : ''}" data-hr-nav-toggle aria-expanded="${expanded}" aria-controls="hr-subnav" aria-label="HR Portal" title="HR Portal">${ico('users')}<span class="nav-label">HR Portal</span><span class="nav-report-chevron" aria-hidden="true"></span></button><div id="hr-subnav" class="nav-report-submenu" role="group" aria-label="HR Portal sections" ${expanded ? '' : 'hidden'}>${children}</div></div>`;
+    const hrGroup = `<div class="nav-report-group ${expanded ? 'expanded' : ''}"><button type="button" class="nav-item nav-report-parent ${active ? 'is-current-branch' : ''}" data-hr-nav-toggle aria-expanded="${expanded}" aria-controls="hr-subnav" aria-label="HR Portal" title="HR Portal"><span class="nav-icon" aria-hidden="true">${ico('users')}</span><span class="nav-label">HR Portal</span><span class="nav-report-chevron" aria-hidden="true"></span></button><div id="hr-subnav" class="nav-report-submenu" role="group" aria-label="HR Portal sections" ${expanded ? '' : 'hidden'}>${children}</div></div>`;
     return main + hrGroup;
   };
 
@@ -241,6 +269,7 @@
   // ---------------------------------------------------------------- renderPortalContent
   const _origRenderPortalContent = window.renderPortalContent;
   window.renderPortalContent = function () {
+    if (HR_SCREENS.includes(state.screen) && !window.canAccess(state.screen)) return '<section class="card empty-state" role="alert"><h1>Access Denied</h1><p>You do not have access to this HR screen.</p></section>';
     switch (state.screen) {
       case 'hr-overview': return renderHrOverview();
       case 'hr-employees': return renderHrEmployees();
@@ -273,61 +302,67 @@
     if (screen === 'hr-leave-quotas') { /* loaded on demand */ }
     if (screen === 'hr-shift-swaps') { /* loaded on demand */ }
     if (screen === 'hr-payroll') loadPayrollPeriods();
-    // ensure employees data for drawers
-    if (!hrState.employees.data && screen !== 'hr-employees') loadEmployeesQuiet();
+    // Employee pickers are available only with the separately granted screen.
+    if (['hr-leave', 'hr-overtime', 'hr-leave-quotas', 'hr-shift-swaps'].includes(screen) && window.canAccess('hr-employees') && !hrState.employees.data) loadEmployeesQuiet();
+  }
+
+  const RESOURCE_SCREEN = { overview: 'hr-overview', employees: 'hr-employees', roster: 'hr-roster', attendance: 'hr-attendance', corrections: 'hr-corrections', leave: 'hr-leave', holidays: 'hr-leave', devices: 'hr-devices', reports: 'hr-reports', overtime: 'hr-overtime', leaveQuotas: 'hr-leave-quotas', shiftSwaps: 'hr-shift-swaps', payroll: 'hr-payroll' };
+  function runHrLoad(key, request, { extract = body => body.data, quiet = false, loadingField = 'loading', dataField = 'data', force = false } = {}) {
+    const scope = syncHrSession();
+    if (!scope || !window.canAccess(RESOURCE_SCREEN[key])) return;
+    const owner = hrState, slot = owner[key];
+    if (slot[loadingField] && !force) return;
+    const tokenKey = `${loadingField}Token`;
+    const token = (slot[tokenKey] || 0) + 1;
+    slot[tokenKey] = token; slot[loadingField] = true; slot.error = null;
+    const active = () => scope === currentHrScope() && owner === hrState && slot[tokenKey] === token && window.canAccess(RESOURCE_SCREEN[key]);
+    const visible = () => state.screen === RESOURCE_SCREEN[key] && window.canAccess(state.screen);
+    if (!quiet && visible()) renderHrPortal();
+    return Promise.resolve().then(() => active() ? request() : null).then(body => {
+      if (!active() || body == null) return;
+      slot[dataField] = extract(body); slot[loadingField] = false;
+      if (visible()) renderHrPortal();
+    }).catch(error => {
+      if (!active()) return;
+      slot[loadingField] = false; slot.error = error?.message || 'Unable to load HR data.';
+      if (visible()) renderHrPortal();
+    });
   }
 
   function loadOverview() {
-    if (hrState.overview.loading) return;
-    hrState.overview.loading = true; hrState.overview.error = null;
-    renderHrPortal();
-    hrFetch(`/overview?date=${hrState.overview.date}`).then(body => { hrState.overview.data = body.data; hrState.overview.loading = false; renderHrPortal(); }).catch(err => { hrState.overview.loading = false; hrState.overview.error = err.message; renderHrPortal(); });
+    const date = hrState.overview.date;
+    return runHrLoad('overview', () => hrFetch(`/overview?date=${date}`));
   }
   function loadEmployees() {
-    if (hrState.employees.loading) return;
-    hrState.employees.loading = true; hrState.employees.error = null; renderHrPortal();
-    hrFetch('/employees').then(body => { hrState.employees.data = body.data; hrState.employees.loading = false; renderHrPortal(); }).catch(err => { hrState.employees.loading = false; hrState.employees.error = err.message; renderHrPortal(); });
+    return runHrLoad('employees', () => hrFetch('/employees'));
   }
   function loadEmployeesQuiet() {
     if (hrState.employees.loading || hrState.employees.data) return;
-    hrState.employees.loading = true;
-    hrFetch('/employees').then(body => { hrState.employees.data = body.data; hrState.employees.loading = false; }).catch(() => { hrState.employees.loading = false; });
+    return runHrLoad('employees', () => hrFetch('/employees'), { quiet: true });
   }
   function loadRoster() {
-    if (hrState.roster.loading) return;
-    hrState.roster.loading = true; hrState.roster.error = null; renderHrPortal();
-    hrFetch(`/roster?from=${hrState.roster.from}&to=${hrState.roster.to}`).then(body => { hrState.roster.data = body; hrState.roster.loading = false; renderHrPortal(); }).catch(err => { hrState.roster.loading = false; hrState.roster.error = err.message; renderHrPortal(); });
+    const { from, to } = hrState.roster;
+    return runHrLoad('roster', () => hrFetch(`/roster?from=${from}&to=${to}`), { extract: body => body });
   }
   function loadAttendance() {
-    if (hrState.attendance.loading) return;
-    hrState.attendance.loading = true; hrState.attendance.error = null; renderHrPortal();
     const qs = `?from=${hrState.attendance.from}&to=${hrState.attendance.to}${hrState.attendance.status ? `&status=${encodeURIComponent(hrState.attendance.status)}` : ''}`;
-    hrFetch(`/attendance${qs}`).then(body => { hrState.attendance.data = body; hrState.attendance.loading = false; renderHrPortal(); }).catch(err => { hrState.attendance.loading = false; hrState.attendance.error = err.message; renderHrPortal(); });
+    return runHrLoad('attendance', () => hrFetch(`/attendance${qs}`), { extract: body => body });
   }
   function loadCorrections() {
-    if (hrState.corrections.loading) return;
-    hrState.corrections.loading = true; hrState.corrections.error = null; renderHrPortal();
-    hrFetch('/corrections').then(body => { hrState.corrections.data = body.data; hrState.corrections.loading = false; renderHrPortal(); }).catch(err => { hrState.corrections.loading = false; hrState.corrections.error = err.message; renderHrPortal(); });
+    return runHrLoad('corrections', () => hrFetch('/corrections'));
   }
   function loadLeave() {
-    if (hrState.leave.loading) return;
-    hrState.leave.loading = true; hrState.leave.error = null; renderHrPortal();
-    hrFetch('/leaves').then(body => { hrState.leave.data = body.data; hrState.leave.loading = false; renderHrPortal(); }).catch(err => { hrState.leave.loading = false; hrState.leave.error = err.message; renderHrPortal(); });
+    return runHrLoad('leave', () => hrFetch('/leaves'));
   }
   function loadHolidays() {
-    if (hrState.holidays.loading) return;
-    hrState.holidays.loading = true; hrState.holidays.error = null;
-    hrFetch('/holidays').then(body => { hrState.holidays.data = body.data; hrState.holidays.loading = false; renderHrPortal(); }).catch(err => { hrState.holidays.loading = false; hrState.holidays.error = err.message; renderHrPortal(); });
+    return runHrLoad('holidays', () => hrFetch('/holidays'), { quiet: true });
   }
   function loadDevices() {
-    if (hrState.devices.loading) return;
-    hrState.devices.loading = true; hrState.devices.error = null; renderHrPortal();
-    Promise.all([hrFetch('/devices'), hrFetch('/unmatched-pins')]).then(([devBody, pinBody]) => { hrState.devices.data = { devices: devBody.data, unmatched: pinBody.data }; hrState.devices.loading = false; renderHrPortal(); }).catch(err => { hrState.devices.loading = false; hrState.devices.error = err.message; renderHrPortal(); });
+    return runHrLoad('devices', () => Promise.all([hrFetch('/devices'), hrFetch('/unmatched-pins')]), { extract: ([devBody, pinBody]) => ({ devices: devBody.data, unmatched: pinBody.data }) });
   }
   function loadReport() {
-    if (hrState.reports.loading) return;
-    hrState.reports.loading = true; hrState.reports.error = null; renderHrPortal();
-    hrFetch(`/reports/monthly?month=${hrState.reports.month}`).then(body => { hrState.reports.data = body; hrState.reports.loading = false; renderHrPortal(); }).catch(err => { hrState.reports.loading = false; hrState.reports.error = err.message; renderHrPortal(); });
+    const month = hrState.reports.month;
+    return runHrLoad('reports', () => hrFetch(`/reports/monthly?month=${month}`), { extract: body => body });
   }
 
   // ---------------------------------------------------------------- overtime
@@ -354,8 +389,8 @@
         </form></aside></div>`;
   }
   function loadOvertime() {
-    hrState.overtime.loading = true; hrState.overtime.error = null; renderHrPortal();
-    hrFetch(`/overtime?from=${hrState.overtime.from}&to=${hrState.overtime.to}`).then(body => { hrState.overtime.data = body.data; hrState.overtime.loading = false; renderHrPortal(); }).catch(err => { hrState.overtime.loading = false; hrState.overtime.error = err.message; renderHrPortal(); });
+    const { from, to } = hrState.overtime;
+    return runHrLoad('overtime', () => hrFetch(`/overtime?from=${from}&to=${to}`), { force: true });
   }
 
   // ---------------------------------------------------------------- leave quotas
@@ -386,8 +421,8 @@
         </form></aside></div>`;
   }
   function loadLeaveQuotas() {
-    hrState.leaveQuotas.loading = true; hrState.leaveQuotas.error = null; renderHrPortal();
-    hrFetch(`/leave-quotas?year=${hrState.leaveQuotas.year}`).then(body => { hrState.leaveQuotas.data = body.data; hrState.leaveQuotas.loading = false; renderHrPortal(); }).catch(err => { hrState.leaveQuotas.loading = false; hrState.leaveQuotas.error = err.message; renderHrPortal(); });
+    const year = hrState.leaveQuotas.year;
+    return runHrLoad('leaveQuotas', () => hrFetch(`/leave-quotas?year=${year}`), { force: true });
   }
 
   // ---------------------------------------------------------------- shift swaps
@@ -413,8 +448,8 @@
         </form></aside></div>`;
   }
   function loadShiftSwaps() {
-    hrState.shiftSwaps.loading = true; hrState.shiftSwaps.error = null; renderHrPortal();
-    hrFetch(`/shift-swaps?from=${hrState.shiftSwaps.from}&to=${hrState.shiftSwaps.to}`).then(body => { hrState.shiftSwaps.data = body.data; hrState.shiftSwaps.loading = false; renderHrPortal(); }).catch(err => { hrState.shiftSwaps.loading = false; hrState.shiftSwaps.error = err.message; renderHrPortal(); });
+    const { from, to } = hrState.shiftSwaps;
+    return runHrLoad('shiftSwaps', () => hrFetch(`/shift-swaps?from=${from}&to=${to}`), { force: true });
   }
 
   // ---------------------------------------------------------------- payroll
@@ -447,30 +482,39 @@
         </form></aside></div>`;
   }
   function loadPayrollPeriods() {
-    if (hrState.payroll.loading) return;
-    hrState.payroll.loading = true; hrState.payroll.error = null; renderHrPortal();
-    hrFetch('/payroll').then(body => { hrState.payroll.data = body.data; hrState.payroll.loading = false; renderHrPortal(); }).catch(err => { hrState.payroll.loading = false; hrState.payroll.error = err.message; renderHrPortal(); });
+    return runHrLoad('payroll', () => hrFetch('/payroll'));
   }
   function loadPayrollDetail(periodId) {
-    hrState.payroll.detailLoading = true; renderHrPortal();
-    hrFetch(`/payroll/${periodId}`).then(body => { hrState.payroll.detail = body.data; hrState.payroll.detailLoading = false; renderHrPortal(); }).catch(err => { hrState.payroll.detailLoading = false; hrState.payroll.error = err.message; renderHrPortal(); });
+    hrState.payroll.detailId = periodId;
+    return runHrLoad('payroll', () => hrFetch(`/payroll/${periodId}`), { dataField: 'detail', loadingField: 'detailLoading', force: true });
   }
 
   // ---------------------------------------------------------------- render hook
   const _origRender = window.render;
   window.render = function (...args) {
+    const scope = syncHrSession();
+    const screen = scope && HR_SCREENS.includes(state.screen) && window.canAccess(state.screen) ? state.screen : null;
+    const entering = screen && screen !== enteredHrScreen;
+    // Mark entry first; loading, success and error renders must not reload.
+    enteredHrScreen = screen;
     if (_origRender) _origRender(...args);
-    if (HR_SCREENS.includes(state.screen) && window.canAccess(state.screen)) {
-      loadHrScreen(state.screen);
-    }
+    if (entering && currentHrScope() === scope && state.screen === screen) loadHrScreen(screen);
   };
+
+  function retryHrScreen() {
+    if (!window.canAccess(state.screen)) return;
+    const retry = { 'hr-overview': loadOverview, 'hr-employees': loadEmployees, 'hr-roster': loadRoster, 'hr-attendance': loadAttendance, 'hr-corrections': loadCorrections, 'hr-leave': () => { loadLeave(); loadHolidays(); }, 'hr-devices': loadDevices, 'hr-reports': loadReport, 'hr-overtime': loadOvertime, 'hr-leave-quotas': loadLeaveQuotas, 'hr-shift-swaps': loadShiftSwaps, 'hr-payroll': () => hrState.payroll.detailId ? loadPayrollDetail(hrState.payroll.detailId) : loadPayrollPeriods() };
+    retry[state.screen]?.();
+  }
 
   // ---------------------------------------------------------------- event delegation
   document.addEventListener('click', function (evt) {
-    const target = evt.target.closest('[data-hr-nav-toggle],[data-hr-action],[data-hr-approve-leave],[data-hr-reject-leave],[data-hr-delete-holiday],[data-hr-approve-device],[data-hr-toggle-device],[data-hr-load-roster],[data-hr-load-att],[data-hr-load-report],[data-hr-close-drawer],[data-hr-load-ot],[data-hr-load-quotas],[data-hr-load-swaps],[data-hr-approve-ot],[data-hr-reject-ot],[data-hr-approve-swap],[data-hr-reject-swap],[data-hr-open-period],[data-hr-payroll-back],[data-hr-compute-payroll],[data-hr-finalize-payroll],[data-hr-edit-quota]');
+    const target = evt.target.closest('[data-hr-nav-toggle],[data-hr-retry],[data-hr-action],[data-hr-approve-leave],[data-hr-reject-leave],[data-hr-delete-holiday],[data-hr-approve-device],[data-hr-toggle-device],[data-hr-load-roster],[data-hr-load-att],[data-hr-load-report],[data-hr-close-drawer],[data-hr-load-ot],[data-hr-load-quotas],[data-hr-load-swaps],[data-hr-approve-ot],[data-hr-reject-ot],[data-hr-approve-swap],[data-hr-reject-swap],[data-hr-open-period],[data-hr-payroll-back],[data-hr-compute-payroll],[data-hr-finalize-payroll],[data-hr-edit-quota]');
     if (!target) return;
 
-    if (target.dataset.hrNavToggle !== undefined) { toggleHrNavigation(); return; }
+    if (target.dataset.hrNavToggle !== undefined) { if (currentHrScope()) toggleHrNavigation(); return; }
+    if (!currentHrScope() || !HR_SCREENS.includes(state.screen) || !window.canAccess(state.screen)) return;
+    if (target.dataset.hrRetry !== undefined) { retryHrScreen(); return; }
     if (target.dataset.hrCloseDrawer !== undefined) {
       document.querySelectorAll('.drawer-backdrop').forEach(el => el.hidden = true); return;
     }
@@ -488,7 +532,7 @@
     if (target.dataset.hrRejectSwap) { hrFetch(`/shift-swaps/${target.dataset.hrRejectSwap}`, { method: 'PATCH', body: JSON.stringify({ status: 'rejected' }) }).then(() => { hrState.shiftSwaps.data = null; loadShiftSwaps(); }).catch(err => showToast(err.message, 'error')); return; }
 
     if (target.dataset.hrOpenPeriod) { loadPayrollDetail(target.dataset.hrOpenPeriod); return; }
-    if (target.dataset.hrPayrollBack !== undefined) { hrState.payroll.detail = null; renderHrPortal(); return; }
+    if (target.dataset.hrPayrollBack !== undefined) { hrState.payroll.detail = null; hrState.payroll.detailId = null; hrState.payroll.detailLoading = false; hrState.payroll.detailLoadingToken = (hrState.payroll.detailLoadingToken || 0) + 1; renderHrPortal(); return; }
     if (target.dataset.hrComputePayroll) { hrFetch(`/payroll/${target.dataset.hrComputePayroll}/compute`, { method: 'POST' }).then(() => loadPayrollDetail(target.dataset.hrComputePayroll)).catch(err => showToast(err.message, 'error')); return; }
     if (target.dataset.hrFinalizePayroll) { if (!confirm('Finalize this payroll period? This cannot be undone.')) return; hrFetch(`/payroll/${target.dataset.hrFinalizePayroll}`, { method: 'PATCH', body: JSON.stringify({ status: 'finalized' }) }).then(() => loadPayrollDetail(target.dataset.hrFinalizePayroll)).catch(err => showToast(err.message, 'error')); return; }
 
@@ -516,11 +560,13 @@
   }, true);
 
   document.addEventListener('change', function (evt) {
+    if (!currentHrScope() || !HR_SCREENS.includes(state.screen) || !window.canAccess(state.screen)) return;
     if (evt.target.matches('[data-hr-overview-date]')) { hrState.overview.date = evt.target.value; hrState.overview.data = null; hrState.overview.loading = false; loadOverview(); }
     if (evt.target.matches('[data-hr-att-status]')) { hrState.attendance.status = evt.target.value; }
   }, true);
 
   document.addEventListener('submit', function (evt) {
+    if (!currentHrScope() || !HR_SCREENS.includes(state.screen) || !window.canAccess(state.screen)) return;
     const form = evt.target;
 
     if (form.dataset.hrEmployeeForm !== undefined) {
@@ -587,9 +633,8 @@
   // Boot: if the URL is an HR path, navigate to the right screen.
   (function () {
     const screen = HR_PATH_TO_SCREEN[window.location.pathname];
-    if (screen && state.screen !== screen) {
-      state.screen = screen;
-    }
-    if (screen && state.ready) renderHrPortal();
+    // The authenticated shell has already resolved and authorized the URL.
+    // Never override its unauthorized state or an account-change redirect.
+    if (screen && state.ready && state.screen === screen && window.canAccess(screen)) renderHrPortal();
   })();
 })();

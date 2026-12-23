@@ -134,10 +134,17 @@ test('KPI binary CORS only exposes snapshot header for allowlisted exact POST ro
 test('effective portal renderer stops KPI auto-refresh on route exit, authentication loss and required password changes',async()=>{
  const f=fixture();let stops=0;
  const host=validHost(f);f.window.AureumKpiReport={deactivate(){stops++;}};
- f.state.ready=true;Object.assign(f.ctx,{app:{innerHTML:''},layout:String,bind(){},renderPortalContent:()=>'<section/>',renderLogin:()=>'<login/>',renderAccessDenied:()=>'<denied/>',ensureUsersEvents(){},routePaths:{'change-password':'/change-password'}});
+ const order=[];
+ f.state.ready=true;Object.assign(f.ctx,{app:{innerHTML:''},layout(content){order.push('layout');return String(content);},syncSidebarCollapsedDom(){order.push('sync-sidebar');assert.ok(f.ctx.app.innerHTML);},bind(){order.push('bind');},renderPortalContent:()=>'<section/>',renderLogin:()=>'<login/>',renderAccessDenied:()=>'<denied/>',ensureUsersEvents(){},routePaths:{'change-password':'/change-password'}});
  const renderLine=allRuntime.split(String.fromCharCode(10)).find(line=>line.startsWith('function render() {')&&line.includes('AureumKpiReport'));assert.ok(renderLine);vm.runInContext(renderLine,f.ctx);
  f.ctx.render();assert.equal(stops,0);assert.ok(host.active());
+ assert.deepEqual(order.splice(0),['layout','sync-sidebar','bind']);
  f.state.reports.activeSection='activity';f.ctx.render();assert.equal(stops,1);assert.equal(host.active(),false);
+ assert.deepEqual(order.splice(0),['layout','sync-sidebar','bind']);
  f.state.reports.activeSection='kpi';f.state.authUser.must_change_password=true;f.ctx.render();assert.equal(stops,2);assert.equal(host.active(),false);await assert.rejects(host.read('/api/reports/kpi',{}),/scope changed/);
- f.state.authUser=null;f.state.screen='login';f.ctx.render();assert.equal(stops,3);assert.equal(host.active(),false);
+ assert.deepEqual(order.splice(0),['layout','sync-sidebar','bind']);
+ f.state.authUser.must_change_password=false;f.state.screen='reports';f.setAllowed(false);f.ctx.render();assert.equal(stops,3);assert.equal(f.state.screen,'unauthorized');assert.equal(host.active(),false);
+ assert.deepEqual(order.splice(0),['layout','sync-sidebar','bind']);
+ f.state.authUser=null;f.state.screen='login';f.ctx.render();assert.equal(stops,4);assert.equal(host.active(),false);
+ assert.deepEqual(order.splice(0),['bind']);
 });

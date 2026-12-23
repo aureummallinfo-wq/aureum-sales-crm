@@ -1,0 +1,50 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {startApiServer} = require('../helpers/api-test-server');
+
+test('status form preserves Invalid, applies correct Closed Won reason and never reopens cancelled history', async t => {
+  const api = await startApiServer(t);
+  const cookie = await api.login('dua@aureum.com');
+  const request = (url, method='GET', body) => api.request(url,{method,headers:{cookie,'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+  const created = await request('/api/leads','POST',{full_name:'Goal 3 lifecycle fixture',phone:'+923001237697',interested_in:'Commercial',status:'New',tags:['Contacted'],assigned_agent_id:'usr_002'});
+  assert.equal(created.response.status,201,created.text); const id=created.body.data.id;
+  const converted=await request(`/api/leads/${id}/customer`,'POST',{schedule_followup:true,followup_tag:'Follow-up',note:'Immutable history fixture',next_due_date:'2099-01-01',next_due_time:'10:00'});
+  assert.equal(converted.response.status,200,converted.text); const customerId=converted.body.data.id;
+  const profile=()=>request(`/api/customers/${customerId}`);
+  const history=()=>profile().then(x=>x.body.followUps||[]);
+  const pending=(await history()).find(f=>!['Completed','Cancelled'].includes(f.status)); assert.ok(pending,'Expected a pending fixture');
+  const change=(status,closure_reason)=>request(`/api/leads/${id}/status`,'PATCH',{status,...(closure_reason!==undefined?{closure_reason}:{})});
+  const invalid=await change('Invalid','stale reason'); assert.equal(invalid.response.status,200,invalid.text); assert.equal(invalid.body.data.status,'Invalid'); assert.ok(!invalid.body.data.closure_reason);
+  assert.equal((await profile()).body.data.customer_status,'Invalid'); assert.notEqual((await history()).find(f=>f.id===pending.id)?.status,'Cancelled');
+  const active=await change('New','stale reason'); assert.equal(active.response.status,200,active.text); assert.equal(active.body.data.status,'New'); assert.ok(!active.body.data.closure_reason);
+  const won=await change('Closed Won'); assert.equal(won.response.status,200,won.text); assert.equal(won.body.data.status,'Closed Won'); assert.equal(won.body.data.closure_reason,'Closed Won');
+  const cancelled=(await history()).find(f=>f.id===pending.id); assert.equal(cancelled?.status,'Cancelled'); assert.match(cancelled?.cancellation_reason||'',/Closed Won/);
+  const dup=await change('Closed Won'); assert.equal(dup.body.data.lifecycle_version,won.body.data.lifecycle_version);
+  const reopen=await change('New','stale'); assert.equal(reopen.response.status,200,reopen.text); assert.equal(reopen.body.data.status,'New'); assert.ok(!reopen.body.data.closure_reason);
+  assert.equal((await history()).find(f=>f.id===pending.id)?.status,'Cancelled'); assert.equal((await history()).filter(f=>!['Completed','Cancelled'].includes(f.status)).length,0);
+  const uninterested=await change('Not Interested','No longer buying'); assert.equal(uninterested.response.status,200,uninterested.text); assert.equal(uninterested.body.data.closure_reason,'No longer buying');
+});
+
+test('relational repository uses target-specific closure default and leaves Invalid reminders un-cancelled', async t => {
+  const fs=require('node:fs'); const path=require('node:path'); const {PGlite}=require('@electric-sql/pglite');
+  const {createNeonRepository}=require('../../../backend/db/neon-repository');
+  const db=new PGlite(); t.after(()=>db.close());
+  for(const name of ['002_production_crm_schema.sql','003_workspace_settings.sql','008_customer_statuses.sql','012_opportunity_closure.sql','014_edit_saved_notes.sql','016_closed_won_followup_lifecycle.sql','019_mobile_push_notifications.sql','020_web_push_notifications.sql','040_merge_closed_lost_into_not_interested.sql','043_followup_task_centre_v2.sql','045_lead_multi_phone_storage.sql']) await db.exec(fs.readFileSync(path.join(__dirname,'../../../db/migrations',name),'utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;',''));
+  const sql={query:async(text,params)=>(await db.query(text,params)).rows}; const repo=createNeonRepository(sql);
+  const [w]=await sql.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Closure fixture','closure-goal3') RETURNING id");
+  const [team]=await sql.query("INSERT INTO crm.teams(workspace_id,legacy_id,name) VALUES($1,'team','Fixture team') RETURNING id",[w.id]);
+  const [u]=await sql.query("INSERT INTO crm.users(workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES($1,'agent','agent@example.test','Fixture agent','fixture-only','sales_agent',$2) RETURNING id",[w.id,team.id]);
+  const actor={id:'agent',role:'sales_agent',team_id:'team',full_name:'Fixture agent'};
+  for(const name of ['New','Invalid','Closed Won','Not Interested']) await sql.query('INSERT INTO crm.lead_statuses(workspace_id,name,slug) VALUES($1,$2,$3)',[w.id,name,name.toLowerCase().replaceAll(' ','-')]);
+  const [l]=await sql.query("INSERT INTO crm.leads(workspace_id,legacy_id,full_name,assigned_agent_id,assigned_team_id,status_id) VALUES($1,'lead','Fixture client',$2,$3,(SELECT id FROM crm.lead_statuses WHERE workspace_id=$1 AND name='New')) RETURNING id",[w.id,u.id,team.id]);
+  const [c]=await sql.query("INSERT INTO crm.customers(workspace_id,legacy_id,lead_id,full_name,assigned_agent_id,assigned_team_id,customer_status) VALUES($1,'customer',$2,'Fixture client',$3,$4,'New') RETURNING id",[w.id,l.id,u.id,team.id]);
+  await sql.query("INSERT INTO crm.follow_ups(workspace_id,legacy_id,lead_id,customer_id,assigned_agent_id,assigned_team_id,follow_up_type,due_at,status,notes) VALUES($1,'reminder',$2,$3,$4,$5,'Call',now()+interval '1 day','Pending','Keep history')",[w.id,l.id,c.id,u.id,team.id]);
+  const invalid=await repo.updateLead(w.id,'lead',actor,{status:'Invalid',closure_reason:'stale'});
+  assert.equal(invalid.status,'Invalid'); assert.ok(!invalid.closure_reason); assert.equal((await repo.getFollowUp(w.id,'reminder')).lifecycle_status,'Pending');
+  await repo.updateLead(w.id,'lead',actor,{status:'New',closure_reason:'stale'});
+  const won=await repo.updateLead(w.id,'lead',actor,{status:'Closed Won'});
+  assert.equal(won.status,'Closed Won'); assert.equal(won.closure_reason,'Closed Won'); assert.equal((await repo.getCustomer(w.id,'customer')).closure_reason,'Closed Won');
+  const follow=await repo.getFollowUp(w.id,'reminder'); assert.equal(follow.lifecycle_status,'Cancelled'); assert.equal(follow.cancellation_reason,'Opportunity Closed Won');
+  const active=await repo.updateLead(w.id,'lead',actor,{status:'New',closure_reason:'stale'}); assert.equal(active.status,'New'); assert.ok(!active.closure_reason); assert.equal((await repo.getFollowUp(w.id,'reminder')).lifecycle_status,'Cancelled');
+  const repeat=await sql.query("SELECT count(*)::integer AS count FROM crm.follow_ups WHERE lead_id=$1",[l.id]); assert.equal(repeat[0].count,1);
+});

@@ -170,6 +170,8 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       && (!moduleState.type || item.type === moduleState.type || item.follow_up_type === moduleState.type)
       && taskMatches(item, moduleState.taskType)
       && taskMatches(item, moduleState.taskGroup)
+      && (!moduleState.recentTaskType || item.recorded_task_type === moduleState.recentTaskType)
+      && (!moduleState.nextTaskType || item.pending_task_type === moduleState.nextTaskType)
       && (!moduleState.overdueType || (item.status === 'Overdue' && taskMatches(item, moduleState.overdueType)))
       && (!moduleState.priority || item.priority === moduleState.priority)
       && (!moduleState.city || String(item.city || '').trim().toLowerCase() === String(moduleState.city).trim().toLowerCase())
@@ -321,6 +323,13 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
     changeSort(key) {
       const select = { value: key, matches: selector => selector === '[data-followup-module-sort]' };
       for (const listener of listeners.change) listener({ target: select });
+    },
+    changeTaskFilter(kind, value) {
+      const select = { value, matches: selector => selector === `[data-followup-module-${kind}-task-type]` };
+      for (const listener of listeners.change) listener({ target: select });
+    },
+    clearFollowupFilters() {
+      for (const listener of listeners.click) listener({ preventDefault() {}, target: { closest: selector => selector === '[data-followup-module-clear]' ? {} : null } });
     },
     toggleSortDirection() {
       const button = { dataset: { followupModuleSortDirection: '' } };
@@ -487,6 +496,37 @@ test('Tomorrow shows the scheduled next Pakistan date, including month and year 
     assert.match(html, /Open tasks for due-tomorrow/);
     assert.doesNotMatch(html, /Open tasks for due-today/);
   }
+});
+
+test('last activity date and description agree without hiding genuine activity or changing due-date order', () => {
+  const timestamp = '2026-10-18T08:00:00Z';
+  const noEvent = {
+    ...reminder('No Event', '2026-10-20'),
+    id: 'no-event',
+    notes: 'Plan a future call',
+    last_activity_description: 'Plan a future call',
+    last_activity_at: timestamp,
+    updated_at: timestamp
+  };
+  const actual = {
+    ...reminder('Actual Event', '2026-10-21'),
+    id: 'actual-event',
+    last_activity_description: 'Customer asked for a call back.',
+    last_activity_at: timestamp,
+    last_activity_type: 'Call',
+    last_activity_by: 'Previous Agent',
+    updated_at: '2026-10-19T08:00:00Z'
+  };
+  const app = screen(undefined, [noEvent, actual]);
+  app.load();
+  const html = app.render();
+  const row = id => [...html.matchAll(/<tr\b[^>]*data-followup-module-open="([^"]+)"[^>]*>[\s\S]*?<\/tr>/g)].find(match => match[1] === id)?.[0] || '';
+  assert.match(row('no-event'), /data-label="Last Activity Date">-<\/td>/);
+  assert.match(row('no-event'), /data-label="Last Activity"><span[^>]*>No activity yet<\/span>/);
+  assert.doesNotMatch(row('no-event'), /<time|Plan a future call/);
+  assert.match(row('actual-event'), /data-label="Last Activity Date"><time datetime="2026-10-18T08:00:00\.000Z"/);
+  assert.match(row('actual-event'), /Customer asked for a call back\./);
+  assert.ok(html.indexOf('data-followup-module-open="no-event"') < html.indexOf('data-followup-module-open="actual-event"'));
 });
 
 test('search keeps keyboard focus and selection while filtering customer rows', () => {
@@ -716,8 +756,9 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.match(html, /followup-command-summary/);
   assert.match(html, /Follow-up command center/);
   assert.equal((html.match(/followup-command-summary/g) || []).length, 1);
-  assert.match(html, /Salesperson portal report/i);
-  assert.match(html, /<h2>Follow-up command center<\/h2>/);
+  assert.doesNotMatch(html, /Salesperson portal(?: follow-up)? report|followup-command-eyebrow/i);
+  assert.match(html, /aria-labelledby="followup-command-title"/);
+  assert.match(html, /<h2 id="followup-command-title">Follow-up command center<\/h2>/);
   assert.match(html, /Review overdue and upcoming work by date, task, priority, status, and city\./);
   const hero = html.slice(html.indexOf('followup-command-summary'), html.indexOf('followup-registry-card'));
   assert.equal((hero.match(/data-followup-module-hero-date=/g) || []).length, 4);
@@ -726,9 +767,17 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.match(hero, /data-followup-module-clear/);
   assert.ok(html.indexOf('followup-command-summary') < html.indexOf('followup-registry-card'));
   for (const label of ['All follow-ups', 'Overdue', 'Today', 'Tomorrow']) assert.match(html, new RegExp(`>${label}<`));
-  assert.match(html, /data-followup-module-task-group="Call"/);
-  assert.match(html, /data-followup-module-task-group="Meeting"/);
-  assert.match(html, /data-followup-module-task-group="Message"/);
+  const recentFilter = html.match(/<select[^>]*data-followup-module-recent-task-type[^>]*>[\s\S]*?<\/select>/)?.[0];
+  const nextFilter = html.match(/<select[^>]*data-followup-module-next-task-type[^>]*>[\s\S]*?<\/select>/)?.[0];
+  assert.ok(recentFilter);
+  assert.ok(nextFilter);
+  for (const task of ['Call', 'Meeting', 'Message']) {
+    assert.match(recentFilter, new RegExp(`value="${task}"`));
+    assert.match(nextFilter, new RegExp(`value="${task}"`));
+  }
+  assert.match(recentFilter, /value="Closed Won"/);
+  assert.doesNotMatch(nextFilter, /Closed Won|Not Interested/);
+  assert.doesNotMatch(html, /data-followup-module-task-group/);
   assert.match(html, /data-followup-module-status-filter/);
   assert.match(html, />All statuses</);
   assert.doesNotMatch(html, />All clients<|data-followup-module-client-type/);
@@ -744,6 +793,62 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.doesNotMatch(html, /Completion rate/);
   assert.doesNotMatch(html, /data-followup-module-calendar-toggle/);
   assert.doesNotMatch(html, />Calendar view</);
+});
+
+test('Follow-ups command center has one accessible title and preserves scoped date cards for every sales role', () => {
+  const app = screen();
+  app.state.followups.meta = { total: 19, summary: { all: 19, overdue: 7, today: 3, tomorrow: 5 } };
+  app.state.followupModule.date = 'today';
+  const roles = {
+    SALES_AGENT: 'My follow-up report',
+    SALES_MANAGER: 'Manager-level report',
+    PROJECT_MANAGER: 'Manager-level report',
+    SUPER_ADMIN: 'Admin-level report'
+  };
+  for (const [role, scope] of Object.entries(roles)) {
+    app.state.role = role;
+    const html = app.render();
+    const hero = html.match(/<section class="card followup-command-summary"[^>]*>[\s\S]*?<\/section>/)?.[0];
+    assert.ok(hero, `${role} should have the command center`);
+    assert.match(hero, /aria-labelledby="followup-command-title"/);
+    assert.equal((hero.match(/id="followup-command-title"/g) || []).length, 1);
+    assert.match(hero, /<h2 id="followup-command-title">Follow-up command center<\/h2>/);
+    assert.doesNotMatch(hero, /Salesperson portal(?: follow-up)? report|followup-command-eyebrow/i);
+    assert.match(hero, new RegExp(`<span class="followup-command-scope">${scope}<\\/span>`));
+    assert.match(hero, /data-followup-module-clear>Clear filters<\/button>/);
+    assert.deepEqual(Array.from(hero.matchAll(/data-followup-module-hero-date="([^"]+)" aria-pressed="([^"]+)"><span>[^<]*<\/span><small>[^<]*<\/small><strong>(\d+)<\/strong>/g), match => match.slice(1)), [
+      ['all', 'false', '19'], ['overdue', 'false', '7'], ['today', 'true', '3'], ['tomorrow', 'false', '5']
+    ]);
+  }
+});
+
+test('Recent and Next Task list selects keep independent query state and reset the page', () => {
+  const app = screen(undefined, [
+    { ...reminder('Recorded call', '2026-10-20'), recorded_task_type: 'Call', pending_task_type: 'Message' },
+    { ...reminder('Recorded meeting', '2026-10-20'), recorded_task_type: 'Meeting', pending_task_type: 'Call' },
+    { ...reminder('Planned message only', '2026-10-20'), recorded_task_type: '', pending_task_type: 'Message' }
+  ]);
+  const filters = app.state.followupModule;
+  assert.match(app.render(), /Not recorded/);
+  filters.pagination.page = 2;
+  app.changeTaskFilter('recent', 'Call');
+  assert.equal(filters.recentTaskType, 'Call');
+  assert.equal(filters.pagination.page, 1);
+  assert.equal(app.state.followups.meta.total, 1);
+  app.changeTaskFilter('next', 'Message');
+  assert.equal(filters.recentTaskType, 'Call');
+  assert.equal(filters.nextTaskType, 'Message');
+  assert.equal(app.state.followups.meta.total, 1);
+  app.changeTaskFilter('recent', '');
+  assert.equal(filters.recentTaskType, '');
+  assert.equal(filters.nextTaskType, 'Message');
+  assert.equal(app.state.followups.meta.total, 2);
+  app.changeTaskFilter('next', 'Closed Won');
+  assert.equal(filters.nextTaskType, 'Message', 'terminal next type must not be accepted');
+  app.clearFollowupFilters();
+  assert.equal(filters.recentTaskType, '');
+  assert.equal(filters.nextTaskType, '');
+  assert.equal(app.state.followups.meta.total, 3);
 });
 
 test('retired client type and lead status filters never exclude otherwise eligible follow-ups', () => {
@@ -893,7 +998,7 @@ test('closed follow-ups are read-only and never expose a Task Centre Save that t
   const html = app.drawer();
   assert.match(html, /Closed task/);
   assert.match(html, /closed and preserved in History/);
-  assert.match(html, /Use \+ New Customer Follow-up/);
+  assert.match(html, /Use \+ New Client Follow-up/);
   assert.doesNotMatch(html, /id="followup-module-recent-form"|id="followup-module-reschedule-form"/);
   assert.doesNotMatch(html, /data-followup-module-save-task-centre/);
   assert.doesNotMatch(html, /Saving opens the next permitted contact/);
@@ -1419,20 +1524,20 @@ test('follow-up drawer assets share a fresh progressive-disclosure cache version
   assert.match(index, /features\/follow-ups\/followups-module\.js\?[^"']*next-task-copy=20261215-1/, 'followups-module.js must be cache-busted after removing redundant Next Task copy');
 });
 
-test('New Customer Follow-up selects a permitted customer and saves a validated task without a misleading temperature control', async () => {
+test('New Client Follow-up selects a permitted customer and saves a validated task without a misleading temperature control', async () => {
   const app = screen();
   app.state.authUser = { id: 'agent' };
   app.state.customers = { items: [
     { id: 'new-customer', full_name: 'New Customer', phone: '0300-1234567', assigned_agent_id: 'agent' },
     { id: 'other-customer', full_name: 'Other Customer', assigned_agent_id: 'another-agent' }
   ] };
-  assert.match(app.render(), /data-followup-module-create>\+ New Customer Follow-up/);
+  assert.match(app.render(), /data-followup-module-create>\+ New Client Follow-up/);
   app.clickCreate();
   assert.equal(app.state.drawer, 'create-followup');
   const form = app.drawer();
-  assert.match(form, /<h2 id="followup-create-drawer-title">New Customer Follow-up<\/h2>/);
+  assert.match(form, /<h2 id="followup-create-drawer-title">New Client Follow-up<\/h2>/);
   assert.match(form, /<select name="customer_id" required>/);
-  assert.match(form, /<option value="">Choose a customer<\/option>/);
+  assert.match(form, /<option value="">Choose a client<\/option>/);
   assert.match(form, /value="new-customer"\s*>New Customer/);
   assert.doesNotMatch(form, /value="other-customer"/);
   assert.match(form, /data-followup-simplified-next="false"/);
@@ -1453,7 +1558,7 @@ test('New Customer Follow-up selects a permitted customer and saves a validated 
   assert.equal(app.state.drawer, null);
 });
 
-test('New Customer Follow-up blocks a neutral task and keeps API errors inside the drawer', async () => {
+test('New Client Follow-up blocks a neutral task and keeps API errors inside the drawer', async () => {
   const app = screen();
   app.state.drawer = 'create-followup';
   const neutral = { customer_id: 'customer', note: 'Keep this draft.', next_due_date: '2026-10-20', next_due_time: '14:30', task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: '', task_channel: '', task_outcome: '' };
@@ -1526,7 +1631,7 @@ test('All Leads Add Task opens an editable Recent and Next Task Centre without i
   let html = app.drawer();
   assert.equal(app.state.drawer, 'create-followup');
   assert.match(html, /<h2 id="followup-create-drawer-title">Selected Lead<\/h2>/);
-  assert.doesNotMatch(html, /Choose a customer/);
+  assert.doesNotMatch(html, /Choose a client/);
   assert.match(html, /data-followup-task-section="recent"/);
   assert.match(html, /id="followup-module-recent-form"/);
   assert.match(html, /id="followup-module-reschedule-form"/);
@@ -1739,7 +1844,7 @@ test('Client follow-up composer remains a customer form when its customer has a 
   app.state.authUser = { id: 'agent' };
   app.window.openFollowupComposer({ lead_id: 'lead-1', customer_id: 'customer-1' });
   const html = app.drawer();
-  assert.match(html, /New Customer Follow-up/);
+  assert.match(html, /New Client Follow-up/);
   assert.match(html, /<select name="customer_id" required>/);
   assert.match(html, /value="customer-1" selected/);
   assert.doesNotMatch(html, /Plan the first next task for this lead/);
@@ -1996,7 +2101,7 @@ test('unsaved-changes confirmation can save atomically and clean drawers close i
   assert.equal(clean.discardPrompt.hidden, true);
 });
 
-test('New Customer Follow-up drafts use the same unsaved-changes protection', () => {
+test('New Client Follow-up drafts use the same unsaved-changes protection', () => {
   const app = screen();
   app.state.drawer = 'create-followup';
   const form = app.configureCreateForm({

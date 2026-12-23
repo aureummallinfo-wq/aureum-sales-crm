@@ -224,12 +224,63 @@
       ${contacted ? '<input type="hidden" name="customer_contacted" value="true" />' : '<div class="form-field"><label>Activity type<select name="customer_contacted"><option value="false">Internal note</option><option value="true">Customer contacted</option></select></label></div>'}
       <div class="form-grid"><div class="form-field"><label>Next contact<select name="next_followup_days" data-next-contact><option value="today">Later today</option><option value="1">Tomorrow</option><option value="2" selected>In 2 days</option><option value="3">In 3 days</option><option value="5">In 5 days</option><option value="7">In 7 days</option><option value="10">In 10 days</option><option value="custom">Choose a date</option><option value="none">No next follow-up</option></select></label></div><div class="form-field" data-next-contact-time><label>Time (Pakistan)<input name="next_due_time" type="time" value="10:00" required /></label></div><div class="form-field" data-next-contact-date hidden><label>Next contact date<input name="next_due_date" type="date" disabled /></label></div></div>`;
   }
+  // Record creation/edit timestamps and scheduled task remarks are not proof
+  // of recorded customer activity. Keep history and the task editor unchanged.
+  const emptyActivityDescriptions = new Set([
+    '', '-', '—', 'no activity', 'no activity yet', 'no activity recorded',
+    'no activity has been recorded yet', 'no customer activity has been recorded yet',
+    'none', 'not available'
+  ]);
+  const activityText = value => {
+    const text = typeof value === 'string' ? value.trim() : '';
+    return emptyActivityDescriptions.has(text.replace(/[.!]+$/, '').toLowerCase()) ? '' : text;
+  };
+  const activityInstant = value => {
+    // An API activity timestamp must identify an instant, not a bare local
+    // calendar date or an unqualified local time.
+    if (!(value instanceof Date) && (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(value.trim()))) return null;
+    const instant = new Date(value);
+    return Number.isFinite(instant.getTime()) ? instant : null;
+  };
+  function activityDetails(item = {}) {
+    const description = activityText(item.last_activity_description) || activityText(item.last_activity);
+    const type = activityText(item.last_activity_type);
+    const actor = activityText(item.last_activity_by);
+    let instant = activityInstant(item.last_activity_at);
+    const completed = activityInstant(item.completed_at);
+    // A matching recorded completion also corroborates genuine historic task
+    // activity; the completion time is never used as a substitute timestamp.
+    const explicitEvent = Boolean(type || actor || item.last_activity_user_id || (description && completed && instant && completed.getTime() === instant.getTime()));
+    const updated = activityInstant(item.updated_at);
+    const created = activityInstant(item.created_at);
+    const genericTimestamp = Boolean(instant && [updated, created].some(value => value && value.getTime() === instant.getTime()));
+    const scheduledTask = Boolean(item.due_date || item.due_time || item.follow_up_type || item.task_type)
+      && ['pending', 'overdue', 'rescheduled', 'missed', 'scheduled'].includes(String(item.lifecycle_status || item.status || '').trim().toLowerCase())
+      && !item.completed_at;
+    const plannedRemark = scheduledTask && !explicitEvent && (!instant || genericTimestamp)
+      && description && description === activityText(item.notes);
+    if ((!description && !explicitEvent) || plannedRemark) {
+      return { hasActivity: false, description: 'No activity yet', actor: '', time: '', timestamp: null };
+    }
+    // Some legacy API serializers copy a generic timestamp into last_activity_at.
+    // Without an event-identifying type/actor, do not label that timestamp as work.
+    if (genericTimestamp && !explicitEvent) instant = null;
+    const time = instant
+      ? (window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(instant) : instant.toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true }))
+      : '';
+    return {
+      hasActivity: true,
+      description: description || type || 'Activity recorded',
+      actor,
+      time,
+      timestamp: instant ? instant.getTime() : null
+    };
+  }
   function activity(item, { dateTimeOnly = false } = {}) {
-    const description = item.last_activity_description || item.last_activity || 'No activity yet';
-    const instant = item.last_activity_at ? new Date(item.last_activity_at) : null;
-    const time = instant && Number.isFinite(instant.getTime()) ? (window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(instant) : instant.toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true })) : '';
-    if (dateTimeOnly) return time ? `<time datetime="${escape(instant.toISOString())}">${escape(time)}</time>` : '-';
-    return `<div class="followup-latest-response">${escape(description)}</div><div class="person-meta">${escape([item.last_activity_by, time].filter(Boolean).join(' | '))}</div>`;
+    const details = activityDetails(item);
+    if (dateTimeOnly) return details.time && details.timestamp !== null ? `<time datetime="${escape(new Date(details.timestamp).toISOString())}">${escape(details.time)}</time>` : '-';
+    const metadata = [details.actor, details.time].filter(Boolean).join(' | ');
+    return `<div class="followup-latest-response">${escape(details.description)}</div>${metadata ? `<div class="person-meta">${escape(metadata)}</div>` : ''}`;
   }
   function noteFields() {
     return `<div class="form-field"><label>Note<textarea name="note" rows="4" maxlength="2000" required placeholder="Add a useful detail about this customer."></textarea></label></div>${noteTemplateMarkup()}<input type="hidden" name="customer_contacted" value="false" /><input type="hidden" name="next_followup_days" value="none" />`;
@@ -507,5 +558,36 @@
     setScheduleFields(form, next.date, next.time);
     form?.querySelectorAll('[data-followup-quick]').forEach(item => item.classList.toggle('is-selected', item === button));
   });
-  window.AureumFollowUpNoteUI = { fields, activity, noteFields, scheduleFields, taskFields, noteEditor, normalizeTaskNote, legacyType, workflowGroups };
+  // The status drawer follows the same closure definition as the API. An
+  // Invalid/active status never receives a previously typed closure reason.
+  const closingStatus = status => window.AureumCRMStatusTags?.isClosingStatus?.(status) ?? ['Not Interested', 'Closed Won'].includes(status);
+  const closureReasonPlaceholder = status => `Closure reason (default: ${status})`;
+  const closureReasonHint = status => `${status} closes this opportunity and cancels its pending follow-ups. Choose an active status to reactivate; cancelled follow-ups stay cancelled.`;
+  function closureReasonField(status) {
+    const visible = closingStatus(status);
+    return `<input name="closure_reason" maxlength="1000" aria-label="Closure reason (optional)" placeholder="${visible ? escape(closureReasonPlaceholder(status)) : 'Closure reason'}"${visible ? '' : ' hidden disabled'} />`;
+  }
+  function closureReasonHintField(status) {
+    const visible = closingStatus(status);
+    return `<p class="form-hint" data-closure-reason-hint${visible ? '' : ' hidden'}>${visible ? escape(closureReasonHint(status)) : ''}</p>`;
+  }
+  function syncClosureReason(form, status) {
+    const input = form.querySelector('[name="closure_reason"]');
+    if (!input) return;
+    const visible = closingStatus(status);
+    input.value = '';
+    input.hidden = !visible;
+    input.disabled = !visible;
+    input.placeholder = visible ? closureReasonPlaceholder(status) : 'Closure reason';
+    const hint = form.querySelector('[data-closure-reason-hint]');
+    if (hint) { hint.hidden = !visible; hint.textContent = visible ? closureReasonHint(status) : ''; }
+  }
+  function statusChangePayload(data) {
+    const payload = { ...data };
+    const reason = String(payload.closure_reason || '').trim();
+    if (closingStatus(payload.status) && reason) payload.closure_reason = reason;
+    else delete payload.closure_reason;
+    return payload;
+  }
+  window.AureumFollowUpNoteUI = { fields, activity, activityDetails, noteFields, scheduleFields, taskFields, noteEditor, normalizeTaskNote, legacyType, workflowGroups, closureReasonField, closureReasonHintField, syncClosureReason, statusChangePayload };
 }());

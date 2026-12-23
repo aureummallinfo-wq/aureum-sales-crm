@@ -55,7 +55,7 @@
     const tab = state.settingsTab || 'company'; let body = renderCompanyModule9();
     if (tab === 'crm') body = renderCrmModule9();
     if (tab === 'permissions') body = renderPermissionsModule9();
-    if (tab === 'statuses') body = `<div class="grid grid-2">${settingsCollection('lead-statuses', 'Lead statuses', 'Use disable instead of deleting values used by history.', state.settings.statuses, { color: true })}${settingsCollection('customer-statuses', 'Customer statuses', 'Use the final relationship lifecycle for customer records; disable values instead of deleting history.', state.settings.customerStatuses, { color: true })}${settingsCollection('lead-tags', 'Lead tags', 'Keep client context consistent across the pipeline.', state.settings.tags, { color: true })}</div>`;
+    if (tab === 'statuses') body = `<div class="grid grid-2">${settingsCollection('lead-statuses', 'Lead statuses', 'Use disable instead of deleting values used by history.', state.settings.statuses, { color: true })}${settingsCollection('customer-statuses', 'Client statuses', 'Use the final relationship lifecycle for client records; disable values instead of deleting history.', state.settings.customerStatuses, { color: true })}${settingsCollection('lead-tags', 'Lead tags', 'Keep client context consistent across the pipeline.', state.settings.tags, { color: true })}</div>`;
     if (tab === 'sources') body = settingsCollection('lead-sources', 'Lead sources', 'Maintain the channels used by reporting.', state.settings.sources);
     if (tab === 'notifications') body = renderNotificationModule9();
     if (tab === 'app-releases') body = renderAppReleaseModule9();

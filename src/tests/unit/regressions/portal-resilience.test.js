@@ -9,12 +9,12 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const response = (status, body) => ({ status, ok: status >= 200 && status < 300, headers: new Headers(), json: async () => body });
 
 function portal(fetch, { timeout = setTimeout } = {}) {
-  const app = { innerHTML: '' };
+  const app = { innerHTML: '', sidebarSyncCalls: 0 };
   const context = vm.createContext({
     console: { error() {} }, AbortController, URLSearchParams, fetch,
     window: { location: { pathname: '/follow-ups' }, setTimeout: timeout, clearTimeout, history: { replaceState() {} } },
     document: { querySelector: () => app, addEventListener() {} },
-    bind() {}, ensureUsersEvents() {}, canAccess: () => true,
+    bind() {}, syncSidebarCollapsedDom() { app.sidebarSyncCalls++; }, ensureUsersEvents() {}, canAccess: () => true,
     layout: content => `<nav>Sidebar stays available</nav>${content}`,
     renderLogin: () => '<form>Sign in</form>', renderFollowups: () => '<p>Follow-ups loaded</p>',
     loadFollowups() {}
@@ -45,6 +45,7 @@ test('a failing screen and dashboard renderer cannot take down Customers or the 
   state.screen = 'customers';
   context.render();
   assert.match(app.innerHTML, /Healthy customers/);
+  assert.equal(app.sidebarSyncCalls, 2, 'each authenticated render initializes the sidebar');
   assert.equal(dashboardCalls, 0, 'inactive screens must never execute');
 });
 
@@ -71,6 +72,7 @@ test('a session-check outage shows recovery and retry restores the same requeste
   assert.equal(state.authUser.id, 'same-session');
   assert.equal(state.screen, 'follow-ups');
   assert.match(app.innerHTML, /Follow-ups loaded/);
+  assert.equal(app.sidebarSyncCalls, 1, 'the recovered authenticated render initializes the sidebar');
   assert.equal(requests, 2);
 });
 

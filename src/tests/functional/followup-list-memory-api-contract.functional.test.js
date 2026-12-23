@@ -146,3 +146,44 @@ test('memory Follow-ups list keeps pagination, summary, facets, validation, and 
   assert.ok(projectManagerView.body.meta.total > 0, 'Project Manager must receive permitted team follow-ups');
   assert.ok(Array.isArray(projectManagerView.body.meta.facets.agents));
 });
+
+test('memory task type filters distinguish recorded events from pending reminders and compose independently', async t => {
+  const api = await startApiServer(t);
+  const cookie = await api.login('adan@aureum.com');
+  const request = (route, method = 'GET', body) => api.request(route, { method, headers: { cookie, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  const lead = await request('/api/leads', 'POST', { full_name: 'Distinct Task Filter Fixture', phone: '+923104298763', city: 'Lahore', interested_in: 'Commercial', tags: ['Contacted'] });
+  assert.equal(lead.response.status, 201, lead.text);
+  const scheduled = await request('/api/follow-ups', 'POST', { customer_id: lead.body.data.customer_id, assigned_agent_id: 'usr_003', follow_up_type: 'Call', priority: 'Medium', due_date: '2099-12-20', due_time: '12:00', notes: 'Planned only' });
+  assert.equal(scheduled.response.status, 201, scheduled.text);
+  const id = scheduled.body.data.id;
+  const list = async filters => {
+    const result = await request('/api/follow-ups/my?page=1&pageSize=10&q=Distinct%20Task%20Filter%20Fixture&' + filters);
+    assert.equal(result.response.status, 200, result.text);
+    return result.body;
+  };
+  const planned = await list('nextTaskType=Call');
+  assert.deepEqual(planned.data.map(row => [row.id, row.recorded_task_type, row.pending_task_type]), [[id, '', 'Call']]);
+  assert.equal((await list('recentTaskType=Call')).meta.total, 0);
+  const saved = await request(`/api/follow-ups/${id}/task-centre`, 'PATCH', {
+    recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', notes: 'Recorded call.' },
+    next: { task_type: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Sent', notes: 'Pending message.', due_date: '2099-12-21', due_time: '14:30' }
+  });
+  assert.equal(saved.response.status, 200, saved.text);
+  const matched = await list('recentTaskType=Call&nextTaskType=Message');
+  assert.deepEqual(matched.data.map(row => [row.id, row.recorded_task_type, row.pending_task_type]), [[id, 'Call', 'Message']]);
+  assert.equal(matched.meta.summary.all, 1);
+  assert.equal((await list('recentTaskType=Message')).meta.total, 0);
+  assert.equal((await list('nextTaskType=Call')).meta.total, 0);
+  assert.equal((await list('taskGroup=Call')).meta.total, 1);
+  assert.equal((await list('taskGroup=Message')).meta.total, 1);
+  assert.equal((await list('recentTaskType=Call&nextTaskType=Message&date=today')).meta.summary.all, 1);
+  assert.ok(matched.meta.facets.recentTaskTypes.some(facet => facet.value === 'Call'));
+  assert.ok(matched.meta.facets.nextTaskTypes.some(facet => facet.value === 'Message'));
+  assert.equal((await request('/api/follow-ups/my?page=1&pageSize=10&nextTaskType=Closed%20Won')).response.status, 422);
+  assert.equal((await request('/api/follow-ups/my?page=1&pageSize=10&nextTaskType=SMS')).response.status, 422);
+  assert.equal((await request('/api/follow-ups/my?page=1&pageSize=10&recentTaskType=Connected')).response.status, 422);
+  const completed = await request(`/api/follow-ups/${id}/complete`, 'PATCH', { completion_note: 'Completed' });
+  assert.equal(completed.response.status, 200, completed.text);
+  assert.equal((await list('nextTaskType=Message')).meta.total, 0);
+  assert.equal((await list('recentTaskType=Call')).meta.total, 1);
+});

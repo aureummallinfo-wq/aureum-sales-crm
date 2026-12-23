@@ -22,7 +22,7 @@ state.dashboardAgentFilter = priorAgentFilter === '*' ? ['*'] : Array.isArray(pr
 const dashboardRoleConfig = {
   SUPER_ADMIN: { role: 'super_admin', scope: 'company', scopeLabel: 'Company-wide data', welcome: 'Welcome back, Super Admin', welcomeCopy: 'Track company-wide leads, follow-ups, users, and sales performance.', quickActions: [['add-lead', 'Add New Lead'], ['leads', 'View All Leads'], ['reports', 'View Reports'], ['agents', 'Manage Users'], ['follow-ups', 'View Follow-ups']] },
   SALES_MANAGER: { role: 'sales_manager', scope: 'team', scopeLabel: 'Team data', welcome: 'Welcome back, Sales Manager', welcomeCopy: 'Monitor team leads, follow-ups, users, and sales progress.', quickActions: [['add-lead', 'Add New Lead'], ['leads', 'View All Leads'], ['follow-ups', 'View Follow-ups'], ['reports', 'View Reports'], ['agents', 'View Users']] },
-  SALES_AGENT: { role: 'sales_agent', scope: 'own', scopeLabel: 'My data only', welcome: 'Welcome back, Sales Executive', welcomeCopy: 'Manage your assigned leads, customers, and follow-ups for today.', quickActions: [['add-lead', 'Add New Lead'], ['my-leads', 'View My Leads'], ['follow-ups', 'View Follow-ups'], ['customers', 'Open Customers']] },
+  SALES_AGENT: { role: 'sales_agent', scope: 'own', scopeLabel: 'My data only', welcome: 'Welcome back, Sales Executive', welcomeCopy: 'Manage your assigned leads, clients, and follow-ups for today.', quickActions: [['add-lead', 'Add New Lead'], ['my-leads', 'View My Leads'], ['follow-ups', 'View Follow-ups'], ['customers', 'Open Clients']] },
   HR: { role: 'hr', scope: 'people', scopeLabel: 'People operations overview', welcome: 'Welcome back, HR', welcomeCopy: 'Coordinate internal tasks and staff support without accessing sales records.', quickActions: [['tasks', 'Open Tasks'], ['my-account', 'My Account']] },
   // Project Managers use the same operational dashboard scope as Sales
   // Managers. The role identity stays distinct for audit/reporting, while
@@ -47,7 +47,7 @@ function dashboardNumber(value, fallback = 0) { const number = Number(value); re
 function dashboardSafeArray(value) { return Array.isArray(value) ? value : []; }
 function dashboardValue(record, keys, fallback) { const source = record && typeof record === 'object' ? record : {}; for (const key of keys) { if (source[key] !== null && source[key] !== undefined && String(source[key]).trim() !== '') return source[key]; } return fallback; }
 function dashboardLeadName(record) { return dashboardSafeString(dashboardValue(record, ['leadName', 'lead_name', 'name', 'customerName', 'customer_name', 'fullName', 'full_name'], null), 'Unknown Lead'); }
-function dashboardCustomerName(record) { return dashboardSafeString(dashboardValue(record, ['customerName', 'customer_name', 'name', 'fullName', 'full_name'], null), 'Unknown Customer'); }
+function dashboardCustomerName(record) { return dashboardSafeString(dashboardValue(record, ['customerName', 'customer_name', 'name', 'fullName', 'full_name'], null), 'Unknown Client'); }
 function dashboardAgentName(record) { return dashboardSafeString(dashboardValue(record, ['agentName', 'agent_name', 'assignedAgent', 'assigned_agent', 'assignedTo', 'assigned_to', 'agent'], null), 'Unassigned'); }
 function dashboardInitials(value, fallback = 'UL') { const name = dashboardSafeString(value, ''); if (!name) return fallback; const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map(part => part[0]?.toUpperCase()).join(''); return initials || fallback; }
 function dashboardRecordStatus(record) { return dashboardSafeString(dashboardValue(record, ['status', 'state', 'leadStatus', 'lead_status'], null), 'Unknown'); }
@@ -84,7 +84,7 @@ function dashboardSummaryKpis(summary, role) {
     ['my-hot-leads', 'My Hot Leads', summary.myHotLeads ?? summary.hotLeads, 'High purchase intent', 'warning'],
     ['my-follow-ups', 'My Follow-ups Today', summary.myFollowUpsToday ?? summary.followUpsDue, 'Scheduled touchpoints', 'default'],
     ['my-overdue', 'My Overdue Follow-ups', summary.myOverdueFollowUps ?? summary.overdueFollowUps, 'Needs recovery', 'danger'],
-    ['my-customers', 'My Customers', summary.myCustomers ?? summary.activeCustomers, 'Assigned relationships', 'success'],
+    ['my-customers', 'My Clients', summary.myCustomers ?? summary.activeCustomers, 'Assigned relationships', 'success'],
     ['my-closed-deals', 'My Closed Deals', summary.myClosedDeals ?? summary.closedDeals, 'Won opportunities', 'gold']
   ] : [
     ['total-leads', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Leads' : 'Total Leads', summary.totalLeads, ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Visible team pipeline' : 'All active CRM leads', 'gold'],
@@ -92,7 +92,7 @@ function dashboardSummaryKpis(summary, role) {
     ['hot-leads', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Hot Team Leads' : 'Hot Leads', summary.hotLeads, 'High purchase intent', 'warning'],
     ['follow-ups-due', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Follow-ups Due' : 'Follow-ups Due', summary.followUpsDue, 'Scheduled touchpoints', 'default'],
     ['overdue-follow-ups', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Overdue Follow-ups' : 'Overdue Follow-ups', summary.overdueFollowUps, 'Action required', 'danger'],
-    ['active-customers', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Customers' : 'Total Customers', summary.totalCustomers ?? summary.activeCustomers, 'All customer records', 'success'],
+    ['active-customers', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Clients' : 'Total Clients', summary.totalCustomers ?? summary.activeCustomers, 'All client records', 'success'],
     ['closed-deals', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Closed Deals' : 'Closed Deals', summary.closedDeals, summary.bookingVolume || 'Won opportunities', 'gold'],
     ['conversion-rate', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Conversion Rate' : 'Conversion Rate', `${dashboardNumber(summary.conversionRate).toFixed(1)}%`, 'Pipeline efficiency', 'success']
   ];
@@ -319,7 +319,9 @@ function dashboardFollowUpDueLabel(item) {
 }
 function dashboardTodayFollowUps(items) { items = dashboardSafeArray(items); if (!items.length) { const range = dashboardDateRangeLabel(); return `<div class="dashboard-empty">${range === 'Today' ? 'No follow-ups due today.' : `No follow-ups found for ${range.toLowerCase()}.`}</div>`; } return `<div class="dashboard-followup-list">${items.slice(0, 6).map(item => { const status = dashboardRecordStatus(item); const id = dashboardSafeString(item?.id, ''); const customer = dashboardCustomerName(item); const due = dashboardFollowUpDueLabel(item); return `<div class="dashboard-followup-row ${status === 'Overdue' ? 'is-overdue' : ''}" ${id ? `data-dashboard-followup-open="${dashboardEscape(id)}" role="button" tabindex="0" aria-label="Open follow-up for ${dashboardEscape(customer)} due ${dashboardEscape(due)}"` : ''}><div class="dashboard-followup-time">${dashboardEscape(due)}</div><div class="dashboard-followup-main"><strong>${dashboardEscape(customer)}</strong><span>${dashboardEscape(dashboardSafeString(item?.followUpType))} · ${dashboardEscape(dashboardAgentName(item))}</span></div><div>${badge(status)}</div></div>`; }).join('')}</div>`; }
 
-function dashboardQuickActions(actions) { return `<div class="dashboard-quick-actions">${actions.map(([screen, label], index) => `<button class="btn ${index === 0 ? 'btn-gold' : 'btn-secondary'}" data-screen="${screen}">${dashboardEscape(label)} ${icons.arrow}</button>`).join('')}</div>`; }
+function dashboardQuickActions(actions) {
+  return `<div class="dashboard-quick-actions" data-dashboard-action-count="${actions.length}" role="group" aria-label="Quick actions">${actions.map(([screen, label], index) => `<button type="button" class="btn ${index === 0 ? 'btn-gold' : 'btn-secondary'}" data-screen="${screen}"><span class="dashboard-action-label">${dashboardEscape(label)}</span><span class="dashboard-action-arrow" aria-hidden="true">${icons.arrow}</span></button>`).join('')}</div>`;
+}
 
 function dashboardNavigateFromKpi(element) {
   const screen = element.dataset.dashboardKpiScreen; const filter = element.dataset.dashboardKpiFilter || '';

@@ -179,4 +179,28 @@ test('follow-up pages expose stable database totals, complete facets, and comput
   assert.deepEqual(contactedStatusResult.rows.map(row => [row.id, row.lifecycle_status, row.status]), [
     ['followup-002', 'Rescheduled', 'Contacted']
   ]);
+
+  // A scheduled row containing task_type is not a recorded activity. Add
+  // a real event, a later generic update and an independent future type.
+  const [canonical] = await sql.query("SELECT * FROM crm.follow_ups WHERE workspace_id=$1 AND legacy_id='followup-000'", [workspace.id]);
+  await sql.query("UPDATE crm.follow_ups SET follow_up_type='Message',metadata='{\"task_type\":\"Call\",\"next_task_type\":\"Message\"}'::jsonb WHERE id=$1", [canonical.id]);
+  await sql.query("INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description,created_at) VALUES ($1,$2,'Meeting','Older meeting',now()-interval '2 days'),($1,$2,'Call','Recorded call',now()-interval '1 day'),($1,$2,'Follow-up updated','Generic update',now())", [canonical.id, canonical.assigned_agent_id]);
+  // A completed duplicate must not replace the preferred open reminder
+  // merely because its older recorded type matches the filter.
+  const [older] = await sql.query(`INSERT INTO crm.follow_ups (workspace_id,legacy_id,lead_id,customer_id,assigned_agent_id,assigned_team_id,follow_up_type,due_at,priority,status,completed_at)
+    VALUES ($1,'older-duplicate',$2,$3,$4,$5,'Meeting',$6,'Medium','Completed',now()) RETURNING id`,
+    [workspace.id,canonical.lead_id,canonical.customer_id,canonical.assigned_agent_id,canonical.assigned_team_id,dueAt(-3)]);
+  await sql.query("INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description) VALUES ($1,$2,'Meeting','Older duplicate activity')", [older.id,canonical.assigned_agent_id]);
+  const matched = await page(1, { recentTaskType: 'Call', nextTaskType: 'Message' });
+  assert.deepEqual(matched.rows.map(row => [row.id,row.recorded_task_type,row.pending_task_type]), [['followup-000','Call','Message']]);
+  assert.equal(matched.meta.total, 1);
+  assert.equal(matched.meta.summary.all, 1);
+  assert.equal((await page(1, { recentTaskType: 'Meeting' })).meta.total, 0);
+  assert.equal((await page(1, { recentTaskType: 'Call', nextTaskType: 'Call' })).meta.total, 0);
+  assert.equal((await page(1, { recentTaskType: 'Call', dateFilter: 'today' })).meta.summary.all, 1);
+  assert.equal((await page(1, { recentTaskType: 'Call', dateFilter: 'today' })).meta.total, 0);
+  assert.deepEqual(matched.meta.facets.recentTaskTypes, [{ value: 'Call', label: 'Call', count: 1 }]);
+  assert.ok((await page(1, { taskGroup: 'Call', recentTaskType: 'Call' })).rows.some(row => row.id === 'followup-000'));
+  assert.ok((await page(1, { taskGroup: 'Message', recentTaskType: 'Call' })).rows.some(row => row.id === 'followup-000'));
+  assert.equal((await page(1, { nextTaskType: 'Message', status: 'Completed' })).meta.total, 0, 'Completed reminders are not pending');
 });

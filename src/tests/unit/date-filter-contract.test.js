@@ -43,8 +43,10 @@ test('date filters propagate to both relational and fallback data paths', () => 
   assert.match(repository, /l\.created_at AT TIME ZONE 'Asia\/Karachi'/);
   assert.match(repository, /c\.created_at AT TIME ZONE 'Asia\/Karachi'/);
   assert.match(repository, /t\.due_at AT TIME ZONE 'Asia\/Karachi'/);
-  assert.match(fallback, /filterDateInRange\(lead\.created_at/);
-  assert.match(fallback, /filterDateInRange\(customer\.created_at/);
+  assert.match(fallback, /lead\.received_at \|\| lead\.created_at/);
+  assert.match(fallback, /filterDateInRange\(leadDate\(lead\), dateFrom, dateTo\)/);
+  assert.match(fallback, /lead\?\.received_at \|\| lead\?\.created_at \|\| customer\.created_at/);
+  assert.match(fallback, /filterDateInRange\(dateValue\(customer\), dateFrom, dateTo\)/);
   assert.match(fallback, /filterDateInRange\(target\.created_at/);
   assert.match(relational, /dateInRange\(item\.created_at,dateFrom,dateTo\)/);
 });
