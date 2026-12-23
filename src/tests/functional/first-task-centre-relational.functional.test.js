@@ -18,7 +18,8 @@ async function fixture(t) {
     .replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', '');
   for (const name of ['002_production_crm_schema.sql', '003_workspace_settings.sql',
     '012_opportunity_closure.sql', '014_edit_saved_notes.sql',
-    '016_closed_won_followup_lifecycle.sql', '040_merge_closed_lost_into_not_interested.sql',
+    '016_closed_won_followup_lifecycle.sql', '036_lead_reassignment_acknowledgement.sql',
+    '037_meta_assignment_needs_action.sql', '040_merge_closed_lost_into_not_interested.sql',
     '043_followup_task_centre_v2.sql', '044_followup_command_receipts.sql',
     '052_first_task_centre_evidence.sql']) await db.exec(migration(name));
   const rows = rows => rows.map(row => row.updated_at ? { ...row, updated_at: new Date(row.updated_at) } : row);
@@ -47,13 +48,13 @@ async function fixture(t) {
     [workspace.id, id, `Prospect ${id}`, agent.id, team.id]);
     return lead;
   };
-  const request = async (route, body, key, user = actor) => {
+  const request = async (route, body, key, user = actor, method = 'POST') => {
     const response = {};
     const api = createRelationalApi({ repository, workspaceId: workspace.id,
       json: (_, status, payload) => { response.status = status; response.body = payload; return true; },
       readBody: async req => req.body, leadView: row => row, customerView: row => row,
       followUpView: row => row });
-    await api.handle({ method: 'POST', headers: { 'idempotency-key': key }, body }, response,
+    await api.handle({ method, headers: { 'idempotency-key': key }, body }, response,
       new URL(route, 'http://crm.test'), user);
     return response;
   };
@@ -112,6 +113,37 @@ test('relational first Call records one attempt and future task, then replays wi
   const active = await request(route, payload, 'first-second-command');
   assert.equal(active.status, 409, 'a new command must open the existing Task Centre');
   assert.equal((await sql.query('SELECT id FROM crm.follow_up_command_receipts WHERE follow_up_id=$1', [stored.id])).length, 1);
+
+  // Verify the relational registry reads actual first and subsequent Task
+  // Centre writes, rather than merely matching hand-built activity fixtures.
+  const filteredIds = async (recentTaskType, recentTaskSubtype) => (await repository.listLeads({
+    workspaceId, user: actor, recentTaskType, recentTaskSubtype
+  })).map(row => row.id);
+  const [firstActivity] = await sql.query('SELECT activity_type,metadata FROM crm.lead_activities WHERE lead_id=$1', [lead.id]);
+  assert.equal(firstActivity.activity_type, 'Call');
+  assert.equal(firstActivity.metadata.task_subtype, 'Not answered');
+  assert.deepEqual(await filteredIds('Call', 'Not answered'), ['new-prospect']);
+  assert.deepEqual(await filteredIds('Call', 'Answered'), []);
+  const updateRoute = `/api/follow-ups/${first.body.data.id}/task-centre`;
+  const update = await request(updateRoute, {
+    recent: { task_type: 'Message', task_subtype: 'WhatsApp', task_channel: 'WhatsApp', task_outcome: 'Customer replied', notes: 'Client replied.' },
+    next: NEXT, temperature: 'hot', expected_updated_at: new Date(first.body.data.updated_at).toISOString()
+  }, 'subsequent-save-001', actor, 'PATCH');
+  assert.equal(update.status, 200, JSON.stringify(update.body));
+  const [messageActivity] = await sql.query("SELECT activity_type,metadata FROM crm.lead_activities WHERE lead_id=$1 AND activity_type='Message'", [lead.id]);
+  assert.equal(messageActivity.metadata.task_channel, 'WhatsApp');
+  assert.deepEqual(await filteredIds('Message', 'WhatsApp'), ['new-prospect']);
+  assert.deepEqual(await filteredIds('Call', 'Not answered'), []);
+
+  // A separate terminal disposition is represented as an additional Meeting
+  // activity, but was never an actual recent meeting with the client.
+  const terminal = await request(updateRoute, {
+    recent: payload.recent, next: null, temperature: 'cold', expected_updated_at: new Date(update.body.data.updated_at).toISOString(),
+    terminal_disposition: { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Not Interested Client', task_outcome: 'Not Interested', notes: 'Do not schedule another task.' }
+  }, 'subsequent-terminal-001', actor, 'PATCH');
+  assert.equal(terminal.status, 200, JSON.stringify(terminal.body));
+  assert.deepEqual(await filteredIds('Call', 'Not answered'), ['new-prospect']);
+  assert.deepEqual(await filteredIds('Meeting'), []);
 });
 
 test('relational first terminal decision is history only, idempotent, and leaves no active reminder', { timeout: 60_000 }, async t => {

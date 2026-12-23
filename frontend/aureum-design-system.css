@@ -3460,6 +3460,17 @@ html[data-theme] .app-shell .customer-summary-detail.is-green {
 .registry-filter-panel .registry-filter-primary > :is(.lead-search-field,.customer-search-field) { flex: 1 1 230px; min-width: 180px; }
 .registry-filter-panel .registry-filter-primary > select,
 .registry-filter-panel .registry-filter-advanced > select { flex: 1 1 135px; min-width: 120px; max-width: 240px; }
+.registry-filter-panel .lead-workflow-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; min-width: 0; }
+.registry-filter-panel .lead-temperature-filter,
+.registry-filter-panel .lead-task-filter { display: grid; align-content: start; gap: 5px; min-width: 0; }
+.registry-filter-panel .lead-temperature-filter { flex: 2 1 410px; }
+.registry-filter-panel .lead-task-filter { flex: 1 1 150px; }
+.registry-filter-panel .lead-workflow-label { font-size: 11px; font-weight: 650; color: var(--ink); }
+.registry-filter-panel .lead-task-filter > select { box-sizing: border-box; width: 100%; min-height: 37px; }
+.registry-filter-panel .lead-task-filter > select:disabled { opacity: .6; cursor: not-allowed; }
+.registry-filter-panel .lead-temperature-filter .followup-choice-chip { min-height: 37px; padding: 7px 10px; font-size: 11px; cursor: pointer; }
+.registry-filter-panel .lead-temperature-filter .followup-choice-chip:focus-visible,
+.registry-filter-panel .lead-task-filter > select:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .registry-filter-panel .date-filter-control { display: grid; gap: 4px; flex: 1 1 150px; min-width: 135px; max-width: 240px; }
 .registry-filter-panel .date-filter-control > span { font-weight: 600; font-size: 11px; }
 .registry-filter-panel .date-filter-control > :is(select,input[type="date"]) { box-sizing: border-box; width: 100%; min-height: 37px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: inherit; font: inherit; font-size: 12px; padding: 7px 9px; }
@@ -3489,6 +3500,9 @@ html[data-theme] .app-shell .customer-summary-detail.is-green {
   .registry-filter-panel .registry-filter-primary > :is(.lead-search-field,.customer-search-field) { flex: 1 1 100%; min-width: 0; }
   .registry-filter-panel .registry-filter-primary > select,
   .registry-filter-panel .registry-filter-advanced > select { flex: 1 1 calc(50% - 9px); min-width: 0; max-width: none; }
+  .registry-filter-panel .lead-temperature-filter { flex-basis: 100%; }
+  .registry-filter-panel .lead-task-filter { flex: 1 1 calc(50% - 14px); }
+  .registry-filter-panel .lead-temperature-filter .followup-choice-chip { min-height: 40px; }
   .registry-filter-panel .date-filter-control { flex: 1 1 calc(50% - 9px); min-width: 135px; max-width: none; }
   .registry-filter-actions { flex: 1 1 100%; }
   .registry-filter-actions > button { flex: 1 1 135px; justify-content: center; min-height: 40px; }

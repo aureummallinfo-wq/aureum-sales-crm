@@ -12,7 +12,7 @@ const { createRelationalApi } = require('./db/relational-api');
 const { createHrApi, createMemoryHrStore, createSqlHrStore, isIclockPath } = require('./hr-attendance');
 const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
-const { readTaskTypeFilters, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
+const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
 const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, canonicalTemperature, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
@@ -473,7 +473,7 @@ function memoryLeadInterest(value) {
 
 // Apply every list filter after the ownership scope, before sorting and paging.
 // Keep unpaged callers compatible (e.g. global list badges).
-function memoryLeadList(scoped, searchParams, paging, { my = false, temperature = '' } = {}) {
+function memoryLeadList(scoped, searchParams, paging, { my = false, temperature = '', recentTaskType = '', recentTaskSubtype = '' } = {}) {
   const get = key => searchParams.get(key) || '';
   const normalizeSearch = value => String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
   const compact = value => normalizeSearch(value).replace(/[\s().-]/g, '');
@@ -505,6 +505,10 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, temperature 
     if (interest && memoryLeadInterest(lead.interested_in) !== memoryLeadInterest(interest)) return false;
     if (priority && lead.priority !== priority) return false;
     if (temperature && canonicalTemperature(lead.lead_temperature) !== temperature) return false;
+    if (recentTaskType) {
+      const recorded = recentRecordedLeadTask(leadActivities.get(lead.id) || []);
+      if (recorded.type !== recentTaskType || (recentTaskSubtype && recorded.subtype !== recentTaskSubtype)) return false;
+    }
     if (['local', 'international', 'unknown'].includes(clientType) && clientTypeForPhone(lead.phone || lead.whatsapp_number) !== clientType) return false;
     if (city && contactGeo.normalizeCity(lead.city, { countryCode: lead.phone_country_code || 'PK' }).key !== contactGeo.normalizeCity(city, { countryCode: lead.phone_country_code || 'PK' }).key) return false;
     if (agentId && lead.assigned_agent_id !== agentId) return false;
@@ -2634,8 +2638,11 @@ async function handle(req, res) {
       const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
       const temperature = canonicalTemperature(rawTemperature);
       if (rawTemperature && !temperature) { json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' }); return; }
+      let taskFilters;
+      try { taskFilters = readRecentTaskFilters(url.searchParams); }
+      catch (error) { json(res, 400, { error: error.message }); return; }
       const scoped = leads.filter(lead => my ? lead.assigned_agent_id === user.id : canViewLead(user, lead));
-      json(res, 200, { scope: my ? 'my' : 'all', requestedBy: user.role, ...memoryLeadList(scoped, url.searchParams, paging, { my, temperature }) });
+      json(res, 200, { scope: my ? 'my' : 'all', requestedBy: user.role, ...memoryLeadList(scoped, url.searchParams, paging, { my, temperature, ...taskFilters }) });
     }
     return;
   }

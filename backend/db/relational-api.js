@@ -6,7 +6,7 @@ const { deriveAureumEmail } = require('../user-email');
 const { notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
 const { parsePagination, PaginationValidationError } = require('../pagination');
 const { canonicalTemperature } = require('../followup-task-contract');
-const { readTaskTypeFilters } = require('../followup-filter-types');
+const { readTaskTypeFilters, readRecentTaskFilters } = require('../followup-filter-types');
 const { CoachingInputError, normalizeCoachingAction, transitionCoachingAction } = require('../manager-coaching');
 const { classifyFollowUpError, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('../followup-command-reliability');
 const { normalizePhoneEntries } = require('../phone-quality');
@@ -738,7 +738,10 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
       const temperature = canonicalTemperature(rawTemperature);
       if (rawTemperature && !temperature) return json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' });
-      const result = await repository.listLeads({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', search: url.searchParams.get('q') || '', source: url.searchParams.get('source') || '', origin: url.searchParams.get('origin') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', temperature, clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', assignment: url.searchParams.get('assignment') || '', agentId: url.searchParams.get('agentId') || '', imported: url.searchParams.get('imported') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', prioritizeNeedsAction: pathname.endsWith('/my'), pagination: paging.value });
+      let taskFilters;
+      try { taskFilters = readRecentTaskFilters(url.searchParams); }
+      catch (error) { return json(res, 400, { error: error.message }); }
+      const result = await repository.listLeads({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', search: url.searchParams.get('q') || '', source: url.searchParams.get('source') || '', origin: url.searchParams.get('origin') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', temperature, ...taskFilters, clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', assignment: url.searchParams.get('assignment') || '', agentId: url.searchParams.get('agentId') || '', imported: url.searchParams.get('imported') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', prioritizeNeedsAction: pathname.endsWith('/my'), pagination: paging.value });
       const data = paging.value ? result.rows : result;
       return json(res, 200, { scope: pathname.endsWith('/my') ? 'my' : 'all', requestedBy: user.role, data: data.map(leadView), ...(paging.value ? { meta: result.meta } : {}) });
     }
