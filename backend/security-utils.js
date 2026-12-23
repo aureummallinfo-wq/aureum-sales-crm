@@ -3,7 +3,7 @@ const CRM_ROLES = Object.freeze(['super_admin', 'sales_manager', 'sales_agent', 
 // person.  Administration screens deliberately stay outside this list: a
 // screen switch must never silently grant account-management authority.
 const HR_ACCESS_CONTROLLED_SCREENS = Object.freeze([
-  'hr-overview', 'hr-employees', 'hr-roster', 'hr-attendance', 'hr-corrections',
+  'hr-overview', 'hr-approvals', 'hr-onboarding', 'hr-offboarding', 'hr-audit', 'hr-compliance', 'hr-assets', 'hr-employees', 'hr-roster', 'hr-attendance', 'hr-corrections',
   'hr-overtime', 'hr-shift-swaps', 'hr-leave', 'hr-leave-quotas', 'hr-payroll',
   'hr-reports', 'hr-devices'
 ]);
@@ -22,7 +22,7 @@ const RETIRED_SCREENS_BY_ROLE = Object.freeze({
   project_manager: Object.freeze(['my-leads', 'tasks'])
 });
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
-  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS],
+  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
   sales_manager: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
   sales_agent: ['dashboard', 'my-leads', 'lead-bank', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS],
@@ -69,7 +69,7 @@ function normalizeScreenAccessForRole(value, role) {
   const normalized = normalizeScreenAccess(value);
   if (normalized === null) return null;
   const roleKey = normalizedRole(role);
-  if (roleKey === 'hr' || roleKey === 'super_admin') return normalized;
+  if (roleKey === 'hr') return normalized;
   const hrScreens = new Set(HR_ACCESS_CONTROLLED_SCREENS);
   return normalized.filter(screen => !hrScreens.has(screen));
 }
@@ -81,9 +81,6 @@ function defaultScreenAccess(role) {
 function effectiveScreenAccess(user) {
   const role = normalizedRole(user?.role);
   if (!isKnownRole(role)) return [];
-  // Super Admin access is intrinsic and cannot be reduced through a user
-  // record. This prevents an accidental lockout of the workspace owner.
-  if (role === 'super_admin') return defaultScreenAccess(role);
   const custom = normalizeScreenAccessForRole(user?.screen_access ?? user?.screenAccess, role);
   const retired = new Set(RETIRED_SCREENS_BY_ROLE[role] || []);
   const selected = custom === null ? defaultScreenAccess(role) : custom;
@@ -120,21 +117,36 @@ function operationalScreensForPath(pathname, method = 'GET') {
 function hrScreenForApiPath(pathname) {
   const path = String(pathname || '').split('?')[0];
   if (path !== '/api/hr' && !path.startsWith('/api/hr/')) return null;
+  // Compensation proposals are initiated and reviewed within Payroll.  Keep
+  // this narrow employee subresource behind Payroll even though its URL also
+  // carries an employee identifier.
+  if (/^\/api\/hr\/employees\/[^/]+\/compensation$/.test(path)) return 'hr-payroll';
   const resource = path.split('/').filter(Boolean)[2] || 'overview';
   const map = {
     overview: 'hr-overview',
+    approvals: 'hr-approvals',
+    onboarding: 'hr-onboarding',
+    offboarding: 'hr-offboarding',
+    audit: 'hr-audit',
+    compliance: 'hr-compliance',
+    assets: 'hr-assets',
+    'asset-assignments': 'hr-assets',
     employees: 'hr-employees',
+    'employee-directory': 'hr-employees',
     shifts: 'hr-roster',
     roster: 'hr-roster',
     attendance: 'hr-attendance',
     punches: 'hr-attendance',
     corrections: 'hr-corrections',
+    'attendance-adjustments': 'hr-corrections',
     overtime: 'hr-overtime',
     'shift-swaps': 'hr-shift-swaps',
     leaves: 'hr-leave',
+    'leave-policy': 'hr-leave',
     holidays: 'hr-leave',
     'leave-quotas': 'hr-leave-quotas',
     payroll: 'hr-payroll',
+    'payroll-adjustments': 'hr-payroll',
     reports: 'hr-reports',
     devices: 'hr-devices',
     'unmatched-pins': 'hr-devices'
@@ -142,6 +154,16 @@ function hrScreenForApiPath(pathname) {
   return map[resource] || null;
 }
 function canAccessOperationalRequest(user, pathname, method) {
+  // HR resources are never covered by the legacy "no saved selection yet"
+  // fallback below.  This keeps HR out of Super Admin by default and makes
+  // every HR API resource use the same explicit screen decision as the portal.
+  const hrScreen = hrScreenForApiPath(pathname);
+  if (hrScreen) return canAccessScreen(user, hrScreen);
+
+  // Existing CRM accounts created before per-user screen selection do not
+  // have a screen_access value.  Preserve their established operational
+  // access and leave endpoint-specific role/scope checks in charge until a
+  // selection is explicitly saved for that account.
   if (normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) === null) return true;
   const screens = operationalScreensForPath(pathname, method);
   return !screens.length || screens.some(screen => canAccessScreen(user, screen));

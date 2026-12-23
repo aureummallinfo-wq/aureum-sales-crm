@@ -6,6 +6,7 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '../../../..');
 const hrModule = fs.readFileSync(path.join(ROOT, 'frontend/features/hr/hr-module.js'), 'utf8');
 const appShell = fs.readFileSync(path.join(ROOT, 'frontend/app-shell.js'), 'utf8');
+const hrPremiumCss = fs.readFileSync(path.join(ROOT, 'frontend/features/hr/hr-premium.css'), 'utf8');
 
 test('HR Portal uses the same accessible accordion pattern as Reports', () => {
   assert.match(hrModule, /const HR_NAVIGATION_ITEMS = Object\.freeze/);
@@ -16,6 +17,19 @@ test('HR Portal uses the same accessible accordion pattern as Reports', () => {
   assert.match(hrModule, /class="nav-report-submenu"/);
   assert.match(hrModule, /data-screen="\$\{id\}"/);
   assert.match(hrModule, /aria-current="page"/);
+});
+
+test('HR Portal exposes every eligible HR workspace in its dropdown', () => {
+  const start = hrModule.indexOf('const HR_NAVIGATION_ITEMS = Object.freeze([');
+  const end = hrModule.indexOf(']);', start);
+  const navigation = hrModule.slice(start, end);
+  const expectedScreens = ['hr-overview', 'hr-approvals', 'hr-onboarding', 'hr-offboarding', 'hr-audit', 'hr-compliance', 'hr-assets', 'hr-employees', 'hr-roster', 'hr-shift-swaps', 'hr-attendance', 'hr-corrections', 'hr-overtime', 'hr-leave', 'hr-leave-quotas', 'hr-devices', 'hr-reports', 'hr-payroll'];
+
+  for (const screen of expectedScreens) assert.match(navigation, new RegExp(`'${screen}'`), `${screen} should be reachable from HR Portal`);
+  assert.match(hrModule, /const active = HR_SCREENS\.includes\(state\.screen\);/);
+  assert.match(hrModule, /const ATTENDANCE_WORKSPACE_TABS = Object\.freeze/);
+  assert.match(hrModule, /screen: 'hr-leave-quotas', label: 'Leave quotas', icon: 'pulse'/);
+  assert.match(hrPremiumCss, /#hr-subnav \{ max-height:/);
 });
 
 test('HR Portal toggle changes only the local accordion state', () => {

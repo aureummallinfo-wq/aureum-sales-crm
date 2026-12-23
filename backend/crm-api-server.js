@@ -89,7 +89,27 @@ let NEON_WORKSPACE_ID = null;
 let RELATIONAL_API = null;
 let HR_API = null;
 let MEMORY_HR_API = null;
-function getMemoryHrApi() { if (!MEMORY_HR_API) MEMORY_HR_API = createHrApi({ store: createMemoryHrStore({ seedDemo: true }), json, readBody, sendText }); return MEMORY_HR_API; }
+function memoryCrmUserDirectory() {
+  return users.map(user => ({
+    id: user.id,
+    full_name: user.full_name,
+    role: user.role,
+    team_name: userTeamName(user.team_id),
+    status: user.status
+  }));
+}
+function getMemoryHrApi() {
+  if (!MEMORY_HR_API) {
+    MEMORY_HR_API = createHrApi({
+      store: createMemoryHrStore({ seedDemo: true }),
+      json,
+      readBody,
+      sendText,
+      listCrmUsers: async () => memoryCrmUserDirectory()
+    });
+  }
+  return MEMORY_HR_API;
+}
 const NEON_STATE_ID = 'default';
 const NEON_WORKSPACE_LEGACY_ID = String(process.env.AUREUM_WORKSPACE_ID || 'workspace_default').trim();
 // Local development can run as a single API process with a small atomic JSON
@@ -3349,8 +3369,14 @@ async function initializeDatabase() {
     ADD COLUMN IF NOT EXISTS locked_until timestamptz`);
   NEON_WORKSPACE_ID = await NEON_REPOSITORY.workspaceId(NEON_WORKSPACE_LEGACY_ID);
   if (!NEON_WORKSPACE_ID) throw new Error('Aureum CRM workspace is missing; run the database migration before starting the API.');
-const { createHrApi, createMemoryHrStore, createSqlHrStore, isIclockPath } = require('./hr-attendance');
   RELATIONAL_API = createRelationalApi({ repository: NEON_REPOSITORY, workspaceId: NEON_WORKSPACE_ID, json, readBody, readBodyLimited, safeText, validateEmail, validatePhone, validateIsoDate, passwordHash, passwordPolicySatisfied, generateTemporaryPassword, temporaryPasswordExpiry, leadView, customerView, followUpView, publicUser, userManagementView, notificationView, rolePermissions, spreadsheetToCsv, spreadsheetToRows, crmTimezone: CRM_TIMEZONE, appReleaseStorage, followUpEvidenceStorage, createFollowUpEvidenceUploadContext, runWithFreshDatabaseDeadline, appReleaseDownloadSecret: SESSION_SECRET });
+  HR_API = createHrApi({
+    store: createSqlHrStore(NEON_SQL),
+    json,
+    readBody,
+    sendText,
+    listCrmUsers: (workspace, actor) => NEON_REPOSITORY.listUsers(workspace, actor)
+  });
   // The normalized crm schema is authoritative whenever a database is configured.
   // Do not hydrate the legacy compatibility snapshot here: doing so can load
   // stale users/records and overwrite newer relational data during a cold

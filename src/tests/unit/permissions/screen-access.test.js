@@ -25,27 +25,51 @@ test('a Super Admin can grant an HR user operational screens without granting ad
   assert.equal(hasCompanyDataAccess(hr), false);
 });
 
-test('HR screens are individually configurable only for HR and remain intrinsic for Super Admin', () => {
-  const hr = { id: 'usr_hr', role: 'hr', screen_access: ['dashboard', 'hr-attendance', 'hr-leave'] };
+test('HR screens are individually configurable only for the dedicated HR role', () => {
+  const hr = { id: 'usr_hr', role: 'hr', screen_access: ['dashboard', 'hr-attendance', 'hr-leave', 'hr-approvals', 'hr-onboarding'] };
   const salesAgent = { id: 'usr_sales', role: 'sales_agent', screen_access: ['dashboard', 'hr-attendance'] };
   const superAdmin = { id: 'usr_admin', role: 'super_admin', screen_access: ['dashboard'] };
 
-  assert.equal(HR_ACCESS_CONTROLLED_SCREENS.length, 12);
+  assert.equal(HR_ACCESS_CONTROLLED_SCREENS.length, 18);
   assert.equal(canAccessScreen(hr, 'hr-attendance'), true);
+  assert.equal(canAccessScreen(hr, 'hr-approvals'), true);
+  assert.equal(canAccessScreen(hr, 'hr-onboarding'), true);
+  assert.equal(canAccessScreen(hr, 'hr-offboarding'), false);
+  assert.equal(canAccessScreen(hr, 'hr-audit'), false);
+  assert.equal(canAccessScreen(hr, 'hr-compliance'), false);
+  assert.equal(canAccessScreen(hr, 'hr-assets'), false);
   assert.equal(canAccessScreen(hr, 'hr-payroll'), false);
   assert.deepEqual(normalizeScreenAccessForRole(['dashboard', 'hr-attendance'], 'sales_agent'), ['dashboard']);
+  assert.deepEqual(normalizeScreenAccessForRole(['dashboard', 'hr-attendance'], 'super_admin'), ['dashboard']);
   assert.equal(canAccessScreen(salesAgent, 'hr-attendance'), false);
-  assert.equal(canAccessScreen(superAdmin, 'hr-payroll'), true);
+  assert.equal(canAccessScreen(superAdmin, 'hr-payroll'), false);
 });
 
 test('HR API resources map to the same screen permission enforced by the portal', () => {
   const attendanceOnly = { id: 'usr_hr', role: 'hr', screen_access: ['hr-attendance'] };
 
   assert.deepEqual(operationalScreensForPath('/api/hr/attendance', 'GET'), ['hr-attendance']);
+  assert.deepEqual(operationalScreensForPath('/api/hr/approvals', 'GET'), ['hr-approvals']);
+  assert.deepEqual(operationalScreensForPath('/api/hr/onboarding', 'GET'), ['hr-onboarding']);
+  assert.deepEqual(operationalScreensForPath('/api/hr/offboarding', 'GET'), ['hr-offboarding']);
+  assert.deepEqual(operationalScreensForPath('/api/hr/audit', 'GET'), ['hr-audit']);
+  assert.deepEqual(operationalScreensForPath('/api/hr/compliance', 'GET'), ['hr-compliance']);
+  assert.deepEqual(operationalScreensForPath('/api/hr/assets', 'GET'), ['hr-assets']);
+  assert.deepEqual(operationalScreensForPath('/api/hr/asset-assignments/assignment-1', 'PATCH'), ['hr-assets']);
+  assert.deepEqual(operationalScreensForPath('/api/hr/employees/employee-1/profile', 'GET'), ['hr-employees']);
+  assert.deepEqual(operationalScreensForPath('/api/hr/employees/employee-1/compensation', 'POST'), ['hr-payroll']);
   assert.deepEqual(operationalScreensForPath('/api/hr/payroll/period-1/compute', 'POST'), ['hr-payroll']);
   assert.deepEqual(operationalScreensForPath('/api/hr/holidays', 'POST'), ['hr-leave']);
   assert.equal(canAccessOperationalRequest(attendanceOnly, '/api/hr/attendance', 'GET'), true);
   assert.equal(canAccessOperationalRequest(attendanceOnly, '/api/hr/payroll', 'GET'), false);
+});
+
+test('legacy CRM accounts retain non-HR operations while Super Admin stays outside HR by default', () => {
+  const legacyAgent = { id: 'usr_legacy_agent', role: 'sales_agent' };
+  const superAdmin = { id: 'usr_admin', role: 'super_admin' };
+
+  assert.equal(canAccessOperationalRequest(legacyAgent, '/api/reports/coaching-actions', 'GET'), true);
+  assert.equal(canAccessOperationalRequest(superAdmin, '/api/hr/attendance', 'GET'), false);
 });
 
 test('saved company-data access never elevates team-scoped manager roles', () => {
