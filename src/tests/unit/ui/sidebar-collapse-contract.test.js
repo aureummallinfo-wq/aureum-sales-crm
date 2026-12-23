@@ -25,3 +25,9 @@ test('account appearance includes the same collapsed-sidebar preference', () => 
   assert.match(account, /name=\"sidebar_collapsed\"/);
   assert.match(account, /sidebar_collapsed: false/);
 });
+
+test('the effective reports/users renderer syncs sidebar state before binding both authorized and denied routes', () => {
+  const runtime = read('frontend/reports-users-runtime.js');
+  assert.ok(runtime.includes('app.innerHTML = layout(renderAccessDenied()); syncSidebarCollapsedDom(); bind();'));
+  assert.ok(runtime.includes('app.innerHTML = layout(content); syncSidebarCollapsedDom(); bind();'));
+});

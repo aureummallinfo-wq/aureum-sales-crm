@@ -36,18 +36,18 @@ const routePermissions = {
   customers: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'],
   'follow-ups': ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   tasks: ['SALES_AGENT', 'HR'],
-  'hr-overview': ['SUPER_ADMIN', 'HR'],
-  'hr-employees': ['SUPER_ADMIN', 'HR'],
-  'hr-roster': ['SUPER_ADMIN', 'HR'],
-  'hr-attendance': ['SUPER_ADMIN', 'HR'],
-  'hr-corrections': ['SUPER_ADMIN', 'HR'],
-  'hr-overtime': ['SUPER_ADMIN', 'HR'],
-  'hr-shift-swaps': ['SUPER_ADMIN', 'HR'],
-  'hr-leave': ['SUPER_ADMIN', 'HR'],
-  'hr-leave-quotas': ['SUPER_ADMIN', 'HR'],
-  'hr-payroll': ['SUPER_ADMIN', 'HR'],
-  'hr-reports': ['SUPER_ADMIN', 'HR'],
-  'hr-devices': ['SUPER_ADMIN', 'HR'],
+  'hr-overview': ['HR'],
+  'hr-employees': ['HR'],
+  'hr-roster': ['HR'],
+  'hr-attendance': ['HR'],
+  'hr-corrections': ['HR'],
+  'hr-overtime': ['HR'],
+  'hr-shift-swaps': ['HR'],
+  'hr-leave': ['HR'],
+  'hr-leave-quotas': ['HR'],
+  'hr-payroll': ['HR'],
+  'hr-reports': ['HR'],
+  'hr-devices': ['HR'],
   reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'],
   'meta-inbox': ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
   agents: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
@@ -470,8 +470,11 @@ function userInitials() {
 function canAccess(screen) {
   if ((retiredScreensByRole[state.role] || []).includes(String(screen || '').toLowerCase())) return false;
   const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
+  const requested = String(screen || '').toLowerCase();
+  // Backend returns the effective HR default template for a null saved list.
+  // Never infer access from role alone before that authenticated list arrives.
+  if (HR_SCREEN_IDS.includes(requested)) return state.role === 'HR' && Boolean(state.authUser) && Array.isArray(configured) && configured.map(item => String(item || '').toLowerCase()).includes(requested);
   if (Array.isArray(configured)) {
-    const requested = String(screen || '').toLowerCase();
     if (requested === 'change-password' || requested === 'access-denied') return true;
     if (['settings', 'access-control'].includes(requested)) return state.role === 'SUPER_ADMIN';
     if (['agents', 'users'].includes(requested)) return (routePermissions[requested] || []).includes(state.role);
@@ -597,8 +600,11 @@ function sidebarBadgeCount(id) {
   return Math.max(0, Math.floor(Number(count) || 0));
 }
 
-function sidebarNavigationLabel(id, label) {
-  const count = sidebarBadgeCount(id);
+function sidebarBadgeText(count) {
+  return count ? (count > 99 ? '99+' : String(count)) : '';
+}
+
+function sidebarNavigationLabel(id, label, count = sidebarBadgeCount(id)) {
   const description = count === 1 ? sidebarBadgeDescriptions[id]?.replace(/s$/, '') : sidebarBadgeDescriptions[id];
   return count ? `${label}, ${count} ${description}` : label;
 }
@@ -612,11 +618,19 @@ function isReportMenuExpanded() {
   return state.reportMenuOpen === null ? state.screen === 'reports' : Boolean(state.reportMenuOpen);
 }
 
+function isDesktopSidebarCollapsed() {
+  return Boolean(state.sidebarCollapsed) && !window.matchMedia?.('(max-width: 850px)').matches;
+}
+
 function toggleReportNavigation() {
-  const desktopCollapsed = Boolean(state.sidebarCollapsed) && !window.matchMedia?.('(max-width: 850px)').matches;
-  if (desktopCollapsed) { state.reportMenuOpen = true; setSidebarCollapsed(false); return; }
-  state.reportMenuOpen = !isReportMenuExpanded();
-  render();
+  if (isDesktopSidebarCollapsed()) {
+    state.reportMenuOpen = true;
+    setSidebarCollapsed(false);
+  } else {
+    state.reportMenuOpen = !isReportMenuExpanded();
+    render();
+  }
+  document.querySelector('[data-report-nav-toggle]')?.focus?.();
 }
 
 function navigateReportSection(section, options = {}) {
@@ -676,14 +690,14 @@ function renderSidebarNavigation() {
   const renderItem = ([id, label, ico]) => {
     const count = sidebarBadgeCount(id);
     const accessibleLabel = sidebarNavigationLabel(id, label);
-    const badge = sidebarBadgeDescriptions[id] ? `<span class="nav-badge" aria-hidden="true"${count ? '' : ' hidden'}>${count > 99 ? '99+' : count}</span>` : '';
+    const badge = sidebarBadgeDescriptions[id] ? `<span class="nav-badge" aria-hidden="true"${count ? '' : ' hidden'}>${sidebarBadgeText(count)}</span>` : '';
     if (id === 'reports') {
       const activeSection = currentReportSection();
-      const expanded = isReportMenuExpanded();
+      const expanded = isReportMenuExpanded() && !isDesktopSidebarCollapsed();
       const children = REPORT_NAV_SECTIONS.map(section => `<button type="button" class="nav-report-subitem ${state.screen === 'reports' && activeSection === section.key ? 'active' : ''}" data-report-nav-section="${section.key}" ${state.screen === 'reports' && activeSection === section.key ? 'aria-current="page"' : ''} title="${section.label}"><span class="nav-report-dot" aria-hidden="true"></span><span>${section.label}</span></button>`).join('');
-      return `<div class="nav-report-group ${expanded ? 'expanded' : ''}"><button type="button" class="nav-item nav-report-parent ${state.screen === 'reports' ? 'active' : ''}" data-report-nav-toggle aria-expanded="${expanded}" aria-controls="reports-subnav" aria-label="Reports" title="Reports">${icon(ico)}<span class="nav-label">Reports</span><span class="nav-report-chevron" aria-hidden="true"></span></button><div id="reports-subnav" class="nav-report-submenu" role="group" aria-label="Report sections" ${expanded ? '' : 'hidden'}>${children}</div></div>`;
+      return `<div class="nav-report-group ${expanded ? 'expanded' : ''}"><button type="button" class="nav-item nav-report-parent ${state.screen === 'reports' ? 'is-current-branch' : ''}" data-report-nav-toggle aria-expanded="${expanded}" aria-controls="reports-subnav" aria-label="Reports" title="Reports">${icon(ico)}<span class="nav-label">Reports</span><span class="nav-report-chevron" aria-hidden="true"></span></button><div id="reports-subnav" class="nav-report-submenu" role="group" aria-label="Report sections" ${expanded ? '' : 'hidden'}>${children}</div></div>`;
     }
-    return `<button class="nav-item ${state.screen === id ? 'active' : ''}" data-screen="${id}" aria-label="${accessibleLabel}" title="${accessibleLabel}">${icon(ico)}<span class="nav-label">${label}</span>${badge}</button>`;
+    return `<button type="button" class="nav-item ${state.screen === id ? 'active' : ''}" data-screen="${id}"${state.screen === id ? ' aria-current="page"' : ''} aria-label="${accessibleLabel}" title="${accessibleLabel}">${icon(ico)}<span class="nav-label">${label}</span>${badge}</button>`;
   };
   const groups = [
     { label: 'Overview', ids: new Set(['dashboard', 'reports']) },
@@ -708,10 +722,10 @@ function updateSidebarBadges() {
     const id = button.dataset.screen;
     const badge = button.querySelector('.nav-badge');
     if (!badge) return;
-    const count = sidebarBadgeCount(id);
-    badge.textContent = count > 99 ? '99+' : String(count);
+    const count = canAccess(id) ? sidebarBadgeCount(id) : 0;
+    badge.textContent = sidebarBadgeText(count);
     badge.hidden = !count;
-    const label = sidebarNavigationLabel(id, labels.get(id));
+    const label = sidebarNavigationLabel(id, labels.get(id), count);
     button.setAttribute('aria-label', label);
     button.title = label;
   });
@@ -753,7 +767,8 @@ async function refreshSidebarCounts(force = false) {
   if (!state.authUser || sidebarBadgeSession !== portalSessionKey()) return;
   if (sidebarBadgeLoading) return sidebarBadgeLoading;
   const session = sidebarBadgeSession;
-  const endpoints = [state.role === 'SALES_AGENT' ? '/api/follow-ups/my' : '/api/follow-ups'];
+  const endpoints = [];
+  if (canAccess('follow-ups')) endpoints.push(state.role === 'SALES_AGENT' ? '/api/follow-ups/my' : '/api/follow-ups');
   if (canAccess('my-leads')) endpoints.push('/api/leads/my');
   if (canAccess('tasks')) endpoints.push('/api/tasks');
   if (canAccess('meta-inbox')) endpoints.push('/api/meta/staging?status=Pending%20review&page=1&pageSize=10');
@@ -775,7 +790,7 @@ function observeSidebarResponse(path, method, body) {
   const pathKey = String(path || '');
   const id = routes[pathKey] || (pathKey.startsWith('/api/meta/staging?') ? 'meta-inbox' : undefined);
   // Filtered lists must never replace the full navigation count.
-  if (method === 'GET' && id) {
+  if (method === 'GET' && id && canAccess(id)) {
     if (id === 'meta-inbox') state.sidebarCounts[id] = Number(body.summary?.pendingReview ?? body.meta?.total ?? 0);
     else if (Array.isArray(body.data)) {
       if (id === 'leads' || id === 'my-leads') {
@@ -813,7 +828,7 @@ function leadTable(rows, full = true) {
 }
 
 function renderReports() {
-  return pageHeader('Performance intelligence', 'Reports', 'Loading the live Neon-backed report for your permitted scope.', '') + '<section class="card card-pad"><div class="empty-state"><strong>Loading live report.</strong><br/>Syncing current advisor, lead, customer, and follow-up data.</div></section>';
+  return pageHeader('Performance intelligence', 'Reports', 'Loading the live Neon-backed report for your permitted scope.', '') + '<section class="card card-pad"><div class="empty-state"><strong>Loading live report.</strong><br/>Syncing current advisor, lead, client, and follow-up data.</div></section>';
 }
 
 function renderAgents() {
@@ -920,27 +935,40 @@ async function loadCustomers(force = false) {
   state.customerModule = state.customerModule || {};
   const paging = state.customerModule.pagination = { page: 1, pageSize: 25, ...(state.customerModule.pagination || {}) };
   const requestToken = (state.customers.requestToken || 0) + 1;
+  const queryAtRequest = String(state.customerModule.filters?.search || '');
   state.customers = { ...state.customers, requestToken, loading: true, error: '', items: state.customers.items || [] };
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-customer-module-search], [data-customer-search]'); else render();
   try {
-    const query = new Map([['page', String(paging.page)], ['pageSize', String(paging.pageSize)]]);
     const filters = state.customerModule.filters || {};
-    if (filters.search) query.set('q', filters.search);
-    if (filters.status) query.set('status', filters.status);
-    if (filters.source) query.set('source', filters.source);
-    if (filters.city) query.set('city', filters.city);
-    if (filters.clientType) query.set('clientType', filters.clientType);
-    if (filters.interestedIn) query.set('interest', filters.interestedIn);
-    if (filters.priority) query.set('priority', filters.priority);
-    if (filters.agentId) query.set('agentId', filters.agentId);
-    const customerDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
-    if (customerDate) { query.set('dateFrom', customerDate.start); query.set('dateTo', customerDate.end); }
+    const query = window.AureumCustomerFilters?.buildQuery(filters, paging) || new Map([['page', String(paging.page)], ['pageSize', String(paging.pageSize)]]);
+    // The feature module shares this query with CSV export. Retain the original
+    // query behavior for the shell's fallback renderer if its script is absent.
+    if (!window.AureumCustomerFilters) {
+      for (const [field, key] of Object.entries({search:'q', status:'status', temperature:'temperature', source:'source', city:'city', clientType:'clientType', interestedIn:'interest', priority:'priority', agentId:'agentId'})) {
+        if (filters[field] && !(field === 'agentId' && state.role === 'SALES_AGENT')) query.set(key, filters[field]);
+      }
+      const customerDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
+      if (customerDate) { query.set('dateFrom', customerDate.start); query.set('dateTo', customerDate.end); }
+    }
     const queryString = [...query].map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
     const endpoint = `${state.role === 'SALES_AGENT' ? '/api/customers/my' : '/api/customers'}?${queryString}`;
     const result = await apiFetch(endpoint, { cacheTtl: 30 * 1000, force });
     if (sessionKey !== portalSessionKey() || requestToken !== state.customers.requestToken) return;
+    // A newer keystroke may be waiting for the search debounce. Do not
+    // repaint the previous query's results or disturb the input focus.
+    if (queryAtRequest !== String(state.customerModule.filters?.search || '')) {
+      state.customers = { ...state.customers, requestToken, loading: false };
+      return;
+    }
     state.customers = { requestToken, loading: false, error: '', items: result.data || [], meta: result.meta || null };
-  } catch (error) { if (sessionKey !== portalSessionKey() || requestToken !== state.customers.requestToken) return; state.customers = { ...state.customers, requestToken, loading: false, error: error.message, items: state.customers.items || [] }; }
+  } catch (error) {
+    if (sessionKey !== portalSessionKey() || requestToken !== state.customers.requestToken) return;
+    if (queryAtRequest !== String(state.customerModule.filters?.search || '')) {
+      state.customers = { ...state.customers, requestToken, loading: false };
+      return;
+    }
+    state.customers = { ...state.customers, requestToken, loading: false, error: error.message, items: state.customers.items || [] };
+  }
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-customer-module-search], [data-customer-search]'); else render();
 }
 
@@ -952,8 +980,8 @@ async function openCustomer(customerId) {
 }
 
 function customerTable(items) {
-  if (!items.length) return '<div class="empty-state"><strong>No customers found</strong>Try clearing filters or add a customer from an approved lead.</div>';
-  return `<div class="table-wrap"><table><thead><tr><th>Customer</th><th>Email</th><th>City</th><th>Interested in</th><th>Advisor</th><th>Status</th><th>Last activity</th><th>Next follow-up</th><th>Action</th></tr></thead><tbody>${items.map(customer => `<tr><td>${person(customer.full_name, customerInitials(customer.full_name), protectedContactList(customer, customer.full_name))}</td><td>${customer.email || '-'}</td><td>${customer.city || '-'}</td><td><b>${customer.interest}</b><div class="person-meta">${customer.budget || 'Budget pending'}</div></td><td>${customer.agent || 'Unassigned'}</td><td>${badge(customer.status)}</td><td>${customer.last_activity || '-'}</td><td>${customer.next || 'Not scheduled'}</td><td><button class="table-action" data-customer-id="${customer.id}">Open profile ${icons.arrow}</button></td></tr>`).join('')}</tbody></table></div>`;
+  if (!items.length) return '<div class="empty-state"><strong>No clients found</strong>Try clearing filters or add a client from an approved lead.</div>';
+  return `<div class="table-wrap"><table><thead><tr><th>Client</th><th>Email</th><th>City</th><th>Interested in</th><th>Advisor</th><th>Status</th><th>Last activity</th><th>Next follow-up</th><th>Action</th></tr></thead><tbody>${items.map(customer => `<tr><td>${person(customer.full_name, customerInitials(customer.full_name), protectedContactList(customer, customer.full_name))}</td><td>${customer.email || '-'}</td><td>${customer.city || '-'}</td><td><b>${customer.interest}</b><div class="person-meta">${customer.budget || 'Budget pending'}</div></td><td>${customer.agent || 'Unassigned'}</td><td>${badge(customer.status)}</td><td>${customer.last_activity || '-'}</td><td>${customer.next || 'Not scheduled'}</td><td><button class="table-action" data-customer-id="${customer.id}">Open profile ${icons.arrow}</button></td></tr>`).join('')}</tbody></table></div>`;
 }
 
 function renderCustomers() {
@@ -961,28 +989,113 @@ function renderCustomers() {
   const hotCount = items.filter(item => ['Hot', 'Interested'].includes(item.status)).length;
   const followCount = items.filter(item => item.status === 'Follow-up').length;
   const closedCount = items.filter(item => ['Closed Won', 'Closed'].includes(item.status)).length;
-  const customerContent = state.customers.loading ? '<div class="empty-state"><strong>Loading customer registry</strong>Syncing your permitted customer profiles.</div>' : state.customers.error ? `<div class="empty-state"><strong>Unable to load customers</strong>${state.customers.error}<br/><button class="btn btn-secondary btn-sm" data-reload-customers>Retry</button></div>` : customerTable(items);
-  return pageHeader('Client relationships', 'Customers', 'Search, understand, and move every assigned customer relationship forward.', '<button class="btn btn-secondary">Export customer list</button><button class="btn btn-gold" data-screen="add-lead">+ Add customer</button>') + `<section class="grid grid-4">${kpi('Total customers', String(items.length || (state.role === 'SALES_AGENT' ? 26 : 684)), state.role === 'SALES_AGENT' ? 'Assigned to me' : 'Permitted scope')} ${kpi('Active customers', String(items.filter(item => ['New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking'].includes(item.status)).length || 12), '+9%')} ${kpi('Hot / booking', String(hotCount || 3), 'High intent')} ${kpi('Follow-ups due', String(followCount || 4), 'Needs attention', 'down')}</section><section class="card table-card" style="margin-top:18px"><div class="tabs">${["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"].map((tab, i) => `<button class="tab ${i === 0 ? 'active' : ''}" data-customer-tab-filter="${tab}">${tab}</button>`).join('')}</div><div class="filter-bar"><div class="search-box">${icons.search}<input data-customer-search placeholder="Search by name, phone, WhatsApp, or email" /></div><select class="select" data-customer-status><option value="">All statuses</option><option>New</option><option>Contacted</option><option>Qualified</option><option>Hot</option><option>Warm</option><option>Cold</option><option>Follow-up</option><option>Visit Scheduled</option><option>Visit Completed</option><option>Meeting Scheduled</option><option>Negotiation</option><option>Booking</option><option>Closed Won</option><option>No Response</option><option>Not Interested</option><option>Invalid</option></select><select class="select"><option>All interests</option><option>1 Bed Apartment</option><option>Commercial Shop</option><option>Corporate Office</option></select>${state.role !== 'SALES_AGENT' ? '<select class="select"><option>All advisors</option><option>Ali Raza</option><option>Sales Manager</option></select>' : ''}<button class="btn btn-secondary btn-sm" data-reload-customers>Reset filters</button></div>${customerContent}</section>`;
+  const customerContent = state.customers.loading ? '<div class="empty-state"><strong>Loading client registry</strong>Syncing your permitted client profiles.</div>' : state.customers.error ? `<div class="empty-state"><strong>Unable to load clients</strong>${state.customers.error}<br/><button class="btn btn-secondary btn-sm" data-reload-customers>Retry</button></div>` : customerTable(items);
+  return pageHeader('Client relationships', 'Clients', 'Search, understand, and move every assigned client relationship forward.', '<button class="btn btn-secondary">Export client list</button><button class="btn btn-gold" data-screen="add-lead">+ Add client</button>') + `<section class="grid grid-4">${kpi('Total clients', String(items.length || (state.role === 'SALES_AGENT' ? 26 : 684)), state.role === 'SALES_AGENT' ? 'Assigned to me' : 'Permitted scope')} ${kpi('Active clients', String(items.filter(item => ['New', 'Contacted', 'Qualified', 'Hot', 'Warm', 'Cold', 'Follow-up', 'Visit Scheduled', 'Visit Completed', 'Meeting Scheduled', 'Negotiation', 'Booking'].includes(item.status)).length || 12), '+9%')} ${kpi('Hot / booking', String(hotCount || 3), 'High intent')} ${kpi('Follow-ups due', String(followCount || 4), 'Needs attention', 'down')}</section><section class="card table-card" style="margin-top:18px"><div class="tabs">${["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"].map((tab, i) => `<button class="tab ${i === 0 ? 'active' : ''}" data-customer-tab-filter="${tab}">${tab}</button>`).join('')}</div><div class="filter-bar"><div class="search-box">${icons.search}<input data-customer-search placeholder="Search by name, phone, WhatsApp, or email" /></div><select class="select" data-customer-status><option value="">All statuses</option><option>New</option><option>Contacted</option><option>Qualified</option><option>Hot</option><option>Warm</option><option>Cold</option><option>Follow-up</option><option>Visit Scheduled</option><option>Visit Completed</option><option>Meeting Scheduled</option><option>Negotiation</option><option>Booking</option><option>Closed Won</option><option>No Response</option><option>Not Interested</option><option>Invalid</option></select><select class="select"><option>All interests</option><option>1 Bed Apartment</option><option>Commercial Shop</option><option>Corporate Office</option></select>${state.role !== 'SALES_AGENT' ? '<select class="select"><option>All advisors</option><option>Ali Raza</option><option>Sales Manager</option></select>' : ''}<button class="btn btn-secondary btn-sm" data-reload-customers>Reset filters</button></div>${customerContent}</section>`;
 }
 
 function renderCustomerDrawer() {
   const detail = state.customerDetail;
-  if (!detail) return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Customer relationship</div><h2>Loading profile.</h2></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="empty-state">Loading permitted customer details.</div></aside>`;
+  if (!detail) return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Client relationship</div><h2>Loading profile.</h2></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="empty-state">Loading permitted client details.</div></aside>`;
   if (detail.error) return profileErrorDrawer(detail, { kind: 'customer', closeAttr: 'data-close-drawer' });
   const c = detail.data;
   let body = `<div class="detail-grid"><div><div class="detail-label">Phone / WhatsApp</div><div class="detail-value">${protectedContactList(c, c.full_name)}</div></div><div><div class="detail-label">Email</div><div class="detail-value">${c.email || '-'}</div></div><div><div class="detail-label">City / area</div><div class="detail-value">${c.city} ? ${c.area}</div></div><div><div class="detail-label">Interested in</div><div class="detail-value">${c.interest}</div></div><div><div class="detail-label">Budget</div><div class="detail-value">${c.budget || '-'}</div></div><div><div class="detail-label">Lead source</div><div class="detail-value">${c.source}</div></div><div><div class="detail-label">Next follow-up</div><div class="detail-value">${c.next}</div></div></div><div class="legend" style="margin-top:16px">${(c.tags || []).map(tag => badge(tag)).join(' ')}</div>`;
   if (state.customerTab === 'timeline') body = `<div class="timeline">${(detail.timeline || []).map(item => `<div class="timeline-item"><div class="timeline-dot"></div><div><div class="timeline-title">${item.activity_type}</div><div class="timeline-copy">${item.description}</div><div class="timeline-time">${window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(item.created_at) : item.created_at}</div></div></div>`).join('') || '<div class="empty-state">No activity recorded yet.</div>'}</div>`;
   if (state.customerTab === 'notes') body = `<div class="timeline">${(detail.notes || []).map(note => `<div class="timeline-item"><div class="timeline-dot"></div><div><div class="timeline-title">Note</div><div class="timeline-copy">${note.note}</div><div class="timeline-time">${window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(note.created_at) : note.created_at}</div></div></div>`).join('') || '<div class="empty-state">No notes yet.</div>'}</div><form id="customer-note-form" class="drawer-section"><div class="form-field"><label>Add a note</label><textarea name="note" rows="3" placeholder="Capture the next useful detail." required></textarea></div><button class="btn btn-gold" type="submit">Save note</button></form>`;
   if (state.customerTab === 'follow-ups') body = `<div class="timeline">${(detail.followUps || []).map(item => `<div class="timeline-item"><div class="timeline-dot"></div><div><div class="timeline-title">${item.type} ? ${item.status}</div><div class="timeline-copy">${item.note || 'No note added.'}</div><div class="timeline-time">${item.due_date} ? ${item.agent}</div></div></div>`).join('') || '<div class="empty-state">No follow-ups yet.</div>'}</div><form id="customer-followup-form" class="drawer-section"><div class="form-grid"><div class="form-field"><label>Type</label><select name="type"><option>Phone call</option><option>WhatsApp</option><option>Plan review</option></select></div><div class="form-field"><label>Due date / time</label><input name="due_date" value="Tomorrow ? 10:00 AM" required /></div><div class="form-field full"><label>Note</label><input name="note" placeholder="What should happen next?" /></div></div><button class="btn btn-gold" type="submit">Schedule follow-up</button></form>`;
-  return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Customer relationship</div><h2>${c.full_name}</h2><p class="page-subtitle">${badge(c.status)} ? ${c.agent} ? ${c.source}</p></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="drawer-section"><div class="header-actions"><button class="btn btn-gold btn-sm" data-customer-toast="Call opened">${icons.phone} Call</button><button class="btn btn-secondary btn-sm" data-customer-toast="WhatsApp opened">${icons.whatsapp} WhatsApp</button><button class="btn btn-secondary btn-sm" data-customer-tab="notes">+ Add note</button></div></div><div class="tabs" style="padding:0"><button class="tab ${state.customerTab === 'overview' ? 'active' : ''}" data-customer-tab="overview">Overview</button><button class="tab ${state.customerTab === 'timeline' ? 'active' : ''}" data-customer-tab="timeline">Timeline</button><button class="tab ${state.customerTab === 'notes' ? 'active' : ''}" data-customer-tab="notes">Notes</button><button class="tab ${state.customerTab === 'follow-ups' ? 'active' : ''}" data-customer-tab="follow-ups">Follow-ups</button></div><div class="drawer-section">${body}</div></aside>`;
+  return `<div class="drawer-backdrop" data-close-drawer></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Client relationship</div><h2>${c.full_name}</h2><p class="page-subtitle">${badge(c.status)} ? ${c.agent} ? ${c.source}</p></div><button class="drawer-close" data-close-drawer>${icons.close}</button></div><div class="drawer-section"><div class="header-actions"><button class="btn btn-gold btn-sm" data-customer-toast="Call opened">${icons.phone} Call</button><button class="btn btn-secondary btn-sm" data-customer-toast="WhatsApp opened">${icons.whatsapp} WhatsApp</button><button class="btn btn-secondary btn-sm" data-customer-tab="notes">+ Add note</button></div></div><div class="tabs" style="padding:0"><button class="tab ${state.customerTab === 'overview' ? 'active' : ''}" data-customer-tab="overview">Overview</button><button class="tab ${state.customerTab === 'timeline' ? 'active' : ''}" data-customer-tab="timeline">Timeline</button><button class="tab ${state.customerTab === 'notes' ? 'active' : ''}" data-customer-tab="notes">Notes</button><button class="tab ${state.customerTab === 'follow-ups' ? 'active' : ''}" data-customer-tab="follow-ups">Follow-ups</button></div><div class="drawer-section">${body}</div></aside>`;
 }
 
 function renderAccessDenied() {
   return `<div class="access-denied"><div class="access-mark">${icons.lock}</div><div class="eyebrow">Protected route</div><h1>Access Denied</h1><p>You do not have permission to view this page.</p><div class="access-path">Requested screen: <strong>${screenLabel(state.deniedPath)}</strong></div><button class="btn btn-primary" data-screen="dashboard">Return to dashboard</button></div>`;
 }
 
+// The login attempt belongs to the current portal-session revision. Keep only
+// its identifier for a possible form redraw, never the submitted password.
+let loginAttempt = null;
+function currentLoginAttempt() {
+  return loginAttempt && !state.authUser && loginAttempt.sessionKey === portalSessionKey() ? loginAttempt : null;
+}
+
+function setLoginBusy(form, busy) {
+  if (!form) return;
+  form.setAttribute('aria-busy', String(busy));
+  const submit = form.querySelector('.login-submit');
+  submit.disabled = busy;
+  submit.setAttribute('aria-busy', String(busy));
+  submit.querySelector('.login-submit-label').hidden = busy;
+  submit.querySelector('.login-submit-loading').hidden = !busy;
+  form.querySelector('#userIdentifier').readOnly = busy;
+  form.querySelector('#userPassword').readOnly = busy;
+  form.querySelector('[data-toggle-password]').disabled = busy;
+  const progress = document.querySelector('#login-progress-msg');
+  if (progress) progress.textContent = busy ? 'Signing in\u2026' : '';
+}
+
+async function submitLogin(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (state.authUser || currentLoginAttempt() || !form.reportValidity()) return;
+  const identifier = form.querySelector('#userIdentifier');
+  const password = form.querySelector('#userPassword');
+  const attempt = { sessionKey: portalSessionKey(), identifier: identifier.value };
+  loginAttempt = attempt;
+  state.loginError = '';
+  const errorRegion = form.querySelector('#login-error-msg');
+  if (errorRegion) errorRegion.textContent = '';
+  setLoginBusy(form, true);
+  let result;
+  try {
+    result = await apiFetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier: attempt.identifier, password: password.value }) });
+    if (typeof result?.user?.role !== 'string' || !result.user.role) throw new Error('The sign-in response was incomplete. Please try again.');
+  } catch (error) {
+    // Do not overwrite an authenticated or replacement session with a stale
+    // failure. A rejected attempt always returns an empty, masked password.
+    password.value = '';
+    if (currentLoginAttempt() !== attempt) {
+      if (loginAttempt === attempt) loginAttempt = null;
+      return;
+    }
+    loginAttempt = null;
+    state.loginError = error.code === 'SAVE_UNCONFIRMED' ? 'Unable to confirm sign-in. Please try again.' : error.message;
+    const currentForm = document.querySelector('#login-form');
+    if (!currentForm) return;
+    setLoginBusy(currentForm, false);
+    currentForm.querySelector('#userIdentifier').value = attempt.identifier;
+    const retryPassword = currentForm.querySelector('#userPassword');
+    retryPassword.value = '';
+    retryPassword.type = 'password';
+    const toggle = currentForm.querySelector('[data-toggle-password]');
+    toggle.innerHTML = icons.eye;
+    toggle.setAttribute('aria-label', 'Show password');
+    toggle.setAttribute('aria-pressed', 'false');
+    const region = currentForm.querySelector('#login-error-msg');
+    const alert = document.createElement('div');
+    alert.className = 'login-error';
+    alert.textContent = state.loginError;
+    region.replaceChildren(alert);
+    retryPassword.focus();
+    return;
+  }
+  password.value = '';
+  if (currentLoginAttempt() !== attempt) {
+    if (loginAttempt === attempt) loginAttempt = null;
+    return;
+  }
+  loginAttempt = null;
+  state.authUser = result.user;
+  state.role = result.user.role.toUpperCase();
+  state.screen = 'dashboard';
+  state.ready = true;
+  window.aureumEnsurePresenceHeartbeat?.();
+  window.aureumEnsureNotificationPolling?.();
+  render();
+  if (typeof loadDashboard === 'function') loadDashboard();
+  loadFollowups();
+  showToast('Welcome to the Aureum workspace');
+}
+
 function renderLogin() {
-  return `<div class="login-page"><section class="login-brand" aria-label="Aureum branding"><div class="login-brand-visual" aria-hidden="true"></div><div class="login-brand-content"><div class="brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum Sales CRM" /><div class="brand-copy"><div class="brand-title">Aureum Mall & Residences</div><div class="brand-subtitle">Sales operations platform</div></div></div><div class="login-location">Lahore &middot; Pakistan</div><div class="login-copy"><h1>Your sales.<br/>One workspace.</h1><p>Pipeline, customers, follow-ups, and team performance &mdash; everything your sales floor needs, nothing it doesn&rsquo;t.</p></div><div class="login-feature-row"><div class="login-feature"><div class="login-feature-num">01</div><strong>Pipeline</strong><span>Capture and qualify every inbound lead</span></div><div class="login-feature"><div class="login-feature-num">02</div><strong>Customers</strong><span>Full history, notes, and status at a glance</span></div><div class="login-feature"><div class="login-feature-num">03</div><strong>Follow-ups</strong><span>Scheduled actions so nothing slips</span></div></div></div></section><section class="login-form-wrap" aria-label="Sign in form"><form class="login-form" id="login-form"><div class="login-form-brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /><div><div class="brand-title">Aureum Sales CRM</div><div class="brand-subtitle">Sales operations platform</div></div></div><div class="eyebrow">Sign in to continue</div><h2>Welcome back</h2><p class="page-subtitle" style="margin-bottom:24px">Use your company credentials to access your assigned workspace.</p><div class="form-field"><label for="userIdentifier">${icons.mail} Work email or phone</label><input id="userIdentifier" name="identifier" required value="" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="name@company.com or phone" aria-describedby="login-error-msg" /></div><div class="form-field"><label for="userPassword">${icons.key} Password</label><div class="password-field"><input id="userPassword" name="password" required value="" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="Enter your password" aria-describedby="login-error-msg" /><button class="password-toggle" type="button" aria-label="Show password" aria-pressed="false" data-toggle-password>${icons.eye}</button></div></div><div class="form-help-row"><label class="checkbox"><input type="checkbox" name="remember" /> Keep me signed in for 30 days</label></div><div id="login-error-msg" role="alert" aria-live="polite" aria-atomic="true">${state.loginError ? `<div class="login-error">${state.loginError}</div>` : ''}</div><button class="btn btn-primary login-submit" type="submit"><span class="login-submit-label">${icons.lock} Sign in</span><span class="login-submit-loading" hidden>${icons.lock} Signing in&hellip;</span></button><p class="login-note-min">Need help? Contact your administrator.</p><div class="login-footer-links"><a href="https://aureummall.info/terms" target="_blank" rel="noopener">Terms of Service</a><span aria-hidden="true">&middot;</span><a href="https://aureummall.info/privacy" target="_blank" rel="noopener">Privacy Policy</a></div></form></section></div>`;
+  return `<div class="login-page"><section class="login-brand" aria-label="Aureum branding"><div class="login-brand-visual" aria-hidden="true"></div><div class="login-brand-content"><div class="brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum Sales CRM" /><div class="brand-copy"><div class="brand-title">Aureum Mall & Residences</div><div class="brand-subtitle">Sales operations platform</div></div></div><div class="login-location">Lahore &middot; Pakistan</div><div class="login-copy"><h1>Your sales.<br/>One workspace.</h1><p>Pipeline, clients, follow-ups, and team performance &mdash; everything your sales floor needs, nothing it doesn&rsquo;t.</p></div><div class="login-feature-row"><div class="login-feature"><div class="login-feature-num">01</div><strong>Pipeline</strong><span>Capture and qualify every inbound lead</span></div><div class="login-feature"><div class="login-feature-num">02</div><strong>Clients</strong><span>Full history, notes, and status at a glance</span></div><div class="login-feature"><div class="login-feature-num">03</div><strong>Follow-ups</strong><span>Scheduled actions so nothing slips</span></div></div></div></section><section class="login-form-wrap" aria-label="Sign in form"><form class="login-form" id="login-form" aria-busy="false"><div class="login-form-brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /><div><div class="brand-title">Aureum Sales CRM</div><div class="brand-subtitle">Sales operations platform</div></div></div><div class="eyebrow">Sign in to continue</div><h2>Welcome back</h2><p class="page-subtitle" style="margin-bottom:24px">Use your company credentials to access your assigned workspace.</p><div class="form-field"><label for="userIdentifier">${icons.mail} Work email or phone</label><input id="userIdentifier" name="identifier" required value="${escapeProfileText(currentLoginAttempt()?.identifier || '')}" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" placeholder="name@company.com or phone" aria-describedby="login-error-msg" /></div><div class="form-field"><label for="userPassword">${icons.key} Password</label><div class="password-field"><input id="userPassword" name="password" required value="" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="Enter your password" aria-describedby="login-error-msg" /><button class="password-toggle" type="button" aria-label="Show password" aria-pressed="false" data-toggle-password>${icons.eye}</button></div></div><div class="form-help-row"><label class="checkbox"><input type="checkbox" name="remember" /> Keep me signed in for 30 days</label></div><div id="login-error-msg" role="alert" aria-live="polite" aria-atomic="true">${state.loginError ? `<div class="login-error">${escapeProfileText(state.loginError)}</div>` : ''}</div><button class="btn btn-primary login-submit" type="submit" aria-busy="false"><span class="login-submit-label">${icons.lock} Sign in</span><span class="login-submit-loading" hidden>${icons.lock} Signing in&hellip;</span></button><p class="login-note-min">Need help? Contact your administrator.</p><div class="login-footer-links"><a href="https://aureummall.info/terms" target="_blank" rel="noopener">Terms of Service</a><span aria-hidden="true">&middot;</span><a href="https://aureummall.info/privacy" target="_blank" rel="noopener">Privacy Policy</a></div></form><div id="login-progress-msg" class="login-progress-status" role="status" aria-live="polite" aria-atomic="true"></div></section></div>`;
 }
 
 function render() {
@@ -1066,6 +1179,8 @@ async function loadFollowups(force = false) {
     if (moduleState.type) query.set('type', moduleState.type);
     if (moduleState.taskType) query.set('taskType', moduleState.taskType);
     if (moduleState.taskGroup) query.set('taskGroup', moduleState.taskGroup);
+    if (moduleState.recentTaskType) query.set('recentTaskType', moduleState.recentTaskType);
+    if (moduleState.nextTaskType) query.set('nextTaskType', moduleState.nextTaskType);
     if (moduleState.overdueType) query.set('overdueTask', moduleState.overdueType);
     if (moduleState.priority) query.set('priority', moduleState.priority);
     if (moduleState.city) query.set('city', moduleState.city);
@@ -1148,11 +1263,14 @@ function baseBind() {
   const completeForm = document.querySelector('#complete-followup-form');
   if (completeForm) completeForm.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(completeForm).entries()); try { await apiFetch(`/api/follow-ups/${state.followupDetail.data.id}/complete`, { method: 'PATCH', body: JSON.stringify(data) }); state.followupMode = ''; await refreshFollowupDetail(); } catch (error) { showToast(error.message); } });
   const noteForm = document.querySelector('#customer-note-form');
-  if (noteForm) noteForm.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(noteForm).entries()); try { await apiFetch(`/api/customers/${state.customerId}/notes`, { method: 'POST', body: JSON.stringify(data) }); const result = await apiFetch(`/api/customers/${state.customerId}`); state.customerDetail = result; showToast('Customer note saved'); } catch (error) { showToast(error.message); } render(); });
+  if (noteForm) noteForm.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(noteForm).entries()); try { await apiFetch(`/api/customers/${state.customerId}/notes`, { method: 'POST', body: JSON.stringify(data) }); const result = await apiFetch(`/api/customers/${state.customerId}`); state.customerDetail = result; showToast('Client note saved'); } catch (error) { showToast(error.message); } render(); });
   const customerFollowupForm = document.querySelector('#customer-followup-form');
-  if (customerFollowupForm) customerFollowupForm.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(customerFollowupForm).entries()); try { await apiFetch(`/api/customers/${state.customerId}/follow-ups`, { method: 'POST', body: JSON.stringify(data) }); const result = await apiFetch(`/api/customers/${state.customerId}`); state.customerDetail = result; await loadFollowups(true); showToast('Customer follow-up scheduled'); } catch (error) { showToast(error.message); } render(); });
+  if (customerFollowupForm) customerFollowupForm.addEventListener('submit', async event => { event.preventDefault(); const data = Object.fromEntries(new FormData(customerFollowupForm).entries()); try { await apiFetch(`/api/customers/${state.customerId}/follow-ups`, { method: 'POST', body: JSON.stringify(data) }); const result = await apiFetch(`/api/customers/${state.customerId}`); state.customerDetail = result; await loadFollowups(true); showToast('Client follow-up scheduled'); } catch (error) { showToast(error.message); } render(); });
   const login = document.querySelector('#login-form');
-  if (login) login.addEventListener('submit', async event => { event.preventDefault(); const identifier = login.querySelector('#userIdentifier'); const password = login.querySelector('#userPassword'); const submitBtn = login.querySelector('.login-submit'); state.loginError = ''; if (submitBtn) { submitBtn.disabled = true; submitBtn.querySelector('.login-submit-label').hidden = true; submitBtn.querySelector('.login-submit-loading').hidden = false; } try { const result = await apiFetch('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier: identifier?.value || '', password: password?.value || '' }) }); state.authUser = result.user; state.role = result.user.role.toUpperCase(); state.screen = 'dashboard'; state.ready = true; window.aureumEnsurePresenceHeartbeat?.(); window.aureumEnsureNotificationPolling?.(); render(); if (typeof loadDashboard === 'function') loadDashboard(); loadFollowups(); showToast('Welcome to the Aureum workspace'); } catch (error) { state.loginError = error.message; render(); } });
+  if (login) {
+    login.addEventListener('submit', submitLogin);
+    setLoginBusy(login, Boolean(currentLoginAttempt()));
+  }
   const passwordToggle = document.querySelector('[data-toggle-password]');
   if (passwordToggle) passwordToggle.addEventListener('click', () => { const password = document.querySelector('#userPassword'); if (!password) return; const willShow = password.type === 'password'; password.type = willShow ? 'text' : 'password'; passwordToggle.innerHTML = willShow ? icons.eyeOff : icons.eye; passwordToggle.setAttribute('aria-label', willShow ? 'Hide password' : 'Show password'); passwordToggle.setAttribute('aria-pressed', String(willShow)); });
 }
@@ -1203,11 +1321,12 @@ function renderDashboard() {
   const recent = (data?.recentLeads || []).map(item => ({ name: item.name, initials: item.initials, meta: `${item.source} ? ${item.created}`, interest: item.interest, budget: '', source: item.source, agent: item.agent, status: item.status, next: item.created, contacted: item.created }));
   const welcomeName = state.authUser?.full_name || state.authUser?.fullName || roleLabels[state.role];
   const safeWelcomeName = window.AureumUI?.escape ? window.AureumUI.escape(welcomeName) : String(welcomeName);
-  return pageHeader(data?.scopeLabel || (isAgent ? 'My workspace ? Personal overview' : 'Aureum Mall & Residences ? Executive view'), `Welcome back, ${safeWelcomeName}`, isAgent ? 'Your assigned pipeline, customer relationships, and next actions in one focused view.' : 'Track permitted leads, follow-ups, customers, and sales performance from one calm command center.', actions) + `<section class="grid grid-4">${kpi(isAgent ? 'My leads' : 'Total leads', summary.totalLeads ?? '-', isAgent ? 'Assigned scope' : 'Permitted scope')} ${kpi(isAgent ? 'My new leads' : 'New leads', summary.newLeads ?? '-', 'Current pipeline')} ${kpi(isAgent ? 'My hot leads' : 'Hot leads', summary.hotLeads ?? '-', 'High intent')} ${kpi(isAgent ? 'Follow-ups today' : 'Follow-ups due', summary.followUpsDue ?? '-', `${summary.overdueFollowUps ?? 0} overdue`, 'down')}</section><section class="grid grid-2" style="margin-top:18px"><div class="card chart-card"><div class="section-title"><div><h3>Lead inflow trend</h3><p>Role-filtered inquiry velocity</p></div><span class="section-link">Last 12 months</span></div><div class="bar-chart">${inflow.map((value, index) => `<div class="bar-group"><div class="bar alt" style="height:${Math.max(18, (value / maxInflow) * 75)}%"></div><div class="bar" style="height:${Math.max(24, (value / maxInflow) * 100)}%"></div></div>`).join('')}</div><div class="bar-labels"><span>Jan</span><span>Feb</span><span>Mar</span><span>Apr</span><span>May</span><span>Jun</span><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span><span>Dec</span></div></div><div class="card chart-card"><div class="section-title"><div><h3>Lead sources</h3><p>Visible acquisition channels</p></div></div><div class="donut-wrap"><div style="position:relative"><div class="donut"></div><div class="donut-label"><strong>${summary.totalLeads ?? '-'}</strong><span>${isAgent ? 'My leads' : 'Visible leads'}</span></div></div><div class="source-list">${dashboardSourceRows(data?.leadSources)}</div></div></div></section><section class="grid grid-2" style="margin-top:18px"><div class="card chart-card"><div class="section-title"><div><h3>Follow-up performance</h3><p>Current workload and outcomes</p></div></div>${(data?.followUpPerformance || []).map(item => `<div class="progress-row"><span>${item.name}</span><div class="progress-track"><div class="progress-value" style="width:${Math.min(100, item.value * 4)}%;background:${item.name === 'Overdue' || item.name === 'Missed' ? 'var(--red)' : item.name === 'Completed' ? 'var(--green)' : 'var(--gold)'}"></div></div><b>${item.value}</b></div>`).join('')}</div>${!isAgent ? `<div class="card chart-card"><div class="section-title"><div><h3>Agent performance</h3><p>${state.role === 'SALES_MANAGER' ? 'Team advisor benchmark' : 'Company advisor benchmark'}</p></div><span class="section-link" data-screen="reports">Leaderboard ${icons.arrow}</span></div>${(data?.agentPerformance || []).map(item => `<div class="progress-row"><span>${item.name}</span><div class="progress-track"><div class="progress-value" style="width:${parseFloat(item.conversion) * 4}%"></div></div><b>${item.conversion}</b></div>`).join('')}</div>` : `<div class="card chart-card"><div class="section-title"><div><h3>Conversion overview</h3><p>Your lead movement</p></div></div>${(data?.conversionOverview || []).slice(-5).map(item => `<div class="progress-row"><span>${item.name}</span><div class="progress-track"><div class="progress-value" style="width:${Math.min(100, item.value)}%"></div></div><b>${item.value}</b></div>`).join('')}</div>`}</section><section class="two-col" style="margin-top:18px"><div class="card table-card"><div class="table-head"><div><h3>Recent leads</h3><p class="page-subtitle">Latest permitted inquiries</p></div><button class="section-link" data-screen="${isAgent ? 'my-leads' : 'leads'}">View all ${icons.arrow}</button></div>${recent.length ? leadTable(recent, false) : '<div class="empty-state">No recent leads in your scope.</div>'}</div><div class="card card-pad"><div class="section-title"><div><h3>Today's follow-ups</h3><p>${isAgent ? 'Your scheduled touchpoints' : 'Scheduled team touchpoints'}</p></div><button class="section-link" data-screen="follow-ups">View all</button></div><div class="timeline">${(data?.todayFollowUps || []).map(item => `<div class="timeline-item"><div class="timeline-dot" style="background:${item.status === 'Overdue' ? 'var(--red)' : item.status === 'Completed' ? 'var(--green)' : 'var(--gold)'}"></div><div><div class="timeline-title">${item.time} ? ${item.customer}</div><div class="timeline-copy">${item.type} ? ${item.agent}</div><div class="timeline-time">${badge(item.status)}</div></div></div>`).join('') || '<div class="empty-state">No follow-ups for today.</div>'}</div></div></section>`;
+  return pageHeader(data?.scopeLabel || (isAgent ? 'My workspace ? Personal overview' : 'Aureum Mall & Residences ? Executive view'), `Welcome back, ${safeWelcomeName}`, isAgent ? 'Your assigned pipeline, client relationships, and next actions in one focused view.' : 'Track permitted leads, follow-ups, clients, and sales performance from one calm command center.', actions) + `<section class="grid grid-4">${kpi(isAgent ? 'My leads' : 'Total leads', summary.totalLeads ?? '-', isAgent ? 'Assigned scope' : 'Permitted scope')} ${kpi(isAgent ? 'My new leads' : 'New leads', summary.newLeads ?? '-', 'Current pipeline')} ${kpi(isAgent ? 'My hot leads' : 'Hot leads', summary.hotLeads ?? '-', 'High intent')} ${kpi(isAgent ? 'Follow-ups today' : 'Follow-ups due', summary.followUpsDue ?? '-', `${summary.overdueFollowUps ?? 0} overdue`, 'down')}</section><section class="grid grid-2" style="margin-top:18px"><div class="card chart-card"><div class="section-title"><div><h3>Lead inflow trend</h3><p>Role-filtered inquiry velocity</p></div><span class="section-link">Last 12 months</span></div><div class="bar-chart">${inflow.map((value, index) => `<div class="bar-group"><div class="bar alt" style="height:${Math.max(18, (value / maxInflow) * 75)}%"></div><div class="bar" style="height:${Math.max(24, (value / maxInflow) * 100)}%"></div></div>`).join('')}</div><div class="bar-labels"><span>Jan</span><span>Feb</span><span>Mar</span><span>Apr</span><span>May</span><span>Jun</span><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span><span>Dec</span></div></div><div class="card chart-card"><div class="section-title"><div><h3>Lead sources</h3><p>Visible acquisition channels</p></div></div><div class="donut-wrap"><div style="position:relative"><div class="donut"></div><div class="donut-label"><strong>${summary.totalLeads ?? '-'}</strong><span>${isAgent ? 'My leads' : 'Visible leads'}</span></div></div><div class="source-list">${dashboardSourceRows(data?.leadSources)}</div></div></div></section><section class="grid grid-2" style="margin-top:18px"><div class="card chart-card"><div class="section-title"><div><h3>Follow-up performance</h3><p>Current workload and outcomes</p></div></div>${(data?.followUpPerformance || []).map(item => `<div class="progress-row"><span>${item.name}</span><div class="progress-track"><div class="progress-value" style="width:${Math.min(100, item.value * 4)}%;background:${item.name === 'Overdue' || item.name === 'Missed' ? 'var(--red)' : item.name === 'Completed' ? 'var(--green)' : 'var(--gold)'}"></div></div><b>${item.value}</b></div>`).join('')}</div>${!isAgent ? `<div class="card chart-card"><div class="section-title"><div><h3>Agent performance</h3><p>${state.role === 'SALES_MANAGER' ? 'Team advisor benchmark' : 'Company advisor benchmark'}</p></div><span class="section-link" data-screen="reports">Leaderboard ${icons.arrow}</span></div>${(data?.agentPerformance || []).map(item => `<div class="progress-row"><span>${item.name}</span><div class="progress-track"><div class="progress-value" style="width:${parseFloat(item.conversion) * 4}%"></div></div><b>${item.conversion}</b></div>`).join('')}</div>` : `<div class="card chart-card"><div class="section-title"><div><h3>Conversion overview</h3><p>Your lead movement</p></div></div>${(data?.conversionOverview || []).slice(-5).map(item => `<div class="progress-row"><span>${item.name}</span><div class="progress-track"><div class="progress-value" style="width:${Math.min(100, item.value)}%"></div></div><b>${item.value}</b></div>`).join('')}</div>`}</section><section class="two-col" style="margin-top:18px"><div class="card table-card"><div class="table-head"><div><h3>Recent leads</h3><p class="page-subtitle">Latest permitted inquiries</p></div><button class="section-link" data-screen="${isAgent ? 'my-leads' : 'leads'}">View all ${icons.arrow}</button></div>${recent.length ? leadTable(recent, false) : '<div class="empty-state">No recent leads in your scope.</div>'}</div><div class="card card-pad"><div class="section-title"><div><h3>Today's follow-ups</h3><p>${isAgent ? 'Your scheduled touchpoints' : 'Scheduled team touchpoints'}</p></div><button class="section-link" data-screen="follow-ups">View all</button></div><div class="timeline">${(data?.todayFollowUps || []).map(item => `<div class="timeline-item"><div class="timeline-dot" style="background:${item.status === 'Overdue' ? 'var(--red)' : item.status === 'Completed' ? 'var(--green)' : 'var(--gold)'}"></div><div><div class="timeline-title">${item.time} ? ${item.customer}</div><div class="timeline-copy">${item.type} ? ${item.agent}</div><div class="timeline-time">${badge(item.status)}</div></div></div>`).join('') || '<div class="empty-state">No follow-ups for today.</div>'}</div></div></section>`;
 }
 
 async function loadLeads(my = false, force = false, options = {}) {
   if (!state.authUser) return;
+  const sessionKey = portalSessionKey();
   state.leadModule = state.leadModule || {};
   const paging = state.leadModule.pagination = { page: 1, pageSize: 25, ...(state.leadModule.pagination || {}) };
   const requestToken = (state.leads.requestToken || 0) + 1;
@@ -1230,6 +1349,7 @@ async function loadLeads(my = false, force = false, options = {}) {
   const filters = state.leadFilters || {};
   if (filters.q) query.set('q', filters.q);
   if (filters.status) query.set('status', filters.status);
+  if (['very_cold', 'cold', 'moderate', 'hot', 'very_hot'].includes(filters.temperature)) query.set('temperature', filters.temperature);
   if (filters.source) query.set('source', filters.source);
   if (filters.origin) query.set('origin', filters.origin);
   if (filters.interest || filters.propertyType) query.set('interest', filters.interest || filters.propertyType);
@@ -1238,15 +1358,17 @@ async function loadLeads(my = false, force = false, options = {}) {
   if (filters.city) query.set('city', filters.city);
   const leadDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
   if (leadDate) { query.set('dateFrom', leadDate.start); query.set('dateTo', leadDate.end); }
-  if (filters.assignment && (my || ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role))) query.set('assignment', filters.assignment);
-  if (!my && ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role) && filters.agentId) query.set('agentId', filters.agentId);
+  const canFilterAgent = !my && ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role);
+  const allowedAssignments = my ? ['needs-action', 'reassigned'] : canFilterAgent ? ['needs-action', 'assigned', 'reassigned', 'unassigned'] : [];
+  if (allowedAssignments.includes(filters.assignment)) query.set('assignment', filters.assignment);
+  if (canFilterAgent && filters.agentId) query.set('agentId', filters.agentId);
   const endpoint = `${my ? '/api/leads/my' : '/api/leads'}?${query}`;
   try {
     const result = await apiFetch(endpoint, { cacheTtl: 30 * 1000, force });
     // A newer keystroke may have changed the query while this request was in
     // flight. Its response is stale and must not replace the current results
     // or re-render the search field.
-    if (requestToken !== state.leads.requestToken) return;
+    if (sessionKey !== portalSessionKey() || requestToken !== state.leads.requestToken) return;
     if (queryAtRequest !== String(state.leadFilters?.q || '')) {
       state.leads = { ...state.leads, requestToken, loading: false };
       return;
@@ -1255,7 +1377,7 @@ async function loadLeads(my = false, force = false, options = {}) {
     if (state.screen === (my ? 'my-leads' : 'leads')) window.AureumSidebarBadges?.markLeadsSeen(state.leads.items);
   }
   catch (error) {
-    if (requestToken !== state.leads.requestToken) return;
+    if (sessionKey !== portalSessionKey() || requestToken !== state.leads.requestToken) return;
     if (queryAtRequest !== String(state.leadFilters?.q || '')) {
       state.leads = { ...state.leads, requestToken, loading: false };
       return;
@@ -1283,7 +1405,7 @@ function renderLeads(my = false) {
 }
 
 function renderAddLead() {
-  return pageHeader('Pipeline intake', 'Add new lead', 'Capture a complete inquiry and route it to the right advisor.', '<button class="btn btn-secondary" data-screen="' + (state.role === 'SALES_AGENT' ? 'my-leads' : 'leads') + '">Cancel</button>') + `<form id="add-lead-form"><section class="grid grid-2"><div class="card card-pad"><div class="section-title"><div><h3>Customer information</h3><p>How should the team reach them?</p></div></div><div class="form-grid"><div class="form-field full"><label>Full name</label><input name="full_name" required placeholder="e.g. Ahmed Khan" /></div><div class="form-field"><label>Phone number</label><input name="phone" required placeholder="0321-..." /></div><div class="form-field"><label>WhatsApp number</label><input name="whatsapp_number" placeholder="Same as phone" /></div><div class="form-field"><label>Email</label><input name="email" type="email" placeholder="client@example.com" /></div><div class="form-field"><label>City</label><input name="city" value="Lahore" /></div><div class="form-field"><label>Area</label><input name="area" placeholder="Bahria Town" /></div><div class="form-field full"><label>Preferred contact method</label><select name="preferred_contact_method"><option>WhatsApp</option><option>Phone call</option><option>Email</option></select></div></div></div><div class="card card-pad"><div class="section-title"><div><h3>Requirement information</h3><p>Shape the opportunity clearly.</p></div></div><div class="form-grid"><div class="form-field"><label>Interested in</label><select name="interested_in" required>${['Studio', '1 Bed Apartment', '2 Bed Apartment', 'Commercial Shop', 'Corporate Office', 'Food Court Space'].map(item => `<option>${item}</option>`).join('')}</select></div><div class="form-field"><label>Budget</label><input name="budget" placeholder="PKR 25M" /></div><div class="form-field"><label>Property type</label><select name="property_type"><option>Studio</option><option>1 Bed Apartment</option><option>2 Bed Apartment</option><option>Commercial</option><option>Office</option><option>Food Court Space</option><option>Other</option></select></div><div class="form-field"><label>Purpose</label><select name="purpose"><option>Investment</option><option>End use</option><option>Business</option><option>Ready to move</option></select></div><div class="form-field"><label>Buying timeline</label><select name="buying_timeline"><option>Within 30 days</option><option>1-3 months</option><option>Exploring</option></select></div><div class="form-field full"><label>Preferred location</label><input name="preferred_location" placeholder="Sector C" /></div></div></div><div class="card card-pad"><div class="section-title"><div><h3>CRM routing</h3><p>Make the next step visible to the team.</p></div></div><div class="form-grid"><div class="form-field"><label>Lead source</label><select name="lead_source">${['Website', 'WhatsApp', 'Facebook', 'Sales Partner', 'Walk-in', 'Referral', 'Manual Entry'].map(item => `<option>${item}</option>`).join('')}</select></div><div class="form-field"><label>Assigned advisor</label><select name="assigned_agent_id"><option value="usr_003">Ali Raza</option><option value="usr_002">Sales Manager</option></select></div><div class="form-field"><label>Status</label><select name="status"><option>New</option><option>Contacted</option><option>Hot</option><option>Follow-up</option></select></div><div class="form-field"><label>Next follow-up date</label><input name="next_follow_up_at" type="date" /></div><div class="form-field full"><label>Notes</label><textarea name="notes" rows="5" placeholder="Add context for the advisor."></textarea></div></div><button class="btn btn-gold" type="submit">Save lead</button></div><div class="card card-pad"><div class="section-title"><div><h3>Intake guidance</h3><p>Make every handoff useful.</p></div></div><div class="timeline-copy">Capture the client's primary motivation, who is involved in the decision, and the next promised action. High-value inquiries should leave intake with a named advisor and a dated follow-up.</div></div></section></form>`;
+  return pageHeader('Pipeline intake', 'Add new lead', 'Capture a complete inquiry and route it to the right advisor.', '<button class="btn btn-secondary" data-screen="' + (state.role === 'SALES_AGENT' ? 'my-leads' : 'leads') + '">Cancel</button>') + `<form id="add-lead-form"><section class="grid grid-2"><div class="card card-pad"><div class="section-title"><div><h3>Client information</h3><p>How should the team reach them?</p></div></div><div class="form-grid"><div class="form-field full"><label>Full name</label><input name="full_name" required placeholder="e.g. Ahmed Khan" /></div><div class="form-field"><label>Phone number</label><input name="phone" required placeholder="0321-..." /></div><div class="form-field"><label>WhatsApp number</label><input name="whatsapp_number" placeholder="Same as phone" /></div><div class="form-field"><label>Email</label><input name="email" type="email" placeholder="client@example.com" /></div><div class="form-field"><label>City</label><input name="city" value="Lahore" /></div><div class="form-field"><label>Area</label><input name="area" placeholder="Bahria Town" /></div><div class="form-field full"><label>Preferred contact method</label><select name="preferred_contact_method"><option>WhatsApp</option><option>Phone call</option><option>Email</option></select></div></div></div><div class="card card-pad"><div class="section-title"><div><h3>Requirement information</h3><p>Shape the opportunity clearly.</p></div></div><div class="form-grid"><div class="form-field"><label>Interested in</label><select name="interested_in" required>${['Studio', '1 Bed Apartment', '2 Bed Apartment', 'Commercial Shop', 'Corporate Office', 'Food Court Space'].map(item => `<option>${item}</option>`).join('')}</select></div><div class="form-field"><label>Budget</label><input name="budget" placeholder="PKR 25M" /></div><div class="form-field"><label>Property type</label><select name="property_type"><option>Studio</option><option>1 Bed Apartment</option><option>2 Bed Apartment</option><option>Commercial</option><option>Office</option><option>Food Court Space</option><option>Other</option></select></div><div class="form-field"><label>Purpose</label><select name="purpose"><option>Investment</option><option>End use</option><option>Business</option><option>Ready to move</option></select></div><div class="form-field"><label>Buying timeline</label><select name="buying_timeline"><option>Within 30 days</option><option>1-3 months</option><option>Exploring</option></select></div><div class="form-field full"><label>Preferred location</label><input name="preferred_location" placeholder="Sector C" /></div></div></div><div class="card card-pad"><div class="section-title"><div><h3>CRM routing</h3><p>Make the next step visible to the team.</p></div></div><div class="form-grid"><div class="form-field"><label>Lead source</label><select name="lead_source">${['Website', 'WhatsApp', 'Facebook', 'Sales Partner', 'Walk-in', 'Referral', 'Manual Entry'].map(item => `<option>${item}</option>`).join('')}</select></div><div class="form-field"><label>Assigned advisor</label><select name="assigned_agent_id"><option value="usr_003">Ali Raza</option><option value="usr_002">Sales Manager</option></select></div><div class="form-field"><label>Status</label><select name="status"><option>New</option><option>Contacted</option><option>Hot</option><option>Follow-up</option></select></div><div class="form-field"><label>Next follow-up date</label><input name="next_follow_up_at" type="date" /></div><div class="form-field full"><label>Notes</label><textarea name="notes" rows="5" placeholder="Add context for the advisor."></textarea></div></div><button class="btn btn-gold" type="submit">Save lead</button></div><div class="card card-pad"><div class="section-title"><div><h3>Intake guidance</h3><p>Make every handoff useful.</p></div></div><div class="timeline-copy">Capture the client's primary motivation, who is involved in the decision, and the next promised action. High-value inquiries should leave intake with a named advisor and a dated follow-up.</div></div></section></form>`;
 }
 
 

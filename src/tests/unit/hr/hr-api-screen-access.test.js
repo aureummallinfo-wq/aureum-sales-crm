@@ -42,12 +42,21 @@ test('HR API allows the resource selected in screen access', async () => {
   assert.ok(Array.isArray(attendance.body.data));
 });
 
-test('Super Admin keeps intrinsic access even if a stored list is incomplete', async () => {
+test('Super Admin cannot access HR data even with stale HR grants', async () => {
   const api = testApi();
-  const user = { id: 'usr_admin', role: 'super_admin', screen_access: ['dashboard'] };
-  const payroll = await request(api, '/api/hr/payroll', user);
+  const user = { id: 'usr_admin', role: 'super_admin', screen_access: ['dashboard', 'hr-payroll'] };
+  assert.equal((await request(api, '/api/hr/payroll', user)).status, 403);
+  assert.equal((await request(api, '/api/hr/payroll', { role: 'super_admin' })).status, 403);
+  assert.equal((await request(api, '/api/hr/payroll', { role: 'sales_agent', screen_access: ['hr-payroll'] })).status, 403);
+});
 
-  assert.equal(payroll.status, 200);
-  assert.ok(Array.isArray(payroll.body.data));
+test('encoded HR resources enforce the same screen permission and malformed paths fail closed', async () => {
+  const api = testApi();
+  const user = { id: 'usr_hr', role: 'hr', screen_access: ['hr-attendance'] };
+  assert.equal((await request(api, '/api/hr/pay%72oll', user)).status, 403);
+  assert.equal((await request(api, '/api/hr/%61ttendance', user)).status, 200);
+  assert.equal((await request(api, '/api/hr/%zz', { role: 'hr' })).status, 403);
+  assert.equal((await request(api, '/api/hr/constructor', { role: 'hr' })).status, 403);
+  assert.equal((await request(api, '/api/hr/attendance', { ...user, status: 'inactive' })).status, 403);
 });
 

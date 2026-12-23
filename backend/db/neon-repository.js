@@ -1,6 +1,6 @@
 const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
-const { canViewOwnedRecord, hasCompanyDataAccess, isSalesManagerScopeRole } = require('../security-utils');
+const { canViewOwnedRecord, hasCompanyDataAccess, isSalesManagerScopeRole, normalizeScreenAccessForRole, normalizeScreenAccess, HR_ACCESS_CONTROLLED_SCREENS } = require('../security-utils');
 const { createFollowUpPipeline } = require('./followup-pipeline');
 const { notePlan, validateFollowUpSchedule, terminalStatusFromTags, displayStatus, uniqueFollowUps, activitySummary } = require('../followup-workflow');
 const { customerCreationPlan } = require('../customer-creation');
@@ -12,7 +12,8 @@ const { sendWebPushMessages } = require('../web-push-notifications');
 const { analyzePhone, clientTypeForPhone, normalizePhoneEntries, sameSupportingIdentity } = require('../phone-quality');
 const { maskPhone } = require('../lead-bank-domain');
 const { transitionCoachingAction } = require('../manager-coaching');
-const { canonicalTaskType, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
+const { canonicalTaskType, canonicalTemperature, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
+const { NEXT_TYPES, sqlRecentType, sqlNextType, sqlLegacyGroup } = require('../followup-filter-types');
 const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempotencyKey, createFollowUpDomainError } = require('../followup-command-reliability');
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
@@ -653,7 +654,15 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (patch.password_hash !== undefined) { assign('password_hash', patch.password_hash); fields.push('failed_login_attempts = 0', 'locked_until = NULL'); }
     if (patch.must_change_password !== undefined) assign('must_change_password', Boolean(patch.must_change_password));
     if (patch.team_id !== undefined) assign('team_id', await resolveTeamId(workspace, patch.team_id));
-    if (patch.screen_access !== undefined) { params.push(JSON.stringify(patch.screen_access)); fields.push(`screen_access = $${params.length}::jsonb`); }
+    if (patch.screen_access !== undefined) {
+      const access = normalizeScreenAccessForRole(patch.screen_access, patch.role ?? current.role);
+      params.push(JSON.stringify(access)); fields.push(`screen_access = $${params.length}::jsonb`);
+    } else if (patch.role !== undefined && String(patch.role).toLowerCase() !== 'hr') {
+      const stored = normalizeScreenAccess(current.screen_access);
+      if (stored?.some(screen => HR_ACCESS_CONTROLLED_SCREENS.includes(screen))) {
+        params.push(JSON.stringify(normalizeScreenAccessForRole(stored, patch.role))); fields.push(`screen_access = $${params.length}::jsonb`);
+      }
+    }
     if (fields.length) { params.push(targetId); await sql.query(`UPDATE crm.users SET ${fields.join(', ')}, updated_at = now() WHERE id = $${params.length}`, params); }
     if (shouldDeactivate) return deactivateUser(workspace, targetIdentifier, actor || current);
     return findUser(workspace, targetIdentifier);
@@ -665,7 +674,11 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
 
   async function setUserScreenAccess(workspace, actor, targetIdentifier, screenAccess) {
     const target = await findUser(workspace, targetIdentifier);
-    if (!target) return null;
+    if (!target || actor?.role !== 'super_admin' || target.role === 'super_admin') return null;
+    const requested = normalizeScreenAccess(screenAccess);
+    if (target.role !== 'hr' && requested?.some(screen => HR_ACCESS_CONTROLLED_SCREENS.includes(screen))) return null;
+    screenAccess = normalizeScreenAccessForRole(requested, target.role);
+    if (!screenAccess?.length) return null;
     const updated = await updateUser(workspace, targetIdentifier, { screen_access: screenAccess }, actor);
     if (!updated) return null;
     const targetId = await resolveUserId(workspace, targetIdentifier);
@@ -677,8 +690,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   async function createUser(workspace, actor, input) {
     const teamId = await resolveTeamId(workspace, input.team_id || input.teamId || (isSalesManagerScopeRole(actor.role) ? actor.team_id : null));
     const creatorId = await resolveUserId(workspace, actor.id);
+    const screenAccess = normalizeScreenAccessForRole(input.screen_access, input.role || 'sales_agent');
     const rows = await sql.query(`INSERT INTO crm.users (workspace_id, legacy_id, email, full_name, phone, password_hash, role_key, team_id, status, must_change_password, created_by, screen_access)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING id, legacy_id`, [workspace, input.id || `usr_${crypto.randomUUID().slice(0, 8)}`, String(input.email || deriveAureumEmail(input.full_name)).toLowerCase(), input.full_name, input.phone || null, input.password_hash, input.role || 'sales_agent', teamId, input.status || 'pending', input.must_change_password !== false, creatorId, input.screen_access === undefined ? null : JSON.stringify(input.screen_access)]);
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb) RETURNING id, legacy_id`, [workspace, input.id || `usr_${crypto.randomUUID().slice(0, 8)}`, String(input.email || deriveAureumEmail(input.full_name)).toLowerCase(), input.full_name, input.phone || null, input.password_hash, input.role || 'sales_agent', teamId, input.status || 'pending', input.must_change_password !== false, creatorId, screenAccess === null ? null : JSON.stringify(screenAccess)]);
     const created = await findUser(workspace, rows[0].legacy_id);
     await sql.query('INSERT INTO crm.user_invites (workspace_id,user_id,email,role_key,status,expires_at,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)', [workspace, await resolveUserId(workspace, created.id), created.email, created.role, 'pending', null, await resolveUserId(workspace, actor.id)]);
     return findUser(workspace, rows[0].legacy_id);
@@ -1200,17 +1214,30 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     )`;
   }
 
-  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, pagination = null }) {
+  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, temperature, assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, prioritizeNeedsAction = false, pagination = null }) {
     const scoped = await scope(workspace, user, 'l', { allSalesManagerLeads }); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     const clientTypeExpression = clientTypeSqlExpression('l');
     if (status) { params.push(status); conditions.push('ls.name = $' + params.length); }
     if (source) { params.push(source); conditions.push('src.name = $' + params.length); }
-    const metaOriginClause = `(lower(coalesce(l.external_source, l.metadata->>'external_source','')) IN ('meta','facebook','instagram') OR jsonb_typeof(l.metadata->'meta_attribution')='object' OR l.metadata ? 'form_id' OR l.metadata ? 'form_name' OR l.metadata ? 'external_lead_id' OR l.metadata ? 'meta_lead_id')`;
+    // Every predicate must return a boolean: a missing attribution object
+    // must not turn NOT(meta evidence) into SQL NULL and hide manual rows.
+    const externalOrigin = `lower(btrim(coalesce(nullif(l.external_source,''), l.metadata->>'external_source','')))`;
+    const evidenceKeys = ['form_id', 'form_name', 'source_form', 'source_form_name', 'external_lead_id', 'meta_lead_id', 'staging_id', 'meta_staging_id', 'source_channel'];
+    const metaEvidence = evidenceKeys.flatMap(key => [
+      `nullif(btrim(l.metadata->>'${key}'),'') IS NOT NULL`,
+      `nullif(btrim(l.metadata->'meta_attribution'->>'${key}'),'') IS NOT NULL`
+    ]).join(' OR ');
+    const metaOriginClause = `(${externalOrigin} IN ('meta','facebook','instagram') OR nullif(btrim(l.external_lead_id),'') IS NOT NULL OR ${metaEvidence})`;
     if (origin === 'meta') conditions.push(metaOriginClause);
-    if (origin === 'manual') conditions.push(`NOT ${metaOriginClause} AND nullif(trim(coalesce(l.external_source,'')),'') IS NULL`);
-    if (origin === 'other') conditions.push(`NOT ${metaOriginClause} AND nullif(trim(coalesce(l.external_source,'')),'') IS NOT NULL`);
-    if (interest) { params.push(interest); conditions.push('l.interested_in = $' + params.length); }
+    if (origin === 'manual') conditions.push(`NOT ${metaOriginClause} AND ${externalOrigin} = ''`);
+    if (origin === 'other') conditions.push(`NOT ${metaOriginClause} AND ${externalOrigin} <> ''`);
+    if (interest) {
+      const value = String(interest).trim();
+      params.push(value === 'Commercial Shop' ? 'Commercial' : value === 'Corporate Office' ? 'Office' : value);
+      conditions.push(`(CASE btrim(coalesce(l.interested_in,'')) WHEN 'Commercial Shop' THEN 'Commercial' WHEN 'Corporate Office' THEN 'Office' ELSE btrim(coalesce(l.interested_in,'')) END) = $${params.length}`);
+    }
     if (priority) { params.push(priority); conditions.push('l.priority = $' + params.length); }
+    if (temperature) { params.push(canonicalTemperature(temperature)); conditions.push(`to_jsonb(l)->>'lead_temperature' = $${params.length}`); }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`${clientTypeExpression} = $${params.length}`); }
     if (city) { params.push(String(city).trim().toLowerCase()); conditions.push(`lower(btrim(coalesce(l.city,''))) = $${params.length}`); }
     if (assignment === 'assigned') conditions.push('l.assigned_agent_id IS NOT NULL');
@@ -1228,6 +1255,11 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         "lower(regexp_replace(coalesce(l.phone, ''), '\\s+', ' ', 'g'))",
         "lower(regexp_replace(coalesce(l.whatsapp_number, ''), '\\s+', ' ', 'g'))",
         "lower(regexp_replace(coalesce(l.interested_in, ''), '\\s+', ' ', 'g'))",
+        "lower(regexp_replace(coalesce(l.city, ''), '\\s+', ' ', 'g'))",
+        "lower(regexp_replace(coalesce(l.area, ''), '\\s+', ' ', 'g'))",
+        "lower(regexp_replace(coalesce(l.property_type, ''), '\\s+', ' ', 'g'))",
+        "lower(regexp_replace(coalesce(ls.name, ''), '\\s+', ' ', 'g'))",
+        "lower(regexp_replace(coalesce(src.name, ''), '\\s+', ' ', 'g'))",
         "lower(regexp_replace(coalesce(l.external_lead_id, ''), '\\s+', ' ', 'g'))",
         "lower(regexp_replace(coalesce(l.idempotency_key, ''), '\\s+', ' ', 'g'))",
         "lower(regexp_replace(coalesce(l.metadata::text, ''), '\\s+', ' ', 'g'))",
@@ -1246,7 +1278,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const where = conditions.join(' AND ');
     // Legacy callers keep the deterministic created_at/id fallback while Meta
     // rows use received_at so the list reflects actual form submission time.
-    const leadOrder = 'COALESCE(l.received_at, l.created_at) DESC, l.id DESC'; // Legacy shape: ORDER BY l.created_at DESC, l.id DESC
+    const leadOrder = `${prioritizeNeedsAction ? '(CASE WHEN assignment.requires_action = true AND assignment.first_action_at IS NULL AND l.assigned_agent_id IS NOT NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id THEN 0 ELSE 1 END) ASC, ' : ''}COALESCE(l.received_at, l.created_at) DESC, l.id DESC`; // Legacy shape: ORDER BY l.created_at DESC, l.id DESC
     if (pagination) {
       const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${leadSelect} WHERE ${where}) scoped_leads`, params);
       const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
@@ -1406,15 +1438,13 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
      await syncLeadFollowUpTag(workspace, actor, await getLead(workspace, legacyId)); return getLead(workspace, legacyId);
   }
 
-  function closureRequested(patch, current) {
-    const selected=patch.status || patch.customer_status;
-    if(current?.lifecycle_version>0 && selected && !statusTags.isTerminal(selected)) return false;
-    return statusTags.isTerminal(patch.status || patch.customer_status, patch.tags);
+  function closureRequested(patch) {
+    return patch.status || patch.customer_status || statusTags.closingStatusFromTags(patch.tags);
   }
   async function transitionOpportunity(workspace, identifier, actor, status, reason, details = {}, origin = 'lead') {
     const current = await getLead(workspace,identifier);
     if (!current || !canViewOwnedRecord(actor,current)) throw new Error('Opportunity is outside your ownership scope.');
-    const transitioned = await sql.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)',[workspace,await resolveLeadId(workspace,identifier),await resolveUserId(workspace,actor.id),status,reason || 'Not Interested',JSON.stringify(details),origin]);
+    const transitioned = await sql.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)',[workspace,await resolveLeadId(workspace,identifier),await resolveUserId(workspace,actor.id),status,reason || '',JSON.stringify(details),origin]);
     const result = await getLead(workspace,identifier);
     if (transitioned[0]?.transition_opportunity === true && result?.status === 'Not Interested') await createOpportunityNotInterestedNotifications(workspace, await resolveLeadId(workspace, identifier), result, actor);
     return result;
@@ -1427,7 +1457,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const actorId = await resolveUserId(workspace, actor.id);
     const normalizedDetails = { ...details, ...contactPatch.columns };
     const transitioned = await repositoryTransaction(async tx => {
-      const rows = await tx.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)', [workspace, leadId, actorId, status, reason || 'Not Interested', JSON.stringify(normalizedDetails), origin]);
+      const rows = await tx.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)', [workspace, leadId, actorId, status, reason || '', JSON.stringify(normalizedDetails), origin]);
       const phone = Object.prototype.hasOwnProperty.call(contactPatch.columns, 'phone') ? contactPatch.columns.phone : current.phone ?? null;
       const whatsapp = Object.prototype.hasOwnProperty.call(contactPatch.columns, 'whatsapp_number') ? contactPatch.columns.whatsapp_number : current.whatsapp_number ?? null;
       const city = Object.prototype.hasOwnProperty.call(contactPatch.columns, 'city') ? contactPatch.columns.city : current.city ?? null;
@@ -1474,10 +1504,10 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
 
   async function updateLead(workspace, identifier, actor, patch) {
     const before = await getLead(workspace,identifier);
-    if (closureRequested(patch,before) || patch.status !== undefined) {
+    if (closureRequested(patch) || patch.status !== undefined) {
       // Persist form edits and the lifecycle command together.
       const transitionContact = contactFieldsForPatch(patch, before || {});
-      const targetStatus = closureRequested(patch,before) ? 'Not Interested' : patch.status;
+      const targetStatus = closureRequested(patch) || patch.status;
       const result = transitionContact
         ? await transitionOpportunityWithContact(workspace, identifier, actor, targetStatus, patch.closure_reason, patch, 'lead', transitionContact)
         : await transitionOpportunity(workspace,identifier,actor,targetStatus,patch.closure_reason,patch);
@@ -2032,14 +2062,19 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     return { customer, created: Boolean(result), follow_up_id: result?.follow_up_id || null };
   }
 
-  async function listCustomers({ workspaceId: workspace, user, status, source, search, city, interest, priority, agentId, clientType, dateFrom = '', dateTo = '', pagination = null }) {
+  async function listCustomers({ workspaceId: workspace, user, status, source, search, city, interest, priority, temperature, agentId, clientType, dateFrom = '', dateTo = '', pagination = null }) {
     const scoped = await scope(workspace, user, 'c'); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     const clientTypeExpression = clientTypeSqlExpression('c');
     if (status) { params.push(status); conditions.push('c.customer_status = $' + params.length); }
     if (source) { params.push(source); conditions.push("coalesce(c.metadata->>'lead_source','') = $" + params.length); }
-    if (city) { params.push(city); conditions.push("coalesce(c.metadata->>'city','') = $" + params.length); }
-    if (interest) { params.push(interest); conditions.push("coalesce(c.metadata->>'interested_in','') = $" + params.length); }
+    if (city) { params.push(String(city).trim().toLowerCase()); conditions.push("lower(btrim(coalesce(c.metadata->>'city',''))) = $" + params.length); }
+    if (interest) {
+      const value = String(interest).trim();
+      params.push(value === 'Commercial Shop' ? 'Commercial' : value === 'Corporate Office' ? 'Office' : value);
+      conditions.push(`(CASE btrim(coalesce(c.metadata->>'interested_in','')) WHEN 'Commercial Shop' THEN 'Commercial' WHEN 'Corporate Office' THEN 'Office' ELSE btrim(coalesce(c.metadata->>'interested_in','')) END) = $${params.length}`);
+    }
     if (priority) { params.push(priority); conditions.push("coalesce(c.metadata->>'priority','') = $" + params.length); }
+    if (temperature) { params.push(canonicalTemperature(temperature)); conditions.push(`to_jsonb(l)->>'lead_temperature' = $${params.length}`); }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`${clientTypeExpression} = $${params.length}`); }
     if (agentId) {
       if (agentId === '__unassigned__') conditions.push('c.assigned_agent_id IS NULL');
@@ -2053,6 +2088,10 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
       const facetRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(c.metadata->>'city'),'') AS city FROM crm.customers c WHERE ${scoped.conditions.join(' AND ')} ORDER BY city NULLS LAST`, scoped.params);
       meta.filters = { cities: facetRows.map(row => row.city).filter(Boolean), clientTypes: ['local', 'international', 'unknown'] };
+      // Only names belonging to owners of authorized registry records;
+      // independent of the selected filters/page, never a user-directory list.
+      const agentRows = await sql.query(`SELECT DISTINCT CASE WHEN c.assigned_agent_id IS NULL THEN '__unassigned__' ELSE coalesce(au.legacy_id,au.id::text) END AS id, CASE WHEN c.assigned_agent_id IS NULL THEN 'Unassigned' ELSE au.full_name END AS name FROM crm.customers c LEFT JOIN crm.users au ON au.id=c.assigned_agent_id AND au.workspace_id=c.workspace_id WHERE ${scoped.conditions.join(' AND ')} AND (c.assigned_agent_id IS NULL OR au.id IS NOT NULL) ORDER BY name,id`, scoped.params);
+      meta.facets = { agents: agentRows.map(({ id, name }) => ({ id, name })) };
       const limit = params.length + 1; const offset = params.length + 2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
       const rows = await sql.query(`${customerSelect} WHERE ${where} ORDER BY c.created_at DESC, c.id DESC LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params, pagination.pageSize, pagination.offset]);
@@ -2064,9 +2103,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   async function updateCustomer(workspace, identifier, actor, patch) {
     const before=await getCustomer(workspace,identifier);
     if (!before) return null;
-    if (closureRequested(patch,before) || patch.customer_status !== undefined) {
+    if (closureRequested(patch) || patch.customer_status !== undefined) {
       const transitionContact = contactFieldsForPatch(patch, before);
-      const targetStatus = closureRequested(patch,before) ? 'Not Interested' : patch.customer_status;
+      const targetStatus = closureRequested(patch) || patch.customer_status;
       if (transitionContact) await transitionOpportunityWithContact(workspace, before.lead_id, actor, targetStatus, patch.closure_reason, patch, 'customer', transitionContact);
       else await transitionOpportunity(workspace,before.lead_id,actor,targetStatus,patch.closure_reason,patch,'customer');
       await markLeadAssignmentActioned(workspace, before.lead_id, actor, 'customer_status_updated');
@@ -2203,7 +2242,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       ELSE coalesce(${column('status')},'Pending') END`;
   }
 
-  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, customerId, leadId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', taskGroup = '', overdueTask = '', leadStatus = '', priority = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
+  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, customerId, leadId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', taskGroup = '', recentTaskType = '', nextTaskType = '', overdueTask = '', leadStatus = '', priority = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
     if (customStart && customEnd && customEnd < customStart) [customStart, customEnd] = [customEnd, customStart];
     if (!user || (user.workspace_id && user.workspace_id !== workspace)) return pagination ? { rows: [], meta: paginationMeta(pagination, 0) } : [];
     const normalizedSortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(sortKey) ? sortKey : 'dueDate';
@@ -2213,26 +2252,38 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (customerId) { params.push(await resolveCustomerId(workspace, customerId)); conditions.push(`c.id=$${params.length}`); }
     if (leadId) { params.push(await resolveLeadId(workspace, leadId)); conditions.push(`l.id=$${params.length}`); }
     if (!includeHistory) {
-      conditions.push("f.cancelled_by_closure=false AND coalesce(c.customer_status,'') NOT IN ('Closed Won','Not Interested') AND coalesce(ls.name,'') NOT IN ('Closed Won','Not Interested')");
-      // Legacy rows may have a terminal outcome stored only as a tag. They
-      // must not remain visible as active reminders while the repair
-      // migration catches up with their canonical lifecycle state.
+      conditions.push("f.cancelled_by_closure=false AND coalesce(c.customer_status,'') NOT IN ('Closed Won','Not Interested','Invalid') AND coalesce(ls.name,'') NOT IN ('Closed Won','Not Interested','Invalid')");
+      // Legacy rows may have a closed outcome or Invalid stored only as a
+      // tag. Both suppress active reminders, but Invalid does not cancel
+      // stored tasks or alter their history.
       conditions.push(`NOT EXISTS (
         SELECT 1 FROM jsonb_array_elements(
           CASE WHEN jsonb_typeof(c.metadata->'tags')='array' THEN c.metadata->'tags' ELSE '[]'::jsonb END
         ) tag
-        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','not interested')
+        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','not interested','invalid')
       ) AND NOT EXISTS (
         SELECT 1 FROM jsonb_array_elements(
           CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN l.metadata->'tags' ELSE '[]'::jsonb END
         ) tag
-        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','not interested')
+        WHERE replace(lower(trim(tag #>> '{}')),'_',' ') IN ('closed won','not interested','invalid')
       )`);
       conditions.push("coalesce(f.metadata->>'consolidated_into','') = ''");
     }
     if (!includeCompleted) conditions.push("f.status NOT IN ('Completed','Cancelled')");
     const authorizedConditions = [...conditions];
     const authorizedParams = [...params];
+    const baseSelect = followUpSelect.replace('SELECT f.*,', 'SELECT f.*, c.id AS customer_db_id,');
+    const open = "(status NOT IN ('Completed','Cancelled') AND completed_at IS NULL)";
+    const uniqueSqlFor = scopedWhere => `SELECT DISTINCT ON (customer_db_id) * FROM (${baseSelect} WHERE ${scopedWhere}) scoped_followups
+      ORDER BY customer_db_id, CASE WHEN ${open} THEN 0 ELSE 1 END,
+      CASE WHEN ${open} THEN due_at END ASC NULLS LAST,
+      CASE WHEN NOT ${open} THEN updated_at END DESC NULLS LAST, id DESC`;
+    const authorizedUniqueSql = uniqueSqlFor(authorizedConditions.join(' AND '));
+    // Match task filters only against the authorized canonical reminder, not
+    // against a duplicate/older reminder that happens to have the selected type.
+    if (NEXT_TYPES.includes(taskGroup) || recentTaskType || nextTaskType) {
+      conditions.push(`f.id IN (SELECT id FROM (${authorizedUniqueSql}) scoped_task_reminders)`);
+    }
     if (agentId) { params.push(await resolveUserId(workspace, agentId)); conditions.push(`f.assigned_agent_id=$${params.length}`); }
     if (type) { params.push(type); conditions.push(`f.follow_up_type=$${params.length}`); }
     if (taskType) {
@@ -2243,15 +2294,12 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         conditions.push(`(lower(f.follow_up_type)=ANY($${params.length - 1}::text[]) OR lower(coalesce(f.metadata->>'task_type',''))=$${params.length})`);
       }
     }
-    if (taskGroup) {
-      const group = String(taskGroup).trim();
-      const groupTypes = group === 'Meeting' ? ['Meeting'] : ['Call', 'Message'].includes(group) ? [group] : [];
-      if (groupTypes.length) {
-        const aliases = [...new Set(groupTypes.flatMap(taskTypeAliases))];
-        params.push(aliases);
-        conditions.push(`(lower(f.follow_up_type)=ANY($${params.length}::text[]) OR lower(coalesce(f.metadata->>'task_type',''))=ANY($${params.length}::text[]))`);
-      }
+    if (NEXT_TYPES.includes(taskGroup)) {
+      params.push(taskGroup);
+      conditions.push(sqlLegacyGroup('f', `$${params.length}`));
     }
+    if (recentTaskType) { params.push(recentTaskType); conditions.push(`${sqlRecentType('f')}=$${params.length}`); }
+    if (nextTaskType) { params.push(nextTaskType); conditions.push(`(${sqlNextType('f')})=$${params.length}`); }
     if (leadStatus) { params.push(leadStatus); conditions.push(`ls.name=$${params.length}`); }
     if (priority) { params.push(priority); conditions.push(`f.priority=$${params.length}`); }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`(${clientTypeSqlFromPhone("regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '^=', '')")} = $${params.length})`); }
@@ -2285,15 +2333,10 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       }
     }
     const where = conditions.join(' AND ');
-    const baseSelect = followUpSelect.replace('SELECT f.*,', 'SELECT f.*, c.id AS customer_db_id,');
-    const open = "(status NOT IN ('Completed','Cancelled') AND completed_at IS NULL)";
-    const uniqueSqlFor = scopedWhere => `SELECT DISTINCT ON (customer_db_id) * FROM (${baseSelect} WHERE ${scopedWhere}) scoped_followups
-      ORDER BY customer_db_id, CASE WHEN ${open} THEN 0 ELSE 1 END,
-      CASE WHEN ${open} THEN due_at END ASC NULLS LAST,
-      CASE WHEN NOT ${open} THEN updated_at END DESC NULLS LAST, id DESC`;
     const uniqueSql = uniqueSqlFor(where);
-    const authorizedUniqueSql = uniqueSqlFor(authorizedConditions.join(' AND '));
     const summaryUniqueSql = uniqueSqlFor(summaryConditions.join(' AND '));
+    const listTaskTypes = alias => `${sqlRecentType(alias)} AS recorded_task_type, ${sqlNextType(alias)} AS pending_task_type`;
+    const listRecord = row => ({ ...followUpRecord(row), recorded_task_type: row.recorded_task_type || '', pending_task_type: row.pending_task_type || '' });
     const computedStatusSql = followUpComputedStatusSql();
     const statusSortSql = `CASE
       WHEN ${computedStatusSql}='Overdue' THEN 0
@@ -2321,11 +2364,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
           COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date)::bigint AS today_count,
           COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date+1 AND ${computedStatusSql} NOT IN ('Completed','Cancelled'))::bigint AS tomorrow_count
         FROM filtered`, summaryParams);
-      const taskGroupSql = `CASE
-        WHEN lower(coalesce(metadata->>'next_task_type',metadata->>'task_type',follow_up_type,'')) IN ('call','phone call') THEN 'Call'
-        WHEN lower(coalesce(metadata->>'next_task_type',metadata->>'task_type',follow_up_type,'')) IN ('message','whatsapp','sms','email','catalogue','catalogue sent') THEN 'Message'
-        WHEN lower(coalesce(metadata->>'next_task_type',metadata->>'task_type',follow_up_type,''))='closed won' THEN 'Closed Won'
-        ELSE 'Meeting' END`;
+      const typeFacet = expression => `(SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT value,COUNT(*)::integer AS count FROM (SELECT ${expression} AS value FROM authorized f) typed WHERE value IS NOT NULL GROUP BY value) counted)`;
       const facetRows = await sql.query(`WITH authorized AS (${authorizedUniqueSql})
         SELECT
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',label,'count',count) ORDER BY label),'[]'::jsonb) FROM (SELECT assigned_agent_id_legacy AS value,coalesce(assigned_agent,'Unassigned') AS label,COUNT(*)::integer AS count FROM authorized WHERE assigned_agent_id_legacy IS NOT NULL GROUP BY assigned_agent_id_legacy,assigned_agent) f) AS agents,
@@ -2334,19 +2373,21 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT NULLIF(BTRIM(priority),'') AS value,COUNT(*)::integer AS count FROM authorized WHERE NULLIF(BTRIM(priority),'') IS NOT NULL GROUP BY NULLIF(BTRIM(priority),'')) f) AS priorities,
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT NULLIF(BTRIM(lead_status),'') AS value,COUNT(*)::integer AS count FROM authorized WHERE NULLIF(BTRIM(lead_status),'') IS NOT NULL GROUP BY NULLIF(BTRIM(lead_status),'')) f) AS lead_statuses,
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT ${computedStatusSql} AS value,COUNT(*)::integer AS count FROM authorized GROUP BY ${computedStatusSql}) f) AS statuses,
-          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT ${taskGroupSql} AS value,COUNT(*)::integer AS count FROM authorized GROUP BY ${taskGroupSql}) f) AS task_groups`, authorizedParams);
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT legacy_values.value,COUNT(*)::integer AS count FROM authorized f CROSS JOIN (VALUES ('Call'),('Meeting'),('Message')) legacy_values(value) WHERE ${sqlLegacyGroup('f', 'legacy_values.value')} GROUP BY legacy_values.value) counted) AS task_groups,
+          ${typeFacet(sqlRecentType('f'))} AS recent_task_types,
+          ${typeFacet(sqlNextType('f'))} AS next_task_types`, authorizedParams);
       const summary = summaryRows[0] || {};
       const facets = facetRows[0] || {};
       meta.summary = { all: Number(summary.all_count || 0), overdue: Number(summary.overdue_count || 0), today: Number(summary.today_count || 0), tomorrow: Number(summary.tomorrow_count || 0) };
       meta.facets = {
         agents: jsonArray(facets.agents) || [], cities: jsonArray(facets.cities) || [], clientTypes: jsonArray(facets.client_types) || [],
-        priorities: jsonArray(facets.priorities) || [], leadStatuses: jsonArray(facets.lead_statuses) || [], statuses: jsonArray(facets.statuses) || [], taskGroups: jsonArray(facets.task_groups) || []
+        priorities: jsonArray(facets.priorities) || [], leadStatuses: jsonArray(facets.lead_statuses) || [], statuses: jsonArray(facets.statuses) || [], taskGroups: jsonArray(facets.task_groups) || [], recentTaskTypes: jsonArray(facets.recent_task_types) || [], nextTaskTypes: jsonArray(facets.next_task_types) || []
       };
       meta.filters = { cities: meta.facets.cities.map(item => item.value), clientTypes: meta.facets.clientTypes.map(item => item.value) };
       const limit=params.length+1; const offset=params.length+2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
-      const rows = await sql.query(`SELECT * FROM (${uniqueSql}) unique_followups ORDER BY ${orderSql} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params,pagination.pageSize,pagination.offset]);
-      const records = rows.map(followUpRecord);
+      const rows = await sql.query(`SELECT unique_followups.*, ${listTaskTypes('unique_followups')} FROM (${uniqueSql}) unique_followups ORDER BY ${orderSql} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params,pagination.pageSize,pagination.offset]);
+      const records = rows.map(listRecord);
       for (let index = 0; index < (notify ? records.length : 0); index += 1) {
         const record = records[index];
         if (['Completed','Cancelled'].includes(record.lifecycle_status)) continue;
@@ -2355,8 +2396,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       }
       return { rows: records, meta };
     }
-    const rows = await sql.query(`${followUpSelect} WHERE ${where} ORDER BY f.due_at ASC`, params);
-    const records = rows.map(followUpRecord);
+    const listSelect = followUpSelect.replace('SELECT f.*,', `SELECT f.*, ${listTaskTypes('f')},`);
+    const rows = await sql.query(`${listSelect} WHERE ${where} ORDER BY f.due_at ASC`, params);
+    const records = rows.map(listRecord);
     const visibleRecords = includeHistory ? records : uniqueFollowUps(records);
     const statusOrder = { Overdue: 0, Pending: 1, Contacted: 2, Rescheduled: 3, Missed: 4, Completed: 5, Cancelled: 6 };
     const comparable = record => {

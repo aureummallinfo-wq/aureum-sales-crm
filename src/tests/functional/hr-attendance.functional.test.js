@@ -5,10 +5,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { PGlite } = require('@electric-sql/pglite');
-const { startApiServer } = require('../helpers/api-test-server');
+const { startApiServer, createFixturePassword } = require('../helpers/api-test-server');
 const { createMemoryHrStore, createSqlHrStore, createHrApi, parseAttlog, parseOperlogUsers, computeAttendance, addDays, localDate } = require('../../../backend/hr-attendance');
+const { createNeonRepository } = require('../../../backend/db/neon-repository');
+const { createRelationalApi } = require('../../../backend/db/relational-api');
 
 function readMigration(file) { return fs.readFileSync(path.join(__dirname, '../../../db/migrations', file), 'utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', ''); }
+
+async function createHrActor(api, adminCookie = null) {
+  adminCookie ||= await api.login('waqas@aureum.com');
+  const password = createFixturePassword();
+  const email = `hr-${crypto.randomUUID()}@example.test`;
+  const created = await api.request('/api/users', { method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: JSON.stringify({ fullName: 'Disposable HR operator', email, role: 'hr', temporaryPassword: password, status: 'active', requirePasswordChangeOnFirstLogin: false, sendAccessEmail: false }) });
+  assert.equal(created.response.status, 201, created.text);
+  return { id: created.body.user.id, cookie: await api.login(email, password) };
+}
 
 // ------------------------------------------------------------------ memory API
 test('memory store: CRUD for employees, shifts, leave and devices', async t => {
@@ -123,7 +134,7 @@ test('parseOperlogUsers extracts user lines', () => {
 });
 
 // ------------------------------------------------------------------ API access control
-test('HR API: 401 without login, 403 for sales_agent, 200 for super_admin', async t => {
+test('HR API: only authorised HR operators receive HR data; Super Admin governs access', async t => {
   const api = await startApiServer(t);
 
   // unauthenticated
@@ -137,14 +148,31 @@ test('HR API: 401 without login, 403 for sales_agent, 200 for super_admin', asyn
 
   // super_admin (waqas@aureum.com)
   const adminCookie = await api.login('waqas@aureum.com');
-  const { response: ok, body } = await api.request('/api/hr/overview', { headers: { cookie: adminCookie } });
+  for (const route of ['/api/hr/overview', '/api/hr/employees', '/api/hr/payroll', '/api/hr/devices', '/api/hr/pay%72oll']) {
+    assert.equal((await api.request(route, { headers: { cookie: adminCookie } })).response.status, 403);
+  }
+  const hr = await createHrActor(api, adminCookie);
+  const { response: ok, body } = await api.request('/api/hr/overview', { headers: { cookie: hr.cookie } });
   assert.equal(ok.status, 200);
   assert.ok(body.data, 'overview should return data');
+  const update = (route, data, cookie = adminCookie) => api.request(route, { method: 'PATCH', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(data) });
+  assert.equal((await update(`/api/users/${hr.id}/screen-access`, { screenAccess: ['dashboard', 'hr-attendance'] })).response.status, 200);
+  assert.equal((await api.request('/api/hr/%61ttendance', { headers: { cookie: hr.cookie } })).response.status, 200);
+  assert.equal((await api.request('/api/hr/pay%72oll', { headers: { cookie: hr.cookie } })).response.status, 403, 'same session must see grant removal');
+  assert.equal((await update(`/api/users/${hr.id}`, { screen_access: ['hr-payroll'] })).response.status, 422);
+  assert.equal((await update(`/api/users/${hr.id}/screen-access`, { screenAccess: ['hr-payroll'] }, hr.cookie)).response.status, 403);
+  assert.equal((await update(`/api/users/${hr.id}`, { role: 'sales_agent' })).response.status, 200);
+  assert.equal((await api.request('/api/hr/attendance', { headers: { cookie: hr.cookie } })).response.status, 403);
+  assert.equal((await update(`/api/users/${hr.id}/screen-access`, { screenAccess: ['dashboard', 'hr-attendance'] })).response.status, 422);
+  assert.equal((await update(`/api/users/${hr.id}`, { role: 'hr' })).response.status, 200);
+  assert.equal((await api.request('/api/hr/attendance', { headers: { cookie: hr.cookie } })).response.status, 403, 'old HR grant cannot resurrect after role changes');
+  assert.equal((await update(`/api/users/${hr.id}/screen-access`, { screenAccess: ['hr-attendance'] })).response.status, 200);
+  assert.equal((await api.request('/api/hr/attendance', { headers: { cookie: hr.cookie } })).response.status, 200);
 });
 
 test('HR API: employees CRUD and 422 on duplicate PIN', async t => {
   const api = await startApiServer(t);
-  const cookie = await api.login('waqas@aureum.com');
+  const { cookie } = await createHrActor(api);
   const req = (path, method = 'GET', body) => api.request(`/api/hr${path}`, { method, headers: { cookie, ...(body ? { 'content-type': 'application/json' } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
 
   // list employees (demo data seeded)
@@ -169,7 +197,7 @@ test('HR API: employees CRUD and 422 on duplicate PIN', async t => {
 
 test('HR API: ADMS iclock handshake and punch push', async t => {
   const api = await startApiServer(t);
-  const adminCookie = await api.login('waqas@aureum.com');
+  const { cookie: adminCookie } = await createHrActor(api);
 
   // Register a device via HR API first (approve it)
   const { response: devRes, body: devBody } = await api.request('/api/hr/devices', { method: 'POST', headers: { cookie: adminCookie, 'content-type': 'application/json' }, body: JSON.stringify({ serial_number: 'TEST001', name: 'Gate 1', status: 'Active', timezone_offset: '+05:00' }) });
@@ -194,7 +222,7 @@ test('HR API: ADMS iclock handshake and punch push', async t => {
 
 test('HR API: unknown device is auto-created as Pending and push is rejected until approved', async t => {
   const api = await startApiServer(t);
-  const adminCookie = await api.login('waqas@aureum.com');
+  const { cookie: adminCookie } = await createHrActor(api);
 
   // Push from unknown serial
   const { response: handshake } = await api.request('/iclock/cdata?SN=UNKNOWNSN99');
@@ -222,7 +250,7 @@ test('HR API: unknown device is auto-created as Pending and push is rejected unt
 // ------------------------------------------------------------------ SQL store (PGlite)
 test('SQL store: shifts, employees and punches round-trip via PGlite', async t => {
   const db = new PGlite(); t.after(() => db.close());
-  for (const file of ['002_production_crm_schema.sql', '017_staff_positions.sql', '049_hr_attendance.sql']) {
+  for (const file of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '017_staff_positions.sql', '049_hr_attendance.sql']) {
     await db.exec(readMigration(file));
   }
   const sql = { query: async (q, params) => (await db.query(q, params)).rows };
@@ -260,4 +288,34 @@ test('SQL store: shifts, employees and punches round-trip via PGlite', async t =
   await store.upsertDeviceUsers(wsId, device.id, [{ device_pin: '8', name: 'Still unknown' }]);
   const du = await store.list(wsId, 'device_users');
   assert.ok(du.some(row => row.device_pin === '8'));
+
+  // Exercise the SQL-backed role/session/access-control flow with the same
+  // HR handler used by the real relational API dispatch.
+  const repo = createNeonRepository(sql);
+  const [team] = await sql.query("INSERT INTO crm.teams(workspace_id, legacy_id, name) VALUES($1,'team','QA team') RETURNING id", [wsId]);
+  for (const [id, role, access] of [['admin', 'super_admin', ['hr-employees']], ['operator', 'hr', ['hr-employees']], ['manager', 'sales_manager', null], ['agent', 'sales_agent', null]]) {
+    await sql.query("INSERT INTO crm.users(workspace_id, legacy_id, email, full_name, role_key, team_id, status, password_hash, screen_access) VALUES($1,$2,$3,$2,$4,$5,'active','fixture',$6::jsonb)", [wsId, id, `${id}@example.test`, role, team.id, access ? JSON.stringify(access) : null]);
+  }
+  const admin = await repo.findUser(wsId, 'admin');
+  const operator = await repo.findUser(wsId, 'operator');
+  const manager = await repo.findUser(wsId, 'manager');
+  await repo.createSession({ userId: operator.db_id, token: 'disposable-hr-session', expiresAt: new Date(Date.now() + 3600000).toISOString() });
+  const session = () => repo.findSession('disposable-hr-session', wsId);
+  const json = (res, status, body) => { Object.assign(res, { status, body }); return true; };
+  const hrApi = createHrApi({ store, json, readBody: async req => req.body, sendText: json });
+  const relationalApi = createRelationalApi({ repository: repo, workspaceId: wsId, json, readBody: async req => req.body, userManagementView: (_, row) => ({ id: row.id }), publicUser: row => ({ id: row.id }) });
+  async function hrRequest(route, user) { const res = {}; await hrApi.handle({ method: 'GET' }, res, new URL(route, 'http://local.test'), user, wsId); return res; }
+  async function edit(route, actor, body) { const res = {}; await relationalApi.handle({ method: 'PATCH', body }, res, new URL(route, 'http://local.test'), actor); return res; }
+  assert.equal((await hrRequest('/api/hr/employees', admin)).status, 403);
+  assert.equal((await hrRequest('/api/hr/%65mployees', await session())).status, 200);
+  assert.equal((await hrRequest('/api/hr/pay%72oll', await session())).status, 403);
+  assert.equal((await edit('/api/users/agent', manager, { screen_access: ['hr-payroll'] })).status, 422);
+  assert.equal((await edit('/api/users/agent/screen-access', admin, { screenAccess: ['hr-payroll'] })).status, 422);
+  assert.equal((await edit('/api/users/operator', admin, { role: 'sales_agent' })).status, 200);
+  assert.equal((await hrRequest('/api/hr/employees', await session())).status, 403);
+  assert.deepEqual((await session()).screen_access, []);
+  assert.equal((await edit('/api/users/operator', admin, { role: 'hr' })).status, 200);
+  assert.equal((await hrRequest('/api/hr/employees', await session())).status, 403);
+  assert.equal((await edit('/api/users/operator/screen-access', admin, { screenAccess: ['hr-employees'] })).status, 200);
+  assert.equal((await hrRequest('/api/hr/employees', await session())).status, 200);
 });

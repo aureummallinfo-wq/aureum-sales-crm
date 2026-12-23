@@ -23,7 +23,10 @@ test('CRM exposes a stable Meta versus manual lead origin contract', () => {
   assert.match(leads, /data-leads-origin/);
   assert.match(leads, /Meta Lead Ads/);
   assert.match(leads, /lead-origin-badge/);
-  assert.match(leads, /primaryStatuses\.filter\(status => status !== 'New'\)/);
+  // Goal 3 uses the actual lifecycle vocabulary in a primary selector. New
+  // remains a status; first-action work is a separate assignment filter.
+  assert.match(leads, /data-leads-status aria-label="Filter by lifecycle status"/);
+  assert.match(leads, /data-leads-assignment aria-label="Filter by lead assignment"/);
   assert.match(css, /\.lead-origin-meta/);
   assert.match(index, /aureum-design-system\.css\?v=20261209-report-figma-complete/);
   assert.match(leads, /item\('Source channel'/);

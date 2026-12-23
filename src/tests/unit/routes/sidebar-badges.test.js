@@ -110,6 +110,76 @@ test('report leadership roles see one three-item report accordion and Sales Agen
   assert.doesNotMatch(restrictedManager.context.renderSidebarNavigation(), /data-report-nav-toggle|data-report-nav-section/);
 });
 
+test('navigation identifies exactly one current destination and never marks an accordion parent as selected', () => {
+  const app = portal('SALES_MANAGER');
+  app.state.screen = 'follow-ups';
+  let navigation = app.context.renderSidebarNavigation();
+  assert.equal((navigation.match(/aria-current="page"/g) || []).length, 1);
+  assert.match(navigation, /class="nav-item active" data-screen="follow-ups" aria-current="page"/);
+  assert.doesNotMatch(navigation, /class="nav-item active" data-screen="lead-bank"/);
+
+  // Establish the report destination from its canonical URL just as boot does.
+  app.context.window.location = { pathname: '/reports/kpi', search: '' };
+  app.state.screen = app.context.routeScreenForLocation();
+  app.state.reports.activeSection = app.context.reportSectionForLocation();
+  app.state.reportMenuOpen = true;
+  navigation = app.context.renderSidebarNavigation();
+  assert.equal((navigation.match(/aria-current="page"/g) || []).length, 1);
+  assert.match(navigation, /class="nav-item nav-report-parent is-current-branch" data-report-nav-toggle aria-expanded="true"/);
+  assert.match(navigation, /class="nav-report-subitem active" data-report-nav-section="kpi" aria-current="page"/);
+  assert.doesNotMatch(navigation, /class="nav-item [^"]*\bactive\b/);
+
+  app.state.sidebarCollapsed = true;
+  navigation = app.context.renderSidebarNavigation();
+  assert.match(navigation, /data-report-nav-toggle aria-expanded="false"/);
+  assert.match(navigation, /id="reports-subnav"[^>]* hidden>/);
+  assert.match(navigation, /nav-report-parent is-current-branch/);
+});
+
+test('HR branch keeps its permitted current child visible across route changes and supports the collapsed desktop rail', () => {
+  const app = portal('HR');
+  app.state.authUser = { id: 'hr-one', role: 'hr', workspace_id: 'workspace-a', screenAccess: ['dashboard', 'hr-attendance', 'hr-roster'] };
+  const { window } = app.context;
+  window.location = { pathname: '/dashboard', search: '' };
+  window.renderSidebarNavigation = app.context.renderSidebarNavigation;
+  window.canAccess = app.context.canAccess;
+  window.screenLabel = app.context.screenLabel;
+  window.isDesktopSidebarCollapsed = app.context.isDesktopSidebarCollapsed;
+  window.render = () => {};
+  window.setSidebarCollapsed = value => { app.state.sidebarCollapsed = value; };
+  let click;
+  let focused = 0;
+  app.document.addEventListener = (event, callback) => { if (event === 'click') click = callback; };
+  app.document.querySelector = selector => selector === '[data-hr-nav-toggle]' ? { focus: () => { focused += 1; } } : null;
+  vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../../../frontend/features/hr/hr-module.js'), 'utf8'), app.context);
+
+  const toggle = () => click({ target: { closest: () => ({ dataset: { hrNavToggle: '' } }) } });
+  app.state.screen = 'hr-attendance';
+  let navigation = window.renderSidebarNavigation();
+  assert.equal((navigation.match(/aria-current="page"/g) || []).length, 1);
+  assert.match(navigation, /nav-report-parent is-current-branch" data-hr-nav-toggle aria-expanded="true"/);
+  assert.match(navigation, /class="nav-report-subitem active" data-screen="hr-attendance" aria-current="page"/);
+  assert.doesNotMatch(navigation, /data-screen="hr-payroll"/);
+  toggle();
+  navigation = window.renderSidebarNavigation();
+  assert.match(navigation, /data-hr-nav-toggle aria-expanded="false"/);
+  assert.equal(app.state.screen, 'hr-attendance');
+  assert.equal(focused, 1);
+
+  app.state.screen = 'hr-roster';
+  navigation = window.renderSidebarNavigation();
+  assert.match(navigation, /data-hr-nav-toggle aria-expanded="true"/);
+  assert.match(navigation, /class="nav-report-subitem active" data-screen="hr-roster" aria-current="page"/);
+  assert.equal((navigation.match(/aria-current="page"/g) || []).length, 1);
+
+  app.state.sidebarCollapsed = true;
+  assert.match(window.renderSidebarNavigation(), /data-hr-nav-toggle aria-expanded="false"/);
+  toggle();
+  assert.equal(app.state.sidebarCollapsed, false);
+  assert.match(window.renderSidebarNavigation(), /data-hr-nav-toggle aria-expanded="true"/);
+  assert.equal(focused, 2);
+});
+
 test('badge polling requests Tasks and My Leads only when the current user can access them', async () => {
   const manager = portal('SALES_MANAGER');
   await manager.refresh();
@@ -128,6 +198,14 @@ test('badge polling requests Tasks and My Leads only when the current user can a
   await restrictedAgent.refresh();
   assert.equal(restrictedAgent.requests.some(request => request.url === '/api/tasks'), false);
   assert.equal(restrictedAgent.requests.some(request => request.url === '/api/leads/my'), false);
+
+  const dashboardOnly = portal('SALES_AGENT');
+  dashboardOnly.state.authUser.screenAccess = ['dashboard'];
+  await dashboardOnly.refresh();
+  assert.equal(dashboardOnly.requests.some(request => request.url === '/api/follow-ups/my'), false);
+  await dashboardOnly.context.apiFetch('/api/follow-ups/my');
+  assert.equal(dashboardOnly.state.sidebarCounts['follow-ups'], undefined);
+  assert.doesNotMatch(dashboardOnly.context.renderSidebarNavigation(), /data-screen="follow-ups"/);
 });
 
 test('opening the lead list marks today\'s new leads seen until another lead arrives', async () => {
@@ -193,6 +271,11 @@ test('badge updates change the existing sidebar elements and retain exact access
   const badge = {};
   const button = { dataset: { screen: 'tasks' }, querySelector: () => badge, setAttribute(key, value) { this[key] = value; } };
   app.document.querySelectorAll = () => [button];
+  app.state.sidebarCounts.tasks = 0;
+  assert.match(app.context.renderSidebarNavigation(), /data-screen="tasks"[^>]*aria-label="Tasks"[^>]*>[\s\S]*?<span class="nav-badge" aria-hidden="true" hidden><\/span>/);
+  app.context.updateSidebarBadges();
+  assert.equal(badge.textContent, '');
+  assert.equal(badge.hidden, true);
   app.state.sidebarCounts.tasks = 130;
   app.context.updateSidebarBadges();
   assert.equal(badge.textContent, '99+');
@@ -201,6 +284,7 @@ test('badge updates change the existing sidebar elements and retain exact access
   app.state.sidebarCounts.tasks = 0;
   app.context.updateSidebarBadges();
   assert.equal(badge.hidden, true);
+  assert.equal(badge.textContent, '');
   assert.equal(button['aria-label'], 'Tasks');
 });
 

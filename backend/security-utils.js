@@ -22,7 +22,7 @@ const RETIRED_SCREENS_BY_ROLE = Object.freeze({
   project_manager: Object.freeze(['my-leads', 'tasks'])
 });
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
-  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS, COMPANY_DATA_ACCESS],
+  super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
   sales_manager: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
   sales_agent: ['dashboard', 'my-leads', 'lead-bank', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS],
@@ -69,7 +69,7 @@ function normalizeScreenAccessForRole(value, role) {
   const normalized = normalizeScreenAccess(value);
   if (normalized === null) return null;
   const roleKey = normalizedRole(role);
-  if (roleKey === 'hr' || roleKey === 'super_admin') return normalized;
+  if (roleKey === 'hr') return normalized;
   const hrScreens = new Set(HR_ACCESS_CONTROLLED_SCREENS);
   return normalized.filter(screen => !hrScreens.has(screen));
 }
@@ -97,6 +97,7 @@ function canAccessScreen(user, screen) {
   if (requested === 'change-password' || requested === 'access-denied') return true;
   if (ADMIN_ONLY_SCREENS.includes(requested)) return role === 'super_admin';
   if (!ACCESS_CONTROLLED_SCREENS.includes(requested)) return false;
+  if (HR_ACCESS_CONTROLLED_SCREENS.includes(requested) && role !== 'hr') return false;
   return effectiveScreenAccess(user).includes(requested);
 }
 function operationalScreensForPath(pathname, method = 'GET') {
@@ -120,7 +121,11 @@ function operationalScreensForPath(pathname, method = 'GET') {
 function hrScreenForApiPath(pathname) {
   const path = String(pathname || '').split('?')[0];
   if (path !== '/api/hr' && !path.startsWith('/api/hr/')) return null;
-  const resource = path.split('/').filter(Boolean)[2] || 'overview';
+  // Decode exactly as the HR handler does; an encoded resource must not
+  // bypass its screen check. Unknown or malformed paths fail closed.
+  let resource;
+  try { resource = decodeURIComponent(path.split('/').filter(Boolean)[2] || 'overview'); }
+  catch { return null; }
   const map = {
     overview: 'hr-overview',
     employees: 'hr-employees',
@@ -139,9 +144,14 @@ function hrScreenForApiPath(pathname) {
     devices: 'hr-devices',
     'unmatched-pins': 'hr-devices'
   };
-  return map[resource] || null;
+  return Object.prototype.hasOwnProperty.call(map, resource) ? map[resource] : null;
 }
 function canAccessOperationalRequest(user, pathname, method) {
+  const path = String(pathname || '').split('?')[0];
+  if (path === '/api/hr' || path.startsWith('/api/hr/')) {
+    const screen = hrScreenForApiPath(path);
+    return Boolean(screen && canAccessScreen(user, screen));
+  }
   if (normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) === null) return true;
   const screens = operationalScreensForPath(pathname, method);
   return !screens.length || screens.some(screen => canAccessScreen(user, screen));

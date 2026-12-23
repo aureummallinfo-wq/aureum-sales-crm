@@ -1,8 +1,6 @@
 (function initializeAureumLeadsModule() {
   const constants = window.AureumLeadConstants || {};
   const allStatuses = constants.statuses || ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"];
-  const primaryStatuses = constants.statusGroups?.primary || ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled"];
-  const moreStatuses = constants.statusGroups?.more || ["Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"];
   const sources = constants.sources || ['Website', 'WhatsApp', 'Facebook', 'Instagram', 'Sales Partner', 'Referral', 'Walk-in', 'Manual Entry'];
   const propertyTypes = constants.propertyTypes || ['Studio', '1 Bed Apartment', '2 Bed Apartment', 'Commercial', 'Office', 'Food Court Space', 'Other'];
   const purposes = constants.purposes || ['End use', 'Investment', 'Business', 'Rental', 'Ready to move', 'Other'];
@@ -10,6 +8,7 @@
   const priorities = constants.priorities || ['Low', 'Medium', 'High', 'VIP'];
   const leadOrigins = [['meta', 'Meta Lead Ads'], ['manual', 'Manual / CRM'], ['other', 'Other inbound']];
   const clientTypes = [['local', 'Local'], ['international', 'International'], ['unknown', 'Unknown']];
+  const temperatures = [['very_cold', 'Very Cold'], ['cold', 'Cold'], ['moderate', 'Moderate'], ['hot', 'Hot'], ['very_hot', 'Very Hot']];
   const tags = constants.tags || ["New","Contacted","Qualified","Hot","Warm","Cold","Follow-up","Visit Scheduled","Visit Completed","Meeting Scheduled","Negotiation","Booking","Closed Won","No Response","Not Interested","Invalid"];
 
   state.leadModule = state.leadModule || { drawerTab: 'overview', notice: '', editing: false, agents: [], teams: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null };
@@ -24,6 +23,8 @@
   state.leadModule.bulkAssignment = state.leadModule.bulkAssignment || null;
   state.leadModule.deletingUnassigned = Boolean(state.leadModule.deletingUnassigned);
   state.leadModule.pagination = { page: 1, pageSize: 25, ...(state.leadModule.pagination || {}) };
+  state.leadFilters = state.leadFilters || {};
+  state.leadModule.advancedFilterPreferences = state.leadModule.advancedFilterPreferences || {};
 
   const escape = value => window.AureumUI?.escape ? window.AureumUI.escape(String(value ?? '')) : String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const valueOf = (lead, key, fallback = '—') => lead && lead[key] !== undefined && lead[key] !== null && lead[key] !== '' ? lead[key] : fallback;
@@ -35,6 +36,31 @@
   const canManage = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role);
   const canCreateLead = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER'].includes(state.role);
   const isManager = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role);
+  const leadFilterScreen = my => my ? 'my-leads' : 'leads';
+  const canFilterAgent = my => !my && isManager();
+  const permittedAssignments = my => my ? ['needs-action', 'reassigned'] : isManager() ? ['needs-action', 'assigned', 'reassigned', 'unassigned'] : [];
+  const filterPreferenceKey = my => {
+    const user = state.authUser;
+    const id = user?.id || user?.db_id;
+    return id ? `aureum:leads:advanced-filters:v1:${JSON.stringify([user.workspace_id || user.workspaceId || '', id, user.role || state.role || '', leadFilterScreen(my)])}` : '';
+  };
+  function advancedFiltersExpanded(my) {
+    const key = filterPreferenceKey(my);
+    if (!key) return false;
+    const preferences = state.leadModule.advancedFilterPreferences || (state.leadModule.advancedFilterPreferences = {});
+    if (Object.hasOwn(preferences, key)) return Boolean(preferences[key]);
+    try { return window.localStorage?.getItem(key) === 'true'; }
+    catch { return false; }
+  }
+  function setAdvancedFiltersExpanded(my, expanded) {
+    const key = filterPreferenceKey(my);
+    if (!key) return;
+    const preferences = state.leadModule.advancedFilterPreferences || (state.leadModule.advancedFilterPreferences = {});
+    preferences[key] = Boolean(expanded);
+    try { window.localStorage?.setItem(key, String(Boolean(expanded))); }
+    catch { /* UI-only preference; continue with in-memory state. */ }
+  }
+  const pairedOptions = (items, selected, placeholder) => `<option value="">${escape(placeholder)}</option>${items.map(([value, label]) => `<option value="${escape(value)}" ${String(value) === String(selected || '') ? 'selected' : ''}>${escape(label)}</option>`).join('')}`;
   const statusBadge = status => typeof badge === 'function' ? badge(status) : `<span class="badge badge-neutral">${escape(status)}</span>`;
   const leadContactMarkup = lead => {
     const privacy = window.AureumContactPrivacy;
@@ -69,7 +95,8 @@
   };
   const agentFilterOptions = (selected = '') => {
     const agents = state.leadModule.agents.filter(item => item.status === 'Active' || item.status === 'active' || !item.status);
-    return `<option value="">All agents</option>${agents.map(agent => `<option value="${escape(agent.id)}" ${String(agent.id) === String(selected) ? 'selected' : ''}>${escape(agent.full_name || agent.fullName || agent.name)}${agent.role === 'sales_manager' ? ' · Manager' : ''}</option>`).join('')}`;
+    const selectedMissing = selected && !agents.some(agent => String(agent.id) === String(selected));
+    return `<option value="">All agents</option>${agents.map(agent => `<option value="${escape(agent.id)}" ${String(agent.id) === String(selected) ? 'selected' : ''}>${escape(agent.full_name || agent.fullName || agent.name)}${agent.role === 'sales_manager' ? ' · Manager' : ''}</option>`).join('')}${selectedMissing ? `<option value="${escape(selected)}" selected>Selected agent</option>` : ''}`;
   };
   const populateLeadAgentSelect = () => {
     const select = document.querySelector('#lead-create-form select[name="assigned_agent_id"]');
@@ -297,6 +324,9 @@
   }
 
   function leadModuleItems(my) {
+    // Paginated list responses are already filtered and ordered by the server.
+    // Filtering only that page again can hide valid matches and corrupt counts.
+    if (state.leads?.meta && Array.isArray(state.leads.items)) return [...state.leads.items];
     return Array.isArray(state.leads?.items) ? state.leads.items.filter(lead => {
       const filters = state.leadFilters || {};
       const normalizeSearchText = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -308,6 +338,7 @@
       const compactMatch = Boolean(q) && compact(haystack).includes(compact(q));
       if (q && !tokenMatch && !compactMatch) return false;
       if (filters.status && lead.status !== filters.status) return false;
+      if (filters.temperature && String(lead.lead_temperature || '').toLowerCase().replace(/[\s-]+/g, '_') !== filters.temperature) return false;
       if (filters.source && (lead.lead_source || lead.source) !== filters.source) return false;
       if (filters.origin && leadOrigin(lead) !== filters.origin) return false;
       // The screen label is "Interested in" and the table renders
@@ -319,11 +350,12 @@
       if (filters.priority && lead.priority !== filters.priority) return false;
        if (filters.clientType && clientType(lead) !== filters.clientType) return false;
        if (filters.city && String(lead.city || '').trim().toLowerCase() !== String(filters.city).trim().toLowerCase()) return false;
-      if (filters.agentId && String(lead.assigned_agent_id || '') !== String(filters.agentId)) return false;
-      if (filters.assignment === 'assigned' && !isAssigned(lead)) return false;
-      if (filters.assignment === 'unassigned' && isAssigned(lead)) return false;
-      if (filters.assignment === 'reassigned' && !lead.reassignment_pending) return false;
-      if (filters.assignment === 'needs-action' && !lead.needs_action) return false;
+      if (canFilterAgent(my) && filters.agentId && String(lead.assigned_agent_id || '') !== String(filters.agentId)) return false;
+      const assignment = permittedAssignments(my).includes(filters.assignment) ? filters.assignment : '';
+      if (assignment === 'assigned' && !isAssigned(lead)) return false;
+      if (assignment === 'unassigned' && isAssigned(lead)) return false;
+      if (assignment === 'reassigned' && !lead.reassignment_pending) return false;
+      if (assignment === 'needs-action' && !lead.needs_action) return false;
       return true;
     }).sort((left, right) => {
       if (my && Boolean(left.needs_action) !== Boolean(right.needs_action)) return left.needs_action ? -1 : 1;
@@ -337,18 +369,8 @@
     return `<div class="card lead-summary-card"><div class="kpi-label">${escape(label)}</div><div class="kpi-value">${escape(value)}</div><div class="lead-summary-detail ${tone ? `is-${tone}` : ''}">${escape(detail)}</div></div>`;
   }
 
-  function statusTabs(my) {
-    if (!my) return '';
-    const allLabel = my ? 'All' : 'All Leads';
-    const active = state.leadFilters?.status || '';
-    const tabs = [[allLabel, ''], ...primaryStatuses.filter(status => status !== 'New').map(status => [status, status])];
-    return `<div class="lead-status-tabs" role="tablist">${tabs.map(([label, value]) => `<button class="lead-status-tab ${active === value ? 'active' : ''}" data-leads-tab="${escape(value)}" role="tab" aria-selected="${active === value}">${escape(label)}</button>`).join('')}<details class="lead-more-menu"><summary class="lead-status-tab">More <span aria-hidden="true">⌄</span></summary><div class="lead-more-options">${moreStatuses.map(status => `<button data-leads-tab="${escape(status)}">${escape(status)}</button>`).join('')}</div></details></div>`;
-  }
-
-
-
   function leadTableRows(items, my) {
-    if (!items.length) return `<tr><td colspan="${my ? 7 : 10}"><div class="lead-empty-inline"><strong>No leads match these filters.</strong><span>Try clearing a filter or search another customer.</span><button class="btn btn-secondary btn-sm" data-leads-reset>Reset filters</button></div></td></tr>`;
+    if (!items.length) return `<tr><td colspan="${my ? 7 : 10}"><div class="lead-empty-inline"><strong>No leads match these filters.</strong><span>Try clearing a filter or search another client.</span><button class="btn btn-secondary btn-sm" data-leads-reset>Reset filters</button></div></td></tr>`;
     const selected = selectedLeadIds();
     return items.map(lead => {
       const name = escape(valueOf(lead, 'full_name', 'Unnamed lead'));
@@ -399,6 +421,53 @@
     return pageHeader(my ? 'Assigned pipeline' : 'Aureum private registry', my ? 'My leads' : 'All leads', roleCopy(my)) + `<div class="card lead-error-state"><div class="access-mark">!</div><h2>Leads unavailable</h2><p>${escape(message)}</p><button class="btn btn-secondary" data-leads-reload>Retry</button></div>`;
   }
 
+  const dateDraftKey = my => filterPreferenceKey(my) || leadFilterScreen(my);
+  const currentDateDraft = my => state.leadModule.dateFilterDraft?.key === dateDraftKey(my) ? state.leadModule.dateFilterDraft : null;
+  const clearDateDraft = my => { if (currentDateDraft(my)) state.leadModule.dateFilterDraft = null; };
+
+  function activeAdvancedLeadFilters(my) {
+    const f = state.leadFilters || {};
+    const labelFor = (options, value) => options.find(([key]) => key === value)?.[1] || value;
+    const agency = state.leadModule.agents.find(agent => String(agent.id) === String(f.agentId || ''));
+    const dateLabel = f.dateRange === 'custom'
+      ? (f.startDate && f.endDate ? `${f.startDate} – ${f.endDate}` : '')
+      : labelFor(window.AureumDateFilter?.options || [], f.dateRange || '');
+    return [
+      ...(canFilterAgent(my) && f.agentId ? [['agentId', 'Assigned agent', agency?.full_name || agency?.fullName || agency?.name || f.agentId]] : []),
+      ['origin', 'Lead origin', labelFor(leadOrigins, f.origin)], ['source', 'Source', f.source],
+      ['clientType', 'Client type', labelFor(clientTypes, f.clientType)], ['city', 'City', f.city],
+      ['interest', 'Interest', f.interest || f.propertyType], ['priority', 'Priority', f.priority],
+      ['dateRange', 'Date', f.dateRange && f.dateRange !== 'all' ? dateLabel : '']
+    ].filter(([, , value]) => String(value || '').trim());
+  }
+
+  function renderLeadFilters(my, items) {
+    const f = state.leadFilters || {};
+    const scope = leadFilterScreen(my);
+    const panelId = `${scope}-advanced-filters`;
+    const expanded = advancedFiltersExpanded(my);
+    const advanced = activeAdvancedLeadFilters(my);
+    const assignment = permittedAssignments(my).includes(f.assignment) ? f.assignment : '';
+    const assignmentFilter = (my || isManager()) ? `<select class="select" data-leads-assignment aria-label="Filter by lead assignment">${assignmentFilterOptions(assignment, my)}</select>` : '';
+    const agentFilter = canFilterAgent(my) ? `<select class="select" data-leads-agent aria-label="Filter by assigned agent">${agentFilterOptions(f.agentId || '')}</select>` : '';
+    const facetCities = Array.isArray(state.leads?.meta?.filters?.cities) ? state.leads.meta.filters.cities : [];
+    const pageCities = items.map(item => String(item.city || '').trim()).filter(Boolean);
+    const cityOptions = [...new Set([...facetCities, ...pageCities, f.city].filter(Boolean))].sort((left, right) => left.localeCompare(right));
+    const draft = currentDateDraft(my);
+    const dateFilter = window.AureumDateFilter?.render('leads', draft ? 'custom' : f.dateRange || 'all', draft?.startDate ?? f.startDate ?? '', draft?.endDate ?? f.endDate ?? '') || '';
+    const chips = advanced.map(([key, label, value]) => `<button type="button" class="registry-filter-chip" data-leads-clear-filter="${escape(key)}" aria-label="Clear ${escape(label)} filter"><span>${escape(label)}: ${escape(value)}</span><span aria-hidden="true">×</span></button>`).join('');
+    const statusFilter = `<select class="select" data-leads-status aria-label="Filter by lifecycle status">${selectOptions(allStatuses.filter(status => status !== 'Closed Lost'), f.status || '', 'All statuses')}</select>`;
+    const temperatureFilter = `<select class="select" data-leads-temperature aria-label="Filter by lead temperature">${pairedOptions(temperatures, f.temperature || '', 'All temperatures')}</select>`;
+    return `<div class="lead-filter-bar registry-filter-panel" data-lead-filter-scope="${scope}">
+      <div class="registry-filter-primary"><label class="lead-search-field"><span aria-hidden="true">⌕</span><input data-leads-search value="${escape(f.q || '')}" placeholder="Search by name, phone, email, city…" aria-label="Search leads" /></label>${statusFilter}${temperatureFilter}${assignmentFilter}
+        <div class="registry-filter-actions"><button type="button" class="btn btn-secondary btn-sm registry-filter-toggle" data-leads-advanced-toggle="${scope}" aria-expanded="${expanded}" aria-controls="${panelId}">Advanced filters${advanced.length ? ` <span class="registry-filter-count">${advanced.length}</span>` : ''}</button><button type="button" class="btn btn-secondary btn-sm registry-filter-clear" data-leads-reset>Clear filters</button></div>
+      </div>
+      <div id="${panelId}" class="registry-filter-advanced" data-leads-advanced-panel ${expanded ? '' : 'hidden'}>${agentFilter}<select class="select" data-leads-origin aria-label="Filter by lead origin">${pairedOptions(leadOrigins, f.origin, 'All lead origins')}</select><select class="select" data-leads-source aria-label="Filter by source">${selectOptions(sources, f.source || '', 'All sources')}</select><select class="select" data-leads-client-type aria-label="Filter by client type">${pairedOptions(clientTypes, f.clientType, 'All client types')}</select><select class="select" data-leads-city aria-label="Filter by city">${selectOptions(cityOptions, f.city || '', 'All cities')}</select><select class="select" data-leads-interest aria-label="Filter by interest">${selectOptions(propertyTypes, f.interest || f.propertyType || '', 'All interests')}</select><select class="select" data-leads-priority aria-label="Filter by priority">${selectOptions(priorities, f.priority || '', 'All priorities')}</select>${dateFilter}${draft ? '<span class="person-meta">Apply the custom dates to update results.</span>' : ''}</div>
+      ${chips ? `<div class="registry-filter-active" aria-label="Active advanced filters">${chips}</div>` : ''}
+      <span class="person-meta" role="status" data-leads-results-status>${state.leads?.loading ? 'Updating results…' : state.leads?.error && items.length ? 'Could not update results.' : ''}</span>
+    </div>`;
+  }
+
   function renderLeadsModule(my = false) {
     if (state.leads?.loading && !state.leads.items?.length) return leadsLoading(my);
     if (state.leads?.error && !state.leads.items?.length) return leadsError(my);
@@ -408,17 +477,16 @@
     const hot = items.filter(lead => lead.status === 'Hot').length;
     const followUp = items.filter(lead => lead.status === 'Follow-up').length;
     const due = items.filter(lead => lead.next_follow_up_at && lead.next_follow_up_at !== 'Not scheduled').length;
+    // Count the exact filtered rows rendered below, not all matching pages.
+    // needs_action represents first-action work after assignment or reassignment.
+    const needsActionOnPage = items.filter(lead => Boolean(lead.needs_action)).length;
     const unassignedOnPage = items.filter(lead => !lead.assigned_agent_id).length;
     const scopeDetail = my ? 'Matching assigned records' : 'Matching permitted records';
     // Keep lead intake available from the management registry and primary
     // navigation, but keep My Leads focused on the assigned pipeline.
     const addAction = !my && canCreateLead() ? '<button class="btn btn-gold" data-screen="add-lead">+ Add new lead</button>' : '';
     const importAction = canCreateLead() ? '<button class="btn btn-secondary" data-leads-template>Download CSV template</button><button class="btn btn-secondary" data-leads-import>Import CSV / Excel</button>' : '';
-    const search = escape(state.leadFilters?.q || '');
-    const dateFilter = window.AureumDateFilter?.render('leads', state.leadFilters?.dateRange || 'all', state.leadFilters?.startDate || '', state.leadFilters?.endDate || '') || '';
     const tableHeaders = my ? '<th>Lead</th><th>Phone / WhatsApp</th><th>Interested in</th><th>Location</th><th>Budget</th><th>Status / priority</th><th>Actions</th>' : `<th><input type="checkbox" data-leads-select-all aria-label="Select all visible leads" ${items.length && items.every(lead => selectedLeadIds().has(String(lead.id))) ? 'checked' : ''} /></th><th>Lead</th><th>Phone / WhatsApp</th><th>Interested in</th><th>Location</th><th>Budget</th><th>Source / form</th><th>Owner</th><th>Status / priority</th><th>Actions</th>`;
-    const agentFilter = !my && isManager() ? `<select class="select" data-leads-agent aria-label="Filter by assigned agent">${agentFilterOptions(state.leadFilters?.agentId || '')}</select>` : '';
-     const assignmentFilter = (my || isManager()) ? `<select class="select" data-leads-assignment aria-label="Filter by lead assignment">${assignmentFilterOptions(state.leadFilters?.assignment || '', my)}</select>` : '';
     const selectedCount = state.leadModule.selectedLeadIds.length;
     const unassignedScope = !my && state.role === 'SUPER_ADMIN' && state.leadFilters?.assignment === 'unassigned';
     // Lead records are protected.  Keep assignment/status workflows available,
@@ -427,15 +495,7 @@
     const deleteAll = '';
     const bulkToolbar = !my && canManage() && (selectedCount || deleteAll) ? `<div class="lead-bulk-toolbar" role="status">${selectedCount ? `<strong>${selectedCount} selected</strong><span>Bulk actions apply to the selected visible leads.</span><button class="btn btn-gold btn-sm" data-bulk-assignment-open>Assign selected</button>${deleteSelected}<button class="btn btn-secondary btn-sm" data-leads-clear-selection>Clear selection</button>` : `<strong>${scopeTotal} unassigned</strong><span>These leads are not owned by an advisor. The action below is reversible and keeps audit history.</span>${deleteAll}`}</div>` : '';
     const pager = window.AureumPagination?.render(state.leads?.meta || { page: state.leadModule.pagination.page, pageSize: state.leadModule.pagination.pageSize, total: scopeTotal }, 'leads', { busy: Boolean(state.leads?.loading) }) || '';
-    const selectedOrigin = state.leadFilters?.origin || '';
-    const originOptions = `<option value="">All lead origins</option>${leadOrigins.map(([value, label]) => `<option value="${escape(value)}" ${selectedOrigin === value ? 'selected' : ''}>${escape(label)}</option>`).join('')}`;
-     const selectedClientType = state.leadFilters?.clientType || '';
-     const clientTypeOptions = `<option value="">All client types</option>${clientTypes.map(([value, label]) => `<option value="${escape(value)}" ${selectedClientType === value ? 'selected' : ''}>${escape(label)}</option>`).join('')}`;
-     const facetCities = Array.isArray(state.leads?.meta?.filters?.cities) ? state.leads.meta.filters.cities : [];
-     const pageCities = items.map(item => String(item.city || '').trim()).filter(Boolean);
-     const cityOptions = [...new Set([...facetCities, ...pageCities])].sort((left, right) => left.localeCompare(right));
-     const cityFilterOptions = selectOptions(cityOptions, state.leadFilters?.city || '', 'All cities');
-    const page = pageHeader(my ? 'Assigned pipeline' : 'Aureum private registry', my ? 'My leads' : 'All leads', roleCopy(my), `${importAction}<button class="btn btn-secondary" data-leads-reload>Refresh</button>${addAction}`) + `<section class="grid grid-4 lead-summary-grid">${summaryCard('Matching leads', total, scopeDetail)}${!my && isManager() ? summaryCard('Unassigned leads', unassignedOnPage, 'Current page · assign to advisor', unassignedOnPage ? 'warning' : '') : ''}${summaryCard('Hot on this page', hot, 'Current page', hot ? 'hot' : '')}${summaryCard('Follow-up on this page', followUp, 'Current page', followUp ? 'warm' : '')}${summaryCard('Scheduled on this page', due, 'Current page', due ? 'blue' : '')}</section><section class="card table-card lead-registry-card"><div class="lead-registry-head"><div><h2>${my ? 'My leads' : 'All leads registry'}</h2><p>${items.length} records on this page · ${scopeTotal} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SALES_AGENT' ? 'Assigned only' : my ? 'Personal scope' : 'Management scope'}</span></div>${statusTabs(my)}<div class="lead-filter-bar"><label class="lead-search-field"><span aria-hidden="true">⌕</span><input data-leads-search value="${search}" placeholder="Search by name, phone, email, city…" aria-label="Search leads" /></label>${assignmentFilter}${agentFilter}<select class="select" data-leads-origin aria-label="Filter by lead origin">${originOptions}</select><select class="select" data-leads-source aria-label="Filter by source">${selectOptions(sources, state.leadFilters?.source || '', 'All sources')}</select><select class="select" data-leads-client-type aria-label="Filter by client type">${clientTypeOptions}</select><select class="select" data-leads-city aria-label="Filter by city">${cityFilterOptions}</select><select class="select" data-leads-interest aria-label="Filter by interest">${selectOptions(propertyTypes, state.leadFilters?.interest || state.leadFilters?.propertyType || '', 'All interests')}</select><select class="select" data-leads-priority aria-label="Filter by priority">${selectOptions(priorities, state.leadFilters?.priority || '', 'All priorities')}</select>${dateFilter}<button class="btn btn-secondary btn-sm" data-leads-reset>Reset</button></div>${bulkToolbar}<div class="table-wrap lead-table-wrap"><table class="lead-data-table"><thead><tr>${tableHeaders}</tr></thead><tbody>${leadTableRows(items, my)}</tbody></table></div>${pager}</section>`;
+    const page = pageHeader(my ? 'Assigned pipeline' : 'Aureum private registry', my ? 'My leads' : 'All leads', roleCopy(my), `${importAction}<button class="btn btn-secondary" data-leads-reload>Refresh</button>${addAction}`) + `<section class="grid grid-4 lead-summary-grid">${summaryCard('Needs first action', needsActionOnPage, 'Current page · After assignment / reassignment', needsActionOnPage ? 'warning' : '')}${summaryCard('Matching leads', total, scopeDetail)}${!my && isManager() ? summaryCard('Unassigned leads', unassignedOnPage, 'Current page · assign to advisor', unassignedOnPage ? 'warning' : '') : ''}${summaryCard('Hot on this page', hot, 'Current page', hot ? 'hot' : '')}${summaryCard('Follow-up on this page', followUp, 'Current page', followUp ? 'warm' : '')}${summaryCard('Scheduled on this page', due, 'Current page', due ? 'blue' : '')}</section><section class="card table-card lead-registry-card"><div class="lead-registry-head"><div><h2>${my ? 'My leads' : 'All leads registry'}</h2><p>${items.length} records on this page · ${scopeTotal} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SALES_AGENT' ? 'Assigned only' : my ? 'Personal scope' : 'Management scope'}</span></div>${renderLeadFilters(my, items)}${bulkToolbar}<div class="table-wrap lead-table-wrap"><table class="lead-data-table"><thead><tr>${tableHeaders}</tr></thead><tbody>${leadTableRows(items, my)}</tbody></table></div>${pager}</section>`;
     return page + renderImportDialog() + renderBulkAssignmentDialog();
   }
 
@@ -450,7 +510,7 @@
       ? formField('Assigned agent', 'assigned_agent_id', `<input name="assigned_agent_display" value="${escape(state.authUser?.full_name || 'My account')}" readonly /><input type="hidden" name="assigned_agent_id" value="${escape(state.authUser?.id || '')}" />`)
       : formField('Assigned agent', 'assigned_agent_id', `<select name="assigned_agent_id">${agentOptions()}</select>`);
     const interestedInField = formField('Interested in', 'interested_in', `<select name="interested_in" data-interest-select required>${selectOptions(propertyTypes, '', 'Choose an interest')}</select>`, false, true);
-    return pageHeader('Pipeline intake', 'Add new lead', 'Capture a complete customer inquiry once, then keep ownership and next action clear.', `<button class="btn btn-secondary" data-screen="${returnScreen}">Cancel</button>`) + `<form id="lead-create-form" class="lead-create-form"><section class="card card-pad lead-form-section"><div class="lead-form-section-head"><div><span class="eyebrow">01 · Customer information</span><h2>Who is the customer?</h2><p>Use the primary contact details the advisor will use for the first conversation.</p></div><span class="badge badge-neutral">Required fields marked *</span></div><div class="form-grid">${formField('Full name', 'full_name', '<input name="full_name" required placeholder="e.g. Ahmed Khan" />', false, true)}${formField('Phone number', 'phone', '<input name="phone" required placeholder="03xx-xxxxxxx" />', false, true)}${formField('WhatsApp number', 'whatsapp_number', '<input name="whatsapp_number" placeholder="Same as phone if blank" />')}${formField('Email address', 'email', '<input name="email" type="email" placeholder="customer@example.com" />')}${formField('City', 'city', '<input name="city" placeholder="Lahore" />')}${formField('Area / locality', 'area', '<input name="area" placeholder="DHA, Gulberg…" />')}${formField('Preferred contact method', 'preferred_contact_method', '<select name="preferred_contact_method"><option>Phone call</option><option>WhatsApp</option><option>Email</option></select>')}</div></section><section class="card card-pad lead-form-section"><div class="lead-form-section-head"><div><span class="eyebrow">02 · Requirement information</span><h2>What are they looking for?</h2><p>Capture enough intent to route the lead to the right Aureum conversation.</p></div></div><div class="form-grid">${interestedInField}${otherInterestField('lead-interested_in_other')}${formField('Budget', 'budget', '<input name="budget" placeholder="PKR 25M" />')}${formField('Preferred location', 'preferred_location', '<input name="preferred_location" placeholder="Sector C, Mall Commercial Hub…" />')}${formField('Purpose', 'purpose', `<select name="purpose">${selectOptions(purposes, '', 'Choose a purpose')}</select>`)}</div></section><section class="card card-pad lead-form-section"><div class="lead-form-section-head"><div><span class="eyebrow">03 · CRM information</span><h2>How should Aureum work it?</h2><p>Set the pipeline context, ownership, and next follow-up at intake. A valid CRM tag creates the linked Customer only when a sales agent is assigned.</p></div></div><div class="form-grid">${formField('Lead source', 'lead_source', `<select name="lead_source">${selectOptions(sources, 'Manual Entry')}</select>`)}${formField('Priority', 'priority', `<select name="priority">${selectOptions(priorities, 'Medium')}</select>`)}${formField('Initial status', 'status', `<select name="status">${selectOptions(allStatuses, 'New')}</select>`)}${assignmentField}${formField('Next follow-up', 'next_follow_up_at', '<input name="next_follow_up_at" type="datetime-local" />')}${formField('Status tags', 'tags', multiTagField([]))}${formField('Internal notes', 'initial_note', '<textarea name="initial_note" rows="4" placeholder="Context for the assigned advisor…"></textarea>', true)}</div></section><div class="lead-form-actions"><span>Leads are stored in the protected CRM registry.</span><div><button class="btn btn-secondary" type="button" data-screen="${returnScreen}">Cancel</button><button class="btn btn-secondary" type="submit" name="save_mode" value="another">Save & add another</button><button class="btn btn-gold" type="submit" name="save_mode" value="close">Save lead</button></div></div></form>`;
+    return pageHeader('Pipeline intake', 'Add new lead', 'Capture a complete client inquiry once, then keep ownership and next action clear.', `<button class="btn btn-secondary" data-screen="${returnScreen}">Cancel</button>`) + `<form id="lead-create-form" class="lead-create-form"><section class="card card-pad lead-form-section"><div class="lead-form-section-head"><div><span class="eyebrow">01 · Client information</span><h2>Who is the client?</h2><p>Use the primary contact details the advisor will use for the first conversation.</p></div><span class="badge badge-neutral">Required fields marked *</span></div><div class="form-grid">${formField('Full name', 'full_name', '<input name="full_name" required placeholder="e.g. Ahmed Khan" />', false, true)}${formField('Phone number', 'phone', '<input name="phone" required placeholder="03xx-xxxxxxx" />', false, true)}${formField('WhatsApp number', 'whatsapp_number', '<input name="whatsapp_number" placeholder="Same as phone if blank" />')}${formField('Email address', 'email', '<input name="email" type="email" placeholder="customer@example.com" />')}${formField('City', 'city', '<input name="city" placeholder="Lahore" />')}${formField('Area / locality', 'area', '<input name="area" placeholder="DHA, Gulberg…" />')}${formField('Preferred contact method', 'preferred_contact_method', '<select name="preferred_contact_method"><option>Phone call</option><option>WhatsApp</option><option>Email</option></select>')}</div></section><section class="card card-pad lead-form-section"><div class="lead-form-section-head"><div><span class="eyebrow">02 · Requirement information</span><h2>What are they looking for?</h2><p>Capture enough intent to route the lead to the right Aureum conversation.</p></div></div><div class="form-grid">${interestedInField}${otherInterestField('lead-interested_in_other')}${formField('Budget', 'budget', '<input name="budget" placeholder="PKR 25M" />')}${formField('Preferred location', 'preferred_location', '<input name="preferred_location" placeholder="Sector C, Mall Commercial Hub…" />')}${formField('Purpose', 'purpose', `<select name="purpose">${selectOptions(purposes, '', 'Choose a purpose')}</select>`)}</div></section><section class="card card-pad lead-form-section"><div class="lead-form-section-head"><div><span class="eyebrow">03 · CRM information</span><h2>How should Aureum work it?</h2><p>Set the pipeline context, ownership, and next follow-up at intake. A valid CRM tag creates the linked Client only when a sales agent is assigned.</p></div></div><div class="form-grid">${formField('Lead source', 'lead_source', `<select name="lead_source">${selectOptions(sources, 'Manual Entry')}</select>`)}${formField('Priority', 'priority', `<select name="priority">${selectOptions(priorities, 'Medium')}</select>`)}${formField('Initial status', 'status', `<select name="status">${selectOptions(allStatuses, 'New')}</select>`)}${assignmentField}${formField('Next follow-up', 'next_follow_up_at', '<input name="next_follow_up_at" type="datetime-local" />')}${formField('Status tags', 'tags', multiTagField([]))}${formField('Internal notes', 'initial_note', '<textarea name="initial_note" rows="4" placeholder="Context for the assigned advisor…"></textarea>', true)}</div></section><div class="lead-form-actions"><span>Leads are stored in the protected CRM registry.</span><div><button class="btn btn-secondary" type="button" data-screen="${returnScreen}">Cancel</button><button class="btn btn-secondary" type="submit" name="save_mode" value="another">Save & add another</button><button class="btn btn-gold" type="submit" name="save_mode" value="close">Save lead</button></div></div></form>`;
   }
 
   function detailItem(label, value) { const normalized = ['Next follow-up', 'Last contacted'].includes(label) ? formatLeadAttributionDate(value) : value; return `<div><div class="detail-label">${escape(label)}</div><div class="detail-value">${escape(valueOf({ value: normalized }, 'value'))}</div></div>`; }
@@ -464,7 +524,7 @@
     const dates = window.AureumFollowUpDateUtils;
     const today = dates.todayInTimezone();
     const tomorrow = dates.todayInTimezone(new Date(Date.now() + 86400000));
-    return `<form id="lead-module-customer-form" class="drawer-section" data-lead-id="${escape(lead.id)}"><div class="drawer-section-label">Create customer</div><p class="form-hint">Review the details copied from this lead. The customer stays linked to the same lead and advisor.</p><div class="form-grid">${field('Full name *', 'full_name')}${field('Phone *', 'phone')}${field('WhatsApp', 'whatsapp_number')}${field('Email', 'email', 'email')}${field('City', 'city')}${field('Area / locality', 'area')}${field('Interested in', 'interested_in')}${field('Property type', 'property_type')}${field('Budget', 'budget')}${field('Preferred location', 'preferred_location')}${field('Purpose', 'purpose')}${field('Buying timeline', 'buying_timeline')}<div class="form-field"><label for="lead-customer-contact">Preferred contact</label><select id="lead-customer-contact" name="preferred_contact_method">${selectOptions(['Phone call', 'WhatsApp', 'Email'], lead.preferred_contact_method || 'Phone call')}</select></div><div class="form-field"><label for="lead-customer-tags">Customer tags</label><select id="lead-customer-tags" name="tags" class="tag-multi-select" multiple size="4">${customerTags}</select></div></div><div class="lead-customer-followup"><label class="lead-customer-schedule-toggle"><input type="checkbox" name="schedule_followup" value="true" data-lead-customer-schedule ${schedule ? 'checked' : ''} /> Schedule a follow-up</label><p class="form-hint">Optionally plan the next conversation while creating this customer.</p><fieldset data-lead-customer-followup ${schedule ? '' : 'hidden disabled'}><legend>Follow-up details</legend><div class="form-field"><label for="lead-customer-note">Follow-up note *</label><textarea id="lead-customer-note" name="note" rows="3" maxlength="2000" required placeholder="What should happen in the next conversation?"></textarea></div><div class="form-grid"><div class="form-field"><label for="lead-customer-date">Follow-up date *</label><input id="lead-customer-date" name="next_due_date" type="date" value="${tomorrow}" min="${today}" required /></div><div class="form-field"><label for="lead-customer-time">Time (Pakistan) *</label><input id="lead-customer-time" name="next_due_time" type="time" value="10:00" required /></div></div><div class="form-field"><label for="lead-customer-followup-tag">Follow-up tag *</label><select id="lead-customer-followup-tag" name="followup_tag" class="tag-multi-select" multiple size="6" required>${selectOptions(tags, 'Follow-up')}</select></div></fieldset></div><p class="form-hint" data-lead-customer-error role="alert"></p><div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-leads-action="cancel-customer" data-lead-id="${escape(lead.id)}">Cancel</button><button class="btn btn-gold" type="submit">${schedule ? 'Create customer & follow-up' : 'Create customer'}</button></div></form>`;
+    return `<form id="lead-module-customer-form" class="drawer-section" data-lead-id="${escape(lead.id)}"><div class="drawer-section-label">Create client</div><p class="form-hint">Review the details copied from this lead. The client stays linked to the same lead and advisor.</p><div class="form-grid">${field('Full name *', 'full_name')}${field('Phone *', 'phone')}${field('WhatsApp', 'whatsapp_number')}${field('Email', 'email', 'email')}${field('City', 'city')}${field('Area / locality', 'area')}${field('Interested in', 'interested_in')}${field('Property type', 'property_type')}${field('Budget', 'budget')}${field('Preferred location', 'preferred_location')}${field('Purpose', 'purpose')}${field('Buying timeline', 'buying_timeline')}<div class="form-field"><label for="lead-customer-contact">Preferred contact</label><select id="lead-customer-contact" name="preferred_contact_method">${selectOptions(['Phone call', 'WhatsApp', 'Email'], lead.preferred_contact_method || 'Phone call')}</select></div><div class="form-field"><label for="lead-customer-tags">Client tags</label><select id="lead-customer-tags" name="tags" class="tag-multi-select" multiple size="4">${customerTags}</select></div></div><div class="lead-customer-followup"><label class="lead-customer-schedule-toggle"><input type="checkbox" name="schedule_followup" value="true" data-lead-customer-schedule ${schedule ? 'checked' : ''} /> Schedule a follow-up</label><p class="form-hint">Optionally plan the next conversation while creating this client.</p><fieldset data-lead-customer-followup ${schedule ? '' : 'hidden disabled'}><legend>Follow-up details</legend><div class="form-field"><label for="lead-customer-note">Follow-up note *</label><textarea id="lead-customer-note" name="note" rows="3" maxlength="2000" required placeholder="What should happen in the next conversation?"></textarea></div><div class="form-grid"><div class="form-field"><label for="lead-customer-date">Follow-up date *</label><input id="lead-customer-date" name="next_due_date" type="date" value="${tomorrow}" min="${today}" required /></div><div class="form-field"><label for="lead-customer-time">Time (Pakistan) *</label><input id="lead-customer-time" name="next_due_time" type="time" value="10:00" required /></div></div><div class="form-field"><label for="lead-customer-followup-tag">Follow-up tag *</label><select id="lead-customer-followup-tag" name="followup_tag" class="tag-multi-select" multiple size="6" required>${selectOptions(tags, 'Follow-up')}</select></div></fieldset></div><p class="form-hint" data-lead-customer-error role="alert"></p><div class="drawer-action-row"><button class="btn btn-secondary" type="button" data-leads-action="cancel-customer" data-lead-id="${escape(lead.id)}">Cancel</button><button class="btn btn-gold" type="submit">${schedule ? 'Create client & follow-up' : 'Create client'}</button></div></form>`;
   }
 
   function renderLeadEditForm(lead) {
@@ -477,16 +537,16 @@
     const interestValue = customInterest || selectedInterest === 'Other' ? 'Other' : selectedInterest;
     const selectedPriority = lead.priority || 'Medium';
     const selectedTags = normalizeTags(lead.tags || lead.tag);
-    return `<form id="lead-module-edit-form" class="drawer-section lead-edit-form"><div class="drawer-section-label">Edit lead details</div><p class="form-hint">Update the customer record from your phone. Changes remain limited to the records permitted for your role.</p><div class="form-grid">${field('Full name *', 'full_name', `<input name="full_name" required value="${editValue('full_name')}" />`)}${field('Phone *', 'phone', `<input name="phone" required value="${editValue('phone')}" />`)}${field('WhatsApp', 'whatsapp_number', `<input name="whatsapp_number" value="${editValue('whatsapp_number')}" />`)}${field('Email', 'email', `<input name="email" type="email" value="${editValue('email')}" />`)}${field('City', 'city', `<input name="city" value="${editValue('city')}" />`)}${field('Area / locality', 'area', `<input name="area" value="${editValue('area')}" />`)}${field('Interested in', 'interested_in', `<select name="interested_in" data-interest-select>${selectOptions(propertyTypes, interestValue, 'Choose an interest')}</select>`)}${otherInterestField('lead-edit-interested_in_other', customInterest, selectedInterest === 'Other' || Boolean(customInterest))}${field('Property type', 'property_type', `<select name="property_type">${selectOptions(propertyTypes, lead.property_type || '', 'Choose a property type')}</select>`)}${field('Budget', 'budget', `<input name="budget" value="${editValue('budget')}" placeholder="PKR 25M" />`)}${field('Preferred location', 'preferred_location', `<input name="preferred_location" value="${editValue('preferred_location')}" />`)}${field('Purpose', 'purpose', `<select name="purpose">${selectOptions(purposes, lead.purpose || '', 'Choose a purpose')}</select>`)}${field('Buying timeline', 'buying_timeline', `<select name="buying_timeline">${selectOptions(timelines, lead.buying_timeline || '', 'Choose a timeline')}</select>`)}${field('Lead source', 'lead_source', `<select name="lead_source">${selectOptions(sources, selectedSource, 'Choose a source')}</select>`)}${field('Priority', 'priority', `<select name="priority">${selectOptions(priorities, selectedPriority)}</select>`)}${field('Status', 'status', `<select name="status">${selectOptions(allStatuses, lead.status || 'New')}</select>`)}${field('Next follow-up', 'next_follow_up_at', `<input name="next_follow_up_at" type="datetime-local" step="900" value="${dateTimeValue(lead.next_follow_up_at)}" aria-describedby="lead-edit-next-follow-up-help" /> <small id="lead-edit-next-follow-up-help" class="form-hint">Choose the date and time for the next customer touchpoint.</small>`)}${field('Tags', 'tags', multiTagField(selectedTags))} </div><div class="drawer-action-row"><button type="button" class="btn btn-secondary" data-leads-action="cancel-edit" data-lead-id="${escape(lead.id)}">Cancel</button><button type="submit" class="btn btn-gold">Save lead</button></div></form>`;
+    return `<form id="lead-module-edit-form" class="drawer-section lead-edit-form"><div class="drawer-section-label">Edit lead details</div><p class="form-hint">Update the client record from your phone. Changes remain limited to the records permitted for your role.</p><div class="form-grid">${field('Full name *', 'full_name', `<input name="full_name" required value="${editValue('full_name')}" />`)}${field('Phone *', 'phone', `<input name="phone" required value="${editValue('phone')}" />`)}${field('WhatsApp', 'whatsapp_number', `<input name="whatsapp_number" value="${editValue('whatsapp_number')}" />`)}${field('Email', 'email', `<input name="email" type="email" value="${editValue('email')}" />`)}${field('City', 'city', `<input name="city" value="${editValue('city')}" />`)}${field('Area / locality', 'area', `<input name="area" value="${editValue('area')}" />`)}${field('Interested in', 'interested_in', `<select name="interested_in" data-interest-select>${selectOptions(propertyTypes, interestValue, 'Choose an interest')}</select>`)}${otherInterestField('lead-edit-interested_in_other', customInterest, selectedInterest === 'Other' || Boolean(customInterest))}${field('Property type', 'property_type', `<select name="property_type">${selectOptions(propertyTypes, lead.property_type || '', 'Choose a property type')}</select>`)}${field('Budget', 'budget', `<input name="budget" value="${editValue('budget')}" placeholder="PKR 25M" />`)}${field('Preferred location', 'preferred_location', `<input name="preferred_location" value="${editValue('preferred_location')}" />`)}${field('Purpose', 'purpose', `<select name="purpose">${selectOptions(purposes, lead.purpose || '', 'Choose a purpose')}</select>`)}${field('Buying timeline', 'buying_timeline', `<select name="buying_timeline">${selectOptions(timelines, lead.buying_timeline || '', 'Choose a timeline')}</select>`)}${field('Lead source', 'lead_source', `<select name="lead_source">${selectOptions(sources, selectedSource, 'Choose a source')}</select>`)}${field('Priority', 'priority', `<select name="priority">${selectOptions(priorities, selectedPriority)}</select>`)}${field('Status', 'status', `<select name="status">${selectOptions(allStatuses, lead.status || 'New')}</select>`)}${field('Next follow-up', 'next_follow_up_at', `<input name="next_follow_up_at" type="datetime-local" step="900" value="${dateTimeValue(lead.next_follow_up_at)}" aria-describedby="lead-edit-next-follow-up-help" /> <small id="lead-edit-next-follow-up-help" class="form-hint">Choose the date and time for the next client touchpoint.</small>`)}${field('Tags', 'tags', multiTagField(selectedTags))} </div><div class="drawer-action-row"><button type="button" class="btn btn-secondary" data-leads-action="cancel-edit" data-lead-id="${escape(lead.id)}">Cancel</button><button type="submit" class="btn btn-gold">Save lead</button></div></form>`;
   }
 
   function renderLeadDrawerModule() {
     const lead = currentLead();
     if (state.leadDetail?.error) return profileErrorDrawer(state.leadDetail, { kind: 'lead', closeAttr: 'data-lead-module-close' });
     if (!lead) return `<div class="drawer-backdrop" data-lead-module-close></div><aside class="drawer"><div class="drawer-header"><div><div class="eyebrow">Lead profile</div><h2>Loading lead details…</h2></div><button class="drawer-close" type="button" data-lead-module-close aria-label="Close">×</button></div></aside>`;
-    const statusForm = `<form id="lead-module-status-form" class="drawer-inline-form"><label>Status</label><div class="drawer-form-row"><select name="status">${selectOptions(allStatuses, lead.status)}</select><select name="priority">${selectOptions(priorities, lead.priority || 'Medium')}</select><button class="btn btn-gold btn-sm" type="submit">Save</button></div><input name="closure_reason" maxlength="1000" aria-label="Closure reason" placeholder="Closure reason (default: Not Interested)" /><p class="form-hint">Not Interested closes this opportunity and cancels its pending follow-ups. Choose an active status to reactivate; cancelled follow-ups stay cancelled.</p></form>`;
+    const statusForm = `<form id="lead-module-status-form" class="drawer-inline-form"><label for="lead-module-status">Status</label><div class="drawer-form-row"><select id="lead-module-status" name="status">${selectOptions(allStatuses, lead.status)}</select><select name="priority">${selectOptions(priorities, lead.priority || 'Medium')}</select><button class="btn btn-gold btn-sm" type="submit">Save</button></div>${window.AureumFollowUpNoteUI.closureReasonField(lead.status)}${window.AureumFollowUpNoteUI.closureReasonHintField(lead.status)}</form>`;
     const assignment = canManage() ? `<form id="lead-module-assign-form" class="drawer-inline-form"><label>Assigned agent</label><div class="drawer-form-row"><select name="assigned_agent_id">${agentOptions(lead.assigned_agent_id, false)}${lead.assigned_agent_id ? '' : '<option value="" selected>Keep current assignment</option>'}</select><button class="btn btn-secondary btn-sm" type="submit">Assign</button></div></form>` : '';
-    const customerAction = isTerminalLead(lead) ? '<span class="form-hint">No customer profile for a closed lead</span>' : `<button class="btn btn-secondary btn-sm" data-leads-action="customer" data-lead-id="${escape(lead.id)}">${linkedCustomerId(lead) ? 'Customer profile' : 'Create customer'}</button>`;
+    const customerAction = isTerminalLead(lead) ? '<span class="form-hint">No client profile for a closed lead</span>' : `<button class="btn btn-secondary btn-sm" data-leads-action="customer" data-lead-id="${escape(lead.id)}">${linkedCustomerId(lead) ? 'Client profile' : 'Create client'}</button>`;
     const overview = `<div class="drawer-section"><div class="detail-grid">${detailItem('Lead origin', leadOriginLabel(lead))}${contactDetailItem(lead)}${detailItem('Email', valueOf(lead, 'email'))}${detailItem('City / area', `${valueOf(lead, 'city')} · ${valueOf(lead, 'area')}`)}${detailItem('Interested in', valueOf(lead, 'interested_in'))}${detailItem('Budget', valueOf(lead, 'budget'))}${detailItem('Property type', valueOf(lead, 'property_type'))}${detailItem('Purpose', valueOf(lead, 'purpose'))}${detailItem('Buying timeline', valueOf(lead, 'buying_timeline'))}${detailItem('Next follow-up', valueOf(lead, 'next_follow_up_at'))}${detailItem('Last contacted', valueOf(lead, 'last_contacted_at'))}</div></div>${metaAttributionView(lead)}<div class="drawer-section"><div class="lead-drawer-tags">${formatTags(lead)}</div>${statusForm}${assignment}</div><div class="drawer-section"><div class="drawer-action-row"><button class="btn btn-gold btn-sm" data-leads-action="edit" data-lead-id="${escape(lead.id)}">Edit lead</button><button class="btn btn-secondary btn-sm" data-leads-action="call" data-lead-id="${escape(lead.id)}">Call</button><button class="btn btn-secondary btn-sm" data-leads-action="whatsapp" data-lead-id="${escape(lead.id)}">WhatsApp</button>${customerAction}<button class="btn btn-secondary btn-sm" data-leads-action="follow-up" data-lead-id="${escape(lead.id)}">Schedule follow-up</button></div></div>`;
     const creatingCustomer = state.leadModule.creatingCustomer?.id === lead.id;
     const body = creatingCustomer ? renderCreateCustomerForm(lead) : state.leadModule.editing ? renderLeadEditForm(lead) : overview;
@@ -496,6 +556,29 @@
   async function refreshLeads(options = {}) {
     try { await loadLeads(state.screen === 'my-leads', true, options); }
     catch { /* loadLeads renders its own error state */ }
+  }
+
+  function reloadFilteredLeadPage() {
+    window.clearTimeout?.(window.__aureumLeadSearchTimer);
+    state.leadModule.pagination.page = 1;
+    state.leadModule.selectedLeadIds = [];
+    refreshLeads();
+  }
+
+  function ensureCustomDateDraft(my) {
+    const existing = currentDateDraft(my);
+    if (existing) return existing;
+    const committed = state.leadFilters.dateRange === 'custom';
+    return (state.leadModule.dateFilterDraft = { key: dateDraftKey(my), startDate: committed ? state.leadFilters.startDate || '' : '', endDate: committed ? state.leadFilters.endDate || '' : '' });
+  }
+
+  function applyCustomLeadDates(my) {
+    const draft = ensureCustomDateDraft(my);
+    const range = window.AureumDateFilter?.query('custom', draft.startDate, draft.endDate);
+    if (!range) { showToast('Choose both start and end dates before applying filters.'); return; }
+    Object.assign(state.leadFilters, { dateRange: 'custom', startDate: range.start, endDate: range.end });
+    clearDateDraft(my);
+    reloadFilteredLeadPage();
   }
   async function leadModuleAction(action, id) {
     const lead = (state.leads?.items || []).find(item => item.id === id) || currentLead();
@@ -546,7 +629,7 @@
     try {
       const response = await apiFetch('/api/leads', { method: 'POST', body: JSON.stringify(payload) });
       if (raw.initial_note && response.data?.id) await apiFetch(`/api/leads/${response.data.id}/notes`, { method: 'POST', body: JSON.stringify({ note: raw.initial_note }) });
-      showToast(isTerminalLead({ status: raw.status, tags: raw.tags }) ? 'Lead saved; no customer profile created for this closed status' : response.data?.customer_id ? 'Lead and customer profile created' : 'Lead saved to the Aureum registry');
+      showToast(isTerminalLead({ status: raw.status, tags: raw.tags }) ? 'Lead saved; no client profile created for this closed status' : response.data?.customer_id ? 'Lead and client profile created' : 'Lead saved to the Aureum registry');
       if (mode === 'another') { form.reset(); form.querySelector('[name="lead_source"]').value = 'Manual Entry'; form.querySelector('[name="priority"]').value = 'Medium'; }
       else navigate(state.role === 'SALES_AGENT' ? 'my-leads' : 'leads');
     } catch (error) {
@@ -579,8 +662,8 @@
       await refreshLeads();
       if (payload.schedule_followup && typeof loadFollowups === 'function') await loadFollowups(true);
       await openCustomer(customerId);
-      showToast(result.created === false ? 'Customer profile already exists' : result.follow_up_id ? 'Customer created and follow-up scheduled' : 'Customer created');
-    } catch (error) { errorField.textContent = error.message || 'Unable to create customer.'; }
+      showToast(result.created === false ? 'Client profile already exists' : result.follow_up_id ? 'Client created and follow-up scheduled' : 'Client created');
+    } catch (error) { errorField.textContent = error.message || 'Unable to create client.'; }
     finally { delete form.dataset.saving; button.disabled = false; }
   }
 
@@ -638,12 +721,34 @@
     if (close) { state.drawer = null; state.leadDetail = null; state.leadModule.editing = false; state.leadModule.creatingCustomer = null; render(); return; }
     const open = event.target.closest('[data-leads-open]');
     if (open) { event.preventDefault(); openLead(open.dataset.leadsOpen); return; }
-    const tab = event.target.closest('[data-leads-tab]');
-    if (tab) { event.preventDefault(); state.leadFilters.status = tab.dataset.leadsTab || ''; state.leadModule.pagination.page = 1; refreshLeads(); return; }
+    const filterToggle = event.target.closest('[data-leads-advanced-toggle]');
+    if (filterToggle) {
+      event.preventDefault();
+      const my = filterToggle.dataset.leadsAdvancedToggle === 'my-leads';
+      const panel = document.getElementById(filterToggle.getAttribute('aria-controls'));
+      const expanded = filterToggle.getAttribute('aria-expanded') !== 'true';
+      setAdvancedFiltersExpanded(my, expanded);
+      filterToggle.setAttribute('aria-expanded', String(expanded));
+      if (panel) panel.hidden = !expanded;
+      return;
+    }
+    const clearFilter = event.target.closest('[data-leads-clear-filter]');
+    if (clearFilter) {
+      event.preventDefault();
+      const key = clearFilter.dataset.leadsClearFilter;
+      if (!['agentId', 'origin', 'source', 'clientType', 'city', 'interest', 'priority', 'dateRange'].includes(key)) return;
+      if (key === 'dateRange') {
+        Object.assign(state.leadFilters, { dateRange: 'all', startDate: '', endDate: '' });
+        clearDateDraft(state.screen === 'my-leads');
+      } else if (key === 'interest') Object.assign(state.leadFilters, { interest: '', propertyType: '' });
+      else state.leadFilters[key] = '';
+      reloadFilteredLeadPage();
+      return;
+    }
     const reset = event.target.closest('[data-leads-reset]');
-     if (reset) { state.leadFilters = { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' }; state.leadModule.selectedLeadIds = []; state.leadModule.pagination.page = 1; refreshLeads(); return; }
+    if (reset) { event.preventDefault(); state.leadFilters = { q: '', status: '', temperature: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' }; clearDateDraft(state.screen === 'my-leads'); reloadFilteredLeadPage(); return; }
     const dateApply = event.target.closest('[data-date-apply="leads"]');
-    if (dateApply) { state.leadModule.pagination.page = 1; refreshLeads(); return; }
+    if (dateApply) { event.preventDefault(); applyCustomLeadDates(state.screen === 'my-leads'); return; }
     const action = event.target.closest('[data-leads-action]');
     if (action) { event.preventDefault(); leadModuleAction(action.dataset.leadsAction, action.dataset.leadId); return; }
     const reload = event.target.closest('[data-leads-reload]');
@@ -663,11 +768,13 @@
       return;
     }
     const input = event.target.closest('[data-leads-search]'); if (input) {
-      const snapshot = AureumSearch.capture(input);
       state.leadFilters.q = input.value;
       state.leadModule.pagination.page = 1;
-      render();
-      AureumSearch.restore('[data-leads-search]', snapshot);
+      state.leadModule.selectedLeadIds = [];
+      // Keep the old server response visible while waiting for the debounced
+      // request. Never locally narrow a paginated result to an inaccurate total.
+      const status = document.querySelector('[data-leads-results-status]');
+      if (status) status.textContent = 'Updating results…';
       window.clearTimeout(window.__aureumLeadSearchTimer);
       window.__aureumLeadSearchTimer = window.setTimeout(() => {
         const currentInput = document.querySelector('[data-leads-search]');
@@ -678,6 +785,7 @@
   });
   document.addEventListener('change', event => {
     const input = event.target;
+    if (input.matches('#lead-module-status-form select[name="status"]')) { window.AureumFollowUpNoteUI.syncClosureReason(input.closest('form'), input.value); return; }
     if (input.matches('[data-leads-select-all]')) {
       const visibleIds = leadModuleItems(false).map(lead => String(lead.id));
       const current = new Set(state.leadModule.selectedLeadIds);
@@ -697,32 +805,37 @@
       const form = input.closest('form');
       const fields = form.querySelector('[data-lead-customer-followup]');
       fields.hidden = !input.checked; fields.disabled = !input.checked;
-      form.querySelector('button[type="submit"]').textContent = input.checked ? 'Create customer & follow-up' : 'Create customer';
+      form.querySelector('button[type="submit"]').textContent = input.checked ? 'Create client & follow-up' : 'Create client';
       return;
     }
     if (input.matches('[data-import-duplicates]') && state.leadModule.importDialog) { state.leadModule.importDialog.duplicateMode = input.value === 'allow' ? 'allow' : 'skip'; return; }
     if (input.matches('[data-interest-select]')) { syncOtherInterestField(input.closest('form')); return; }
-    if (input.matches('[data-leads-source]')) state.leadFilters.source = input.value;
-    if (input.matches('[data-leads-origin]')) state.leadFilters.origin = input.value;
-    if (input.matches('[data-leads-interest]') || input.matches('[data-leads-property]')) { state.leadFilters.interest = input.value; state.leadFilters.propertyType = ''; }
-    if (input.matches('[data-leads-priority]')) state.leadFilters.priority = input.value;
-     if (input.matches('[data-leads-client-type]')) state.leadFilters.clientType = input.value;
-     if (input.matches('[data-leads-city]')) state.leadFilters.city = input.value;
-    if (input.matches('[data-leads-assignment]')) state.leadFilters.assignment = input.value;
-    if (input.matches('[data-date-filter="leads"]')) { state.leadFilters.dateRange = input.value; state.leadFilters.startDate = ''; state.leadFilters.endDate = ''; state.leadModule.pagination.page = 1; if (input.value !== 'custom') refreshLeads(); else render(); return; }
-    if (input.matches('[data-date-start="leads"]')) state.leadFilters.startDate = input.value;
-    if (input.matches('[data-date-end="leads"]')) state.leadFilters.endDate = input.value;
-    if (input.matches('[data-date-filter="leads"], [data-date-start="leads"], [data-date-end="leads"]')) return;
-    if (input.matches('[data-date-apply="leads"]')) { state.leadModule.pagination.page = 1; refreshLeads(); return; }
-    if (input.matches('[data-leads-agent]')) { state.leadFilters.agentId = input.value; state.leadModule.pagination.page = 1; refreshLeads(); return; }
-     if (input.matches('[data-leads-source], [data-leads-origin], [data-leads-interest], [data-leads-property], [data-leads-priority], [data-leads-assignment], [data-leads-client-type], [data-leads-city]')) { state.leadModule.pagination.page = 1; refreshLeads(); }
+    const my = state.screen === 'my-leads';
+    if (input.matches('[data-date-filter="leads"]')) {
+      if (input.value === 'custom') { ensureCustomDateDraft(my); render(); }
+      else { clearDateDraft(my); Object.assign(state.leadFilters, { dateRange: input.value, startDate: '', endDate: '' }); reloadFilteredLeadPage(); }
+      return;
+    }
+    if (input.matches('[data-date-start="leads"]')) { ensureCustomDateDraft(my).startDate = input.value; return; }
+    if (input.matches('[data-date-end="leads"]')) { ensureCustomDateDraft(my).endDate = input.value; return; }
+    if (input.matches('[data-leads-interest], [data-leads-property]')) { Object.assign(state.leadFilters, { interest: input.value, propertyType: '' }); reloadFilteredLeadPage(); return; }
+    if (input.matches('[data-leads-agent]') && !canFilterAgent(my)) return;
+    if (input.matches('[data-leads-assignment]') && input.value && !permittedAssignments(my).includes(input.value)) return;
+    if (input.matches('[data-leads-temperature]') && input.value && !temperatures.some(([value]) => value === input.value)) return;
+    const listFilterKeys = { status: 'status', temperature: 'temperature', source: 'source', origin: 'origin', priority: 'priority', 'client-type': 'clientType', city: 'city', assignment: 'assignment', agent: 'agentId' };
+    for (const [attribute, key] of Object.entries(listFilterKeys)) {
+      if (!input.matches(`[data-leads-${attribute}]`)) continue;
+      state.leadFilters[key] = input.value;
+      reloadFilteredLeadPage();
+      return;
+    }
   });
   document.addEventListener('submit', event => {
     const form = event.target;
     if (form.matches('#bulk-assignment-form')) { event.preventDefault(); submitBulkAssignment(form); return; }
     if (form.matches('#lead-module-customer-form')) { event.preventDefault(); return submitCreateCustomer(form); }
     if (form.matches('#lead-create-form')) { event.preventDefault(); submitCreateLead(form, new FormData(form).get('save_mode') || 'close'); }
-    if (form.matches('#lead-module-status-form')) { event.preventDefault(); const data = Object.fromEntries(new FormData(form).entries()); apiFetch(`/api/leads/${currentLead().id}/status`, { method: 'PATCH', body: JSON.stringify(data) }).then(() => { showToast('Lead status updated'); return openLead(currentLead().id); }).then(refreshLeads).catch(error => showToast(error.message)); }
+    if (form.matches('#lead-module-status-form')) { event.preventDefault(); const data = window.AureumFollowUpNoteUI.statusChangePayload(Object.fromEntries(new FormData(form).entries())); apiFetch(`/api/leads/${currentLead().id}/status`, { method: 'PATCH', body: JSON.stringify(data) }).then(() => { showToast('Lead status updated'); return openLead(currentLead().id); }).then(refreshLeads).catch(error => showToast(error.message)); }
      if (form.matches('#lead-module-edit-form')) { event.preventDefault(); const id = currentLead()?.id; if (!id) return; const formData = new FormData(form); const raw = Object.fromEntries(formData.entries()); raw.tags = normalizeTags(formData.getAll('tags')); if (raw.interested_in === 'Other') { raw.interested_in = String(raw.interested_in_other || '').trim(); if (!raw.interested_in) { showToast('Tell us what they want before saving'); return; } } delete raw.interested_in_other; const payload = { ...raw, tags: normalizeTags(raw.tags) }; apiFetch(`/api/leads/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }).then(() => { state.leadModule.editing = false; showToast('Lead details updated'); return openLead(id); }).then(refreshLeads).catch(error => showToast(`Unable to update lead: ${error.message}`)); }
     if (form.matches('#lead-module-assign-form')) { event.preventDefault(); const id = currentLead().id; const assigned_agent_id = new FormData(form).get('assigned_agent_id'); if (!assigned_agent_id) return showToast('Choose an active advisor first'); apiFetch(`/api/leads/${id}/assign`, { method: 'PATCH', body: JSON.stringify({ assigned_agent_id }) }).then(() => { showToast('Lead assignment updated'); return openLead(id); }).then(refreshLeads).catch(error => showToast(error.message)); }
   });
@@ -753,13 +866,6 @@
     return html
       .replace(/<button class="btn btn-secondary btn-sm" data-leads-action="follow-up"[^>]*>Schedule follow-up<\/button>/, '')
       .replace('</aside>', `${taskButtons}</aside>`);
-  };
-  const baseLeadRegistryRenderer = renderLeadsModule;
-  renderLeadsModule = function renderLeadsWithNeedsActionCard(my = false) {
-    const html = baseLeadRegistryRenderer(my);
-    const records = typeof leadModuleItems === 'function' ? leadModuleItems(my) : (state.leads?.items || []);
-    const noActivity = records.filter(lead => Boolean(lead.needs_action)).length;
-    return html.replace('<section class="grid grid-4 lead-summary-grid">', `<section class="grid grid-4 lead-summary-grid">${summaryCard('New / No Activity', noActivity, 'Current page - needs first action', noActivity ? 'warning' : '')}`);
   };
   window.renderLeads = renderLeadsModule;
   window.renderAddLead = renderAddLeadModule;

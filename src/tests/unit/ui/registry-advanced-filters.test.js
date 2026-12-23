@@ -1,0 +1,324 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const frontend = path.resolve(__dirname, '../../../../frontend');
+const read = name => fs.readFileSync(path.join(frontend, name), 'utf8');
+const shell = read('app-shell.js');
+const loadSource = (name, next) => shell.slice(shell.indexOf(`async function ${name}(`), shell.indexOf(`\n${next}`, shell.indexOf(`async function ${name}(`)));
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function storage() {
+  const values = new Map();
+  return { values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) };
+}
+
+function control(selector, value = '', dataset = {}, attributes = {}) {
+  return {
+    value, dataset, matches: query => query.split(',').some(part => part.trim() === selector),
+    closest(query) { return this.matches(query) ? this : null; },
+    getAttribute(name) { return attributes[name] ?? null; },
+    setAttribute(name, value) { attributes[name] = value; }
+  };
+}
+
+function app(kind, role = 'SALES_MANAGER') {
+  const my = kind === 'leads' && role === 'SALES_AGENT';
+  const scope = my ? 'my-leads' : kind;
+  const fixture = { id: 'server-row', full_name: 'Server selected match', city: 'Lahore', status: 'New', customer_status: 'New', assigned_agent_id: 'agent-known', assigned_agent: 'Known agent', lead_temperature: 'moderate' };
+  const page = { items: [fixture], meta: { page: 3, pageSize: 25, total: 75, filters: { cities: ['Lahore', 'Karachi'] } } };
+  const state = {
+    role, screen: scope, authUser: { id: 'person-1', role, workspace_id: 'workspace-1' },
+    leads: { ...page }, customers: { ...page }, leadFilters: { dateRange: 'all' },
+    leadModule: { agentsLoaded: true, agents: [{ id: 'agent-known', full_name: 'Known agent' }], selectedLeadIds: ['server-row'], pagination: { page: 3, pageSize: 25 } },
+    customerModule: { statusesLoaded: true, pagination: { page: 3, pageSize: 25 } }
+  };
+  const requests = [], toasts = [], handlers = new Map(), pagers = new Map();
+  const panels = new Map();
+  const document = {
+    addEventListener(name, handler) { if (!handlers.has(name)) handlers.set(name, []); handlers.get(name).push(handler); },
+    querySelector: () => null, querySelectorAll: () => [], getElementById: id => panels.get(id) || null,
+    createElement: () => ({ click() {} })
+  };
+  let renders = 0, timerId = 0;
+  const timers = new Map();
+  const window = {
+    localStorage: storage(), sessionStorage: storage(), addEventListener() {},
+    setTimeout(fn) { timers.set(++timerId, fn); return timerId; }, clearTimeout(id) { timers.delete(id); },
+    AureumFollowUpNoteUI: { activity: () => '', fields: () => '', closureReasonField: () => '', closureReasonHintField: () => '' },
+    AureumPagination: { render: () => '', attach: (_, id, getter, callback) => pagers.set(id, callback) }
+  };
+  const context = vm.createContext({
+    state, window, document, URLSearchParams, Blob,
+    URL: { createObjectURL: () => 'blob:fixture', revokeObjectURL() {} },
+    pageHeader: (_, title, copy, actions) => `<h1>${title}</h1>${copy}${actions || ''}`,
+    person: name => name, render() { renders++; }, showToast: message => toasts.push(message),
+    AureumSearch: { capture: () => null, restore() {} }, portalSessionKey: () => state.authUser.id, sidebarLeadSnapshots: {},
+    apiFetch: async (endpoint, options) => {
+      requests.push({ endpoint, options });
+      return { data: [fixture], meta: { ...page.meta, page: Number(new URLSearchParams(endpoint.split('?')[1]).get('page') || 1) } };
+    }
+  });
+  vm.runInContext(read('shared/date-filter.js'), context);
+  vm.runInContext(kind === 'leads' ? loadSource('loadLeads', 'function liveLeadTable') : loadSource('loadCustomers', 'async function openCustomer'), context);
+  vm.runInContext(kind === 'leads' ? read('features/leads/leads-module.js') : read('features/customers/customers-module.js'), context);
+
+  function dispatch(type, target, extra = {}) {
+    const event = { target, prevented: false, preventDefault() { this.prevented = true; }, stopPropagation() {}, ...extra };
+    for (const handler of handlers.get(type) || []) handler(event);
+    return event;
+  }
+  function toggle() {
+    const lead = kind === 'leads';
+    const id = lead ? `${scope}-advanced-filters` : 'customer-advanced-filters';
+    const panel = { hidden: true };
+    panels.set(id, panel);
+    const button = control(lead ? '[data-leads-advanced-toggle]' : '[data-customer-module-advanced-toggle]', '', { leadsAdvancedToggle: scope }, { 'aria-controls': id, 'aria-expanded': 'false' });
+    dispatch('click', button);
+    assert.equal(panel.hidden, false);
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+    return { button, panel };
+  }
+  return {
+    state, window, requests, toasts, document, scope, pagers, dispatch, toggle,
+    respondWith(handler) { context.apiFetch = (endpoint, options) => { requests.push({ endpoint, options }); return handler(endpoint, options); }; },
+    get renders() { return renders; },
+    render: () => kind === 'leads' ? window.renderLeads(state.screen === 'my-leads') : window.renderCustomers(),
+    change: (selector, value) => dispatch('change', control(selector, value)),
+    click: (selector, dataset) => dispatch('click', control(selector, '', dataset)),
+    query: () => new URLSearchParams(requests.at(-1).endpoint.split('?')[1]),
+    timers, runTimers() { for (const [id, fn] of [...timers]) { timers.delete(id); fn(); } }
+  };
+}
+
+test('All Leads disclosure is UI-only, scoped across users and screens and survives auth state reset', () => {
+  const a = app('leads');
+  assert.match(a.render(), /data-leads-advanced-toggle="leads" aria-expanded="false" aria-controls="leads-advanced-filters"/);
+  a.state.leadFilters.city = 'Lahore';
+  const { button, panel } = a.toggle();
+  assert.match(a.render(), /aria-expanded="true" aria-controls="leads-advanced-filters"/);
+  assert.match(a.render(), /City: Lahore/);
+  assert.equal(a.state.leadModule.pagination.page, 3);
+  assert.equal(a.state.leadFilters.city, 'Lahore');
+  assert.equal(a.requests.length, 0);
+  assert.equal(a.renders, 0);
+  a.state.screen = 'my-leads';
+  assert.match(a.render(), /aria-expanded="false" aria-controls="my-leads-advanced-filters"/);
+  a.state.screen = 'leads';
+  a.state.authUser.id = 'person-2';
+  delete a.state.leadModule.advancedFilterPreferences; // clearPortalData replaces this module on sign-in.
+  assert.match(a.render(), /aria-expanded="false" aria-controls="leads-advanced-filters"/);
+  a.state.authUser.id = 'person-1';
+  assert.match(a.render(), /aria-expanded="true" aria-controls="leads-advanced-filters"/);
+  a.dispatch('click', button);
+  assert.equal(panel.hidden, true);
+  assert.equal(a.requests.length, 0);
+  assert.deepEqual([...a.window.localStorage.values.values()], ['false']);
+});
+
+test('Lead server query handles all filters, canonical temperature, committed dates, chips and pager', async () => {
+  const a = app('leads');
+  const changes = { status: 'Hot', temperature: 'very_hot', source: 'Website', origin: 'meta', 'client-type': 'international', city: 'Karachi', interest: 'Office', priority: 'High', assignment: 'assigned', agent: 'agent-known' };
+  for (const [key, value] of Object.entries(changes)) a.change(`[data-leads-${key}]`, value);
+  await flush();
+  assert.equal(a.requests.length, Object.keys(changes).length);
+  assert.equal(a.state.leadModule.pagination.page, 1);
+  assert.equal(a.state.leadModule.selectedLeadIds.length, 0);
+  assert.equal(a.query().get('temperature'), 'very_hot');
+  assert.equal(a.query().get('agentId'), 'agent-known');
+  assert.equal(a.query().get('interest'), 'Office');
+  assert.equal(a.query().get('clientType'), 'international');
+  assert.equal(a.query().get('origin'), 'meta');
+  assert.match(a.render(), /data-lead-module-row="server-row"/); // Server selected a match; never narrow it again locally.
+  assert.match(a.render(), /data-leads-clear-filter="city"/);
+  a.change('[data-leads-temperature]', 'Warm');
+  assert.equal(a.requests.length, Object.keys(changes).length);
+  a.change('[data-date-filter="leads"]', 'custom');
+  a.change('[data-date-start="leads"]', '2026-12-21');
+  a.click('[data-date-apply="leads"]');
+  assert.equal(a.toasts.length, 1);
+  assert.equal(a.requests.length, Object.keys(changes).length);
+  a.change('[data-date-end="leads"]', '2026-12-01');
+  assert.equal(a.query().has('dateFrom'), false);
+  a.click('[data-date-apply="leads"]');
+  await flush();
+  assert.equal(a.query().get('dateFrom'), '2026-12-01');
+  assert.equal(a.query().get('dateTo'), '2026-12-21');
+  a.pagers.get('leads')({ page: 2, pageSize: 50 });
+  await flush();
+  assert.deepEqual([a.query().get('page'), a.query().get('pageSize'), a.query().get('temperature')], ['2', '50', 'very_hot']);
+  a.click('[data-leads-clear-filter]', { leadsClearFilter: 'city' });
+  await flush();
+  assert.equal(a.query().has('city'), false);
+  assert.equal(a.query().get('priority'), 'High');
+  a.click('[data-leads-reset]');
+  await flush();
+  assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '50' });
+});
+
+test('My Leads excludes team agent and assignment scope from UI and request', async () => {
+  const a = app('leads', 'SALES_AGENT');
+  const html = a.render();
+  assert.doesNotMatch(html, /data-leads-agent|value="unassigned"|value="assigned"/);
+  assert.match(html, /value="needs-action"/);
+  a.change('[data-leads-agent]', 'someone-else');
+  a.change('[data-leads-assignment]', 'assigned');
+  assert.equal(a.requests.length, 0);
+  a.state.leadFilters.agentId = 'stale-team-agent';
+  a.change('[data-leads-assignment]', 'reassigned');
+  await flush();
+  assert.match(a.requests[0].endpoint, /^\/api\/leads\/my\?/);
+  assert.equal(a.query().has('agentId'), false);
+  assert.equal(a.query().get('assignment'), 'reassigned');
+});
+
+test('Clients disclosure is UI-only; selected values persist with server pages and full export shares filters', async () => {
+  const a = app('customers');
+  assert.match(a.render(), /data-customer-module-advanced-toggle aria-expanded="false"/);
+  const { button, panel } = a.toggle();
+  assert.equal(a.state.customerModule.pagination.page, 3);
+  assert.equal(a.requests.length, 0);
+  assert.equal(a.renders, 0);
+  const changes = { temperature: 'very_cold', source: 'Website', city: 'Karachi', 'client-type': 'international', interest: 'Office', priority: 'High', agent: 'agent-known' };
+  for (const [key, value] of Object.entries(changes)) a.change(`[data-customer-module-${key}]`, value);
+  await flush();
+  assert.equal(a.requests.length, Object.keys(changes).length);
+  assert.equal(a.query().get('temperature'), 'very_cold');
+  assert.match(a.render(), /data-customer-module-row="server-row"/);
+  assert.match(a.render(), /data-customer-module-remove-filter="temperature"/);
+  assert.match(a.render(), /data-customer-module-advanced-toggle aria-expanded="true"/);
+  a.change('[data-customer-module-temperature]', 'Warm');
+  assert.equal(a.requests.length, Object.keys(changes).length);
+  a.state.customers.items = [];
+  a.state.customers.meta.filters.cities = [];
+  assert.match(a.render(), /value="Karachi" selected/);
+  assert.match(a.render(), /value="agent-known" selected/);
+  a.change('[data-date-filter="customers"]', 'custom');
+  a.change('[data-date-start="customers"]', '2026-12-22');
+  a.click('[data-date-apply="customers"]');
+  assert.equal(a.toasts.length, 1);
+  assert.equal(a.requests.length, Object.keys(changes).length);
+  a.change('[data-date-end="customers"]', '2026-12-01');
+  assert.equal(a.query().has('dateFrom'), false);
+  assert.match(a.render(), /Apply the custom dates to update results/);
+  a.click('[data-date-apply="customers"]');
+  await flush();
+  assert.equal(a.query().get('dateFrom'), '2026-12-01');
+  assert.equal(a.query().get('dateTo'), '2026-12-22');
+  a.pagers.get('customers')({ page: 2, pageSize: 50 });
+  await flush();
+  const listQuery = a.query();
+  assert.deepEqual([listQuery.get('page'), listQuery.get('pageSize')], ['2', '50']);
+  listQuery.delete('page'); listQuery.delete('pageSize');
+  a.click('[data-customer-module-export]');
+  await flush();
+  assert.deepEqual(Object.fromEntries(a.query()), Object.fromEntries(listQuery));
+  a.dispatch('click', button);
+  assert.equal(panel.hidden, true);
+  assert.match(a.render(), /data-customer-module-remove-filter="city"/);
+  a.click('[data-customer-module-remove-filter]', { customerModuleRemoveFilter: 'city' });
+  await flush();
+  assert.equal(a.query().has('city'), false);
+  assert.equal(a.query().get('priority'), 'High');
+  a.click('[data-customer-module-reset]');
+  await flush();
+  assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '50' });
+});
+
+test('Client lifecycle tab keyboard navigation keeps full labels and activates once; agent is role gated', async () => {
+  const a = app('customers', 'SALES_AGENT');
+  assert.doesNotMatch(a.render(), /data-customer-module-agent(?:\s|>)/);
+  assert.match(a.render(), /role="tablist"/);
+  assert.match(a.render(), /data-customer-module-tab="Meeting Scheduled"[^>]*>Meeting Scheduled/);
+  assert.match(a.render(), /data-customer-module-tab=""[^>]*aria-selected="true"/);
+  a.change('[data-customer-module-agent]', 'someone-else');
+  assert.equal(a.requests.length, 0);
+  const all = control('[data-customer-module-tab]', '', { customerModuleTab: '' });
+  const hot = control('[data-customer-module-tab]', '', { customerModuleTab: 'Hot' });
+  const buttons = [all, hot];
+  const tabStrip = { scrollLeft: 0, scrollWidth: 200, clientWidth: 100, querySelectorAll: () => buttons, closest: () => null, getBoundingClientRect: () => ({ left: 0, right: 100 }) };
+  let focused;
+  for (const button of buttons) {
+    const closest = button.closest.bind(button);
+    button.closest = query => query === '.customer-status-tabs' ? tabStrip : closest(query);
+    button.focus = () => { focused = button; };
+    button.getBoundingClientRect = () => ({ left: button === all ? 0 : 100, right: button === all ? 100 : 200 });
+  }
+  assert.equal(a.dispatch('keydown', all, { key: 'ArrowRight' }).prevented, true);
+  assert.equal(focused, hot);
+  assert.equal(hot.tabIndex, 0);
+  assert.equal(tabStrip.scrollLeft, 100);
+  assert.equal(a.requests.length, 0);
+  a.state.customerModule.filters.agentId = 'stale-team-agent';
+  assert.equal(a.dispatch('keydown', hot, { key: ' ' }).prevented, true);
+  assert.equal(a.dispatch('keydown', hot, { key: ' ', repeat: true }).prevented, true);
+  assert.equal(a.dispatch('keyup', hot, { key: ' ' }).prevented, true);
+  await flush();
+  assert.equal(a.requests.length, 1);
+  assert.equal(a.query().get('status'), 'Hot');
+  assert.equal(a.query().has('agentId'), false);
+  assert.match(a.requests[0].endpoint, /^\/api\/customers\/my\?/);
+  assert.match(a.render(), /data-customer-module-tab="Hot"[^>]*aria-selected="true"/);
+});
+
+test('Clients use the complete scoped owner facet, including owners absent from the page, and retain selection', async () => {
+  const a = app('customers');
+  assert.match(a.render(), /value="agent-known"[^>]*>Known agent/); // Older API fallback.
+  a.state.customers.meta.facets = { agents: [{ id: 'agent-other-page', name: 'Other page advisor' }, { id: '__unassigned__', name: 'Unassigned' }] };
+  let html = a.render();
+  assert.match(html, /value="agent-other-page"[^>]*>Other page advisor/);
+  assert.match(html, /value="__unassigned__"[^>]*>Unassigned/);
+  assert.doesNotMatch(html, /<option value="agent-known"/); // Facet, not stale cached pages, is authoritative.
+  a.change('[data-customer-module-agent]', 'agent-other-page');
+  await flush();
+  assert.equal(a.query().get('agentId'), 'agent-other-page');
+  a.state.customers.items = [];
+  a.state.customers.meta.facets = { agents: [] };
+  html = a.render();
+  assert.match(html, /value="agent-other-page" selected>Other page advisor/);
+  assert.doesNotMatch(html, /<option value="__unassigned__"/);
+  a.click('[data-customer-module-remove-filter]', { customerModuleRemoveFilter: 'agentId' });
+  await flush();
+  a.state.customers.meta.facets = { agents: [] };
+  assert.doesNotMatch(a.render(), /<option value="agent-other-page"/);
+});
+
+for (const kind of ['leads', 'customers']) {
+  test(`${kind} ignores a stale response while the next search is awaiting debounce`, async () => {
+    const a = app(kind);
+    const pending = [];
+    a.respondWith(() => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+    const selector = kind === 'leads' ? '[data-leads-search]' : '[data-customer-module-search]';
+    a.dispatch('input', control(selector, 'old query'));
+    a.runTimers();
+    assert.equal(a.query().get('q'), 'old query');
+    a.dispatch('input', control(selector, 'new query'));
+    const renderCount = a.renders;
+    pending[0].resolve({ data: [{ id: 'stale' }], meta: { total: 1 } });
+    await flush();
+    assert.equal(a.state[kind].items[0].id, 'server-row');
+    assert.equal(a.renders, renderCount);
+    a.runTimers();
+    assert.equal(a.query().get('q'), 'new query');
+    pending[1].resolve({ data: [{ id: 'latest' }], meta: { total: 1 } });
+    await flush();
+    assert.equal(a.state[kind].items[0].id, 'latest');
+  });
+}
+
+test('An old Lead request cannot replace the next signed-in session even if request tokens coincide', async () => {
+  const a = app('leads');
+  const pending = [];
+  a.respondWith(() => new Promise(resolve => pending.push(resolve)));
+  a.change('[data-leads-temperature]', 'hot');
+  a.state.authUser.id = 'person-2';
+  a.state.leads = { items: [], loading: false, error: '' };
+  a.change('[data-leads-temperature]', 'cold');
+  pending[1]({ data: [{ id: 'person-2-visible' }], meta: { total: 1 } });
+  await flush();
+  pending[0]({ data: [{ id: 'person-1-private' }], meta: { total: 1 } });
+  await flush();
+  assert.equal(a.state.leads.items[0].id, 'person-2-visible');
+});

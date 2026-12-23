@@ -12,9 +12,10 @@ const { createRelationalApi } = require('./db/relational-api');
 const { createHrApi, createMemoryHrStore, createSqlHrStore, isIclockPath } = require('./hr-attendance');
 const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
+const { readTaskTypeFilters, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
-const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
+const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, canonicalTemperature, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
 const { FollowUpDomainError, createFollowUpDomainError, classifyFollowUpError, hashFollowUpCommandRequest, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('./followup-command-reliability');
 const messageFormat = require('../frontend/shared/followup-message-format');
 const { customerCreationPlan } = require('./customer-creation');
@@ -245,6 +246,7 @@ let customers = leads.slice(0, 5).map((lead, index) => ({
   financing_required: lead.financing_required,
   customer_status: statusTags.normalize(lead.status),
   lead_source: lead.lead_source,
+  priority: lead.priority,
   tags: lead.tags,
   assigned_agent_id: lead.assigned_agent_id,
   assigned_agent: lead.assigned_agent,
@@ -279,6 +281,14 @@ function publicUser(user) {
   const presence = accountPreferences.get(user.id)?.presence_status || {};
   const presenceStatus = userActivityStatus(user);
   return { ...safe, screenAccess: effectiveScreenAccess(user), hasCustomScreenAccess: hasCustomScreenAccess(user), companyDataAccess: hasCompanyDataAccess(user), presence_status: safe.presence_status || presence.status || null, presence_mode: safe.presence_mode || presence.mode || null, presenceStatus };
+}
+
+function removeIneligibleHrGrants(user) {
+  if (String(user.role || '').toLowerCase() === 'hr') return;
+  const stored = normalizeScreenAccess(user.screen_access ?? user.screenAccess);
+  if (!stored?.some(screen => HR_ACCESS_CONTROLLED_SCREENS.includes(screen))) return;
+  user.screen_access = normalizeScreenAccessForRole(stored, user.role);
+  delete user.screenAccess;
 }
 
 function userTeamName(teamId) { return teamId === 'team_a' || teamId === 'team_b' ? 'Sales Team A' : teams.find(team => team.id === teamId)?.name || ''; }
@@ -388,6 +398,27 @@ function memoryNeedsAction(record) {
     && Boolean(record.assigned_agent_id)
     && String(record.last_contacted_at || '').toLowerCase() === 'not contacted';
 }
+// Memory mode mirrors the current relational assignment event projection;
+// the activity metadata preserves earlier handoffs for owner acknowledgement.
+function memoryAssignmentEvent(lead, actor, agent, reason) {
+  const event = {
+    event_type: agent ? (lead.assigned_agent_id ? 'reassigned' : 'initial_assignment') : 'unassigned',
+    from_agent_id: lead.assigned_agent_id || null,
+    from_agent_name: lead.assigned_agent_id ? lead.assigned_agent : null,
+    to_agent_id: agent?.id || null,
+    acknowledged_at: null,
+    created_at: new Date().toISOString()
+  };
+  Object.assign(lead, {
+    assignment_event_type: event.event_type, reassignment_pending: event.event_type === 'reassigned',
+    assignment_acknowledged_at: null, assignment_source: 'manual', assignment_requires_action: false,
+    needs_action: false, needs_action_since: null, first_action_at: null, assignment_first_action_at: null,
+    last_assignment_at: event.created_at, previous_assigned_agent_id: event.from_agent_id,
+    previous_assigned_agent: event.from_agent_name, assignment_changed_by_id: actor.id,
+    assignment_changed_by: actor.full_name, reassignment_reason: safeText(reason || '', 500) || null
+  });
+  return event;
+}
 function memoryWorkActivity(activityType) {
   return /^(Note added|Call|Meeting|Message|SMS|WhatsApp|Email|Site Visit|Follow-up|Task)/i.test(String(activityType || '').trim());
 }
@@ -421,9 +452,85 @@ function leadView(lead) {
   lead.tags = statusTags.withStatus([], lead.tags);
   lead.needs_action = memoryNeedsAction(lead);
   const customerId = NEON_SQL ? lead.customer_id : customers.find(item => item.lead_id === lead.id && item.assigned_agent_id === lead.assigned_agent_id && item.assigned_team_id === lead.assigned_team_id)?.id;
-  Object.assign(lead, memoryContactView(lead));
+  Object.assign(lead, memoryContactView(lead), memoryLeadOrigin(lead));
   const assignedTeamName = lead.assigned_team_name || teams.find(team => team.id === lead.assigned_team_id)?.name || '';
   return { ...lead, assigned_team_name: assignedTeamName, customer_id: customerId || null, meta: `${lead.phone} · ${lead.city}`, interest: lead.interested_in, budget: lead.budget, source: lead.lead_source, agent: lead.assigned_agent || 'Unassigned', tag: lead.tags?.[0] || '', next: lead.next_follow_up_at, contacted: lead.last_contacted_at };
+}
+
+function memoryLeadOrigin(lead) {
+  const metadata = lead.metadata || {};
+  const evidence = { ...metadata, ...lead };
+  const external = String(lead.external_source || metadata.external_source || '').trim().toLowerCase();
+  const meta = Boolean(evidence.meta_attribution || evidence.is_meta_lead || ['meta', 'facebook', 'instagram'].includes(external)
+    || evidence.form_id || evidence.form_name || evidence.external_lead_id || evidence.meta_lead_id);
+  return { lead_origin: meta ? 'meta' : external ? 'other' : 'manual', lead_origin_label: meta ? 'Meta Lead Ads' : external ? 'Other inbound' : 'Manual / CRM', is_meta_lead: meta };
+}
+
+function memoryLeadInterest(value) {
+  const text = String(value || '').trim();
+  return text === 'Commercial Shop' ? 'Commercial' : text === 'Corporate Office' ? 'Office' : text;
+}
+
+// Apply every list filter after the ownership scope, before sorting and paging.
+// Keep unpaged callers compatible (e.g. global list badges).
+function memoryLeadList(scoped, searchParams, paging, { my = false, temperature = '' } = {}) {
+  const get = key => searchParams.get(key) || '';
+  const normalizeSearch = value => String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+  const compact = value => normalizeSearch(value).replace(/[\s().-]/g, '');
+  const q = normalizeSearch(get('q'));
+  const tokens = q.split(' ').filter(Boolean);
+  const status = get('status'); const source = get('source'); const origin = get('origin');
+  const interest = get('interest'); const priority = get('priority'); const assignment = get('assignment');
+  const clientType = get('clientType').toLowerCase(); const city = get('city'); const agentId = get('agentId');
+  const imported = get('imported');
+  let dateFrom = get('dateFrom'); let dateTo = get('dateTo');
+  const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (validDate(dateFrom) && validDate(dateTo) && dateTo < dateFrom) [dateFrom, dateTo] = [dateTo, dateFrom];
+  function leadDate(lead) {
+    const raw = String(lead.received_at || lead.created_at || '');
+    if (validDate(raw)) return raw;
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? '' : reportCalendarDate(parsed);
+  }
+  let data = scoped.filter(lead => {
+    if (q) {
+      const extraPhones = Array.isArray(lead.phone_numbers) ? lead.phone_numbers.map(entry => entry?.number || entry?.normalized_number || '').join(' ') : '';
+      const activities = (leadActivities.get(lead.id) || []).map(entry => entry.description || '').join(' ');
+      const haystack = normalizeSearch([lead.full_name, lead.phone, lead.whatsapp_number, extraPhones, lead.email, lead.city, lead.area, lead.interested_in, lead.property_type, lead.assigned_agent, lead.lead_source, lead.status, lead.external_lead_id, lead.idempotency_key, activities].join(' '));
+      if (!tokens.every(token => haystack.includes(token)) && !compact(haystack).includes(compact(q))) return false;
+    }
+    if (status && statusTags.normalize(lead.status) !== status) return false;
+    if (source && lead.lead_source !== source) return false;
+    if (['meta', 'manual', 'other'].includes(origin) && memoryLeadOrigin(lead).lead_origin !== origin) return false;
+    if (interest && memoryLeadInterest(lead.interested_in) !== memoryLeadInterest(interest)) return false;
+    if (priority && lead.priority !== priority) return false;
+    if (temperature && canonicalTemperature(lead.lead_temperature) !== temperature) return false;
+    if (['local', 'international', 'unknown'].includes(clientType) && clientTypeForPhone(lead.phone || lead.whatsapp_number) !== clientType) return false;
+    if (city && contactGeo.normalizeCity(lead.city, { countryCode: lead.phone_country_code || 'PK' }).key !== contactGeo.normalizeCity(city, { countryCode: lead.phone_country_code || 'PK' }).key) return false;
+    if (agentId && lead.assigned_agent_id !== agentId) return false;
+    if (assignment === 'assigned' && !lead.assigned_agent_id) return false;
+    if (assignment === 'unassigned' && lead.assigned_agent_id) return false;
+    if (assignment === 'reassigned' && !(lead.assigned_agent_id && (lead.reassignment_pending || (lead.assignment_event_type === 'reassigned' && !lead.assignment_acknowledged_at)))) return false;
+    if (assignment === 'needs-action' && !memoryNeedsAction(lead)) return false;
+    if (['true', 'imported', 'unassigned', 'webhook'].includes(imported) && !lead.is_imported) return false;
+    if (imported === 'unassigned' && lead.assigned_agent_id) return false;
+    if (imported === 'webhook' && !lead.webhook_connection_id) return false;
+    if ((validDate(dateFrom) || validDate(dateTo)) && !filterDateInRange(leadDate(lead), dateFrom, dateTo)) return false;
+    return true;
+  });
+  data.sort((left, right) => {
+    if (my && memoryNeedsAction(left) !== memoryNeedsAction(right)) return memoryNeedsAction(left) ? -1 : 1;
+    const byDate = (Date.parse(right.received_at || right.created_at || '') || 0) - (Date.parse(left.received_at || left.created_at || '') || 0);
+    return byDate || String(right.id).localeCompare(String(left.id));
+  });
+  if (!paging) return { data: data.map(leadView) };
+  const meta = paginationMeta(paging, data.length);
+  meta.filters = {
+    cities: [...new Set(scoped.map(lead => contactGeo.normalizeCity(lead.city, { countryCode: lead.phone_country_code || 'PK' }).canonical).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    clientTypes: ['local', 'international', 'unknown']
+  };
+  data = data.slice(paging.offset, paging.offset + paging.pageSize);
+  return { data: data.map(leadView), meta };
 }
 
 function addLeadActivity(leadId, userId, activityType, description, metadata = {}) {
@@ -494,6 +601,7 @@ function ensureCustomerForLead(user, lead, { scheduledTask = false } = {}) {
     customer_status: statusTags.normalize(lead.status),
     lead_temperature: lead.lead_temperature || null,
     lead_source: lead.lead_source,
+    priority: lead.priority,
     tags: [...(lead.tags || [])],
     assigned_agent_id: lead.assigned_agent_id,
     assigned_agent: lead.assigned_agent || 'Unassigned',
@@ -543,8 +651,71 @@ function customerView(customer) {
   customer.customer_status = statusTags.normalize(customer.customer_status);
   customer.tags = statusTags.withStatus([], customer.tags);
   Object.assign(customer, memoryContactView(customer));
-  customer.needs_action = memoryNeedsAction(customer) || memoryNeedsAction(findLead(customer.lead_id));
-  return { ...customer, meta: `${customer.phone} · ${customer.city}`, interest: customer.interested_in, budget: customer.budget, status: customer.customer_status, source: customer.lead_source, agent: customer.assigned_agent, next: customer.next_follow_up_at, last_activity: customer.last_activity_description || '', last_activity_at: customer.last_activity_at || customer.updated_at };
+  const linkedLead = findLead(customer.lead_id);
+  customer.needs_action = memoryNeedsAction(customer) || memoryNeedsAction(linkedLead);
+  return { ...customer, priority: customer.priority ?? linkedLead?.priority ?? '', lead_temperature: canonicalTemperature(linkedLead?.lead_temperature) || null, lead_received_at: linkedLead?.received_at || null, lead_created_at: linkedLead?.created_at || null, meta: `${customer.phone} · ${customer.city}`, interest: customer.interested_in, budget: customer.budget, status: customer.customer_status, source: customer.lead_source, agent: customer.assigned_agent, next: customer.next_follow_up_at, last_activity: customer.last_activity_description || '', last_activity_at: customer.last_activity_at || customer.updated_at };
+}
+
+// Match the existing Client filter vocabulary before slicing. A missing linked
+// temperature is not equivalent to a lifecycle status such as Hot or Cold.
+function memoryCustomerList(user, searchParams, { assignedOnly = false, temperature = '', paging = null } = {}) {
+  const clean = value => String(value ?? '').trim();
+  const q = clean(searchParams.get('q')).toLowerCase();
+  const queryDigits = q.replace(/\D/g, '');
+  const status = clean(searchParams.get('status'));
+  const source = clean(searchParams.get('source'));
+  const city = clean(searchParams.get('city')).toLowerCase();
+  const clientType = clean(searchParams.get('clientType')).toLowerCase();
+  const agentId = clean(searchParams.get('agentId'));
+  const priority = clean(searchParams.get('priority'));
+  const canonicalInterest = value => memoryLeadInterest(clean(value));
+  const interest = canonicalInterest(searchParams.get('interest'));
+  let dateFrom = clean(searchParams.get('dateFrom'));
+  let dateTo = clean(searchParams.get('dateTo'));
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom) && /^\d{4}-\d{2}-\d{2}$/.test(dateTo) && dateTo < dateFrom) [dateFrom, dateTo] = [dateTo, dateFrom];
+  const linkedLeads = new Map(leads.map(lead => [lead.id, lead]));
+  const authorized = customers.filter(customer => !customer.deleted_at && (assignedOnly ? customer.assigned_agent_id === user.id : canViewCustomer(user, customer)));
+  const contacts = new Map(authorized.map(customer => [customer.id, memoryContactView(customer)]));
+  const dateValue = customer => {
+    const lead = linkedLeads.get(customer.lead_id);
+    const value = lead?.received_at || lead?.created_at || customer.created_at;
+    const raw = clean(value);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+    const parsed = new Date(raw);
+    return Number.isFinite(parsed.getTime()) ? reportCalendarDate(parsed) : '';
+  };
+  const data = authorized.filter(customer => {
+    const lead = linkedLeads.get(customer.lead_id);
+    const contact = contacts.get(customer.id);
+    if (status && statusTags.normalize(customer.customer_status) !== status) return false;
+    if (source && customer.lead_source !== source) return false;
+    if (city && clean(contact.city).toLowerCase() !== city) return false;
+    if (interest && canonicalInterest(customer.interested_in) !== interest) return false;
+    if (priority && clean(customer.priority ?? lead?.priority) !== priority) return false;
+    if (temperature && canonicalTemperature(lead?.lead_temperature) !== temperature) return false;
+    if (['local', 'international', 'unknown'].includes(clientType) && clientTypeForPhone(contact.phone || contact.whatsapp_number) !== clientType) return false;
+    if (agentId && (agentId === '__unassigned__' ? Boolean(customer.assigned_agent_id) : customer.assigned_agent_id !== agentId)) return false;
+    if ((dateFrom || dateTo) && !filterDateInRange(dateValue(customer), dateFrom, dateTo)) return false;
+    if (!q) return true;
+    const phoneValues = [contact.phone, contact.whatsapp_number,
+      ...(Array.isArray(contact.phone_numbers) ? contact.phone_numbers : []).flatMap(entry => [entry?.number, entry?.normalized_number]),
+      ...(Array.isArray(lead?.phone_numbers) ? lead.phone_numbers : []).flatMap(entry => [entry?.number, entry?.normalized_number])];
+    const values = [customer.full_name, customer.email, contact.city, customer.interested_in, customer.assigned_agent, ...phoneValues,
+      ...(customerNotes.get(customer.id) || []).filter(note => !note.deleted_at).map(note => note.note),
+      ...(customerActivities.get(customer.id) || []).map(activity => activity.description)];
+    return values.some(value => clean(value).toLowerCase().includes(q)) ||
+      (queryDigits.length >= 3 && phoneValues.some(value => clean(value).replace(/\D/g, '').includes(queryDigits)));
+  });
+  data.sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0) || String(b.id).localeCompare(String(a.id)));
+  const total = data.length;
+  const rows = paging ? data.slice(paging.offset, paging.offset + paging.pageSize) : data;
+  const meta = paging ? paginationMeta(paging, total) : { total, page: 1, pageSize: total || 25, totalPages: total ? 1 : 0, hasNextPage: false, hasPreviousPage: false };
+  if (paging) {
+    meta.filters = { cities: [...new Set(authorized.map(customer => clean(contacts.get(customer.id).city)).filter(Boolean))].sort(), clientTypes: ['local', 'international', 'unknown'] };
+    const agents = new Map(authorized.map(customer => [customer.assigned_agent_id || '__unassigned__', customer.assigned_agent_id ? (clean(customer.assigned_agent) || customer.assigned_agent_id) : 'Unassigned']));
+    meta.facets = { agents: [...agents].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) };
+  }
+  return { data: rows.map(customerView), meta };
 }
 
 function addCustomerActivity(customerId, userId, activityType, description, metadata = {}) {
@@ -557,30 +728,30 @@ function addCustomerActivity(customerId, userId, activityType, description, meta
 function applyMemoryLifecycle(user, lead, patch) {
   if (!lead) return false;
   const requested=patch.status || patch.customer_status;
-  const requestedTerminal=statusTags.isTerminal(requested, []);
-  const taggedTerminal=!requested && statusTags.isTerminal('', patch.tags);
-  const terminalRequested=requestedTerminal || taggedTerminal;
-  const reactivating=lead.lifecycle_version>0 && requested && !requestedTerminal;
-  const closing=!reactivating && terminalRequested;
-  if (!closing && !(lead.lifecycle_version > 0 && requested)) return false;
-  const target=closing && requested !== 'Closed Won' ? 'Not Interested' : (requested || 'Not Interested');
-  if (lead.status===target && !closing) return true;
+  const target=requested || statusTags.closingStatusFromTags(patch.tags);
+  if (!target) return false;
+  const closing=statusTags.isClosingStatus(target);
+  const wasClosed=statusTags.isClosingStatus(lead.status);
+  if (!closing && !wasClosed) return false;
+  if (['Low', 'Medium', 'High', 'VIP'].includes(patch.priority)) lead.priority=patch.priority;
+  if (lead.status===target && lead.lifecycle_version>0) return true;
+  const reason=closing ? String(patch.closure_reason || '').trim() || target : null;
   const now=new Date().toISOString();
   const related=customers.filter(item=>item.lead_id===lead.id);
-  const clearTerminalTags = tags => (Array.isArray(tags) ? tags : []).filter(tag => !statusTags.isTerminal('', [tag]));
-  for (const item of [lead,...related]) Object.assign(item,{status:target,...(item===lead ? {} : {customer_status:target}),tags:statusTags.withStatus([], item.tags),...(reactivating ? {tags:clearTerminalTags(item.tags)} : {}),closure_reason:closing ? patch.closure_reason || 'Not Interested' : null,lifecycle_version:(item.lifecycle_version || 0)+1,next_follow_up_at:null,updated_at:now});
+  const lifecycleTags = tags => [...new Set([...(Array.isArray(tags) ? tags : []).filter(tag => !statusTags.isClosingStatus(tag) && !['follow-up', 'follow up', 'follow-up needed', 'follow up needed'].includes(String(tag).toLowerCase().replaceAll('_', ' '))), target])];
+  for (const item of [lead,...related]) Object.assign(item,{status:target,...(item===lead ? {} : {customer_status:target}),tags:lifecycleTags(patch.tags || item.tags),closure_reason:reason,lifecycle_version:(item.lifecycle_version || 0)+1,next_follow_up_at:null,updated_at:now});
   if (closing) {
     const ids=[];
     for (const item of followUps) if ((item.lead_id===lead.id || related.some(c=>c.id===item.customer_id)) && !['Completed','Cancelled'].includes(item.status)) {
-      item.status='Cancelled';item.cancelled_by_closure=true;item.cancellation_reason='Opportunity Not Interested';item.updated_at=now;ids.push(item.id);
-      addFollowUpActivity(item,user.id,'Follow-up cancelled','Opportunity Not Interested');
+      item.status='Cancelled';item.cancelled_by_closure=true;item.cancellation_reason=`Opportunity ${target}`;item.updated_at=now;ids.push(item.id);
+      addFollowUpActivity(item,user.id,'Follow-up cancelled',`Opportunity ${target}`);
     }
     for(const list of notifications.values()) for(const n of list) if(ids.includes(n.related_entity_id) && ['follow_up_due','follow_up_overdue'].includes(n.event_type)) {n.is_read=true;n.cancelled_by_closure=true;}
   }
-  addLeadActivity(lead.id,user.id,'Status changed',target + (closing ? ': ' + (patch.closure_reason || 'Not Interested') : ' (reactivated)'));
+  addLeadActivity(lead.id,user.id,'Status changed',target + (closing ? ': ' + reason : ' (reactivated)'));
   for(const c of related) addCustomerActivity(c.id,user.id,'Status changed',target);
-  addActivityLog(user.id,'lead',lead.id,closing ? 'opportunity_not_interested' : 'opportunity_reactivated',target);
-  if (closing) addOpportunityNotInterestedNotification(lead, user);
+  addActivityLog(user.id,'lead',lead.id,closing ? (target === 'Closed Won' ? 'opportunity_closed_won' : 'opportunity_not_interested') : 'opportunity_reactivated',target);
+  if (target === 'Not Interested') addOpportunityNotInterestedNotification(lead, user);
   persistState();
   return true;
 }
@@ -591,7 +762,8 @@ function canViewFollowUp(user, item, includeClosed = false) {
   const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
   if (!customer || (item.lead_id && item.lead_id !== customer.lead_id)
     || item.assigned_agent_id !== customer.assigned_agent_id || item.assigned_team_id !== customer.assigned_team_id) return false;
-  if (!includeClosed && statusTags.isTerminal(customer.customer_status, customer.tags)) return false;
+  const lead = leads.find(record => record.id === customer.lead_id);
+  if (!includeClosed && (statusTags.isTerminal(customer.customer_status, customer.tags) || statusTags.isTerminal(lead?.status, lead?.tags))) return false;
   return canViewOwnedRecord(reportingScopeUser(user),item) && canViewCustomer(user,customer);
 }
 
@@ -600,9 +772,14 @@ function refreshFollowUpStatuses() {
   followUps.forEach(item => {
     const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
     const lead = customer ? leads.find(record => record.id === customer.lead_id) : leads.find(record => record.id === item.lead_id);
-    if (statusTags.isTerminal(customer?.customer_status || lead?.status, customer?.tags || lead?.tags) && !['Completed','Cancelled'].includes(item.status)) {
+    const closing = statusTags.isClosingStatus(customer?.customer_status) || statusTags.isClosingStatus(lead?.status)
+      || statusTags.closingStatusFromTags(customer?.tags) || statusTags.closingStatusFromTags(lead?.tags);
+    if (closing && !['Completed','Cancelled'].includes(item.status)) {
       item.status = 'Cancelled'; item.cancelled_by_closure = true; item.cancellation_reason = 'Opportunity closed'; item.updated_at = new Date().toISOString();
     }
+    // Invalid suppresses active work without performing opportunity closure.
+    // In particular, reading the registry must not cancel its stored reminder.
+    if (statusTags.isTerminal(customer?.customer_status, customer?.tags) || statusTags.isTerminal(lead?.status, lead?.tags)) return;
     if (!['Pending','Rescheduled','Overdue'].includes(item.status) || item.cancelled_by_closure) return;
     const due = followUpDates.toInstant(item.due_date,item.due_time);
     if (!Number.isNaN(due) && due <= now && item.status !== 'Overdue') { item.status = 'Overdue'; addFollowUpNotification(item, 'follow_up_overdue'); }
@@ -2371,7 +2548,9 @@ async function handle(req, res) {
 
   if (req.method === 'POST' && url.pathname === '/api/users') {
     const actor = requireRole(req, res, ['super_admin', 'sales_manager']);
-    if (actor) { const body = await readBody(req); const role = String(body.role || 'sales_agent'); const teamId = body.teamId || body.team_id || (isSalesManagerScopeRole(actor.role) ? actor.team_id : ''); const fullName = safeText(body.fullName || body.full_name, 120); const email = safeText(body.email || deriveAureumEmail(fullName), 160).toLowerCase(); const phone = safeText(body.phone, 32); const suppliedPassword = String(body.temporaryPassword || body.password || ''); if (!canCreateManagedUser(actor, role)) { json(res, 403, { error: 'You do not have permission to create this user.' }); return; } if (!canManageTeam(actor, teamId)) { json(res, 403, { error: 'Managers can only assign users to their own team.' }); return; } if (!fullName || !validateEmail(email)) { json(res, 400, { error: 'A valid name and email are required.' }); return; } if (!validatePhone(phone)) { json(res, 422, { error: 'Enter a valid phone number.' }); return; } if (suppliedPassword && !passwordPolicySatisfied(suppliedPassword)) { json(res, 422, { error: 'Temporary password does not meet the password policy.' }); return; } if (users.some(item => item.email === email)) { json(res, 409, { error: 'Email already exists.' }); return; } const now = new Date().toISOString(); const created = { id: `usr_${String(users.length + 1).padStart(3, '0')}`, full_name: fullName, email, phone, password_hash: passwordHash(suppliedPassword || generateTemporaryPassword()), role, team_id: teamId || null, status: normalizeUserStatus(body.status || 'Pending'), invite_status: 'Pending', activity_status: 'Offline', must_change_password: body.requirePasswordChangeOnFirstLogin !== false, has_temporary_password: true, temporary_password_expires_at: temporaryPasswordExpiry(), created_by: actor.id, created_by_name: actor.full_name, created_at: now, updated_at: now, last_activity_at: now }; users.push(created); addUserAudit(created.id, actor.id, 'user_created', `${created.full_name} was added to the workspace.`); let emailResult; if (body.sendAccessEmail !== false) emailResult = sendUserAccessEmail(actor, created); json(res, 201, { user: userManagementView(actor, created), email: emailResult || { success: false, status: 'draft', message: 'Access email not requested.' } }); }
+    if (actor) { const body = await readBody(req);
+      if (body.screen_access !== undefined || body.screenAccess !== undefined) { json(res, 422, { error: 'Configure screen access separately through Access Control.' }); return; }
+      const role = String(body.role || 'sales_agent'); const teamId = body.teamId || body.team_id || (isSalesManagerScopeRole(actor.role) ? actor.team_id : ''); const fullName = safeText(body.fullName || body.full_name, 120); const email = safeText(body.email || deriveAureumEmail(fullName), 160).toLowerCase(); const phone = safeText(body.phone, 32); const suppliedPassword = String(body.temporaryPassword || body.password || ''); if (!canCreateManagedUser(actor, role)) { json(res, 403, { error: 'You do not have permission to create this user.' }); return; } if (!canManageTeam(actor, teamId)) { json(res, 403, { error: 'Managers can only assign users to their own team.' }); return; } if (!fullName || !validateEmail(email)) { json(res, 400, { error: 'A valid name and email are required.' }); return; } if (!validatePhone(phone)) { json(res, 422, { error: 'Enter a valid phone number.' }); return; } if (suppliedPassword && !passwordPolicySatisfied(suppliedPassword)) { json(res, 422, { error: 'Temporary password does not meet the password policy.' }); return; } if (users.some(item => item.email === email)) { json(res, 409, { error: 'Email already exists.' }); return; } const now = new Date().toISOString(); const created = { id: `usr_${String(users.length + 1).padStart(3, '0')}`, full_name: fullName, email, phone, password_hash: passwordHash(suppliedPassword || generateTemporaryPassword()), role, team_id: teamId || null, status: normalizeUserStatus(body.status || 'Pending'), invite_status: 'Pending', activity_status: 'Offline', must_change_password: body.requirePasswordChangeOnFirstLogin !== false, has_temporary_password: true, temporary_password_expires_at: temporaryPasswordExpiry(), created_by: actor.id, created_by_name: actor.full_name, created_at: now, updated_at: now, last_activity_at: now }; users.push(created); addUserAudit(created.id, actor.id, 'user_created', `${created.full_name} was added to the workspace.`); let emailResult; if (body.sendAccessEmail !== false) emailResult = sendUserAccessEmail(actor, created); json(res, 201, { user: userManagementView(actor, created), email: emailResult || { success: false, status: 'draft', message: 'Access email not requested.' } }); }
     return;
   }
 
@@ -2426,55 +2605,37 @@ async function handle(req, res) {
     }
     if (req.method === 'POST' && ['send-access-email', 'resend-access-email'].includes(action)) { const email = sendUserAccessEmail(actor, target); json(res, 200, { user: userManagementView(actor, target), email }); return; }
     if (req.method === 'PATCH' && action === 'status') { const body = await readBody(req); const nextStatus = normalizeUserStatus(body.status); target.status = nextStatus; target.updated_at = new Date().toISOString(); addUserAudit(target.id, actor.id, 'status_changed', `${target.full_name} status changed to ${USER_STATUS_LABELS[nextStatus]}.`); json(res, 200, { user: userManagementView(actor, target) }); return; }
-    if (req.method === 'PATCH' && !action) { const body = await readBody(req); const previousRole = target.role; const previousTeam = target.team_id; const nextRole = body.role || target.role; const nextTeam = body.teamId || body.team_id || target.team_id; if (!canCreateManagedUser(actor, nextRole) || !canManageTeam(actor, nextTeam)) { json(res, 403, { error: 'You do not have permission to apply these user changes.' }); return; } ['fullName', 'full_name', 'phone'].forEach(field => { if (body[field] !== undefined) target[field === 'fullName' ? 'full_name' : field] = String(body[field] || '').trim(); }); target.role = nextRole; target.team_id = nextTeam || null; if (body.status !== undefined) target.status = normalizeUserStatus(body.status); target.updated_at = new Date().toISOString(); if (previousRole !== target.role) addUserAudit(target.id, actor.id, 'role_changed', `${target.full_name} role changed to ${USER_ROLE_LABELS[target.role]}.`); if (previousTeam !== target.team_id) addUserAudit(target.id, actor.id, 'team_changed', `${target.full_name} team assignment changed.`); addUserAudit(target.id, actor.id, 'user_updated', `${target.full_name} profile was updated.`); json(res, 200, { user: userManagementView(actor, target) }); return; }
+    if (req.method === 'PATCH' && !action) {
+      const body = await readBody(req);
+      if (body.screen_access !== undefined || body.screenAccess !== undefined) { json(res, 422, { error: 'Configure screen access separately through Access Control.' }); return; }
+      const previousRole = target.role; const previousTeam = target.team_id; const nextRole = body.role || target.role; const nextTeam = body.teamId || body.team_id || target.team_id;
+      if (!canCreateManagedUser(actor, nextRole) || !canManageTeam(actor, nextTeam)) { json(res, 403, { error: 'You do not have permission to apply these user changes.' }); return; }
+      ['fullName', 'full_name', 'phone'].forEach(field => { if (body[field] !== undefined) target[field === 'fullName' ? 'full_name' : field] = String(body[field] || '').trim(); });
+      target.role = nextRole; removeIneligibleHrGrants(target); target.team_id = nextTeam || null;
+      if (body.status !== undefined) target.status = normalizeUserStatus(body.status);
+      target.updated_at = new Date().toISOString();
+      if (previousRole !== target.role) addUserAudit(target.id, actor.id, 'role_changed', `${target.full_name} role changed to ${USER_ROLE_LABELS[target.role]}.`);
+      if (previousTeam !== target.team_id) addUserAudit(target.id, actor.id, 'team_changed', `${target.full_name} team assignment changed.`);
+      addUserAudit(target.id, actor.id, 'user_updated', `${target.full_name} profile was updated.`); json(res, 200, { user: userManagementView(actor, target) }); return;
+    }
     json(res, 405, { error: 'Method not allowed.' }); return;
   }
 
-  if (req.method === 'GET' && url.pathname === '/api/leads') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager']);
+  if (req.method === 'GET' && (url.pathname === '/api/leads' || url.pathname === '/api/leads/my')) {
+    const my = url.pathname.endsWith('/my');
+    const user = requireRole(req, res, my ? ['sales_agent'] : ['super_admin', 'sales_manager']);
     if (user) {
-      let data = leads.filter(lead => canViewLead(user, lead));
-      const normalizeLeadSearch = value => String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
-      const q = normalizeLeadSearch(url.searchParams.get('q'));
-      const status = url.searchParams.get('status');
-      const source = url.searchParams.get('source');
-      const clientType = url.searchParams.get('clientType');
-      const city = url.searchParams.get('city');
-      const agentId = url.searchParams.get('agentId');
-      const imported = url.searchParams.get('imported');
-      const dateFrom = url.searchParams.get('dateFrom') || '';
-      const dateTo = url.searchParams.get('dateTo') || '';
-      if (q) {
-        const tokens = q.split(' ').filter(Boolean);
-        const compact = value => normalizeLeadSearch(value).replace(/[\s().-]/g, '');
-        data = data.filter(lead => {
-          const extraPhones = Array.isArray(lead.phone_numbers) ? lead.phone_numbers.map(entry => entry?.number || entry?.normalized_number || '').join(' ') : '';
-          const haystack = normalizeLeadSearch([lead.full_name, lead.phone, lead.whatsapp_number, extraPhones, lead.email, lead.city, lead.area, lead.interested_in, lead.property_type, lead.assigned_agent, lead.lead_source, lead.status].join(' '));
-          return tokens.every(token => haystack.includes(token)) || compact(haystack).includes(compact(q));
-        });
+      let paging;
+      try { paging = parsePagination(url.searchParams); }
+      catch (error) {
+        if (error instanceof PaginationValidationError) { json(res, 400, { error: error.message }); return; }
+        throw error;
       }
-      if (status) data = data.filter(lead => lead.status === status);
-      if (source) data = data.filter(lead => lead.lead_source === source);
-      if (clientType) data = data.filter(lead => clientTypeForPhone(lead.phone || lead.whatsapp_number) === clientType);
-      if (city) data = data.filter(lead => contactGeo.normalizeCity(lead.city, { countryCode: lead.phone_country_code || 'PK' }).key === contactGeo.normalizeCity(city, { countryCode: lead.phone_country_code || 'PK' }).key);
-      if (agentId) data = data.filter(lead => lead.assigned_agent_id === agentId);
-      if (dateFrom || dateTo) data = data.filter(lead => filterDateInRange(lead.created_at, dateFrom, dateTo));
-      if (imported === 'true' || imported === 'imported') data = data.filter(lead => lead.is_imported);
-      if (imported === 'unassigned') data = data.filter(lead => lead.is_imported && !lead.assigned_agent_id);
-      if (imported === 'webhook') data = data.filter(lead => lead.is_imported && lead.webhook_connection_id);
-      data.sort((left, right) => (Date.parse(right.created_at || '') || 0) - (Date.parse(left.created_at || '') || 0));
-      json(res, 200, { scope: 'all', requestedBy: user.role, data: data.map(leadView) });
-    }
-    return;
-  }
-
-  if (req.method === 'GET' && url.pathname === '/api/leads/my') {
-    const user = requireRole(req, res, ['sales_agent']);
-    if (user) {
-      const dateFrom = url.searchParams.get('dateFrom') || '';
-      const dateTo = url.searchParams.get('dateTo') || '';
-      const data = leads.filter(lead => lead.assigned_agent_id === user.id && (!(dateFrom || dateTo) || filterDateInRange(lead.created_at, dateFrom, dateTo))).sort((left, right) => (Date.parse(right.created_at || '') || 0) - (Date.parse(left.created_at || '') || 0));
-      json(res, 200, { scope: 'my', requestedBy: user.role, data: data.map(leadView) });
+      const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
+      const temperature = canonicalTemperature(rawTemperature);
+      if (rawTemperature && !temperature) { json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' }); return; }
+      const scoped = leads.filter(lead => my ? lead.assigned_agent_id === user.id : canViewLead(user, lead));
+      json(res, 200, { scope: my ? 'my' : 'all', requestedBy: user.role, ...memoryLeadList(scoped, url.searchParams, paging, { my, temperature }) });
     }
     return;
   }
@@ -2557,6 +2718,7 @@ async function handle(req, res) {
       const changed = [];
       for (const lead of selected) {
         const linkedCustomers = customers.filter(item => item.lead_id === lead.id);
+        const assignmentEvent = memoryAssignmentEvent(lead, user, assigned, body.reassignment_reason || body.reason);
         const nextTeam = teamId || (clearAgent ? lead.assigned_team_id : null);
         for (const item of [lead, ...linkedCustomers, ...followUps.filter(item => linkedCustomers.some(customer => customer.id === item.customer_id) || (!item.customer_id && item.lead_id === lead.id))]) {
           item.assigned_agent_id = assigned?.id || null;
@@ -2564,7 +2726,7 @@ async function handle(req, res) {
           item.assigned_team_id = nextTeam;
           item.updated_at = new Date().toISOString();
         }
-        addLeadActivity(lead.id, user.id, 'Lead assigned', assigned ? `Assigned to ${assigned.full_name}` : team ? `Assigned to ${team.name} queue` : 'Agent assignment cleared');
+        addLeadActivity(lead.id, user.id, 'Lead assigned', assigned ? `Assigned to ${assigned.full_name}` : team ? `Assigned to ${team.name} queue` : 'Agent assignment cleared', { assignment_event: assignmentEvent });
         addActivityLog(user.id, 'lead', lead.id, 'lead_bulk_assigned', assigned ? `Lead assigned to ${assigned.full_name}.` : team ? `Lead assigned to ${team.name}.` : 'Lead agent assignment cleared.', { assigned_agent_id: assigned?.id || null, assigned_team_id: nextTeam, bulk_count: selected.length });
         if (assigned) {
           ensureCustomerForLead(user, lead);
@@ -2578,6 +2740,33 @@ async function handle(req, res) {
     return;
   }
 
+  const memoryReassignmentAcknowledge = url.pathname.match(/^\/api\/leads\/([^/]+)\/reassignment\/acknowledge$/);
+  if (req.method === 'POST' && memoryReassignmentAcknowledge) {
+    const user = requireAuth(req, res);
+    if (!user) return;
+    const lead = findLead(memoryReassignmentAcknowledge[1]);
+    if (!lead) { json(res, 404, { error: 'Lead not found' }); return; }
+    if (!canViewLead(user, lead)) { json(res, 403, { error: 'Access denied - lead is outside your ownership scope' }); return; }
+    let acknowledged = false;
+    if (lead.assigned_agent_id === user.id) {
+      const events = (leadActivities.get(lead.id) || []).map(entry => entry.metadata?.assignment_event).filter(Boolean);
+      const pending = events.find(event => event.event_type === 'reassigned' && event.to_agent_id === user.id && !event.acknowledged_at);
+      if (pending) {
+        pending.acknowledged_at = new Date().toISOString();
+        if (events[0] === pending) {
+          lead.assignment_acknowledged_at = pending.acknowledged_at;
+          lead.reassignment_pending = false;
+        }
+        acknowledged = true;
+      } else if (!events.length && lead.reassignment_pending && !lead.assignment_acknowledged_at) {
+        lead.assignment_acknowledged_at = new Date().toISOString();
+        lead.reassignment_pending = false;
+        acknowledged = true;
+      }
+      if (acknowledged) persistState();
+    }
+    json(res, 200, { data: { acknowledged } }); return;
+  }
   const leadMatch = url.pathname.match(/^\/api\/leads\/([^/]+)$/);
   if (req.method === 'GET' && leadMatch) {
     const user = requireAuth(req, res);
@@ -2658,7 +2847,7 @@ async function handle(req, res) {
       if (linkedContact) Object.assign(linkedContact, contactPatch, { updated_at: new Date().toISOString() });
     }
     if (body.financing_required !== undefined) lead.financing_required = Boolean(body.financing_required);
-    if (body.status !== undefined) { const linked = customers.find(item => item.lead_id === lead.id); if (linked) linked.customer_status = body.status; }
+    if (body.status !== undefined) { lead.status = body.status; const linked = customers.find(item => item.lead_id === lead.id); if (linked) linked.customer_status = body.status; }
     if (body.tags !== undefined) { lead.tags = Array.isArray(body.tags) ? body.tags.map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20) : lead.tags; const linkedForTags = customers.find(item => item.lead_id === lead.id); if (linkedForTags) linkedForTags.tags = [...lead.tags]; if (!statusTags.isTerminal(lead.status, lead.tags)) ensureCustomerForLead(user, lead); }
     lead.updated_at = new Date().toISOString().slice(0, 10); addLeadActivity(lead.id, user.id, body.tags !== undefined ? 'Tags updated' : 'Lead updated', body.tags !== undefined ? `Tags: ${lead.tags.join(', ') || 'None'}` : 'Lead details updated'); syncTaggedLeadFollowUp(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
   }
@@ -2715,10 +2904,11 @@ async function handle(req, res) {
       const body = await readBody(req); const assigned = users.find(item => item.id === body.assigned_agent_id && ['sales_agent', 'sales_manager'].includes(item.role) && item.status === 'active' && (user.role === 'super_admin' || item.team_id === user.team_id));
       if (!assigned) { json(res, 400, { error: 'A valid active advisor from your permitted scope is required' }); return; }
       const linkedCustomers = customers.filter(item => item.lead_id === lead.id);
+      const assignmentEvent = memoryAssignmentEvent(lead, user, assigned, body.reassignment_reason || body.reason);
       for (const item of [lead,...linkedCustomers,...followUps.filter(item => linkedCustomers.some(customer => customer.id === item.customer_id) || (!item.customer_id && item.lead_id === lead.id))]) {
         item.assigned_agent_id = assigned.id; item.assigned_agent = assigned.full_name; item.assigned_team_id = assigned.team_id;
       }
-      lead.updated_at = new Date().toISOString().slice(0, 10); addLeadActivity(lead.id, user.id, 'Lead assigned', `Lead assigned to ${assigned.full_name}`); ensureCustomerForLead(user, lead); syncTaggedLeadFollowUp(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
+      lead.updated_at = new Date().toISOString().slice(0, 10); addLeadActivity(lead.id, user.id, 'Lead assigned', `Lead assigned to ${assigned.full_name}`, { assignment_event: assignmentEvent }); ensureCustomerForLead(user, lead); syncTaggedLeadFollowUp(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
     }
     if (req.method === 'PATCH' && action === 'status') {
       const body = await readBody(req); const nextStatus = body.status || lead.status; if (!leadStatuses.some(item => item.name === nextStatus && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead status.' }); return; } if(applyMemoryLifecycle(user,lead,body)) {ensureCustomerForLead(user, lead);persistState();json(res,200,{data:leadView(lead)});return;} const oldStatus = lead.status; lead.status = nextStatus; const linkedCustomer = customers.find(item => item.lead_id === lead.id); if (linkedCustomer) linkedCustomer.customer_status = nextStatus; lead.priority = ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : lead.priority; lead.updated_at = new Date().toISOString().slice(0, 10); if (oldStatus !== lead.status) addLeadActivity(lead.id, user.id, 'Status changed', `${oldStatus} → ${lead.status}`); ensureCustomerForLead(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
@@ -2737,31 +2927,18 @@ async function handle(req, res) {
     json(res, 405, { error: 'Method not allowed' }); return;
   }
 
-  if (req.method === 'GET' && url.pathname === '/api/customers') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager']);
-    if (user) {
-      let data = customers.filter(customer => canViewCustomer(user, customer));
-      const q = (url.searchParams.get('q') || '').toLowerCase();
-      const status = url.searchParams.get('status');
-      const source = url.searchParams.get('source');
-      const clientType = url.searchParams.get('clientType');
-      const city = url.searchParams.get('city');
-      const dateFrom = url.searchParams.get('dateFrom') || '';
-      const dateTo = url.searchParams.get('dateTo') || '';
-      if (q) data = data.filter(customer => [customer.full_name, customer.phone, customer.whatsapp_number, ...(Array.isArray(customer.phone_numbers) ? customer.phone_numbers.map(entry => entry?.number || entry?.normalized_number || '') : []), customer.email, customer.city].some(value => String(value || '').toLowerCase().includes(q)));
-      if (status) data = data.filter(customer => customer.customer_status === status);
-      if (source) data = data.filter(customer => customer.lead_source === source);
-      if (clientType) data = data.filter(customer => clientTypeForPhone(customer.phone || customer.whatsapp_number) === clientType);
-      if (city) data = data.filter(customer => contactGeo.normalizeCity(customer.city, { countryCode: customer.phone_country_code || 'PK' }).key === contactGeo.normalizeCity(city, { countryCode: customer.phone_country_code || 'PK' }).key);
-      if (dateFrom || dateTo) data = data.filter(customer => filterDateInRange(customer.created_at, dateFrom, dateTo));
-      json(res, 200, { scope: user.role === 'super_admin' ? 'company' : 'team', data: data.map(customerView), meta: { total: data.length, page: 1, pageSize: data.length, totalPages: data.length ? 1 : 0 } });
-    }
-    return;
-  }
-
-  if (req.method === 'GET' && url.pathname === '/api/customers/my') {
-    const user = requireAuth(req, res);
-     if (user) { const clientType = url.searchParams.get('clientType'); const city = url.searchParams.get('city'); const dateFrom = url.searchParams.get('dateFrom') || ''; const dateTo = url.searchParams.get('dateTo') || ''; json(res, 200, { scope: 'assigned', data: customers.filter(customer => customer.assigned_agent_id === user.id && (!clientType || clientTypeForPhone(customer.phone || customer.whatsapp_number) === clientType) && (!city || contactGeo.normalizeCity(customer.city, { countryCode: customer.phone_country_code || 'PK' }).key === contactGeo.normalizeCity(city, { countryCode: customer.phone_country_code || 'PK' }).key) && (!(dateFrom || dateTo) || filterDateInRange(customer.created_at, dateFrom, dateTo))).map(customerView) }); }
+  if (req.method === 'GET' && ['/api/customers', '/api/customers/my'].includes(url.pathname)) {
+    const assignedOnly = url.pathname.endsWith('/my');
+    const user = assignedOnly ? requireAuth(req, res) : requireRole(req, res, ['super_admin', 'sales_manager']);
+    if (!user) return;
+    let paging;
+    try { paging = parsePagination(url.searchParams); }
+    catch (error) { if (!(error instanceof PaginationValidationError)) throw error; json(res, 400, { error: error.message }); return; }
+    const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
+    const temperature = canonicalTemperature(rawTemperature);
+    if (rawTemperature && !temperature) { json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' }); return; }
+    const result = memoryCustomerList(user, url.searchParams, { assignedOnly, temperature, paging });
+    json(res, 200, { scope: assignedOnly ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', ...result });
     return;
   }
 
@@ -2959,7 +3136,9 @@ async function handle(req, res) {
   if (req.method === 'GET' && url.pathname.match(/^\/api\/reports\/export\/(pdf|excel)$/)) { const user = requireRole(req, res, ['super_admin', 'sales_manager', 'project_manager']); if (user) { const rows = reportRowsFor(user); const csv = ['Agent,Role,Assigned Leads,Follow-ups Completed,Overdue Follow-ups,Closed Deals,Conversion Rate', ...rows.map(row => [row.name, row.role, row.assignedLeads, row.followUpsCompleted, row.overdueFollowUps, row.closedDeals, row.conversionRate].join(','))].join('\n'); res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="aureum-agent-report.csv"' }); res.end(csv); } return; }
 
   if (req.method === 'GET' && url.pathname === '/api/agents') { const user = requireRole(req, res, ['super_admin', 'sales_manager']); if (user) { const dateFrom = url.searchParams.get('dateFrom') || ''; const dateTo = url.searchParams.get('dateTo') || ''; const scoped = reportUsersFor(user).filter(target => filterDateInRange(target.created_at, dateFrom, dateTo)); json(res, 200, { data: scoped.map(target => agentView(user, target)), timezone: CRM_TIMEZONE }); } return; }
-  if (req.method === 'POST' && url.pathname === '/api/agents') { const actor = requireRole(req, res, ['super_admin', 'sales_manager']); if (actor) { const body = await readBody(req); const role = body.role || 'sales_agent'; if (!body.full_name || !body.email || !body.password || !['sales_agent', 'sales_manager', 'hr', 'project_manager'].includes(role) || (isSalesManagerScopeRole(actor.role) && role !== 'sales_agent')) { json(res, 400, { error: 'Name, email, password, and an allowed role are required' }); return; } if (users.some(item => item.email === String(body.email).toLowerCase())) { json(res, 409, { error: 'Email already exists' }); return; } const created = { id: `usr_${String(users.length + 1).padStart(3, '0')}`, full_name: body.full_name, email: String(body.email).toLowerCase(), phone: body.phone || '', password_hash: passwordHash(body.password), role, team_id: isSalesManagerScopeRole(actor.role) ? actor.team_id : body.team_id || null, status: body.status || 'active', created_at: new Date().toISOString(), updated_at: new Date().toISOString() }; users.push(created); userActivities.set(created.id, [{ id: crypto.randomUUID(), activity_type: 'Staff user created', description: `${created.full_name} added to the workspace as ${USER_ROLE_LABELS[created.role]}.`, created_at: new Date().toISOString() }]); json(res, 201, { data: agentView(actor, created) }); } return; }
+  if (req.method === 'POST' && url.pathname === '/api/agents') { const actor = requireRole(req, res, ['super_admin', 'sales_manager']); if (actor) { const body = await readBody(req);
+    if (body.screen_access !== undefined || body.screenAccess !== undefined) { json(res, 422, { error: 'Configure screen access separately through Access Control.' }); return; }
+    const role = body.role || 'sales_agent'; if (!body.full_name || !body.email || !body.password || !['sales_agent', 'sales_manager', 'hr', 'project_manager'].includes(role) || (isSalesManagerScopeRole(actor.role) && role !== 'sales_agent')) { json(res, 400, { error: 'Name, email, password, and an allowed role are required' }); return; } if (users.some(item => item.email === String(body.email).toLowerCase())) { json(res, 409, { error: 'Email already exists' }); return; } const created = { id: `usr_${String(users.length + 1).padStart(3, '0')}`, full_name: body.full_name, email: String(body.email).toLowerCase(), phone: body.phone || '', password_hash: passwordHash(body.password), role, team_id: isSalesManagerScopeRole(actor.role) ? actor.team_id : body.team_id || null, status: body.status || 'active', created_at: new Date().toISOString(), updated_at: new Date().toISOString() }; users.push(created); userActivities.set(created.id, [{ id: crypto.randomUUID(), activity_type: 'Staff user created', description: `${created.full_name} added to the workspace as ${USER_ROLE_LABELS[created.role]}.`, created_at: new Date().toISOString() }]); json(res, 201, { data: agentView(actor, created) }); } return; }
   const agentMatch = url.pathname.match(/^\/api\/agents\/([^/]+)(?:\/(status|team|leads|follow-ups|customers|activity))?$/);
   if (agentMatch) {
     const actor = requireRole(req, res, ['super_admin', 'sales_manager']);
@@ -2988,7 +3167,9 @@ async function handle(req, res) {
           const nextTeamId = body.team_id ?? target.team_id;
           if (target.role !== 'sales_agent' || nextRole !== 'sales_agent' || nextTeamId !== actor.team_id) { json(res, 403, { error: 'Managers can only edit sales agents in their own team' }); return; }
         }
+        if (body.screen_access !== undefined || body.screenAccess !== undefined) { json(res, 422, { error: 'Configure screen access separately through Access Control.' }); return; }
         ['full_name', 'email', 'phone', 'role', 'team_id', 'status'].forEach(field => { if (body[field] !== undefined) target[field] = body[field]; });
+        removeIneligibleHrGrants(target);
         if (body.password) target.password_hash = passwordHash(body.password);
       }
       target.updated_at = new Date().toISOString();
@@ -3195,6 +3376,10 @@ async function handle(req, res) {
       const type = url.searchParams.get('type');
       const taskType = canonicalTaskType(url.searchParams.get('taskType') || '');
       const taskGroup = String(url.searchParams.get('taskGroup') || '');
+      let recentTaskType, nextTaskType;
+      try { ({ recentTaskType, nextTaskType } = readTaskTypeFilters(url.searchParams)); }
+      catch (error) { json(res, 422, { error: error.message }); return; }
+      const recordedType = item => recentRecordedType(followUpActivities.get(item.id));
       const overdueTask = canonicalTaskType(url.searchParams.get('overdueTask') || '');
       const priority = url.searchParams.get('priority');
       const agentId = url.searchParams.get('agentId') || '';
@@ -3214,8 +3399,9 @@ async function handle(req, res) {
       if (agentId) data = data.filter(item => String(item.assigned_agent_id || '') === String(agentId));
       if (type) data = data.filter(item => item.follow_up_type === type);
       if (taskType) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskType);
-      if (taskGroup === 'Meeting') data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === 'Meeting');
-      if (['Call', 'Message'].includes(taskGroup)) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskGroup);
+      if (['Call', 'Meeting', 'Message'].includes(taskGroup)) data = data.filter(item => legacyTaskGroups(item).includes(taskGroup));
+      if (recentTaskType) data = data.filter(item => recordedType(item) === recentTaskType);
+      if (nextTaskType) data = data.filter(item => nextPendingType(item) === nextTaskType);
       if (date === 'overdue' && overdueTask) data = data.filter(item => {
         const canonical = canonicalTaskType(item.task_type || item.follow_up_type, 'Follow-ups');
         return canonical === overdueTask;
@@ -3284,7 +3470,9 @@ async function handle(req, res) {
         priorities: facetList(counts(item => item.priority || '')),
         leadStatuses: facetList(counts(item => statusTags.normalize(followUpContact(item).customer_status || followUpLead(item).status || item.lead_status))),
         statuses: facetList(counts(item => displayStatus(item))),
-        taskGroups: facetList(counts(item => canonicalTaskType(item.next_task_type || item.task_type || item.follow_up_type)))
+        taskGroups: facetList(counts(legacyTaskGroups)),
+        recentTaskTypes: facetList(counts(recordedType)),
+        nextTaskTypes: facetList(counts(nextPendingType))
       };
       const total = data.length;
       const effectivePaging = paging || { page: 1, pageSize: total || 25, offset: 0 };
@@ -3293,7 +3481,7 @@ async function handle(req, res) {
       meta.summary = summary;
       meta.facets = facets;
       meta.filters = { cities: facets.cities.map(item => item.value), clientTypes: facets.clientTypes.map(item => item.value) };
-      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: pageRows.map(followUpView), meta });
+      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: pageRows.map(item => ({ ...followUpView(item), recorded_task_type: recordedType(item), pending_task_type: nextPendingType(item) })), meta });
     }
     return;
   }

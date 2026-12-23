@@ -5,6 +5,8 @@ const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCom
 const { deriveAureumEmail } = require('../user-email');
 const { notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
 const { parsePagination, PaginationValidationError } = require('../pagination');
+const { canonicalTemperature } = require('../followup-task-contract');
+const { readTaskTypeFilters } = require('../followup-filter-types');
 const { CoachingInputError, normalizeCoachingAction, transitionCoachingAction } = require('../manager-coaching');
 const { classifyFollowUpError, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('../followup-command-reliability');
 const { normalizePhoneEntries } = require('../phone-quality');
@@ -733,7 +735,10 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const requestedScreen = pathname.endsWith('/my') ? 'my-leads' : 'leads';
       if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'project_manager'], res, requestedScreen)) return true;
       const paging = paginationRequest(url, res); if (!paging.ok) return true;
-      const result = await repository.listLeads({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', search: url.searchParams.get('q') || '', source: url.searchParams.get('source') || '', origin: url.searchParams.get('origin') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', assignment: url.searchParams.get('assignment') || '', agentId: url.searchParams.get('agentId') || '', imported: url.searchParams.get('imported') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
+      const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
+      const temperature = canonicalTemperature(rawTemperature);
+      if (rawTemperature && !temperature) return json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' });
+      const result = await repository.listLeads({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', search: url.searchParams.get('q') || '', source: url.searchParams.get('source') || '', origin: url.searchParams.get('origin') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', temperature, clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', assignment: url.searchParams.get('assignment') || '', agentId: url.searchParams.get('agentId') || '', imported: url.searchParams.get('imported') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', prioritizeNeedsAction: pathname.endsWith('/my'), pagination: paging.value });
       const data = paging.value ? result.rows : result;
       return json(res, 200, { scope: pathname.endsWith('/my') ? 'my' : 'all', requestedBy: user.role, data: data.map(leadView), ...(paging.value ? { meta: result.meta } : {}) });
     }
@@ -1001,10 +1006,13 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (req.method === 'GET' && (pathname === '/api/customers' || pathname === '/api/customers/my')) {
-      const requestedScreen = pathname.endsWith('/my') ? 'my-leads' : 'customers';
+      const requestedScreen = 'customers';
       if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager'], res, requestedScreen)) return true;
       const paging = paginationRequest(url, res); if (!paging.ok) return true;
-      const result = await repository.listCustomers({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', source: url.searchParams.get('source') || '', search: url.searchParams.get('q') || '', city: url.searchParams.get('city') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', agentId: url.searchParams.get('agentId') || '', clientType: url.searchParams.get('clientType') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
+      const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
+      const temperature = canonicalTemperature(rawTemperature);
+      if (rawTemperature && !temperature) return json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' });
+      const result = await repository.listCustomers({ workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), status: url.searchParams.get('status') || '', source: url.searchParams.get('source') || '', search: url.searchParams.get('q') || '', city: url.searchParams.get('city') || '', interest: url.searchParams.get('interest') || '', priority: url.searchParams.get('priority') || '', temperature, agentId: url.searchParams.get('agentId') || '', clientType: url.searchParams.get('clientType') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '', pagination: paging.value });
       const data = paging.value ? result.rows : result;
       const meta = paging.value ? result.meta : { total: data.length, page: 1, pageSize: data.length || 25, totalPages: data.length ? 1 : 0, hasNextPage: false, hasPreviousPage: false };
       return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(customerView), meta });
@@ -1046,6 +1054,9 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (invalidDate) return json(res, 422, { error: `${invalidDate[0]} must use YYYY-MM-DD.` });
       const requestedDateFilter = url.searchParams.get('date') || '';
       if (requestedDateFilter && !['all', 'today', 'yesterday', 'tomorrow', 'week', 'month', 'overdue', 'custom'].includes(requestedDateFilter)) return json(res, 422, { error: 'Choose a valid follow-up date filter.' });
+      let taskTypeFilters;
+      try { taskTypeFilters = readTaskTypeFilters(url.searchParams); }
+      catch (error) { return json(res, 422, { error: error.message }); }
       const requestedSortKey = url.searchParams.get('sortKey') || 'dueDate';
       const sortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(requestedSortKey) ? requestedSortKey : 'dueDate';
       const sortDirection = url.searchParams.get('sortDirection') === 'desc' ? 'desc' : 'asc';
@@ -1055,7 +1066,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         customStart: url.searchParams.get('customStart') || '', customEnd: url.searchParams.get('customEnd') || '', selectedDate: url.searchParams.get('selectedDate') || '',
         agentId: url.searchParams.get('agentId') || '', type: url.searchParams.get('type') || '', taskType: url.searchParams.get('taskType') || '', taskGroup: url.searchParams.get('taskGroup') || '', overdueTask: url.searchParams.get('overdueTask') || '', leadStatus: url.searchParams.get('leadStatus') || '',
         priority: url.searchParams.get('priority') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '',
-        sortKey, sortDirection, pagination: paging.value
+        ...taskTypeFilters, sortKey, sortDirection, pagination: paging.value
       });
       const data = paging.value ? result.rows : uniqueFollowUps(result);
       return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(followUpView), ...(paging.value ? { meta: result.meta } : {}) });
@@ -1353,6 +1364,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     if (req.method === 'POST' && (pathname === '/api/users' || pathname === '/api/agents')) {
       if (!role(user, ['super_admin', 'sales_manager'], res)) return true;
       const body = await readBody(req);
+      if (body.screen_access !== undefined || body.screenAccess !== undefined) return json(res, 422, { error: 'Configure screen access separately through Access Control.' });
       const roleKey = body.role || 'sales_agent';
       const fullName = safeText(body.fullName || body.full_name, 120);
       const email = safeText(body.email || deriveAureumEmail(fullName), 160).toLowerCase();
@@ -1402,6 +1414,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (managerScoped && (!user.team_id || target.team_id !== user.team_id || target.role !== 'sales_agent')) return deny(res, 'Managers can only edit sales agents in their own team.');
       if (managedUser[3] === 'status' && target.id === user.id) return deny(res, 'You cannot change your own account status.');
       const body = await readBody(req);
+      if (body.screen_access !== undefined || body.screenAccess !== undefined) return json(res, 422, { error: 'Configure screen access separately through Access Control.' });
       const explicitTeamIds = [body.teamId, body.team_id].filter(value => value !== undefined && value !== null && String(value).trim());
       if (managerScoped && body.role !== undefined && body.role !== 'sales_agent') return deny(res, 'Managers cannot change a sales agent to another role.');
       if (managerScoped && explicitTeamIds.some(teamId => String(teamId) !== String(user.team_id))) return deny(res, 'Managers cannot move sales agents outside their own team.');

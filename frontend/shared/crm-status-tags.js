@@ -16,6 +16,17 @@
   }
   function isValid(value) { return values.includes(value); }
   function isValidTag(value) { return tagValues.includes(value); }
+  // Invalid suppresses active work, but is not an opportunity closure under
+  // the lifecycle contract. Only these two statuses cancel pending reminders.
+  function isClosingStatus(value) {
+    const status = normalize(value, '');
+    return status === 'Not Interested' || status === 'Closed Won';
+  }
+  function closingStatusFromTags(tags) {
+    const canonical = (Array.isArray(tags) ? tags : []).map(value => normalize(value, ''));
+    // Preserve legacy Not Interested precedence for ambiguous imported tags.
+    return canonical.includes('Not Interested') ? 'Not Interested' : canonical.includes('Closed Won') ? 'Closed Won' : '';
+  }
   function isTerminal(status, tags) {
     // Keep the retired value here only to recognize stale imported data. Any
     // write path canonicalizes it to Not Interested before it is persisted.
@@ -35,7 +46,7 @@
     const next = choices.map(canonical).filter(isValidTag);
     return [...custom, ...next].filter(tag => !seen.has(tag.toLowerCase()) && seen.add(tag.toLowerCase()));
   }
-  const api = Object.freeze({ values, tagValues, legacy, colors, normalize, isValid, isValidTag, isTerminal, withStatus });
+  const api = Object.freeze({ values, tagValues, legacy, colors, normalize, isValid, isValidTag, isTerminal, isClosingStatus, closingStatusFromTags, withStatus });
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.AureumCRMStatusTags = api;
 }(typeof window === 'object' ? window : globalThis));
