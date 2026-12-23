@@ -57,6 +57,13 @@ test('keyboard focus and control tokens are scoped to working surfaces and keep 
   assert.match(css, /--space-2:\s*8px/);
 });
 
+test('Client active-filter buttons use readable themed surfaces in light and dark', () => {
+  assert.match(css, /\.customer-filter-bar \.registry-filter-chip\s*\{[^}]*background:\s*var\(--white\);[^}]*color:\s*var\(--ink\);/);
+  const pairs = [...css.matchAll(/\{[^{}]*--ink:\s*(#[0-9a-f]{6});[^{}]*--white:\s*(#[0-9a-f]{6});[^{}]*\}/gi)];
+  assert.ok(pairs.length >= 2, 'theme tokens define foreground and control surface');
+  for (const [, ink, control] of pairs) assert.ok(contrast(ink, control) >= 4.5, `readable Client filter: ${ink} on ${control}`);
+});
+
 test('Clients mobile grid handles seven KPI cards and the narrow-screen action group without hiding controls', () => {
   assert.match(css, /\.app-shell \.page > \.customer-summary-grid \{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
   assert.match(css, /\.customer-summary-grid > \.customer-summary-card:last-child:nth-child\(odd\) \{\s*grid-column: 1 \/ -1;\s*display: grid/);

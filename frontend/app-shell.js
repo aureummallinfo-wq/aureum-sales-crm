@@ -319,7 +319,7 @@ function clearPortalData() {
     leadBank: { query: '', society: '', loading: false, error: '', results: [], matchType: '', claimingId: '', confirmedShared: {}, importFile: null, importFileBase64: '', importLoading: false, importError: '', preview: null, batches: [] },
     leadFilters: { q: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
-    customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', source: '', city: '', clientType: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
+    customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', city: '', clientType: '', interestedIn: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
     followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', priority: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
     tasks: { ...collection(), users: [], leads: [], customers: [], followUps: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 }, formOpen: false, editing: null },
     users: { ...collection(), teams: [], detail: null, filters: { search: '', role: 'All', status: 'All', inviteStatus: 'All', teamId: 'All', activityStatus: 'All' }, drawer: '' },
@@ -929,24 +929,33 @@ function renderWithSearchFocus(selector) {
   return render();
 }
 
-async function loadCustomers(force = false) {
+async function loadCustomers(force = false, options = {}) {
   if (!state.authUser) return;
   const sessionKey = portalSessionKey();
   state.customerModule = state.customerModule || {};
   const paging = state.customerModule.pagination = { page: 1, pageSize: 25, ...(state.customerModule.pagination || {}) };
   const requestToken = (state.customers.requestToken || 0) + 1;
   const queryAtRequest = String(state.customerModule.filters?.search || '');
+  const renderWithCustomerFilterFocus = () => {
+    const restoreFocus = options.filterFocus && (document.activeElement?.matches?.(options.filterFocus) || (options.filterFocusFrom && document.activeElement?.matches?.(options.filterFocusFrom)));
+    if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-customer-module-search], [data-customer-search]'); else render();
+    if (restoreFocus && state.screen === 'customers') document.querySelector(options.filterFocus)?.focus({ preventScroll: true });
+  };
   state.customers = { ...state.customers, requestToken, loading: true, error: '', items: state.customers.items || [] };
-  if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-customer-module-search], [data-customer-search]'); else render();
+  renderWithCustomerFilterFocus();
   try {
     const filters = state.customerModule.filters || {};
     const query = window.AureumCustomerFilters?.buildQuery(filters, paging) || new Map([['page', String(paging.page)], ['pageSize', String(paging.pageSize)]]);
     // The feature module shares this query with CSV export. Retain the original
-    // query behavior for the shell's fallback renderer if its script is absent.
+    // compatible query behavior for the shell's fallback renderer if its script is absent.
     if (!window.AureumCustomerFilters) {
-      for (const [field, key] of Object.entries({search:'q', status:'status', temperature:'temperature', source:'source', city:'city', clientType:'clientType', interestedIn:'interest', priority:'priority', agentId:'agentId'})) {
+      for (const [field, key] of Object.entries({search:'q', status:'status', source:'source', city:'city', clientType:'clientType', interestedIn:'interest', agentId:'agentId'})) {
         if (filters[field] && !(field === 'agentId' && state.role === 'SALES_AGENT')) query.set(key, filters[field]);
       }
+      if (['very_cold', 'cold', 'moderate', 'hot', 'very_hot'].includes(filters.temperature)) query.set('temperature', filters.temperature);
+      const recentTask = window.AureumLeadTaskFilters?.selection(filters);
+      if (recentTask?.recentTaskType) query.set('recentTaskType', recentTask.recentTaskType);
+      if (recentTask?.recentTaskSubtype) query.set('recentTaskSubtype', recentTask.recentTaskSubtype);
       const customerDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
       if (customerDate) { query.set('dateFrom', customerDate.start); query.set('dateTo', customerDate.end); }
     }
@@ -969,7 +978,7 @@ async function loadCustomers(force = false) {
     }
     state.customers = { ...state.customers, requestToken, loading: false, error: error.message, items: state.customers.items || [] };
   }
-  if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-customer-module-search], [data-customer-search]'); else render();
+  renderWithCustomerFilterFocus();
 }
 
 async function openCustomer(customerId) {

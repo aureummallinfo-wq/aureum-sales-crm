@@ -662,7 +662,7 @@ function customerView(customer) {
 
 // Match the existing Client filter vocabulary before slicing. A missing linked
 // temperature is not equivalent to a lifecycle status such as Hot or Cold.
-function memoryCustomerList(user, searchParams, { assignedOnly = false, temperature = '', paging = null } = {}) {
+function memoryCustomerList(user, searchParams, { assignedOnly = false, temperature = '', recentTaskType = '', recentTaskSubtype = '', paging = null } = {}) {
   const clean = value => String(value ?? '').trim();
   const q = clean(searchParams.get('q')).toLowerCase();
   const queryDigits = q.replace(/\D/g, '');
@@ -697,6 +697,19 @@ function memoryCustomerList(user, searchParams, { assignedOnly = false, temperat
     if (interest && canonicalInterest(customer.interested_in) !== interest) return false;
     if (priority && clean(customer.priority ?? lead?.priority) !== priority) return false;
     if (temperature && canonicalTemperature(lead?.lead_temperature) !== temperature) return false;
+    if (recentTaskType) {
+      // Older events may predate the Client profile; other events may only
+      // exist on it. A stale ownership link must not disclose lead history.
+      const validLead = lead && !lead.deleted_at
+        && (lead.workspace_id ?? null) === (customer.workspace_id ?? null)
+        && (lead.assigned_agent_id ?? null) === (customer.assigned_agent_id ?? null)
+        && (lead.assigned_team_id ?? null) === (customer.assigned_team_id ?? null);
+      const recorded = recentRecordedLeadTask([
+        ...(customerActivities.get(customer.id) || []),
+        ...(validLead ? leadActivities.get(lead.id) || [] : [])
+      ]);
+      if (recorded.type !== recentTaskType || (recentTaskSubtype && recorded.subtype !== recentTaskSubtype)) return false;
+    }
     if (['local', 'international', 'unknown'].includes(clientType) && clientTypeForPhone(contact.phone || contact.whatsapp_number) !== clientType) return false;
     if (agentId && (agentId === '__unassigned__' ? Boolean(customer.assigned_agent_id) : customer.assigned_agent_id !== agentId)) return false;
     if ((dateFrom || dateTo) && !filterDateInRange(dateValue(customer), dateFrom, dateTo)) return false;
@@ -2944,7 +2957,10 @@ async function handle(req, res) {
     const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
     const temperature = canonicalTemperature(rawTemperature);
     if (rawTemperature && !temperature) { json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' }); return; }
-    const result = memoryCustomerList(user, url.searchParams, { assignedOnly, temperature, paging });
+    let taskFilters;
+    try { taskFilters = readRecentTaskFilters(url.searchParams); }
+    catch (error) { json(res, 400, { error: error.message }); return; }
+    const result = memoryCustomerList(user, url.searchParams, { assignedOnly, temperature, paging, ...taskFilters });
     json(res, 200, { scope: assignedOnly ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', ...result });
     return;
   }

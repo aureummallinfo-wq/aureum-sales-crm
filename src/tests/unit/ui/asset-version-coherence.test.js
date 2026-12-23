@@ -65,3 +65,9 @@ test('modified Goal 5 HR lifecycle and permission assets have fresh cache keys',
     assert.equal(assets.find(asset => asset.pathname === p)?.searchParams.get('ui-goal5'), '20261222-1', p);
   }
 });
+
+test('Client task parity and contrast changes have fresh script and stylesheet keys', () => {
+  for (const p of ['/app-shell.js', '/features/customers/customers-module.js', '/aureum-design-system.css']) {
+    assert.equal(assets.find(asset => asset.pathname === p)?.searchParams.get('client-task-parity'), '20261223-1', p);
+  }
+});

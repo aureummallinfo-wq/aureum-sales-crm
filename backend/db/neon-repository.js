@@ -13,7 +13,7 @@ const { analyzePhone, clientTypeForPhone, normalizePhoneEntries, sameSupportingI
 const { maskPhone } = require('../lead-bank-domain');
 const { transitionCoachingAction } = require('../manager-coaching');
 const { canonicalTaskType, canonicalTemperature, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
-const { NEXT_TYPES, sqlRecentType, sqlRecentLeadTask, sqlNextType, sqlLegacyGroup } = require('../followup-filter-types');
+const { NEXT_TYPES, sqlRecentType, sqlRecentLeadTask, sqlRecentCustomerTask, sqlNextType, sqlLegacyGroup } = require('../followup-filter-types');
 const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempotencyKey, createFollowUpDomainError } = require('../followup-command-reliability');
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
@@ -2069,7 +2069,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     return { customer, created: Boolean(result), follow_up_id: result?.follow_up_id || null };
   }
 
-  async function listCustomers({ workspaceId: workspace, user, status, source, search, city, interest, priority, temperature, agentId, clientType, dateFrom = '', dateTo = '', pagination = null }) {
+  async function listCustomers({ workspaceId: workspace, user, status, source, search, city, interest, priority, temperature, recentTaskType, recentTaskSubtype, agentId, clientType, dateFrom = '', dateTo = '', pagination = null }) {
     const scoped = await scope(workspace, user, 'c'); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     const clientTypeExpression = clientTypeSqlExpression('c');
     if (status) { params.push(status); conditions.push('c.customer_status = $' + params.length); }
@@ -2082,6 +2082,13 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     if (priority) { params.push(priority); conditions.push("coalesce(c.metadata->>'priority','') = $" + params.length); }
     if (temperature) { params.push(canonicalTemperature(temperature)); conditions.push(`to_jsonb(l)->>'lead_temperature' = $${params.length}`); }
+    if (recentTaskType) {
+      params.push(recentTaskType);
+      const typeParameter = `$${params.length}`;
+      let subtypeParameter = '';
+      if (recentTaskSubtype) { params.push(recentTaskSubtype); subtypeParameter = `$${params.length}`; }
+      conditions.push(sqlRecentCustomerTask('c', typeParameter, subtypeParameter));
+    }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`${clientTypeExpression} = $${params.length}`); }
     if (agentId) {
       if (agentId === '__unassigned__') conditions.push('c.assigned_agent_id IS NULL');
