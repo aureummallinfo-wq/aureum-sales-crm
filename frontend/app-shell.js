@@ -288,7 +288,7 @@ const state = {
   ready: false,
   dashboard: { loading: true, error: '', data: null },
   leads: { loading: false, error: '', items: [] },
-  leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
+  leadFilters: { q: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
   leadDetail: null,
   customers: { loading: false, error: '', items: [] },
   followups: { loading: false, error: '', items: [], lastSuccessfulAt: 0 },
@@ -317,7 +317,7 @@ function clearPortalData() {
     dashboard: { loading: false, error: '', data: null },
     leads: collection(), customers: collection(), followups: { ...collection(), lastSuccessfulAt: 0 }, agents: collection(),
     leadBank: { query: '', society: '', loading: false, error: '', results: [], matchType: '', claimingId: '', confirmedShared: {}, importFile: null, importFileBase64: '', importLoading: false, importError: '', preview: null, batches: [] },
-    leadFilters: { q: '', status: '', source: '', origin: '', interest: '', propertyType: '', priority: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
+    leadFilters: { q: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
     customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', source: '', city: '', clientType: '', interestedIn: '', priority: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
     followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', priority: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
@@ -1334,6 +1334,11 @@ async function loadLeads(my = false, force = false, options = {}) {
   const queryAtRequest = String(state.leadFilters?.q || '');
   const searchFocus = options.searchFocus || null;
   const badgeScope = my ? 'my-leads' : 'leads';
+  const renderWithFilterFocus = () => {
+    const restoreFocus = options.filterFocus && document.activeElement?.matches(options.filterFocus);
+    render();
+    if (restoreFocus && state.screen === badgeScope) document.querySelector(options.filterFocus)?.focus({ preventScroll: true });
+  };
   if (state.screen === badgeScope) {
     window.AureumSidebarBadges?.markLeadsSeen(sidebarLeadSnapshots[badgeScope] || state.leads.items || []);
   }
@@ -1341,7 +1346,7 @@ async function loadLeads(my = false, force = false, options = {}) {
   // the user is typing because replacing the input element drops keyboard focus.
   if (!searchOnly) {
     state.leads = { ...state.leads, requestToken, loading: true, error: '', items: state.leads.items || [] };
-    render();
+    renderWithFilterFocus();
   } else {
     state.leads = { ...state.leads, requestToken, error: '', items: state.leads.items || [] };
   }
@@ -1350,10 +1355,12 @@ async function loadLeads(my = false, force = false, options = {}) {
   if (filters.q) query.set('q', filters.q);
   if (filters.status) query.set('status', filters.status);
   if (['very_cold', 'cold', 'moderate', 'hot', 'very_hot'].includes(filters.temperature)) query.set('temperature', filters.temperature);
+  const recentTask = window.AureumLeadTaskFilters?.selection(filters);
+  if (recentTask?.recentTaskType) query.set('recentTaskType', recentTask.recentTaskType);
+  if (recentTask?.recentTaskSubtype) query.set('recentTaskSubtype', recentTask.recentTaskSubtype);
   if (filters.source) query.set('source', filters.source);
   if (filters.origin) query.set('origin', filters.origin);
   if (filters.interest || filters.propertyType) query.set('interest', filters.interest || filters.propertyType);
-  if (filters.priority) query.set('priority', filters.priority);
   if (filters.clientType) query.set('clientType', filters.clientType);
   if (filters.city) query.set('city', filters.city);
   const leadDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
@@ -1384,7 +1391,7 @@ async function loadLeads(my = false, force = false, options = {}) {
     }
     state.leads = { ...state.leads, requestToken, loading: false, error: error.message, items: state.leads.items || [] };
   }
-  render();
+  renderWithFilterFocus();
   if (searchFocus) AureumSearch.restore('[data-leads-search]', searchFocus);
 }
 

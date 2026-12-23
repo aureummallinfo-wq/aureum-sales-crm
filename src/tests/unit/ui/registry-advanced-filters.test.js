@@ -62,6 +62,7 @@ function app(kind, role = 'SALES_MANAGER') {
     }
   });
   vm.runInContext(read('shared/date-filter.js'), context);
+  if (kind === 'leads') vm.runInContext(read('features/follow-ups/utils/followup-note-ui.js'), context);
   vm.runInContext(kind === 'leads' ? loadSource('loadLeads', 'function liveLeadTable') : loadSource('loadCustomers', 'async function openCustomer'), context);
   vm.runInContext(kind === 'leads' ? read('features/leads/leads-module.js') : read('features/customers/customers-module.js'), context);
 
@@ -120,10 +121,13 @@ test('All Leads disclosure is UI-only, scoped across users and screens and survi
 
 test('Lead server query handles all filters, canonical temperature, committed dates, chips and pager', async () => {
   const a = app('leads');
-  const changes = { status: 'Hot', temperature: 'very_hot', source: 'Website', origin: 'meta', 'client-type': 'international', city: 'Karachi', interest: 'Office', priority: 'High', assignment: 'assigned', agent: 'agent-known' };
+  const changes = { status: 'Hot', source: 'Website', origin: 'meta', 'client-type': 'international', city: 'Karachi', interest: 'Office', assignment: 'assigned', agent: 'agent-known' };
+  // A restored, deprecated priority value must not silently restrict the registry.
+  a.state.leadFilters.priority = 'High';
   for (const [key, value] of Object.entries(changes)) a.change(`[data-leads-${key}]`, value);
+  a.click('[data-leads-temperature-chip]', { leadsTemperatureChip: 'very_hot' });
   await flush();
-  assert.equal(a.requests.length, Object.keys(changes).length);
+  assert.equal(a.requests.length, Object.keys(changes).length + 1);
   assert.equal(a.state.leadModule.pagination.page, 1);
   assert.equal(a.state.leadModule.selectedLeadIds.length, 0);
   assert.equal(a.query().get('temperature'), 'very_hot');
@@ -133,13 +137,13 @@ test('Lead server query handles all filters, canonical temperature, committed da
   assert.equal(a.query().get('origin'), 'meta');
   assert.match(a.render(), /data-lead-module-row="server-row"/); // Server selected a match; never narrow it again locally.
   assert.match(a.render(), /data-leads-clear-filter="city"/);
-  a.change('[data-leads-temperature]', 'Warm');
-  assert.equal(a.requests.length, Object.keys(changes).length);
+  a.click('[data-leads-temperature-chip]', { leadsTemperatureChip: 'Warm' });
+  assert.equal(a.requests.length, Object.keys(changes).length + 1);
   a.change('[data-date-filter="leads"]', 'custom');
   a.change('[data-date-start="leads"]', '2026-12-21');
   a.click('[data-date-apply="leads"]');
   assert.equal(a.toasts.length, 1);
-  assert.equal(a.requests.length, Object.keys(changes).length);
+  assert.equal(a.requests.length, Object.keys(changes).length + 1);
   a.change('[data-date-end="leads"]', '2026-12-01');
   assert.equal(a.query().has('dateFrom'), false);
   a.click('[data-date-apply="leads"]');
@@ -152,10 +156,85 @@ test('Lead server query handles all filters, canonical temperature, committed da
   a.click('[data-leads-clear-filter]', { leadsClearFilter: 'city' });
   await flush();
   assert.equal(a.query().has('city'), false);
-  assert.equal(a.query().get('priority'), 'High');
+  assert.equal(a.query().has('priority'), false);
+  assert.doesNotMatch(a.render(), /data-leads-priority|Clear Priority filter/);
   a.click('[data-leads-reset]');
   await flush();
   assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '50' });
+});
+
+test('Lead temperature chips and recent task filters follow Task Centre choices, independently of status, in both scopes', async () => {
+  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('leads', role);
+    const html = a.render();
+    const chipValues = [...html.matchAll(/data-leads-temperature-chip="([^"]*)" aria-pressed="([^"]*)"/g)].map(([, value, pressed]) => [value, pressed]);
+    assert.deepEqual(chipValues, [['', 'true'], ['very_hot', 'false'], ['hot', 'false'], ['moderate', 'false'], ['cold', 'false'], ['very_cold', 'false']]);
+    assert.match(html, /data-leads-recent-task-subtype[^>]*disabled/);
+    assert.doesNotMatch(html, /data-leads-priority/);
+    a.change('[data-leads-status]', 'Hot');
+    a.click('[data-leads-temperature-chip]', { leadsTemperatureChip: 'very_cold' });
+    await flush();
+    assert.equal(a.query().get('status'), 'Hot');
+    assert.equal(a.query().get('temperature'), 'very_cold');
+    assert.match(a.render(), /data-leads-temperature-chip="very_cold" aria-pressed="true"/);
+    assert.equal(a.state.leadModule.pagination.page, 1);
+    assert.equal(a.state.leadModule.selectedLeadIds.length, 0);
+    assert.match(a.requests.at(-1).endpoint, role === 'SALES_AGENT' ? /^\/api\/leads\/my\?/ : /^\/api\/leads\?/);
+    const tasks = [
+      ['Call', ['Answered', 'Not answered']],
+      ['Meeting', ['Company', 'Outside', 'Video Meeting']],
+      ['Message', ['WhatsApp', 'SMS', 'Email', 'Catalogue']],
+      ['Closed Won', []]
+    ];
+    for (const [type, subtypes] of tasks) {
+      a.change('[data-leads-recent-task-type]', type);
+      await flush();
+      assert.equal(a.query().get('recentTaskType'), type);
+      assert.equal(a.query().has('recentTaskSubtype'), false);
+      assert.equal(a.state.leadFilters.recentTaskSubtype, '');
+      const select = a.render().match(/<select[^>]*data-leads-recent-task-subtype[^>]*>(.*?)<\/select>/s)?.[0];
+      assert.ok(select);
+      assert.deepEqual([...select.matchAll(/<option value="([^"]+)"/g)].map(([, subtype]) => subtype), subtypes);
+      assert.equal(/\bdisabled\b/.test(select), subtypes.length === 0);
+      for (const subtype of subtypes) {
+        a.change('[data-leads-recent-task-subtype]', subtype);
+        await flush();
+        assert.equal(a.query().get('recentTaskSubtype'), subtype);
+        assert.equal(a.query().get('temperature'), 'very_cold');
+        assert.equal(a.query().get('status'), 'Hot');
+      }
+      // An impossible subtype should never be allowed to reach the API.
+      const requests = a.requests.length;
+      a.change('[data-leads-recent-task-subtype]', 'Wrong subtype');
+      assert.equal(a.requests.length, requests);
+    }
+    assert.match(a.render(), /data-lead-module-row="server-row"/); // Keep server-selected rows on a paginated result.
+    a.change('[data-leads-recent-task-type]', '');
+    await flush();
+    assert.equal(a.query().has('recentTaskType'), false);
+    assert.equal(a.query().has('recentTaskSubtype'), false);
+    const requestCount = a.requests.length;
+    a.click('[data-leads-temperature-chip]', { leadsTemperatureChip: 'Warm' });
+    a.change('[data-leads-recent-task-type]', 'Unknown');
+    assert.equal(a.requests.length, requestCount);
+    a.click('[data-leads-temperature-chip]', { leadsTemperatureChip: '' });
+    await flush();
+    assert.equal(a.query().has('temperature'), false);
+    assert.equal(a.query().get('status'), 'Hot');
+    assert.match(a.render(), /data-leads-temperature-chip="" aria-pressed="true"/);
+    a.state.leadFilters = { recentTaskType: 'Call', recentTaskSubtype: 'WhatsApp', priority: 'VIP' };
+    a.pagers.get('leads')({ page: 2, pageSize: 50 });
+    await flush();
+    assert.equal(a.query().get('recentTaskType'), 'Call');
+    assert.equal(a.query().has('recentTaskSubtype'), false);
+    assert.equal(a.query().has('priority'), false);
+    a.change('[data-leads-recent-task-subtype]', 'Answered');
+    await flush();
+    assert.equal(a.query().get('recentTaskSubtype'), 'Answered');
+    a.click('[data-leads-reset]');
+    await flush();
+    assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '50' });
+  }
 });
 
 test('My Leads excludes team agent and assignment scope from UI and request', async () => {
@@ -172,6 +251,48 @@ test('My Leads excludes team agent and assignment scope from UI and request', as
   assert.match(a.requests[0].endpoint, /^\/api\/leads\/my\?/);
   assert.equal(a.query().has('agentId'), false);
   assert.equal(a.query().get('assignment'), 'reassigned');
+});
+
+test('Empty filtered pages preserve controls on refresh but do not announce stale zero results', async () => {
+  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('leads', role);
+    a.state.leads.items = [];
+    a.state.leads.meta.total = 0;
+    assert.match(a.render(), /No leads match these filters/);
+    assert.match(a.render(), /lead-summary-grid/);
+    const pending = [];
+    a.respondWith(() => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+    a.click('[data-leads-temperature-chip]', { leadsTemperatureChip: 'hot' });
+    assert.equal(a.query().get('temperature'), 'hot');
+    let html = a.render();
+    assert.match(html, /data-leads-temperature-chip="hot" aria-pressed="true"/);
+    assert.match(html, /data-leads-recent-task-type/);
+    assert.match(html, /data-leads-results-status>Updating results/);
+    assert.doesNotMatch(html, /lead-summary-grid|No leads match these filters|0 matching records/);
+    a.change('[data-leads-recent-task-type]', 'Call');
+    pending[0].resolve({ data: [], meta: { total: 0 } });
+    pending[1].reject(new Error('Temporary error'));
+    await flush();
+    html = a.render();
+    assert.match(html, /Could not update results/);
+    assert.match(html, /Temporary error/);
+    assert.match(html, /data-leads-reset/);
+    assert.match(html, /data-leads-reload>Retry/);
+    assert.doesNotMatch(html, /lead-summary-grid|No leads match these filters|0 matching records/);
+    a.click('[data-leads-reset]');
+    pending[2].resolve({ data: [], meta: { total: 0 } });
+    await flush();
+    assert.match(a.render(), /No leads match these filters/);
+    assert.match(a.render(), /lead-summary-grid/);
+    assert.match(a.render(), /data-leads-temperature-chip="" aria-pressed="true"/);
+    assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '25' });
+    a.state.leads = { items: [], loading: true };
+    assert.match(a.render(), /lead-loading-grid/);
+    assert.doesNotMatch(a.render(), /data-leads-temperature-chip|lead-summary-grid/);
+    a.state.leads = { items: [], loading: false, error: 'Initial error' };
+    assert.match(a.render(), /Leads unavailable/);
+    assert.doesNotMatch(a.render(), /data-leads-temperature-chip|lead-summary-grid/);
+  }
 });
 
 test('Clients disclosure is UI-only; selected values persist with server pages and full export shares filters', async () => {
@@ -312,10 +433,10 @@ test('An old Lead request cannot replace the next signed-in session even if requ
   const a = app('leads');
   const pending = [];
   a.respondWith(() => new Promise(resolve => pending.push(resolve)));
-  a.change('[data-leads-temperature]', 'hot');
+  a.click('[data-leads-temperature-chip]', { leadsTemperatureChip: 'hot' });
   a.state.authUser.id = 'person-2';
   a.state.leads = { items: [], loading: false, error: '' };
-  a.change('[data-leads-temperature]', 'cold');
+  a.click('[data-leads-temperature-chip]', { leadsTemperatureChip: 'cold' });
   pending[1]({ data: [{ id: 'person-2-visible' }], meta: { total: 1 } });
   await flush();
   pending[0]({ data: [{ id: 'person-1-private' }], meta: { total: 1 } });
