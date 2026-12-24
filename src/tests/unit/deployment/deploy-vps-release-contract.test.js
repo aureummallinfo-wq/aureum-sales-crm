@@ -29,20 +29,24 @@ test('VPS deploy accepts only a full SHA and proves an immutable release archive
   assert.match(workflow, /chmod -R a-w "\$release_tree"/);
 });
 
-test('pending migrations require an independent SHA-bound write-freeze acknowledgement', () => {
+test('pending migrations require rehearsal and an independent SHA-bound write-freeze acknowledgement', () => {
   const script = read('scripts/deploy-vps-release.sh');
   const workflow = read('.github/workflows/deploy-production.yml');
   assert.match(script, /expected="writes-paused:\$\{release_sha\}"/);
   const applyMode = script.indexOf('  apply)');
-  for (const status of ['3', '4']) {
-    const branch = script.indexOf(`      ${status})`, applyMode);
-    const arm = script.indexOf('require_write_freeze_ack', branch);
-    assert.notEqual(branch, -1, `status ${status} branch must exist`);
-    assert.notEqual(arm, -1, `status ${status} must require acknowledgement`);
-    const backup = script.indexOf('backup_database', arm);
-    const apply = script.indexOf('run_gate --apply', arm);
-    assert.ok(arm < backup && arm < apply);
-  }
+  const pending = script.indexOf('      3)', applyMode);
+  const missingBaseline = script.indexOf('      4)', pending);
+  const unknownStatus = script.indexOf('      *)', missingBaseline);
+  const branch = script.slice(pending, missingBaseline);
+  assert.ok(pending !== -1 && missingBaseline > pending && unknownStatus > missingBaseline);
+  const rehearsal = branch.indexOf('backup_database "$image_name"');
+  const ack = branch.indexOf('require_write_freeze_ack');
+  const pause = branch.indexOf('stop_current_for_change');
+  const finalBackup = branch.indexOf('backup_database', pause);
+  const migration = branch.indexOf('run_gate --apply');
+  assert.ok(rehearsal < ack && ack < pause && pause < finalBackup && finalBackup < migration);
+  assert.match(script.slice(missingBaseline, unknownStatus), /no migration baseline.*stopped before changing the running container/i);
+  assert.doesNotMatch(script.slice(missingBaseline, unknownStatus), /stop_current_for_change|run_gate --apply/);
   assert.match(workflow, /MAINTENANCE_ACKNOWLEDGEMENT: \$\{\{ vars\.AUREUM_MAINTENANCE_ACKNOWLEDGEMENT \}\}/);
   assert.match(workflow, /expected_ack="writes-paused:\$\{GITHUB_SHA\}"/);
   assert.doesNotMatch(workflow, /MAINTENANCE_ACKNOWLEDGEMENT:.*contains\(/);
@@ -126,37 +130,20 @@ test('rollback is armed immediately before stop and disarmed only after readines
   assert.ok(renameOld < renameNew && renameNew < start && start < ready && ready < disarm);
 });
 
-test('stale rollback cleanup is explicit, stopped-only, and guarded by active readiness and runtime parity', () => {
+test('existing rollback container blocks deployment and successful cutover retains its predecessor', () => {
   const script = read('scripts/deploy-vps-release.sh');
   const workflow = read('.github/workflows/deploy-production.yml');
-  assert.match(script, /clear_stale_previous="\$\{AUREUM_CLEAR_STALE_PREVIOUS:-0\}"/);
-  assert.match(script, /case "\$clear_stale_previous" in 0\|1\)/);
-  assert.match(script, /test "\$clear_stale_previous" = 1 \|\| die "Previous container already exists/);
-  assert.match(script, /State\.Running\}\}' "\$backup_name"\)" = false/);
-  assert.match(script, /State\.Status\}\}' "\$backup_name"\)" = exited/);
-  assert.match(script, /State\.Running\}\}' "\$container_name"\)" = true/);
-  const cleanup = script.indexOf('clear_stale_previous_container()');
-  const activeReady = script.indexOf('curl --fail --silent --show-error --max-time 3 "$health_url"', cleanup);
-  const networkParity = script.indexOf('test "$previous_network" = "$current_network"', cleanup);
-  const bindParity = script.indexOf('test "$previous_binds" = "$current_binds"', cleanup);
-  const mountParity = script.indexOf('test "$previous_mounts" = "$current_mounts"', cleanup);
-  const activeImageCommand = script.indexOf('test "$active_image_cmd" = "$standard_cmd"', cleanup);
-  const previousImageCommand = script.indexOf('test "$previous_image_cmd" = "$standard_cmd"', cleanup);
-  const activeCommand = script.indexOf('assert_reviewed_crm_command "$container_name"', cleanup);
-  const previousCommand = script.indexOf('assert_reviewed_crm_command "$backup_name"', cleanup);
-  const environmentParity = script.indexOf('test "$previous_env" = "$current_env"', cleanup);
-  const remove = script.indexOf('docker rm "$backup_name"', cleanup);
+  const liveRunning = script.indexOf('Existing CRM container must be running before deployment.');
+  const slotCheck = script.indexOf('\nrequire_free_rollback_slot\n', liveRunning);
   const build = script.indexOf('docker build ');
-  assert.ok(cleanup < activeReady && activeReady < networkParity && networkParity < bindParity && bindParity < mountParity && mountParity < activeImageCommand && activeImageCommand < previousImageCommand && previousImageCommand < activeCommand && activeCommand < previousCommand && previousCommand < environmentParity && environmentParity < remove && remove < build);
-  assert.match(script.slice(cleanup, remove), /normalized_runtime_env "\$container_name"/);
-  assert.match(script.slice(cleanup, remove), /normalized_runtime_env "\$backup_name"/);
-  assert.match(script, /\$1 != "PATH" && \$1 != "NODE_VERSION" && \$1 != "YARN_VERSION"/);
-  const liveRunning = script.indexOf("Existing CRM container must be running before deployment.");
-  const cleanupCall = script.indexOf('\nclear_stale_previous_container\n', liveRunning);
-  assert.ok(liveRunning < cleanupCall && cleanupCall < build);
-  assert.doesNotMatch(script.slice(cleanup, build), /docker rm -f "\$backup_name"/);
-  assert.match(workflow, /CLEAR_STALE_PREVIOUS: \$\{\{ contains\(github\.event\.head_commit\.message, '\[clear-stale-rollback\]'\) && '1' \|\| '0' \}\}/);
-  assert.match(workflow, /AUREUM_CLEAR_STALE_PREVIOUS='\$CLEAR_STALE_PREVIOUS'/);
+  const ready = script.lastIndexOf('test "$healthy" = 1');
+  const disarm = script.lastIndexOf('cutover_armed=0');
+  const retained = script.lastIndexOf('Rollback container preserved:');
+  assert.match(script, /require_free_rollback_slot\(\) \{[\s\S]*docker inspect "\$backup_name"[\s\S]*Previous container already exists/);
+  assert.ok(liveRunning < slotCheck && slotCheck < build);
+  assert.ok(ready < disarm && disarm < retained);
+  assert.doesNotMatch(script, /docker rm(?: -f)? "\$backup_name"/);
+  assert.doesNotMatch(workflow, /CLEAR_STALE_PREVIOUS|clear-stale-rollback/);
 });
 
 test('every pre-migration backup must publish exact paths and pass an isolated restore drill', () => {
