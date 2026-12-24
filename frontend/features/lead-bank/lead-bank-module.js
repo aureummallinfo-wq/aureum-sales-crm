@@ -13,7 +13,13 @@
     importLoading: false,
     importError: '',
     preview: null,
-    batches: []
+    batches: [],
+    agents: [],
+    agentsLoading: false,
+    assignmentLoading: false,
+    assignmentCount: '',
+    assignmentAgentId: '',
+    assignmentError: ''
   };
 
   const escape = value => window.AureumUI?.escape
@@ -102,9 +108,31 @@
 
   function renderAdminPanel() {
     if (!isAdmin()) return '';
+    const agentOptions = (state.leadBank.agents || []).map(agent => {
+      const id = agent.id || agent.agentId;
+      const role = String(agent.role || agent.agentRole || '').toLowerCase();
+      if (!id || !['sales_agent', 'sales_manager'].includes(role) || String(agent.status || 'active').toLowerCase() !== 'active') return '';
+      return `<option value="${escape(id)}" ${String(state.leadBank.assignmentAgentId || '') === String(id) ? 'selected' : ''}>${escape(agent.full_name || agent.fullName || agent.name || 'Sales agent')}</option>`;
+    }).join('');
+    const assignmentDisabled = state.leadBank.assignmentLoading || state.leadBank.agentsLoading || !agentOptions;
     return `<details class="card lead-bank-admin-panel">
-      <summary><span><span class="eyebrow">Super Admin</span><strong>Import & publish inventory</strong></span><span class="lead-bank-admin-chevron">⌄</span></summary>
+      <summary><span><span class="eyebrow">Super Admin</span><strong>Lead Bank pipeline</strong></span><span class="lead-bank-admin-chevron">⌄</span></summary>
       <div class="lead-bank-admin-body">
+        <section class="lead-bank-assignment-panel">
+          <div class="lead-bank-assignment-copy">
+            <span class="eyebrow">Controlled allocation</span>
+            <h3>Assign a lead count to one agent</h3>
+            <p>Choose an active sales agent and the number of safe, published Lead Bank members to move into that agent's Assigned Leads. The allocation is atomic and remains separate from Meta Intake.</p>
+          </div>
+          <form class="lead-bank-assignment-form" data-lead-bank-assign-count>
+            <label><span>Sales agent</span><select name="target_agent_id" required ${assignmentDisabled ? 'disabled' : ''}><option value="">${state.leadBank.agentsLoading ? 'Loading agents…' : agentOptions ? 'Select an agent' : 'No active sales agents'}</option>${agentOptions}</select></label>
+            <label><span>Lead count</span><input name="count" type="number" min="1" max="500" inputmode="numeric" value="${escape(state.leadBank.assignmentCount)}" placeholder="e.g. 25" required ${assignmentDisabled ? 'disabled' : ''} /></label>
+            <button type="submit" class="btn btn-gold" ${assignmentDisabled ? 'disabled' : ''}>${state.leadBank.assignmentLoading ? 'Assigning…' : 'Assign leads'}</button>
+          </form>
+          ${state.leadBank.assignmentError ? `<div class="lead-bank-error compact" role="alert">${escape(state.leadBank.assignmentError)}</div>` : ''}
+          <p class="lead-bank-assignment-safety"><strong>Safety:</strong> shared-phone and active-CRM duplicates are skipped; if the requested safe count is not available, nothing is assigned.</p>
+        </section>
+        <div class="lead-bank-import-divider"><span>Inventory management</span></div>
         <div class="lead-bank-import-row">
           <label class="lead-bank-file-picker"><input type="file" accept=".xlsx,.xls" data-lead-bank-file /><span>Select Excel workbook</span><small>${state.leadBank.importFile ? escape(state.leadBank.importFile.name) : 'Member workbook · maximum 10 MB'}</small></label>
           <button type="button" class="btn btn-secondary" data-lead-bank-preview ${!state.leadBank.importFile || state.leadBank.importLoading ? 'disabled' : ''}>Preview import</button>
@@ -139,6 +167,21 @@
     });
   }
 
+  async function loadAgents(force = false) {
+    if (!isAdmin()) return;
+    state.leadBank.agentsLoading = true;
+    try {
+      const result = await apiFetch('/api/agents', { cacheTtl: 15000, force });
+      state.leadBank.agents = (Array.isArray(result.data) ? result.data : [])
+        .filter(agent => ['sales_agent', 'sales_manager'].includes(String(agent.role || '').toLowerCase()))
+        .filter(agent => String(agent.status || 'active').toLowerCase() === 'active');
+    } catch (error) {
+      state.leadBank.assignmentError = error.message;
+    } finally {
+      state.leadBank.agentsLoading = false;
+    }
+  }
+
   async function loadBatches(force = false) {
     if (!isAdmin()) return;
     try {
@@ -150,7 +193,7 @@
   }
 
   async function loadLeadBank(force = false) {
-    if (isAdmin()) await loadBatches(force);
+    if (isAdmin()) await Promise.all([loadBatches(force), loadAgents(force)]);
     if (state.screen === 'lead-bank') render();
   }
 
@@ -176,7 +219,36 @@
     }
   }
 
-  document.addEventListener('submit', event => {
+  document.addEventListener('submit', async event => {
+    const assignmentForm = event.target.closest?.('[data-lead-bank-assign-count]');
+    if (assignmentForm) {
+      event.preventDefault();
+      const data = Object.fromEntries(new FormData(assignmentForm).entries());
+      const count = Number(data.count);
+      const agentId = String(data.target_agent_id || '').trim();
+      if (!agentId || !Number.isInteger(count) || count < 1 || count > 500 || state.leadBank.assignmentLoading) return;
+      state.leadBank.assignmentAgentId = agentId;
+      state.leadBank.assignmentCount = String(count);
+      state.leadBank.assignmentLoading = true;
+      state.leadBank.assignmentError = '';
+      render();
+      try {
+        const result = await apiFetch('/api/lead-bank/assign-count', {
+          method: 'POST',
+          body: JSON.stringify({ target_agent_id: agentId, count, idempotency_key: crypto.randomUUID() })
+        });
+        const agent = state.leadBank.agents.find(item => String(item.id || item.agentId) === agentId);
+        const assigned = Number(result?.data?.assignedCount || count);
+        showToast(`${assigned} Lead Bank lead${assigned === 1 ? '' : 's'} assigned to ${agent?.full_name || agent?.fullName || agent?.name || 'the selected agent'}.`);
+        state.leadBank.assignmentCount = '';
+      } catch (error) {
+        state.leadBank.assignmentError = error.message;
+      } finally {
+        state.leadBank.assignmentLoading = false;
+        render();
+      }
+      return;
+    }
     const form = event.target.closest?.('[data-lead-bank-search]');
     if (!form) return;
     event.preventDefault();
