@@ -64,3 +64,28 @@ test('Lead Bank hero keeps inverse heading contrast in the light workspace', () 
   const css = read('frontend/features/lead-bank/lead-bank.css');
   assert.match(css, /html\[data-theme\] \.app-shell \.lead-bank-search-copy h2 \{ color: #fff8eb; \}/);
 });
+
+
+test('Super Admin can allocate an exact Lead Bank count to a selected active agent', () => {
+  const module = read('frontend/features/lead-bank/lead-bank-module.js');
+  const api = read('backend/db/relational-api.js');
+  const migration = read('db/migrations/058_lead_bank_assignment_pipeline.sql');
+  assert.match(module, /Lead Bank pipeline/);
+  assert.match(module, /Assign a lead count to one agent/);
+  assert.match(module, /data-lead-bank-assign-count/);
+  assert.match(module, /\/api\/lead-bank\/assign-count/);
+  assert.match(module, /name="target_agent_id"/);
+  assert.match(module, /name="count"/);
+  assert.match(api, /pathname === '\/api\/lead-bank\/assign-count'/);
+  assert.match(migration, /assign_lead_bank_count/);
+  assert.match(migration, /LEAD_BANK_INSUFFICIENT_SAFE_INVENTORY/);
+  assert.match(migration, /lead_bank_admin_assignment/);
+});
+
+test('Lead Bank allocation panel has responsive controls and safety messaging', () => {
+  const css = read('frontend/features/lead-bank/lead-bank.css');
+  assert.match(css, /\.lead-bank-assignment-panel/);
+  assert.match(css, /\.lead-bank-assignment-form/);
+  assert.match(css, /\.lead-bank-assignment-panel/);
+  assert.match(css, /grid-template-columns: 1fr/);
+});
