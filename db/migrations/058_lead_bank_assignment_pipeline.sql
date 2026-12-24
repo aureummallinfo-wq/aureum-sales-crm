@@ -310,6 +310,14 @@ BEGIN
     AND r.qa_status='ready'
     AND NOT EXISTS (
       SELECT 1
+      FROM crm.leads existing_lead
+      WHERE existing_lead.workspace_id=input_workspace_id
+        AND existing_lead.deleted_at IS NULL
+        AND existing_lead.external_source='lead-bank'
+        AND existing_lead.external_lead_id=r.membership_no
+    )
+    AND NOT EXISTS (
+      SELECT 1
       FROM crm.lead_bank_phones selected_phone
       JOIN crm.lead_bank_phones shared_phone
         ON shared_phone.workspace_id=selected_phone.workspace_id
@@ -350,6 +358,14 @@ BEGIN
     WHERE r.workspace_id=input_workspace_id
       AND r.state='available'
       AND r.qa_status='ready'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM crm.leads existing_lead
+        WHERE existing_lead.workspace_id=input_workspace_id
+          AND existing_lead.deleted_at IS NULL
+          AND existing_lead.external_source='lead-bank'
+          AND existing_lead.external_lead_id=r.membership_no
+      )
       AND NOT EXISTS (
         SELECT 1
         FROM crm.lead_bank_phones selected_phone
