@@ -295,6 +295,12 @@ BEGIN
   WHERE r.workspace_id=input_workspace_id
     AND r.state='available'
     AND r.qa_status='ready'
+    AND EXISTS (
+      SELECT 1 FROM crm.lead_bank_phones safe_phone
+      WHERE safe_phone.workspace_id=input_workspace_id
+        AND safe_phone.lead_bank_record_id=r.id
+        AND safe_phone.searchable
+    )
     AND NOT EXISTS (
       SELECT 1
       FROM crm.leads existing_lead
@@ -345,6 +351,12 @@ BEGIN
     WHERE r.workspace_id=input_workspace_id
       AND r.state='available'
       AND r.qa_status='ready'
+      AND EXISTS (
+        SELECT 1 FROM crm.lead_bank_phones safe_phone
+        WHERE safe_phone.workspace_id=input_workspace_id
+          AND safe_phone.lead_bank_record_id=r.id
+          AND safe_phone.searchable
+      )
       AND NOT EXISTS (
         SELECT 1
         FROM crm.leads existing_lead
