@@ -46,15 +46,13 @@ BEGIN
   SELECT * INTO actor FROM crm.users
   WHERE id=input_actor_user_id AND workspace_id=input_workspace_id
     AND deleted_at IS NULL AND status='active';
-  IF actor.id IS NULL OR actor.role_key NOT IN ('super_admin','sales_manager') THEN RAISE EXCEPTION 'LEAD_BANK_ASSIGN_FORBIDDEN'; END IF;
+  IF actor.id IS NULL OR actor.role_key <> 'super_admin' THEN RAISE EXCEPTION 'LEAD_BANK_ASSIGN_FORBIDDEN'; END IF;
   SELECT * INTO target_agent FROM crm.users
   WHERE id=input_target_agent_id AND workspace_id=input_workspace_id
     AND deleted_at IS NULL AND status='active'
-    AND role_key IN ('sales_agent','sales_manager');
+    AND role_key='sales_agent';
   IF target_agent.id IS NULL THEN RAISE EXCEPTION 'LEAD_BANK_TARGET_AGENT_REQUIRED'; END IF;
-  IF actor.role_key='sales_manager' AND (actor.team_id IS NULL OR target_agent.team_id IS DISTINCT FROM actor.team_id) THEN
-    RAISE EXCEPTION 'LEAD_BANK_TARGET_AGENT_FORBIDDEN';
-  END IF;
+  IF target_agent.team_id IS NULL THEN RAISE EXCEPTION 'LEAD_BANK_AGENT_TEAM_REQUIRED'; END IF;
 
   INSERT INTO crm.lead_bank_claim_receipts(workspace_id,lead_bank_record_id,actor_user_id,idempotency_key,request_hash)
   VALUES(input_workspace_id,input_record_id,input_actor_user_id,btrim(input_idempotency_key),request_hash_value)
@@ -73,16 +71,7 @@ BEGIN
   FOR UPDATE;
   IF bank_record.id IS NULL THEN RAISE EXCEPTION 'LEAD_BANK_RECORD_NOT_FOUND'; END IF;
 
-  IF bank_record.state='claimed' THEN
-    IF bank_record.claimed_by=input_target_agent_id AND bank_record.crm_lead_id IS NOT NULL THEN
-      UPDATE crm.lead_bank_claim_receipts
-      SET status='completed',resulting_lead_id=bank_record.crm_lead_id,
-          response=jsonb_build_object('lead_id',bank_record.crm_lead_id,'replayed',true),completed_at=now()
-      WHERE id=receipt.id;
-      RETURN bank_record.crm_lead_id;
-    END IF;
-    RAISE EXCEPTION 'LEAD_BANK_ALREADY_CLAIMED';
-  END IF;
+  IF bank_record.state='claimed' THEN RAISE EXCEPTION 'LEAD_BANK_ALREADY_CLAIMED'; END IF;
 
   IF bank_record.state <> 'available' OR bank_record.qa_status <> 'ready' THEN
     RAISE EXCEPTION 'LEAD_BANK_RECORD_NOT_AVAILABLE';
@@ -268,18 +257,16 @@ BEGIN
   SELECT * INTO actor FROM crm.users
   WHERE id=input_actor_user_id AND workspace_id=input_workspace_id
     AND deleted_at IS NULL AND status='active';
-  IF actor.id IS NULL OR actor.role_key NOT IN ('super_admin','sales_manager') THEN
+  IF actor.id IS NULL OR actor.role_key <> 'super_admin' THEN
     RAISE EXCEPTION 'LEAD_BANK_ASSIGN_FORBIDDEN';
   END IF;
 
   SELECT * INTO target_agent FROM crm.users
   WHERE id=input_target_agent_id AND workspace_id=input_workspace_id
     AND deleted_at IS NULL AND status='active'
-    AND role_key IN ('sales_agent','sales_manager');
+    AND role_key='sales_agent';
   IF target_agent.id IS NULL THEN RAISE EXCEPTION 'LEAD_BANK_TARGET_AGENT_REQUIRED'; END IF;
-  IF actor.role_key='sales_manager' AND (actor.team_id IS NULL OR target_agent.team_id IS DISTINCT FROM actor.team_id) THEN
-    RAISE EXCEPTION 'LEAD_BANK_TARGET_AGENT_FORBIDDEN';
-  END IF;
+  IF target_agent.team_id IS NULL THEN RAISE EXCEPTION 'LEAD_BANK_AGENT_TEAM_REQUIRED'; END IF;
 
   INSERT INTO crm.lead_bank_assignment_batches(
     workspace_id,actor_user_id,target_agent_id,idempotency_key,requested_count
