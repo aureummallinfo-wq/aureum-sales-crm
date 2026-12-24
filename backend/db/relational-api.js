@@ -775,6 +775,34 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       }
     }
 
+    if (pathname === '/api/lead-bank/assign-count' && req.method === 'POST') {
+      if (!strictRole(user, ['super_admin', 'sales_manager'], res, 'lead-bank')) return true;
+      if (typeof repository.assignLeadBankCount !== 'function') return json(res, 503, { error: 'Lead Bank count assignment is unavailable.' });
+      const body = await readBody(req);
+      const targetAgentId = safeText(body.target_agent_id || body.targetAgentId || body.agent_id || body.agentId, 120);
+      const count = Number(body.count ?? body.lead_count ?? body.leadCount);
+      const idempotencyKey = safeText(body.idempotency_key || body.idempotencyKey, 128);
+      if (!targetAgentId || !Number.isInteger(count) || count < 1 || count > 500) {
+        return json(res, 422, { code: 'LEAD_BANK_ASSIGNMENT_INPUT_INVALID', error: 'Choose an active sales agent and a lead count between 1 and 500.' });
+      }
+      if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
+        return json(res, 422, { code: 'LEAD_BANK_IDEMPOTENCY_REQUIRED', error: 'A valid assignment idempotency key is required.' });
+      }
+      try {
+        const result = await repository.assignLeadBankCount(workspaceId, user, { targetAgentId, count, idempotencyKey });
+        return result ? json(res, 201, { data: result, openUrl: '/leads' }) : json(res, 409, { code: 'LEAD_BANK_ASSIGNMENT_FAILED', error: 'The requested Lead Bank allocation could not be completed.' });
+      } catch (error) {
+        const message = String(error.message || '');
+        if (/INSUFFICIENT_SAFE_INVENTORY/.test(message)) return json(res, 409, { code: 'LEAD_BANK_INSUFFICIENT_SAFE_INVENTORY', error: 'There are not enough safe Lead Bank members available for that count.' });
+        if (/ASSIGNMENT_LOCK_CONFLICT/.test(message)) return json(res, 409, { code: 'LEAD_BANK_ASSIGNMENT_LOCK_CONFLICT', error: 'Inventory changed while assigning. No partial allocation was kept; try the same count again.' });
+        if (/IDEMPOTENCY_CONFLICT/.test(message)) return json(res, 409, { code: 'LEAD_BANK_IDEMPOTENCY_CONFLICT', error: 'That assignment request key was already used with different values.' });
+        if (/ASSIGN_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_ASSIGN_FORBIDDEN', error: 'You do not have permission to allocate Lead Bank members.' });
+        if (/TARGET_AGENT_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_TARGET_AGENT_FORBIDDEN', error: 'That sales agent is outside your permitted team.' });
+        if (/TARGET_AGENT_REQUIRED|ASSIGNMENT_COUNT_INVALID|IDEMPOTENCY/.test(message)) return json(res, 422, { code: 'LEAD_BANK_ASSIGNMENT_INPUT_INVALID', error: 'Choose an active sales agent and a lead count between 1 and 500.' });
+        throw error;
+      }
+    }
+
     if (req.method === 'GET' && (pathname === '/api/leads' || pathname === '/api/leads/my')) {
       const requestedScreen = pathname.endsWith('/my') ? 'my-leads' : 'leads';
       if (!role(user, pathname.endsWith('/my') ? ['super_admin', 'sales_manager', 'sales_agent'] : ['super_admin', 'sales_manager', 'project_manager'], res, requestedScreen)) return true;
