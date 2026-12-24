@@ -3,7 +3,7 @@ const CRM_ROLES = Object.freeze(['super_admin', 'sales_manager', 'sales_agent', 
 // person.  Administration screens deliberately stay outside this list: a
 // screen switch must never silently grant account-management authority.
 const HR_ACCESS_CONTROLLED_SCREENS = Object.freeze([
-  'hr-overview', 'hr-employees', 'hr-roster', 'hr-attendance', 'hr-corrections',
+  'hr-overview', 'hr-approvals', 'hr-onboarding', 'hr-offboarding', 'hr-audit', 'hr-compliance', 'hr-assets', 'hr-employees', 'hr-roster', 'hr-attendance', 'hr-corrections',
   'hr-overtime', 'hr-shift-swaps', 'hr-leave', 'hr-leave-quotas', 'hr-payroll',
   'hr-reports', 'hr-devices'
 ]);
@@ -81,9 +81,6 @@ function defaultScreenAccess(role) {
 function effectiveScreenAccess(user) {
   const role = normalizedRole(user?.role);
   if (!isKnownRole(role)) return [];
-  // Super Admin access is intrinsic and cannot be reduced through a user
-  // record. This prevents an accidental lockout of the workspace owner.
-  if (role === 'super_admin') return defaultScreenAccess(role);
   const custom = normalizeScreenAccessForRole(user?.screen_access ?? user?.screenAccess, role);
   const retired = new Set(RETIRED_SCREENS_BY_ROLE[role] || []);
   const selected = custom === null ? defaultScreenAccess(role) : custom;
@@ -123,23 +120,44 @@ function hrScreenForApiPath(pathname) {
   if (path !== '/api/hr' && !path.startsWith('/api/hr/')) return null;
   // Decode exactly as the HR handler does; an encoded resource must not
   // bypass its screen check. Unknown or malformed paths fail closed.
+  // Compensation proposals are initiated and reviewed within Payroll.  Keep
+  // this narrow employee subresource behind Payroll even though its URL also
+  // carries an employee identifier.
+  // Decode exactly as the HR handler does; malformed or encoded paths must
+  // not bypass the explicit screen check.
+  const rawSegments = path.split('/').filter(Boolean);
   let resource;
-  try { resource = decodeURIComponent(path.split('/').filter(Boolean)[2] || 'overview'); }
-  catch { return null; }
+  let employeeAction;
+  try {
+    resource = decodeURIComponent(rawSegments[2] || 'overview');
+    employeeAction = decodeURIComponent(rawSegments[4] || '');
+  } catch { return null; }
+  if (resource === 'employees' && rawSegments.length === 5 && employeeAction === 'compensation') return 'hr-payroll';
   const map = {
     overview: 'hr-overview',
+    approvals: 'hr-approvals',
+    onboarding: 'hr-onboarding',
+    offboarding: 'hr-offboarding',
+    audit: 'hr-audit',
+    compliance: 'hr-compliance',
+    assets: 'hr-assets',
+    'asset-assignments': 'hr-assets',
     employees: 'hr-employees',
+    'employee-directory': 'hr-employees',
     shifts: 'hr-roster',
     roster: 'hr-roster',
     attendance: 'hr-attendance',
     punches: 'hr-attendance',
     corrections: 'hr-corrections',
+    'attendance-adjustments': 'hr-corrections',
     overtime: 'hr-overtime',
     'shift-swaps': 'hr-shift-swaps',
     leaves: 'hr-leave',
+    'leave-policy': 'hr-leave',
     holidays: 'hr-leave',
     'leave-quotas': 'hr-leave-quotas',
     payroll: 'hr-payroll',
+    'payroll-adjustments': 'hr-payroll',
     reports: 'hr-reports',
     devices: 'hr-devices',
     'unmatched-pins': 'hr-devices'
@@ -152,6 +170,10 @@ function canAccessOperationalRequest(user, pathname, method) {
     const screen = hrScreenForApiPath(path);
     return Boolean(screen && canAccessScreen(user, screen));
   }
+  // Existing CRM accounts created before per-user screen selection do not
+  // have a screen_access value.  Preserve their established operational
+  // access and leave endpoint-specific role/scope checks in charge until a
+  // selection is explicitly saved for that account.
   if (normalizeScreenAccess(user?.screen_access ?? user?.screenAccess) === null) return true;
   const screens = operationalScreensForPath(pathname, method);
   return !screens.length || screens.some(screen => canAccessScreen(user, screen));

@@ -89,7 +89,33 @@ const REQUIRED_OBJECTS = [
   ['050_hr_payroll.sql', 'table', 'crm.hr_overtime'],
   ['050_hr_payroll.sql', 'table', 'crm.hr_shift_swaps'],
   ['050_hr_payroll.sql', 'table', 'crm.hr_payroll_periods'],
-  ['050_hr_payroll.sql', 'table', 'crm.hr_payslips']
+  ['050_hr_payroll.sql', 'table', 'crm.hr_payslips'],
+  ['055_hr_assets_handover.sql', 'table', 'crm.hr_assets'],
+  ['055_hr_assets_handover.sql', 'table', 'crm.hr_asset_assignments'],
+  ['055_hr_assets_handover.sql', 'index', 'crm.idx_hr_assets_workspace_asset_tag_ci'],
+  ['055_hr_assets_handover.sql', 'index', 'crm.idx_hr_asset_assignments_one_active_asset'],
+  ['055_hr_assets_handover.sql', 'function', 'crm.guard_hr_asset_assignment_history()'],
+  ['056_hr_effective_employee_lifecycle.sql', 'table', 'crm.hr_employment_episodes'],
+  ['056_hr_effective_employee_lifecycle.sql', 'table', 'crm.hr_employee_job_history'],
+  ['056_hr_effective_employee_lifecycle.sql', 'table', 'crm.hr_employee_pin_history'],
+  ['056_hr_effective_employee_lifecycle.sql', 'table', 'crm.hr_employee_compensation_history'],
+  ['056_hr_effective_employee_lifecycle.sql', 'index', 'crm.idx_hr_employment_episodes_one_open'],
+  ['056_hr_effective_employee_lifecycle.sql', 'index', 'crm.idx_hr_employee_compensation_open_effective'],
+  ['056_hr_effective_employee_lifecycle.sql', 'function', 'crm.validate_hr_employee_pin_history()'],
+  ['056_hr_effective_employee_lifecycle.sql', 'function', 'crm.guard_hr_employee_compensation_history()'],
+  ['057_hr_attendance_accounting_integrity.sql', 'table', 'crm.hr_leave_policies'],
+  ['057_hr_attendance_accounting_integrity.sql', 'table', 'crm.hr_leave_day_charges'],
+  ['057_hr_attendance_accounting_integrity.sql', 'table', 'crm.hr_payroll_adjustment_requests'],
+  ['057_hr_attendance_accounting_integrity.sql', 'table', 'crm.hr_overtime_payroll_allocations'],
+  ['057_hr_attendance_accounting_integrity.sql', 'index', 'crm.idx_hr_corrections_revision'],
+  ['057_hr_attendance_accounting_integrity.sql', 'index', 'crm.idx_hr_leave_day_charges_employee_date'],
+  ['057_hr_attendance_accounting_integrity.sql', 'index', 'crm.idx_hr_payroll_adjustment_requests_queue'],
+  ['057_hr_attendance_accounting_integrity.sql', 'index', 'crm.idx_hr_overtime_payroll_allocations_period'],
+  ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_correction_history()'],
+  ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_leave_day_charge()'],
+  ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_payroll_adjustment_request()'],
+  ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_overtime_payroll_allocation()'],
+  ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_overtime_paid_state()']
 ];
 const REQUIRED_INVARIANTS = [
   {
@@ -314,7 +340,7 @@ async function checkObjects(client, through = '') {
     if (through && source.slice(0, 3) > through) continue;
     let present;
     if (kind === 'column') present = (await client.query("SELECT 1 FROM information_schema.columns WHERE table_schema='crm' AND table_name=$1 AND column_name=$2", [name, column])).rows.length > 0;
-    else if (kind === 'table') present = (await client.query('SELECT to_regclass($1) IS NOT NULL AS present', [name])).rows[0].present;
+    else if (kind === 'table' || kind === 'index') present = (await client.query('SELECT to_regclass($1) IS NOT NULL AS present', [name])).rows[0].present;
     else present = (await client.query('SELECT to_regprocedure($1) IS NOT NULL AS present', [name])).rows[0].present;
     if (!present) missing.push(`${kind} ${column ? `crm.${name}.${column}` : name} (from ${source})`);
   }
