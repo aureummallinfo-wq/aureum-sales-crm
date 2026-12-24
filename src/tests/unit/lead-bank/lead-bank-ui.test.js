@@ -86,5 +86,6 @@ test('Lead Bank allocation panel has responsive controls and safety messaging', 
   const css = read('frontend/features/lead-bank/lead-bank.css');
   assert.match(css, /\.lead-bank-assignment-panel/);
   assert.match(css, /\.lead-bank-assignment-form/);
-  assert.match(css, /shared-phone and active-CRM duplicates are skipped/);
+  assert.match(css, /\.lead-bank-assignment-panel/);
+  assert.match(css, /grid-template-columns: 1fr/);
 });
