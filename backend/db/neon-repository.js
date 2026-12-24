@@ -4225,37 +4225,13 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     return leadId ? getLead(workspace, leadId) : null;
   }
 
-  async function assignLeadBankRecord(workspace, actor, input = {}) {
-    const actorId = await resolveUserId(workspace, actor?.id);
-    const targetAgentId = await resolveUserId(workspace, input.targetAgentId || input.target_agent_id);
-    if (!actorId) throw new Error('LEAD_BANK_ASSIGN_FORBIDDEN');
-    if (!targetAgentId) throw new Error('LEAD_BANK_TARGET_AGENT_REQUIRED');
-    const requestPayload = {
-      recordId: String(input.recordId),
-      targetAgentId: String(targetAgentId),
-      expectedVersion: input.expectedVersion ?? null,
-      matchedPhoneE164: input.matchedPhoneE164 || null,
-      allowSharedPhone: Boolean(input.allowSharedPhone)
-    };
-    const rows = await sql.query(
-      `SELECT crm.assign_lead_bank_record($1,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7,$8,$9) AS lead_id`,
-      [
-        workspace, String(input.recordId), actorId, targetAgentId, input.idempotencyKey,
-        crypto.createHash('sha256').update(JSON.stringify(requestPayload)).digest('hex'),
-        input.expectedVersion ?? null, input.matchedPhoneE164 || null, Boolean(input.allowSharedPhone)
-      ],
-    );
-    const leadId = rows[0]?.lead_id;
-    return leadId ? getLead(workspace, leadId) : null;
-  }
-
   async function assignLeadBankCount(workspace, actor, input = {}) {
     const actorId = await resolveUserId(workspace, actor?.id);
     const targetAgentId = await resolveUserId(workspace, input.targetAgentId || input.target_agent_id);
     const count = Number(input.count);
     if (!actorId) throw new Error('LEAD_BANK_ASSIGN_FORBIDDEN');
     if (!targetAgentId) throw new Error('LEAD_BANK_TARGET_AGENT_REQUIRED');
-    if (!Number.isInteger(count) || count < 1 || count > 500) throw new Error('LEAD_BANK_ASSIGNMENT_COUNT_INVALID');
+    if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('LEAD_BANK_ASSIGNMENT_COUNT_INVALID');
     const rows = await sql.query(
       `SELECT crm.assign_lead_bank_count($1,$2::uuid,$3::uuid,$4,$5) AS result`,
       [workspace, actorId, targetAgentId, count, input.idempotencyKey],
@@ -4384,7 +4360,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     });
   }
 
-  return { loadKpiFacts: kpiRepository.loadFacts, listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, getFollowUpLeadSourceContext, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listLeadFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, saveFollowUpTaskCentre, saveFirstTaskCentre, createFollowUpEvidence, createInitialTaskEvidence, getFollowUpEvidence, claimExpiredFollowUpEvidence, purgeDeletedFollowUpEvidence, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, createLeadBankImportBatch, listLeadBankImportBatches, publishLeadBankBatch, searchLeadBank, claimLeadBankRecord, assignLeadBankRecord, assignLeadBankCount, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
+  return { loadKpiFacts: kpiRepository.loadFacts, listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, getFollowUpLeadSourceContext, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listLeadFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, saveFollowUpTaskCentre, saveFirstTaskCentre, createFollowUpEvidence, createInitialTaskEvidence, getFollowUpEvidence, claimExpiredFollowUpEvidence, purgeDeletedFollowUpEvidence, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, createLeadBankImportBatch, listLeadBankImportBatches, publishLeadBankBatch, searchLeadBank, claimLeadBankRecord, assignLeadBankCount, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
 }
 
 async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query = {}) {
