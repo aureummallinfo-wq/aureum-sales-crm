@@ -19,8 +19,22 @@
     assignmentLoading: false,
     assignmentCount: '',
     assignmentAgentId: '',
-    assignmentError: ''
+    assignmentError: '',
+    adminPanelOpen: false,
+    assignmentRequest: null
   };
+
+  const pendingAssignmentKey = 'aureum:lead-bank:pending-assignment';
+  try {
+    const pending = JSON.parse(sessionStorage.getItem(pendingAssignmentKey) || 'null');
+    if (pending && typeof pending.agentId === 'string' && Number.isInteger(pending.count)
+        && /^[A-Za-z0-9._:-]{8,128}$/.test(String(pending.key || ''))) {
+      state.leadBank.assignmentRequest = pending;
+      state.leadBank.assignmentAgentId = pending.agentId;
+      state.leadBank.assignmentCount = String(pending.count);
+      state.leadBank.adminPanelOpen = true;
+    }
+  } catch { sessionStorage.removeItem(pendingAssignmentKey); }
 
   const escape = value => window.AureumUI?.escape
     ? window.AureumUI.escape(String(value ?? ''))
@@ -111,11 +125,11 @@
     const agentOptions = (state.leadBank.agents || []).map(agent => {
       const id = agent.id || agent.agentId;
       const role = String(agent.role || agent.agentRole || '').toLowerCase();
-      if (!id || !['sales_agent', 'sales_manager'].includes(role) || String(agent.status || 'active').toLowerCase() !== 'active') return '';
+      if (!id || !['sales_agent'].includes(role) || String(agent.status || 'active').toLowerCase() !== 'active' || !agent.teamId) return '';
       return `<option value="${escape(id)}" ${String(state.leadBank.assignmentAgentId || '') === String(id) ? 'selected' : ''}>${escape(agent.full_name || agent.fullName || agent.name || 'Sales agent')}</option>`;
     }).join('');
     const assignmentDisabled = state.leadBank.assignmentLoading || state.leadBank.agentsLoading || !agentOptions;
-    return `<details class="card lead-bank-admin-panel">
+    return `<details class="card lead-bank-admin-panel" data-lead-bank-admin-panel ${state.leadBank.adminPanelOpen ? 'open' : ''}>
       <summary><span><span class="eyebrow">Super Admin</span><strong>Lead Bank pipeline</strong></span><span class="lead-bank-admin-chevron">⌄</span></summary>
       <div class="lead-bank-admin-body">
         <section class="lead-bank-assignment-panel">
@@ -126,7 +140,7 @@
           </div>
           <form class="lead-bank-assignment-form" data-lead-bank-assign-count>
             <label><span>Sales agent</span><select name="target_agent_id" required ${assignmentDisabled ? 'disabled' : ''}><option value="">${state.leadBank.agentsLoading ? 'Loading agents…' : agentOptions ? 'Select an agent' : 'No active sales agents'}</option>${agentOptions}</select></label>
-            <label><span>Lead count</span><input name="count" type="number" min="1" max="500" inputmode="numeric" value="${escape(state.leadBank.assignmentCount)}" placeholder="e.g. 25" required ${assignmentDisabled ? 'disabled' : ''} /></label>
+            <label><span>Lead count</span><input name="count" type="number" min="1" max="50" inputmode="numeric" value="${escape(state.leadBank.assignmentCount)}" placeholder="e.g. 25" required ${assignmentDisabled ? 'disabled' : ''} /></label>
             <button type="submit" class="btn btn-gold" ${assignmentDisabled ? 'disabled' : ''}>${state.leadBank.assignmentLoading ? 'Assigning…' : 'Assign leads'}</button>
           </form>
           ${state.leadBank.assignmentError ? `<div class="lead-bank-error compact" role="alert">${escape(state.leadBank.assignmentError)}</div>` : ''}
@@ -173,8 +187,8 @@
     try {
       const result = await apiFetch('/api/agents', { cacheTtl: 15000, force });
       state.leadBank.agents = (Array.isArray(result.data) ? result.data : [])
-        .filter(agent => ['sales_agent', 'sales_manager'].includes(String(agent.role || '').toLowerCase()))
-        .filter(agent => String(agent.status || 'active').toLowerCase() === 'active');
+        .filter(agent => String(agent.role || '').toLowerCase() === 'sales_agent')
+        .filter(agent => String(agent.status || 'active').toLowerCase() === 'active' && Boolean(agent.teamId));
     } catch (error) {
       state.leadBank.assignmentError = error.message;
     } finally {
@@ -226,21 +240,29 @@
       const data = Object.fromEntries(new FormData(assignmentForm).entries());
       const count = Number(data.count);
       const agentId = String(data.target_agent_id || '').trim();
-      if (!agentId || !Number.isInteger(count) || count < 1 || count > 500 || state.leadBank.assignmentLoading) return;
+      if (!agentId || !Number.isInteger(count) || count < 1 || count > 50 || state.leadBank.assignmentLoading) return;
       state.leadBank.assignmentAgentId = agentId;
       state.leadBank.assignmentCount = String(count);
+      state.leadBank.adminPanelOpen = true;
+      const previous = state.leadBank.assignmentRequest;
+      const request = previous?.agentId === agentId && previous?.count === count
+        ? previous : { agentId, count, key: crypto.randomUUID() };
+      state.leadBank.assignmentRequest = request;
+      sessionStorage.setItem(pendingAssignmentKey, JSON.stringify(request));
       state.leadBank.assignmentLoading = true;
       state.leadBank.assignmentError = '';
       render();
       try {
         const result = await apiFetch('/api/lead-bank/assign-count', {
           method: 'POST',
-          body: JSON.stringify({ target_agent_id: agentId, count, idempotency_key: crypto.randomUUID() })
+          body: JSON.stringify({ target_agent_id: agentId, count, idempotency_key: request.key })
         });
         const agent = state.leadBank.agents.find(item => String(item.id || item.agentId) === agentId);
         const assigned = Number(result?.data?.assignedCount || count);
         showToast(`${assigned} Lead Bank lead${assigned === 1 ? '' : 's'} assigned to ${agent?.full_name || agent?.fullName || agent?.name || 'the selected agent'}.`);
         state.leadBank.assignmentCount = '';
+        state.leadBank.assignmentRequest = null;
+        sessionStorage.removeItem(pendingAssignmentKey);
       } catch (error) {
         state.leadBank.assignmentError = error.message;
       } finally {
@@ -255,6 +277,12 @@
     const data = Object.fromEntries(new FormData(form).entries());
     searchLeadBank(data.q, data.society);
   });
+
+  document.addEventListener('toggle', event => {
+    if (event.target.matches?.('[data-lead-bank-admin-panel]')) {
+      state.leadBank.adminPanelOpen = event.target.open;
+    }
+  }, true);
 
   document.addEventListener('change', async event => {
     const fileInput = event.target.closest?.('[data-lead-bank-file]');
