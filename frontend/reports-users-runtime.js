@@ -920,6 +920,10 @@ const USER_SCREEN_OPTIONS = [
 ];
 const HR_SCREEN_OPTIONS = [
   ['hr-overview', 'HR Overview', 'Attendance summary and device status'],
+  ['hr-approvals', 'Approval Inbox', 'Pending leave, overtime, and terminal decisions'],
+  ['hr-onboarding', 'Onboarding Readiness', 'Employee setup gaps across CRM, attendance, payroll, and leave'],
+  ['hr-offboarding', 'Offboarding Control', 'Inactive employee exit controls across CRM, biometrics, roster, and payroll'],
+  ['hr-audit', 'HR Audit Trail', 'Immutable record of sensitive HR decisions and workforce changes'],
   ['hr-employees', 'Employees', 'Employee records, PINs, and employment details'],
   ['hr-roster', 'Roster', 'Weekly shifts and employee schedules'],
   ['hr-attendance', 'Attendance', 'Daily punches and attendance status'],
