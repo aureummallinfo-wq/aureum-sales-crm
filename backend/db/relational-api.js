@@ -688,8 +688,9 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         sharedPhoneCount: result.sharedPhoneCount,
         existingCrmContact: Boolean(result.existingCrmContact),
         claimEligible: Boolean(result.claimEligible && user.role === 'sales_agent'),
+        assignEligible: Boolean(result.claimEligible && ['super_admin', 'sales_manager'].includes(user.role)),
         ownLeadId: result.ownLeadId,
-        claimToken: result.claimEligible && user.role === 'sales_agent' ? createLeadBankClaimToken(result) : null
+        claimToken: result.claimEligible && ['sales_agent', 'super_admin', 'sales_manager'].includes(user.role) ? createLeadBankClaimToken(result) : null
       }));
       return json(res, 200, { data, matchType: membershipNo ? 'membership' : 'phone' });
     }
@@ -727,6 +728,49 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         if (/RECORD_NOT_FOUND/.test(message)) return json(res, 404, { code: 'LEAD_BANK_RECORD_NOT_FOUND', error: 'Lead Bank member was not found.' });
         if (/CLAIM_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_CLAIM_FORBIDDEN', error: 'Only Sales Agents can assign Lead Bank members to themselves.' });
         if (/AGENT_TEAM_REQUIRED|IDEMPOTENCY/.test(message)) return json(res, 422, { code: 'LEAD_BANK_CLAIM_INVALID', error: 'Your account or claim request is incomplete.' });
+        throw error;
+      }
+    }
+
+    const leadBankAssignment = pathname.match(/^\/api\/lead-bank\/([^/]+)\/assign$/);
+    if (leadBankAssignment && req.method === 'POST') {
+      if (!strictRole(user, ['super_admin', 'sales_manager'], res, 'lead-bank')) return true;
+      if (typeof repository.assignLeadBankRecord !== 'function') return json(res, 503, { error: 'Lead Bank assignment is unavailable.' });
+      const body = await readBody(req);
+      const authorization = verifyLeadBankClaimToken(body.assignment_token || body.assignmentToken || body.claim_token || body.claimToken);
+      if (!authorization || authorization.recordId !== leadBankAssignment[1]) {
+        return json(res, 409, { code: 'LEAD_BANK_SEARCH_EXPIRED', error: 'This Lead Bank result is stale. Search again before assigning it.' });
+      }
+      const targetAgentId = safeText(body.target_agent_id || body.targetAgentId || body.agent_id || body.agentId, 120);
+      if (!targetAgentId) {
+        return json(res, 422, { code: 'LEAD_BANK_TARGET_AGENT_REQUIRED', error: 'Choose an active sales agent before assigning this member.' });
+      }
+      const idempotencyKey = safeText(body.idempotency_key || body.idempotencyKey, 128);
+      if (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey)) {
+        return json(res, 422, { code: 'LEAD_BANK_IDEMPOTENCY_REQUIRED', error: 'A valid assignment idempotency key is required.' });
+      }
+      if (authorization.sharedPhone && body.confirm_shared_phone !== true && body.confirmSharedPhone !== true) {
+        return json(res, 409, { code: 'LEAD_BANK_SHARED_PHONE_CONFIRMATION_REQUIRED', error: 'This number belongs to multiple Lead Bank members. Confirm the selected member before assigning.' });
+      }
+      try {
+        const lead = await repository.assignLeadBankRecord(workspaceId, user, {
+          recordId: authorization.recordId,
+          targetAgentId,
+          expectedVersion: Number(authorization.version),
+          matchedPhoneE164: authorization.matchedPhoneE164 || null,
+          allowSharedPhone: Boolean(authorization.sharedPhone && (body.confirm_shared_phone === true || body.confirmSharedPhone === true)),
+          idempotencyKey
+        });
+        return lead ? json(res, 201, { data: leadView(lead), openUrl: '/leads' }) : json(res, 409, { code: 'LEAD_BANK_ASSIGN_FAILED', error: 'Lead Bank member could not be assigned.' });
+      } catch (error) {
+        const message = String(error.message || '');
+        if (/ALREADY_CLAIMED|STALE_VERSION|RECORD_NOT_AVAILABLE/.test(message)) return json(res, 409, { code: 'LEAD_BANK_ASSIGN_CONFLICT', error: 'This Lead Bank member is no longer available. Search again.' });
+        if (/SHARED_PHONE_CONFIRMATION_REQUIRED/.test(message)) return json(res, 409, { code: 'LEAD_BANK_SHARED_PHONE_CONFIRMATION_REQUIRED', error: 'Confirm the selected member before assigning this shared number.' });
+        if (/EXISTING_CRM_LEAD/.test(message)) return json(res, 409, { code: 'DUPLICATE_CONTACT', error: 'This member already exists in the active CRM.' });
+        if (/RECORD_NOT_FOUND/.test(message)) return json(res, 404, { code: 'LEAD_BANK_RECORD_NOT_FOUND', error: 'Lead Bank member was not found.' });
+        if (/ASSIGN_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_ASSIGN_FORBIDDEN', error: 'You do not have permission to assign Lead Bank members.' });
+        if (/TARGET_AGENT_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_TARGET_AGENT_FORBIDDEN', error: 'That sales agent is outside your permitted team.' });
+        if (/TARGET_AGENT_REQUIRED|AGENT_TEAM_REQUIRED|IDEMPOTENCY/.test(message)) return json(res, 422, { code: 'LEAD_BANK_ASSIGN_INVALID', error: 'Choose an active sales agent and submit the assignment again.' });
         throw error;
       }
     }
