@@ -756,7 +756,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         if (/IDEMPOTENCY_CONFLICT/.test(message)) return json(res, 409, { code: 'LEAD_BANK_IDEMPOTENCY_CONFLICT', error: 'That assignment request key was already used with different values.' });
         if (/ASSIGN_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_ASSIGN_FORBIDDEN', error: 'You do not have permission to allocate Lead Bank members.' });
         if (/TARGET_AGENT_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_TARGET_AGENT_FORBIDDEN', error: 'That sales agent is outside your permitted team.' });
-        if (/TARGET_AGENT_REQUIRED|ASSIGNMENT_COUNT_INVALID|IDEMPOTENCY/.test(message)) return json(res, 422, { code: 'LEAD_BANK_ASSIGNMENT_INPUT_INVALID', error: 'Choose an active sales agent and a lead count between 1 and 50.' });
+        if (/TARGET_AGENT_REQUIRED|AGENT_TEAM_REQUIRED|ASSIGNMENT_COUNT_INVALID|IDEMPOTENCY/.test(message)) return json(res, 422, { code: 'LEAD_BANK_ASSIGNMENT_INPUT_INVALID', error: 'Choose an active sales agent and a lead count between 1 and 50.' });
         throw error;
       }
     }
