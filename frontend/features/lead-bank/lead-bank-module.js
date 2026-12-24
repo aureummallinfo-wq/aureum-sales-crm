@@ -245,8 +245,14 @@
       state.leadBank.assignmentCount = String(count);
       state.leadBank.adminPanelOpen = true;
       const previous = state.leadBank.assignmentRequest;
-      const request = previous?.agentId === agentId && previous?.count === count
-        ? previous : { agentId, count, key: crypto.randomUUID() };
+      if (previous && (previous.agentId !== agentId || previous.count !== count)) {
+        state.leadBank.assignmentAgentId = previous.agentId;
+        state.leadBank.assignmentCount = String(previous.count);
+        state.leadBank.assignmentError = 'The previous allocation outcome is unconfirmed. Retry that agent and count first.';
+        render();
+        return;
+      }
+      const request = previous || { agentId, count, key: crypto.randomUUID() };
       state.leadBank.assignmentRequest = request;
       sessionStorage.setItem(pendingAssignmentKey, JSON.stringify(request));
       state.leadBank.assignmentLoading = true;
@@ -265,6 +271,10 @@
         sessionStorage.removeItem(pendingAssignmentKey);
       } catch (error) {
         state.leadBank.assignmentError = error.message;
+        if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+          state.leadBank.assignmentRequest = null;
+          sessionStorage.removeItem(pendingAssignmentKey);
+        }
       } finally {
         state.leadBank.assignmentLoading = false;
         render();
