@@ -133,3 +133,24 @@ html[data-theme="dark"] .lead-bank-import-summary .is-rejected { background: #12
   .lead-bank-review-list > div { grid-template-columns: 1fr; gap: 3px; }
   .lead-bank-import-actions, .lead-bank-batch-row, .lead-bank-batch-actions { align-items: stretch; flex-direction: column; }
 }
+
+
+.lead-bank-assignment-panel { display: grid; gap: 15px; margin-bottom: 18px; padding: 16px; border: 1px solid color-mix(in srgb, var(--gold) 35%, var(--line)); border-radius: 15px; background: color-mix(in srgb, var(--gold-pale) 42%, var(--paper)); }
+.lead-bank-assignment-copy h3 { margin: 4px 0 5px; color: var(--ink); font-size: 17px; }
+.lead-bank-assignment-copy p { max-width: 760px; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+.lead-bank-assignment-form { display: grid; grid-template-columns: minmax(180px, 1fr) 150px auto; gap: 10px; align-items: end; }
+.lead-bank-assignment-form label { display: grid; gap: 6px; color: var(--muted); font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: .05em; }
+.lead-bank-assignment-form select, .lead-bank-assignment-form input { width: 100%; height: 42px; padding: 0 11px; color: var(--ink); border: 1px solid var(--line); border-radius: 10px; background: var(--paper); outline: none; }
+.lead-bank-assignment-form select:focus, .lead-bank-assignment-form input:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(200,169,81,.14); }
+.lead-bank-assignment-form .btn { min-height: 42px; white-space: nowrap; }
+.lead-bank-assignment-safety { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.lead-bank-assignment-safety strong { color: var(--ink); }
+.lead-bank-import-divider { display: flex; align-items: center; gap: 10px; margin: 6px 0 14px; color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; }
+.lead-bank-import-divider::before, .lead-bank-import-divider::after { content: ''; height: 1px; flex: 1; background: var(--line); }
+html[data-theme="dark"] .lead-bank-assignment-panel { background: #121c25; }
+html[data-theme="dark"] .lead-bank-assignment-form select,
+html[data-theme="dark"] .lead-bank-assignment-form input { background: #0d151d; }
+@media (max-width: 620px) {
+  .lead-bank-assignment-form { grid-template-columns: 1fr; }
+  .lead-bank-assignment-form .btn { width: 100%; }
+}
