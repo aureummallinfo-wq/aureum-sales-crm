@@ -794,6 +794,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       } catch (error) {
         const message = String(error.message || '');
         if (/INSUFFICIENT_SAFE_INVENTORY/.test(message)) return json(res, 409, { code: 'LEAD_BANK_INSUFFICIENT_SAFE_INVENTORY', error: 'There are not enough safe Lead Bank members available for that count.' });
+        if (/EXISTING_CRM_LEAD/.test(message)) return json(res, 409, { code: 'DUPLICATE_CONTACT', error: 'At least one selected member already exists in the active CRM; no partial allocation was kept.' });
         if (/ASSIGNMENT_LOCK_CONFLICT/.test(message)) return json(res, 409, { code: 'LEAD_BANK_ASSIGNMENT_LOCK_CONFLICT', error: 'Inventory changed while assigning. No partial allocation was kept; try the same count again.' });
         if (/IDEMPOTENCY_CONFLICT/.test(message)) return json(res, 409, { code: 'LEAD_BANK_IDEMPOTENCY_CONFLICT', error: 'That assignment request key was already used with different values.' });
         if (/ASSIGN_FORBIDDEN/.test(message)) return json(res, 403, { code: 'LEAD_BANK_ASSIGN_FORBIDDEN', error: 'You do not have permission to allocate Lead Bank members.' });
