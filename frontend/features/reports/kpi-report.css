@@ -240,6 +240,10 @@ html[data-theme="light"] .aureum-kpi input[type=date],
 html[data-theme="light"] .aureum-kpi select {color:var(--akpi-text);background:var(--akpi-bg);border-color:var(--akpi-line);color-scheme:light;}
 .aureum-kpi .akpi-btn[aria-disabled="true"] {opacity:.55;cursor:default;}
 .aureum-kpi .akpi-coverage-axis>div {min-width:0;}
+.aureum-kpi .akpi-comparison-scroll {overflow-x:auto;min-width:0;padding:0 12px 8px;}
+.aureum-kpi .akpi-comparison-graph {display:block;width:100%;height:auto;overflow:visible;}
+.aureum-kpi .akpi-comparison-graph text {fill:var(--akpi-muted);font-size:10px;}
+.aureum-kpi .akpi-comparison-grid {stroke:var(--akpi-line);stroke-width:1;}
 .aureum-kpi .akpi-coverage-axis span {font-variant-numeric:tabular-nums;}
 .aureum-kpi .akpi-drawer .akpi-scroll {flex-shrink:0;}
 .aureum-kpi .akpi-evidence-table td {overflow-wrap:anywhere;}

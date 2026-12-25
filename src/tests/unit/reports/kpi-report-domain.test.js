@@ -74,6 +74,23 @@ function facts(){
 }
 const values=(m,keys)=>keys.map(k=>m[k].value);
 const row=(r,id)=>r.rows.find(a=>a.agentId===id).metrics;
+test('terminal tag conflicts only affect the relevant agent open queue',()=>{
+ const f=facts();
+ f.leads.find(l=>l.id==='l3').terminalTagConflict=true;
+ const r=buildKpiReport(f,filter);
+ assert.equal(row(r,'a').overdue.status,'available');
+ assert.equal(row(r,'b').overdue.status,'partial');
+ assert.equal(r.totals.overdue.status,'partial');
+ assert.equal(row(r,'b').workedPct.status,'available');
+ assert.equal(r.totals.workedPct.status,'available');
+ const narrowed=buildKpiReport(f,{...filter,agentIds:['a']});
+ assert.equal(narrowed.totals.overdue.status,'available');
+ f.leads.find(l=>l.id==='l3').stateIncomplete=true;
+ const incomplete=buildKpiReport(f,filter);
+ assert.equal(row(incomplete,'a').workedPct.status,'available');
+ assert.equal(row(incomplete,'b').workedPct.status,'partial');
+ assert.equal(incomplete.totals.workedPct.status,'partial');
+});
 test('approved registry: six sections, 34 visible metrics, all 52 internal facts retained',()=>{
  assert.deepEqual(KPI_GROUPS.map(g=>[g.id,g.metrics]),Object.entries(approved.groups).map(([id,labels])=>[id,Object.keys(labels)]));
  const keys=KPI_GROUPS.flatMap(x=>x.metrics);

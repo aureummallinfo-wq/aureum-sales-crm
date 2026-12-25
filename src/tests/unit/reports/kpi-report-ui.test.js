@@ -67,6 +67,9 @@ test('coverage and trend charts are derived only from returned values',()=>{
 
 test('performance comparisons and chart filters are independent of table filters',async()=>{
   const report=fixture(),b=interactiveFixture({read:()=>({data:report})});
+  report.rows[0].metrics.calling=metric(5);report.rows[0].metrics.scheduled=metric(2);report.rows[0].metrics.connected=metric(4);
+  report.agents.push({id:'agent2',name:'Second agent',teamId:'one'});
+  report.rows.push({agentId:'agent2',name:'Second agent',metrics:{calling:metric(3),scheduled:metric(1),connected:unavailable}});
   await b.module.load(b.host);
   assert.match(b.markup,/data-kpi-compare="0"/);
   assert.match(b.markup,/data-kpi-compare="1"/);
@@ -79,6 +82,9 @@ test('performance comparisons and chart filters are independent of table filters
   assert.equal(b.requests.length,initial+1);
   assert.notEqual(b.requests.at(-1).query.get('startDate'),b.requests[0].query.get('startDate'));
   assert.match(b.markup,/Performance comparison/);
+  assert.match(b.markup,/akpi-comparison-graph/);
+  assert.match(b.markup,/<polyline/);
+  assert.match(b.markup,/View agent values/);
 });
 function meetingFixture(counts={}){
   const report=fixture();
