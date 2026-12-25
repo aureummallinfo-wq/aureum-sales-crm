@@ -1,0 +1,28 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(__dirname, '../../../..');
+const read = file => fs.readFileSync(path.join(root, file), 'utf8');
+
+test('batch list hides row counts while retaining status and publish actions', () => {
+  const module = read('frontend/features/lead-bank/lead-bank-module.js');
+  const batch = module.slice(module.indexOf('function renderBatch('), module.indexOf('function renderAdminPanel('));
+  assert.match(batch, /batch.source_name/);
+  assert.match(batch, /batch.status/);
+  assert.match(batch, /data-lead-bank-publish/);
+  assert.doesNotMatch(batch, /total_rows|ready_rows|review_rows|rejected_rows/);
+});
+
+test('updated Lead Bank assets use a new cache version', () => {
+  const index = read('frontend/index.html');
+  assert.match(index, /lead-bank-module\.js\?v=20261225-lead-bank-3/);
+  assert.match(index, /lead-bank\.css\?v=20261225-lead-bank-3/);
+  assert.match(index, /leads-module\.js\?v=[^"]*lead-origin=20261225-1/);
+});
+
+test('new lead action prompts do not imply Meta attribution', () => {
+  const leads = read('frontend/features/leads/leads-module.js');
+  assert.doesNotMatch(leads, /New Meta lead — Needs Action/);
+  assert.match(leads, /New lead — Needs Action/);
+});

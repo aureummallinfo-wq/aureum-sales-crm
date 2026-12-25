@@ -115,7 +115,7 @@
   function renderBatch(batch) {
     const published = batch.status === 'published';
     return `<div class="lead-bank-batch-row">
-      <div><strong>${escape(batch.source_name || 'Lead Bank import')}</strong><span>${Number(batch.total_rows || 0)} rows · ${Number(batch.ready_rows || 0)} ready · ${Number(batch.review_rows || 0) + Number(batch.rejected_rows || 0)} review</span></div>
+      <div><strong>${escape(batch.source_name || 'Lead Bank import')}</strong></div>
       <div class="lead-bank-batch-actions"><span class="badge ${published ? 'badge-completed' : 'badge-neutral'}">${escape(batch.status || 'staged')}</span>${published ? '' : `<button type="button" class="btn btn-secondary btn-sm" data-lead-bank-publish="${escape(batch.id)}">Publish ready rows</button>`}</div>
     </div>`;
   }

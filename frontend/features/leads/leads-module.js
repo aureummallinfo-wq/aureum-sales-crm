@@ -6,7 +6,7 @@
   const purposes = constants.purposes || ['End use', 'Investment', 'Business', 'Rental', 'Ready to move', 'Other'];
   const timelines = constants.timelines || ['Within 30 days', '1–3 months', '3–6 months', 'Exploring', 'Not decided'];
   const priorities = constants.priorities || ['Low', 'Medium', 'High', 'VIP'];
-  const leadOrigins = [['meta', 'Meta Lead Ads'], ['manual', 'Manual / CRM'], ['other', 'Other inbound']];
+  const leadOrigins = [['lead_bank', 'Lead Bank'], ['meta', 'Meta Lead Ads'], ['manual', 'Manual / CRM'], ['other', 'Other inbound']];
   const clientTypes = [['local', 'Local'], ['international', 'International'], ['unknown', 'Unknown']];
   const temperatures = [['very_hot', 'Very Hot'], ['hot', 'Hot'], ['moderate', 'Moderate'], ['cold', 'Cold'], ['very_cold', 'Very Cold']];
   // Match the Task Centre's recorded task vocabulary; Closed Won needs no sub-task.
@@ -144,7 +144,7 @@
       populateLeadAgentSelect();
     }
   }
-  const formatTags = lead => { const leadTags = (Array.isArray(lead?.tags) ? lead.tags : lead?.tag ? [lead.tag] : []).filter(tag => tags.includes(tag)).map(tag => `<span class="lead-tag">${escape(tag)}</span>`).join('') || '<span class="person-meta">No tags</span>'; const needsAction = lead?.needs_action ? `<div class="needs-action-panel"><div class="reassignment-title">${lead.reassignment_pending ? 'Reassigned — Needs Action' : 'New Meta lead — Needs Action'}</div><div class="person-meta">This stays highlighted until the assigned salesperson adds a note, updates the lead, or records follow-up work.</div></div>` : ''; const handoff = lead?.reassignment_pending ? `<div class="reassignment-panel"><div class="reassignment-title">Reassigned to you</div><div class="person-meta">Previously: ${escape(lead.previous_assigned_agent || 'another advisor')}${lead.reassignment_reason ? ` � ${escape(lead.reassignment_reason)}` : ''}</div>${state.authUser?.id && String(lead.assigned_agent_id || '') === String(state.authUser.id) ? '<button class="btn btn-secondary btn-sm" type="button" data-lead-reassignment-ack>Mark as reviewed</button>' : ''}</div>` : ''; return `${needsAction}${handoff}<div class="lead-tags">${leadTags}</div>`; };
+  const formatTags = lead => { const leadTags = (Array.isArray(lead?.tags) ? lead.tags : lead?.tag ? [lead.tag] : []).filter(tag => tags.includes(tag)).map(tag => `<span class="lead-tag">${escape(tag)}</span>`).join('') || '<span class="person-meta">No tags</span>'; const needsAction = lead?.needs_action ? `<div class="needs-action-panel"><div class="reassignment-title">${lead.reassignment_pending ? 'Reassigned — Needs Action' : 'New lead — Needs Action'}</div><div class="person-meta">This stays highlighted until the assigned salesperson adds a note, updates the lead, or records follow-up work.</div></div>` : ''; const handoff = lead?.reassignment_pending ? `<div class="reassignment-panel"><div class="reassignment-title">Reassigned to you</div><div class="person-meta">Previously: ${escape(lead.previous_assigned_agent || 'another advisor')}${lead.reassignment_reason ? ` � ${escape(lead.reassignment_reason)}` : ''}</div>${state.authUser?.id && String(lead.assigned_agent_id || '') === String(state.authUser.id) ? '<button class="btn btn-secondary btn-sm" type="button" data-lead-reassignment-ack>Mark as reviewed</button>' : ''}</div>` : ''; return `${needsAction}${handoff}<div class="lead-tags">${leadTags}</div>`; };
   const safeDate = value => value && value !== '—' ? escape(value) : '—';
   const sourceForm = lead => lead?.source_form || lead?.source_form_name || lead?.form_name || '';
   const leadOrigin = lead => {
@@ -152,7 +152,7 @@
     if (lead?.meta_attribution || lead?.is_meta_lead || String(lead?.external_source || '').toLowerCase() === 'meta') return 'meta';
     return lead?.external_source ? 'other' : 'manual';
   };
-  const leadOriginLabel = lead => lead?.lead_origin_label || (leadOrigin(lead) === 'meta' ? 'Meta Lead Ads' : leadOrigin(lead) === 'other' ? 'Other inbound' : 'Manual / CRM');
+  const leadOriginLabel = lead => lead?.lead_origin_label || (leadOrigin(lead) === 'meta' ? 'Meta Lead Ads' : leadOrigin(lead) === 'lead_bank' ? 'Lead Bank' : leadOrigin(lead) === 'other' ? 'Other inbound' : 'Manual / CRM');
   const clientType = lead => String(lead?.client_type || window.AureumClientType?.clientTypeForPhone?.(lead?.phone || lead?.whatsapp_number) || 'unknown').toLowerCase();
   const leadOriginBadge = lead => `<span class="lead-origin-badge lead-origin-${escape(leadOrigin(lead))}">${escape(leadOriginLabel(lead))}</span>`;
   const metaAttribution = lead => lead?.meta_attribution && typeof lead.meta_attribution === 'object' ? lead.meta_attribution : null;
