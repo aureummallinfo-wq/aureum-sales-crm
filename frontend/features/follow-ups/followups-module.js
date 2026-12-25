@@ -61,10 +61,15 @@
     }
     return '';
   };
+  const temperatures = (constants.temperatures || ['Very Hot', 'Hot', 'Moderate', 'Cold', 'Very Cold']).map(label => [label.toLowerCase().replace(/\s+/g, '_'), label]);
   const stateForModule = () => {
     state.followupModule = state.followupModule || {};
-    const defaults = { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', recentTaskType: '', nextTaskType: '', overdueType: '', priority: '', city: '', historyTask: 'All', sortKey: 'dueDate', sortDirection: 'asc', drawerView: 'task', drawerFocus: '', taskAnchor: '', taskCommandKey: '', taskCommandFingerprint: '', taskEvidenceFingerprint: '', taskEvidenceIds: [], calendarMonth: currentDate().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } };
+    const defaults = { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', recentTaskType: '', nextTaskType: '', overdueType: '', city: '', historyTask: 'All', sortKey: 'dueDate', sortDirection: 'asc', drawerView: 'task', drawerFocus: '', taskAnchor: '', taskCommandKey: '', taskCommandFingerprint: '', taskEvidenceFingerprint: '', taskEvidenceIds: [], calendarMonth: currentDate().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } };
     for (const [key, initial] of Object.entries(defaults)) if (state.followupModule[key] === undefined) state.followupModule[key] = initial;
+    // Retired list filters must not keep limiting the schedule after a client upgrade.
+    delete state.followupModule.status;
+    delete state.followupModule.priority;
+    if (!temperatures.some(([value]) => value === state.followupModule.temperature)) state.followupModule.temperature = '';
     state.followupModule.pagination = { page: 1, pageSize: 25, ...(state.followupModule.pagination || {}) };
     return state.followupModule;
   };
@@ -287,7 +292,7 @@
       const task = canonicalTaskType(item);
       return task === moduleState.taskGroup;
     };
-    return items().filter(item => (!moduleState.status || status(item) === moduleState.status) && followupDateMatches(item, moduleState.date, moduleState) && (!moduleState.selectedDate || item.due_date === moduleState.selectedDate) && (!moduleState.agentId || item.assigned_agent_id === moduleState.agentId) && (!moduleState.type || item.type === moduleState.type) && (!moduleState.taskGroup || matchesTaskGroup(item)) && (!moduleState.taskType || canonicalTaskType(item) === moduleState.taskType) && (!moduleState.overdueType || (status(item) === 'Overdue' && matchesOverdueTask(item))) && (!moduleState.priority || item.priority === moduleState.priority) && (!moduleState.city || String(item.city || '').trim().toLowerCase() === String(moduleState.city).trim().toLowerCase()) && (!search || [item.customer, phoneSearchText(item), item.agent, item.type, item.notes, item.last_activity_description].some(part => String(part || '').toLowerCase().includes(search))));
+    return items().filter(item => followupDateMatches(item, moduleState.date, moduleState) && (!moduleState.selectedDate || item.due_date === moduleState.selectedDate) && (!moduleState.agentId || item.assigned_agent_id === moduleState.agentId) && (!moduleState.type || item.type === moduleState.type) && (!moduleState.taskGroup || matchesTaskGroup(item)) && (!moduleState.taskType || canonicalTaskType(item) === moduleState.taskType) && (!moduleState.overdueType || (status(item) === 'Overdue' && matchesOverdueTask(item))) && (!moduleState.temperature || String(item.lead_temperature || '').trim().toLowerCase().replace(/[\s-]+/g, '_') === moduleState.temperature) && (!moduleState.city || String(item.city || '').trim().toLowerCase() === String(moduleState.city).trim().toLowerCase()) && (!search || [item.customer, phoneSearchText(item), item.agent, item.type, item.notes, item.last_activity_description].some(part => String(part || '').toLowerCase().includes(search))));
   }
 
   function sortItems(itemsToSort) {
@@ -381,6 +386,7 @@
     if (moduleState.recentTaskType || moduleState.nextTaskType) return '<div class="empty-state followup-context-empty"><strong>No follow-ups match the selected task types.</strong><br/>Clear a filter or select another task type.</div>';
     if (moduleState.taskGroup || moduleState.taskType) return `<div class="empty-state followup-context-empty"><strong>No ${esc((moduleState.taskGroup || moduleState.taskType).toLowerCase())} tasks match this view.</strong><br/>Clear a filter or select another task type.</div>`;
     if (moduleState.search) return '<div class="empty-state followup-context-empty"><strong>No clients match your search.</strong><br/>Check the name, number, task, or agent and try again.</div>';
+    if (moduleState.temperature) return '<div class="empty-state followup-context-empty"><strong>No follow-ups match the selected lead temperature.</strong><br/>Choose another temperature or clear the filters.</div>';
     return '<div class="empty-state followup-context-empty"><strong>No follow-ups match the selected filters.</strong><br/>Clear a filter or schedule the next task.</div>';
   }
 
@@ -400,11 +406,15 @@
   }
 
   function renderFollowupsModule() {
-    const moduleState = stateForModule(); const all = items(); const visible = all;
-    const matchingTotal = Number(state.followups?.meta?.total ?? visible.length);
+    const moduleState = stateForModule(); const all = items();
+    // A newly-selected temperature must never show previous-temperature rows or counts.
+    const temperatureMismatch = moduleState.temperature !== (state.followups?.appliedTemperature || '');
+    const visible = temperatureMismatch ? [] : all;
+    const matchingTotal = temperatureMismatch ? 0 : Number(state.followups?.meta?.total ?? visible.length);
     const localSummary = metrics.getFollowUpSummaryStats(visible);
     const serverSummary = state.followups?.meta?.summary;
-    const summary = serverSummary && typeof serverSummary === 'object'
+    const summary = temperatureMismatch ? { all: '—', overdue: '—', today: '—', tomorrow: '—' }
+      : serverSummary && typeof serverSummary === 'object'
       ? { all: Number(serverSummary.all || 0), overdue: Number(serverSummary.overdue || 0), today: Number(serverSummary.today || 0), tomorrow: Number(serverSummary.tomorrow || 0) }
       : { all: matchingTotal, overdue: localSummary.overdue, today: localSummary.today, tomorrow: visible.filter(item => item.due_date === addCalendarDays(currentDate(), 1) && !['Completed', 'Cancelled'].includes(status(item))).length };
     const facets = state.followups?.meta?.facets || {};
@@ -414,7 +424,7 @@
     const agents = facetOptions('agents', [...new Map(all.filter(item => item.assigned_agent_id).map(item => [item.assigned_agent_id, [item.assigned_agent_id, item.agent]])).values()]);
     const cityFacetValues = facetOptions('cities').map(([facetValue]) => facetValue).concat(Array.isArray(state.followups?.meta?.filters?.cities) ? state.followups.meta.filters.cities : []);
     const cityValues = [...new Map([...cityFacetValues, ...all.map(item => item.city)].filter(Boolean).map(city => [String(city).toLowerCase(), String(city)])).values()].sort((left, right) => left.localeCompare(right, undefined, { sensitivity: 'base' }));
-    if (state.followups?.loading && !state.followups.items?.length) return pageHeader('Daily rhythm', 'Follow-ups', 'Loading your permitted follow-up schedule.');
+    if (state.followups?.loading && !state.followups.items?.length && !state.followups.meta) return pageHeader('Daily rhythm', 'Follow-ups', 'Loading your permitted follow-up schedule.');
     const error = state.followups?.error ? `<div class="empty-state"><strong>Unable to load follow-ups</strong><br/>${esc(state.followups.error)}<br/><button class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>` : '';
     const lastSuccessfulAt = Number(state.followups?.lastSuccessfulAt || 0);
     const lastUpdated = lastSuccessfulAt
@@ -422,23 +432,30 @@
         ? window.AureumPreferences.formatDateTime(new Date(lastSuccessfulAt))
         : new Date(lastSuccessfulAt).toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true }))
       : 'an earlier refresh';
-    const staleBanner = state.followups?.error && all.length
+    const staleBanner = !temperatureMismatch && state.followups?.error && all.length
       ? `<div class="followup-stale-banner" role="alert"><div><strong>Could not refresh Follow-ups.</strong><span>Showing results last updated ${esc(lastUpdated)}.</span><small>${esc(state.followups.error)}</small></div><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
       : '';
     const cityFilter = select('followup_city', [['', 'All cities'], ...cityValues.map(city => [city, city])], moduleState.city).replace('name="followup_city"', 'name="followup_city" aria-label="Filter by city" data-followup-module-city');
     const dateFilter = `<label class="date-filter-control"><span>Date filter</span>${select('followup_date_filter', constants.dateFilters, moduleState.date, '', false).replace('name="followup_date_filter"', 'name="followup_date_filter" data-followup-module-date')}</label>`;
     const agentFilter = role() !== 'SALES_AGENT' ? select('followup_agent', [['', 'All agents'], ...agents], moduleState.agentId).replace('name="followup_agent"', 'name="followup_agent" aria-label="Filter by agent" data-followup-module-agent') : '';
-    const statusFilter = select('followup_status', [['', 'All statuses'], ...constants.statuses.map(item => [item, item])], moduleState.status).replace('name="followup_status"', 'name="followup_status" aria-label="Filter by follow-up status" data-followup-module-status-filter');
-    const priorityFilter = select('followup_priority', [['', 'All priorities'], ...facetOptions('priorities')], moduleState.priority).replace('name="followup_priority"', 'name="followup_priority" aria-label="Filter by priority" data-followup-module-priority');
+    const temperatureChips = [['', 'All temperatures'], ...temperatures].map(([value, label]) =>
+      `<button type="button" class="followup-choice-chip${value ? ` temperature-${value.replace(/_/g, '-')}` : ''}${moduleState.temperature === value ? ' is-selected' : ''}" data-followup-module-temperature-chip="${value}" aria-pressed="${moduleState.temperature === value}">${label}</button>`
+    ).join('');
+    const temperatureFilter = `<div class="followup-temperature-filter"><span class="lead-workflow-label">Lead temperature</span><div class="followup-choice-chips" role="group" aria-label="Filter by lead temperature">${temperatureChips}</div></div>`;
     const taskTypeSelect = (key, name, label, options) => `<label class="followup-task-type-control"><span>${label}</span>${select(name, [['', 'All task types'], ...options.map(task => [task, task])], moduleState[key]).replace(`name="${name}"`, `name="${name}" data-followup-module-${key === 'recentTaskType' ? 'recent' : 'next'}-task-type`)}</label>`;
     const taskFilter = taskTypeSelect('recentTaskType', 'followup_recent_task_type', 'Recent Task', recentTaskTypes) + taskTypeSelect('nextTaskType', 'followup_next_task_type', 'Next Task', nextTaskTypes);
-    const pager = window.AureumPagination?.render(state.followups?.meta || { page: moduleState.pagination.page, pageSize: moduleState.pagination.pageSize, total: matchingTotal }, 'followups', { busy: Boolean(state.followups?.loading) }) || '';
+    const pager = temperatureMismatch ? '' : window.AureumPagination?.render(state.followups?.meta || { page: moduleState.pagination.page, pageSize: moduleState.pagination.pageSize, total: matchingTotal }, 'followups', { busy: Boolean(state.followups?.loading) }) || '';
     const heroDate = ['all', 'overdue', 'today', 'tomorrow'].includes(moduleState.date) && !moduleState.selectedDate ? moduleState.date : '';
     const heroScope = role() === 'SALES_AGENT' ? 'My follow-up report' : role() === 'SALES_MANAGER' ? 'Manager-level report' : 'Admin-level report';
     const heroStat = (key, label, helper, count, tone = '') => `<button type="button" class="followup-summary-stat ${tone} ${heroDate === key ? 'is-active' : ''}" data-followup-module-hero-date="${key}" aria-pressed="${heroDate === key}"><span>${label}</span><small>${helper}</small><strong>${esc(count)}</strong></button>`;
-    const summaryStrip = `<section class="card followup-command-summary" aria-labelledby="followup-command-title"><div class="followup-command-head"><div><h2 id="followup-command-title">Follow-up command center</h2><p>Review overdue and upcoming work by date, task, priority, status, and city.</p></div><div class="followup-command-actions"><button type="button" class="btn btn-secondary btn-sm followup-command-clear" data-followup-module-clear>Clear filters</button><span class="followup-command-scope">${esc(heroScope)}</span></div></div><div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${heroStat('all', 'All follow-ups', 'Current view', summary.all)}${heroStat('overdue', 'Overdue', 'Needs recovery', summary.overdue, 'is-overdue')}${heroStat('today', 'Today', 'Due today', summary.today)}${heroStat('tomorrow', 'Tomorrow', 'Plan next', summary.tomorrow)}</div></section>`;
-    const filterMarkup = `<div class="followup-filter-layout"><div class="followup-filter-row followup-filter-row-primary"><div class="search-box">${icons.search}<input data-followup-module-search aria-label="Search follow-ups" value="${esc(moduleState.search)}" placeholder="Search client, phone, or notes..." /></div>${dateFilter}${agentFilter}${taskFilter}</div><div class="followup-filter-row followup-filter-row-secondary">${statusFilter}${priorityFilter}${cityFilter}<button class="btn btn-secondary btn-sm" data-followup-module-clear>Clear</button></div></div>`;
-    return pageHeader('Daily rhythm', 'Follow-ups', role() === 'SALES_AGENT' ? 'Work the next conversation assigned to your advisor account.' : role() === 'SALES_MANAGER' ? "Coordinate the team's next conversations and recover overdue commitments." : 'Protect every customer conversation with a clear owner, due time, priority, and outcome.', `<button class="btn btn-secondary" data-followup-module-reload>Refresh</button><button class="btn btn-gold" data-followup-module-create>+ New Client Follow-up</button>`) + summaryStrip + staleBanner + `<section class="card table-card followup-registry-card">${filterMarkup}${moduleState.date === 'custom' ? `<div class="followup-custom-date-bar"><label>Start date<input type="date" data-followup-module-custom-start value="${esc(moduleState.customStart)}" /></label><label>End date<input type="date" data-followup-module-custom-end value="${esc(moduleState.customEnd)}" /></label><button class="btn btn-gold btn-sm" data-followup-module-apply-custom>Apply range</button></div>` : ''}${state.followups?.loading && !all.length ? '<div class="empty-state">Refreshing the permitted follow-up schedule.</div>' : error && !all.length ? error : table(visible)}${pager}</section>`;
+    const summaryStrip = `<section class="card followup-command-summary" aria-labelledby="followup-command-title"><div class="followup-command-head"><div><h2 id="followup-command-title">Follow-up command center</h2><p>Review overdue and upcoming work by date, task, lead temperature, and city.</p></div><div class="followup-command-actions"><button type="button" class="btn btn-secondary btn-sm followup-command-clear" data-followup-module-clear>Clear filters</button><span class="followup-command-scope">${esc(heroScope)}</span></div></div><div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${heroStat('all', 'All follow-ups', 'Current view', summary.all)}${heroStat('overdue', 'Overdue', 'Needs recovery', summary.overdue, 'is-overdue')}${heroStat('today', 'Today', 'Due today', summary.today)}${heroStat('tomorrow', 'Tomorrow', 'Plan next', summary.tomorrow)}</div></section>`;
+    const filterMarkup = `<div class="followup-filter-layout"><div class="followup-filter-row followup-filter-row-primary"><div class="search-box">${icons.search}<input data-followup-module-search aria-label="Search follow-ups" value="${esc(moduleState.search)}" placeholder="Search client, phone, or notes..." /></div>${dateFilter}${agentFilter}${taskFilter}</div><div class="followup-filter-row followup-filter-row-secondary">${temperatureFilter}${cityFilter}<button class="btn btn-secondary btn-sm" data-followup-module-clear>Clear</button></div></div>`;
+    const registryContent = temperatureMismatch
+      ? state.followups?.error
+        ? `<div class="empty-state" role="alert"><strong>Unable to apply the selected lead temperature.</strong><br/>Previous results are hidden because they do not match the selected filter.<br/>${esc(state.followups.error)}<br/><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
+        : '<div class="empty-state" role="status">Applying lead temperature filter…</div>'
+      : state.followups?.loading && !all.length ? '<div class="empty-state" role="status">Refreshing the permitted follow-up schedule.</div>' : error && !all.length ? error : table(visible);
+    return pageHeader('Daily rhythm', 'Follow-ups', role() === 'SALES_AGENT' ? 'Work the next conversation assigned to your advisor account.' : role() === 'SALES_MANAGER' ? "Coordinate the team's next conversations and recover overdue commitments." : 'Protect every customer conversation with a clear owner, due time, temperature, and outcome.', `<button class="btn btn-secondary" data-followup-module-reload>Refresh</button><button class="btn btn-gold" data-followup-module-create>+ New Client Follow-up</button>`) + summaryStrip + staleBanner + `<section class="card table-card followup-registry-card" aria-busy="${Boolean(state.followups?.loading)}">${filterMarkup}${moduleState.date === 'custom' ? `<div class="followup-custom-date-bar"><label>Start date<input type="date" data-followup-module-custom-start value="${esc(moduleState.customStart)}" /></label><label>End date<input type="date" data-followup-module-custom-end value="${esc(moduleState.customEnd)}" /></label><button class="btn btn-gold btn-sm" data-followup-module-apply-custom>Apply range</button></div>` : ''}${registryContent}${pager}</section>`;
   }
 
   function nextAvailableSchedule() {
@@ -792,9 +809,23 @@
     }
   }
 
-  async function refreshList() {
-    if (typeof loadFollowups === 'function') await loadFollowups(true);
-    else if (typeof render === 'function') render();
+  async function refreshList(focusSelector = '') {
+    if (!focusSelector) {
+      const active = document.activeElement;
+      const selected = active?.dataset?.followupModuleTemperatureChip;
+      if (active?.matches?.('[data-followup-module-temperature-chip]') && (selected === '' || temperatures.some(([value]) => value === selected))) focusSelector = `[data-followup-module-temperature-chip="${selected}"]`;
+    }
+    const originalScreen = state.screen;
+    const originalTemperature = state.followupModule?.temperature;
+    const restoreFilterFocus = () => {
+      if (!focusSelector || state.screen !== originalScreen || state.drawer || state.followupModule?.temperature !== originalTemperature) return;
+      const active = document.activeElement;
+      if (!active || active === document.body || active.matches?.(focusSelector)) document.querySelector?.(focusSelector)?.focus?.({ preventScroll: true });
+    };
+    const pending = typeof loadFollowups === 'function' ? loadFollowups(true) : typeof render === 'function' ? render() : undefined;
+    restoreFilterFocus();
+    await pending;
+    restoreFilterFocus();
   }
   function refreshLeadRegistryAfterTaskSave() {
     if (['leads', 'my-leads'].includes(state.screen) && typeof loadLeads === 'function') {
@@ -1192,15 +1223,30 @@
       if (setDateFilter(moduleState, heroDateButton.dataset.followupModuleHeroDate || 'all')) refreshList();
       return;
     }
-    const statusTab = target.closest('[data-followup-module-status]');
-    if (statusTab) { moduleState.status = statusTab.dataset.followupModuleStatus; moduleState.pagination.page = 1; refreshList(); return; }
+    const temperatureChip = target.closest('[data-followup-module-temperature-chip]');
+    if (temperatureChip) {
+      event.preventDefault?.();
+      const value = temperatureChip.dataset.followupModuleTemperatureChip;
+      if (value !== '' && !temperatures.some(([temperature]) => value === temperature)) return;
+      if (moduleState.temperature === value) return;
+      moduleState.temperature = value;
+      moduleState.pagination.page = 1;
+      window.clearTimeout?.(window.__aureumFollowupSearchTimer);
+      void refreshList(`[data-followup-module-temperature-chip="${value}"]`);
+      return;
+    }
     const day = target.closest('[data-followup-module-calendar-date]');
     if (day) { moduleState.selectedDate = moduleState.selectedDate === day.dataset.followupModuleCalendarDate ? '' : day.dataset.followupModuleCalendarDate; moduleState.pagination.page = 1; refreshList(); return; }
     const month = target.closest('[data-followup-module-month]');
     if (month) { changeCalendarMonth(month.dataset.followupModuleMonth); return; }
     if (target.closest('[data-followup-module-reload]')) refreshList();
     if (target.closest('[data-followup-module-clear]')) {
-      Object.assign(moduleState, { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', recentTaskType: '', nextTaskType: '', overdueType: '', priority: '', city: '' }); moduleState.pagination.page = 1; refreshList();
+      Object.assign(moduleState, { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', recentTaskType: '', nextTaskType: '', overdueType: '', city: '' });
+      moduleState.pagination.page = 1;
+      window.clearTimeout?.(window.__aureumFollowupSearchTimer);
+      const focusSelector = target.closest('.followup-command-summary') ? '.followup-command-summary [data-followup-module-clear]' : '.followup-filter-layout [data-followup-module-clear]';
+      void refreshList(focusSelector);
+      return;
     }
     if (target.closest('[data-followup-module-apply-custom]')) {
       const range = normalizeDateRange(document.querySelector('[data-followup-module-custom-start]')?.value || '', document.querySelector('[data-followup-module-custom-end]')?.value || '');
@@ -1249,7 +1295,6 @@
   });
   document.addEventListener('change', event => {
     const target = event.target; const moduleState = stateForModule();
-    if (target.matches('[data-followup-module-status-filter]')) { moduleState.status = target.value; moduleState.pagination.page = 1; refreshList(); return; }
     if (target.matches('[data-followup-module-date]')) {
       if (setDateFilter(moduleState, target.value)) refreshList();
       return;
@@ -1262,7 +1307,7 @@
       if (setTaskTypeFilter(moduleState, 'nextTaskType', target.value)) refreshList();
       return;
     }
-    const filters = { agent: 'agentId', priority: 'priority', city: 'city' };
+    const filters = { agent: 'agentId', city: 'city' };
     for (const [attribute, key] of Object.entries(filters)) {
       if (!target.matches(`[data-followup-module-${attribute}]`)) continue;
       if (key === 'agentId' && role() === 'SALES_AGENT') return;

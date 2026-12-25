@@ -24,7 +24,7 @@ test('KPI factual projection on PostgreSQL schema is scoped, stable, canonical a
     await db.exec(schema('044_followup_command_receipts.sql'));
 
     const id = Object.fromEntries([
-      'w1','w2','t1','t2','t3','new1','won1','new2','admin','hr','manager','project','a','b','other',
+      'w1','w2','t1','t2','t3','new1','won1','new2','admin','hr','manager','project','a','b','other','inactive',
       'l1','l2','l3','l4','l5','l6','l7','customer','f1','f2','closedF','receipt','act1','actReplay',
       'actOther','actWrongTeam','actPriorTeam','actNowOutside','actTerminal','assignment','transition',
     ].map(key => [key, randomUUID()]));
@@ -35,8 +35,9 @@ test('KPI factual projection on PostgreSQL schema is scoped, stable, canonical a
     }
     for (const [key, ws, team, role] of [
       ['admin','w1',null,'super_admin'],['hr','w1',null,'hr'],['manager','w1','t1','sales_manager'],
-      ['project','w1','t1','project_manager'],['a','w1','t1','sales_agent'],['b','w1','t2','sales_agent'],['other','w2','t3','sales_agent'],
+      ['project','w1','t1','project_manager'],['a','w1','t1','sales_agent'],['b','w1','t2','sales_agent'],['other','w2','t3','sales_agent'],['inactive','w1','t1','sales_agent'],
     ]) await q("INSERT INTO crm.users(id,workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES($1,$2,$3,$4,$3,'private-hash',$5,$6)", [id[key],id[ws],key,key+'@example.invalid',role,team?id[team]:null]);
+    await q("UPDATE crm.users SET status='inactive' WHERE id=$1",[id.inactive]);
     for (const [key,ws,name] of [['new1','w1','New'],['won1','w1','Closed Won'],['new2','w2','New']]) {
       await q("INSERT INTO crm.lead_statuses(id,workspace_id,name,slug) VALUES($1,$2,$3,$4)", [id[key],id[ws],name,key]);
     }
@@ -76,7 +77,7 @@ test('KPI factual projection on PostgreSQL schema is scoped, stable, canonical a
     const read = user => repo.loadFacts({workspaceId:id.w1,user,range});
     const manager = await read(who('manager','sales_manager'));
     assert.deepEqual(new Set(manager.leads.map(x=>x.id)),new Set([id.l1,id.l3,id.l6]));
-    assert.deepEqual(new Set(manager.allowedAgentIds),new Set(['manager','project','a','unassigned']));
+    assert.deepEqual(new Set(manager.allowedAgentIds),new Set(['a','unassigned']));
     assert.equal(manager.events.length,3);
     assert.equal(manager.events.find(event=>event.id===id.actPriorTeam).actorId,null);
     assert.ok(!manager.events.some(event=>event.id===id.actNowOutside));

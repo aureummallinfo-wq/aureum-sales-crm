@@ -1090,6 +1090,9 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (invalidDate) return json(res, 422, { error: `${invalidDate[0]} must use YYYY-MM-DD.` });
       const requestedDateFilter = url.searchParams.get('date') || '';
       if (requestedDateFilter && !['all', 'today', 'yesterday', 'tomorrow', 'week', 'month', 'overdue', 'custom'].includes(requestedDateFilter)) return json(res, 422, { error: 'Choose a valid follow-up date filter.' });
+      const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
+      const temperature = canonicalTemperature(rawTemperature);
+      if (rawTemperature && !temperature) return json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' });
       let taskTypeFilters;
       try { taskTypeFilters = readTaskTypeFilters(url.searchParams); }
       catch (error) { return json(res, 422, { error: error.message }); }
@@ -1101,7 +1104,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         search: url.searchParams.get('q') || '', status: url.searchParams.get('status') || '', dateFilter: requestedDateFilter,
         customStart: url.searchParams.get('customStart') || '', customEnd: url.searchParams.get('customEnd') || '', selectedDate: url.searchParams.get('selectedDate') || '',
         agentId: url.searchParams.get('agentId') || '', type: url.searchParams.get('type') || '', taskType: url.searchParams.get('taskType') || '', taskGroup: url.searchParams.get('taskGroup') || '', overdueTask: url.searchParams.get('overdueTask') || '', leadStatus: url.searchParams.get('leadStatus') || '',
-        priority: url.searchParams.get('priority') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '',
+        priority: url.searchParams.get('priority') || '', temperature, clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '',
         ...taskTypeFilters, sortKey, sortDirection, pagination: paging.value
       });
       const data = paging.value ? result.rows : uniqueFollowUps(result);

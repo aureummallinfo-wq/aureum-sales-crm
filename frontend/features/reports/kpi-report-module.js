@@ -10,12 +10,12 @@
  {id:'sales',title:'Closed Won',metrics:['salesCount','salesValue','targetQty','targetValue','targetQtyPct','targetValuePct','targetAchieved']}
 ];
   const METRICS = {
- total:{label:'Total Leads',desc:'Unique leads created in the selected date range, attributed to the owner as of the period end.'},
- assigned:{label:'Assigned Leads',desc:'Leads from the selected intake cohort assigned by period end.'},
- worked:{label:'Worked Leads (Intake)',desc:'Assigned leads from the selected intake cohort with a qualifying performed sales action by period end.'},
- eligiblePool:{label:'Eligible Leads (Inception)',desc:'All unique leads created since inception through the selected end date, excluding current Not Interested (including legacy Closed Lost); ownership as of period end.'},
- workedInception:{label:'Worked Since Inception',desc:'Unique leads in the same eligible lifetime pool with a qualifying action through period end; excludes Not Interested including legacy Closed Lost.'},
- workedPct:{label:'% Lead Worked',desc:'Worked since inception divided by the eligible lifetime lead pool (total unique leads less Not Interested/legacy Closed Lost), through the selected end date. Closed Won remains eligible. The selected start date does not reset this coverage KPI.'},
+ total:{label:'Total Leads',desc:'All unique leads owned by the sales agent through the selected end date, including Not Interested.'},
+ assigned:{label:'Assigned Leads',desc:'All leads assigned to the sales agent through the selected end date.'},
+ worked:{label:'Worked Leads',desc:'Assigned leads with a recorded sales action through the selected end date.'},
+ eligiblePool:{label:'Leads excluding Not Interested',desc:'Total unique leads through the selected end date, excluding Not Interested and legacy Closed Lost.'},
+ workedInception:{label:'Worked leads excluding Not Interested',desc:'Leads with a recorded sales action through the selected end date, excluding Not Interested and legacy Closed Lost.'},
+ workedPct:{label:'% Lead Worked',desc:'Worked leads excluding Not Interested divided by all leads excluding Not Interested, multiplied by 100. The start date does not reset the lead count.'},
  art:{label:'ART % on New Leads',desc:'First qualifying recorded action from lead receipt within 24 hours, divided by measurable first actions; unworked leads appear in the breakdown and are excluded from ART.'},
  overdue:{label:'Overdue',desc:'Distinct open leads with an unresolved next task past its due time at the selected period end.',color:'red'},
  lost:{label:'Not Interested',desc:'Unique leads transitioned to Not Interested (including legacy Closed Lost) in the selected date range.',color:'red'},
@@ -213,7 +213,9 @@
       if(refreshBlocked(owner))return;
       owner.request++;
       owner.filters=filters;owner.draft=cloneFilters(filters);
+      const previous=owner.report;
       setReport(owner,next,report);
+      for(const chart of Object.values(owner.charts))if(chart.report===previous)chart.report=report;
       owner.lastRefreshAt=Date.now();
       repaint(refreshFocusSelector());
     }catch(error){
@@ -235,7 +237,7 @@
     if(!ui||ui.sessionKey!==next.sessionKey){
       clearRefreshTimer();
       const filters=parseFilters(root.location?.search);
-      ui={sessionKey:next.sessionKey,locationKey:where,filters,draft:cloneFilters(filters),report:null,agents:[],loading:true,error:'',request:0,expanded:new Set(),trend:'calls',trendIndex:null,picker:false,drawer:null,exporting:false,autoRefreshing:false,lastRefreshAt:0};
+      ui={sessionKey:next.sessionKey,locationKey:where,filters,draft:cloneFilters(filters),report:null,agents:[],loading:true,error:'',request:0,expanded:new Set(),trend:'calls',trendIndex:null,comparison:['calling','scheduled'],charts:{},picker:false,drawer:null,exporting:false,autoRefreshing:false,lastRefreshAt:0};
     } else if(ui.locationKey!==where){
       clearRefreshTimer();
       ui.locationKey=where;ui.filters=parseFilters(root.location?.search);ui.draft=cloneFilters(ui.filters);ui.report=null;ui.agents=[];ui.loading=true;ui.error='';ui.request++;ui.drawer=null;ui.picker=false;ui.autoRefreshing=false;ui.lastRefreshAt=0;
@@ -254,8 +256,9 @@
     else root.history.replaceState(root.history.state,'',url);
     ui.locationKey=url.pathname+url.search;
   }
-  async function load(next=host){
+  async function load(next=host,{keepCharts=false}={}){
     const owner=initialize(next);
+    if(!keepCharts)owner.charts={};
     clearRefreshTimer();owner.autoRefreshing=false;owner.filters=rollingFilters(owner.filters);
     if(next.role==='HR')owner.filters.agentIds=[];
     owner.draft=cloneFilters(owner.filters);
@@ -268,7 +271,7 @@
       setReport(owner,next,validatedReport(result));owner.lastRefreshAt=Date.now();
     }catch(error){if(!current(owner,request))return;owner.agents=[];owner.error='Unable to retrieve the permitted report. Check your connection or filters and retry.';}
     if(!current(owner,request))return;
-    owner.loading=false;next.render();scheduleRefresh(owner);
+    owner.loading=false;if(owner.report)ensureCharts(owner);next.render();scheduleRefresh(owner);
   }
   function filteredAgentText(state,filters=state.filters){
     const ids=filters.agentIds;
@@ -289,16 +292,62 @@
   }
   function coverageMarkup(report,role){
     if(role==='HR'||report?.aggregateOnly)return '';
-    const rows=list(report.charts.coverage),scale=chartScale(Math.max(0,...rows.flatMap(row=>[row.eligible,row.worked]).filter(finite)));
+    const rows=list(report.charts.coverage).filter(row=>row.agentId!=='unassigned'),scale=chartScale(Math.max(0,...rows.flatMap(row=>[row.eligible,row.worked]).filter(finite)));
     function bar(value,kind,key,row){
       const known=finite(value),width=known?Math.max(0,Math.min(100,value/scale.max*100)):0;
       const content=`<i class="akpi-track"><i class="akpi-fill ${kind}" style="width:${width}%"></i></i><b>${known?num(value):'—'}</b>`;
       return allowedDetails(report,role)&&known?`<button class="akpi-bar" data-kpi-metric="${key}" data-kpi-agent="${esc(row.agentId)}" aria-label="${esc(row.name)}: ${esc(METRICS[key].label)}, ${num(value)}">${content}</button>`:`<span class="akpi-bar">${content}</span>`;
     }
     const total=report.totals;
-    return `<section class="akpi-panel"><header class="akpi-panel-head"><div><h3>Lead coverage since inception</h3><p>Eligible pool (excludes Not Interested) vs. worked</p></div><div class="akpi-legend"><span><i class="akpi-swatch blue"></i>Eligible</span><span><i class="akpi-swatch gold"></i>Worked</span></div></header>${rows.length?`<div class="akpi-coverage">${rows.map(row=>`<div class="akpi-coverage-row"><span title="${esc(row.name)}">${esc(row.name)}</span><div>${bar(row.eligible,'blue','eligiblePool',row)}${bar(row.worked,'gold','workedInception',row)}</div></div>`).join('')}<div class="akpi-coverage-axis"><small>Leads</small><div>${Array.from({length:5},(_,i)=>`<span>${num(i*scale.step)}</span>`).join('')}</div></div></div>`:'<div class="akpi-empty">No agent coverage available for this selection.</div>'}<footer class="akpi-chart-footer"><span>Worked / eligible: <strong>${esc(metricDisplay('workedInception',total.workedInception))} / ${esc(metricDisplay('eligiblePool',total.eligiblePool))}</strong></span><strong>${esc(metricDisplay('workedPct',total.workedPct))}</strong></footer></section>`;
+   return `<section class="akpi-panel"><header class="akpi-panel-head"><div><h3>Lead work by sales agent</h3><p>Worked leads compared with leads excluding Not Interested</p></div><div class="akpi-legend"><span><i class="akpi-swatch blue"></i>Leads excluding Not Interested</span><span><i class="akpi-swatch gold"></i>Worked leads</span></div></header>${rows.length?`<div class="akpi-coverage">${rows.map(row=>`<div class="akpi-coverage-row"><span title="${esc(row.name)}">${esc(row.name)}</span><div>${bar(row.eligible,'blue','eligiblePool',row)}${bar(row.worked,'gold','workedInception',row)}</div></div>`).join('')}<div class="akpi-coverage-axis"><small>Leads</small><div>${Array.from({length:5},(_,i)=>`<span>${num(i*scale.step)}</span>`).join('')}</div></div></div>`:'<div class="akpi-empty">No sales agents available for this selection.</div>'}<footer class="akpi-chart-footer"><span>Worked / leads excluding Not Interested: <strong>${esc(metricDisplay('workedInception',total.workedInception))} / ${esc(metricDisplay('eligiblePool',total.eligiblePool))}</strong></span><strong>${esc(metricDisplay('workedPct',total.workedPct))}</strong></footer></section>`;
   }
   const TREND_PAD={l:45,r:18,t:14,b:30};
+  const COMPARISONS=['calling','connected','attemptCalls','scheduled','meetClient','totalMeeting','company','outside','video'];
+  const CHARTS=['coverage','comparison','meetings'];
+  function chartFilters(state,id,role){
+    const chart=state.charts[id];if(!chart)return '';
+    return `<div class="akpi-actions" aria-label="${esc(id)} chart filters"><label>Period<select data-kpi-chart-period="${id}">${PERIODS.filter(([key])=>key!=='custom'||chart.period==='custom').map(([key,label])=>`<option value="${key}" ${chart.period===key?'selected':''}>${label}</option>`).join('')}</select></label>${role==='HR'?'':`<label>Sales agent<select data-kpi-chart-agent="${id}"><option value="">All sales agents</option>${state.agents.filter(agent=>agent.id!=='unassigned').map(agent=>`<option value="${esc(agent.id)}" ${chart.agent===String(agent.id)?'selected':''}>${esc(agent.name)}</option>`).join('')}</select></label>`}</div>`;
+  }
+  async function loadChart(state,id){
+    const chart=state.charts[id],next=host;if(!chart||!next)return;
+    const request=++chart.request;chart.loading=true;chart.error=false;chart.report=null;
+    const [startDate,endDate]=chart.period==='custom'?[chart.startDate,chart.endDate]:periodDates(chart.period);
+    try{
+      const result=await next.read('/api/reports/kpi?'+queryFor({startDate,endDate,agentIds:chart.agent?[chart.agent]:[]}),{cacheTtl:0,force:true});
+      if(ui!==state||host!==next||chart.request!==request||!next.active())return;
+      chart.report=validatedReport(result);
+    }catch(error){if(ui!==state||host!==next||chart.request!==request)return;chart.error=true;}
+    finally{if(ui===state&&host===next&&chart.request===request){chart.loading=false;if(next.active())repaint();}}
+  }
+  function ensureCharts(state){
+    for(const id of CHARTS){
+      if(state.charts[id])continue;
+      const chart=state.charts[id]={period:state.filters.period,startDate:state.filters.startDate,endDate:state.filters.endDate,agent:state.filters.agentIds.length===1?state.filters.agentIds[0]:'',request:0,report:null,loading:false,error:false};
+      if(state.filters.agentIds.length<=1)chart.report=state.report;
+      else void loadChart(state,id);
+    }
+  }
+  function chartSection(state,id,role){
+    if(role==='HR'&&id==='coverage')return '';
+    const chart=state.charts[id];if(!chart)return '';
+    // Evidence buttons in the table use the table snapshot. Chart snapshots
+    // have independent filters, so avoid opening evidence from a different one.
+    const report=chart.report===state.report?chart.report:chart.report?{...chart.report,canDrilldown:false}:null;
+    const content=chart.loading?'<p role="status">Loading chart.</p>':chart.error?`<p role="alert">Chart unavailable. <button class="akpi-btn" data-kpi-chart-retry="${id}">Retry</button></p>`:!report?'':id==='coverage'?coverageMarkup(report,role):id==='comparison'?comparisonMarkup(report,state,role):meetingPieMarkup(report);
+    return `<div class="akpi-chart-section">${chartFilters(state,id,role)}${content}</div>`;
+  }
+  function comparisonMarkup(report,state,role){
+    if(role==='HR'||report?.aggregateOnly)return '';
+    const keys=state.comparison||['calling','scheduled'];
+    const rows=list(report.rows).filter(row=>row.agentId!=='unassigned'), values=rows.flatMap(row=>keys.map(key=>presentationMetric(key,row.metrics?.[key],report,role)?.value)).filter(finite);
+    const scale=chartScale(Math.max(0,...values));
+    const selector=(index)=>`<label>Comparison ${index+1}<select data-kpi-compare="${index}">${COMPARISONS.map(key=>`<option value="${key}" ${keys[index]===key?'selected':''}>${esc(METRICS[key].label)}</option>`).join('')}</select></label>`;
+    const bar=(row,key,index)=>{
+      const metric=presentationMetric(key,row.metrics?.[key],report,role),value=metric?.value,known=finite(value)&&metric.status!=='unavailable';
+      return `<span class="akpi-bar" title="${esc(metricTitle(key,metric))}"><i class="akpi-track"><i class="akpi-fill ${index?'gold':'blue'}" style="width:${known?Math.min(100,value/scale.max*100):0}%"></i></i><b>${known?num(value):'-'}</b></span>`;
+    };
+    return `<section class="akpi-panel"><header class="akpi-panel-head"><div><h3>Performance comparison</h3><p>Recorded tasks by sales agent in the selected period</p></div></header><div class="akpi-actions">${selector(0)}${selector(1)}</div><div class="akpi-legend">${keys.map((key,index)=>`<span><i class="akpi-swatch ${index?'gold':'blue'}"></i>${esc(METRICS[key].label)}</span>`).join('')}</div>${rows.length?`<div class="akpi-coverage">${rows.map(row=>`<div class="akpi-coverage-row"><span>${esc(row.name)}</span><div>${keys.map((key,index)=>bar(row,key,index)).join('')}</div></div>`).join('')}<div class="akpi-coverage-axis"><small>Tasks</small><div>${Array.from({length:5},(_,i)=>`<span>${num(i*scale.step)}</span>`).join('')}</div></div></div>`:'<div class="akpi-empty">No sales agents available for this selection.</div>'}<details class="akpi-trend-data"><summary>Daily activity trend</summary>${trendMarkup(report,state.trend,role,state.trendIndex)}</details></section>`;
+  }
   function selectedTrendIndex(index,count){return Number.isSafeInteger(index)?Math.max(0,Math.min(count-1,index)):Math.max(0,count-1);}
   function trendDayText(report,rows,keys,index,role){
     const row=rows[index];if(!row)return 'No recorded dates.';
@@ -314,9 +363,9 @@
     return `<section class="akpi-panel"><header class="akpi-panel-head"><div><h3>Performance trend</h3><p>Recorded events by date (Pakistan time)</p></div><label><span class="akpi-sr-only">Trend metric</span><select data-kpi-trend>${Object.entries(TREND).map(([id,[label]])=>`<option value="${id}" ${id===choice?'selected':''}>${label}</option>`).join('')}</select></label></header><div class="akpi-legend akpi-trend-legend">${keys.map((key,i)=>`<span><i class="akpi-swatch ${i?'green':'gold'}"></i>${label(key)}</span>`).join('')}</div>${notice}${active?`<div class="akpi-canvas-wrap"><canvas data-kpi-canvas role="slider" tabindex="0" aria-label="${esc(TREND[choice][0])} trend by date" aria-describedby="akpi-trend-instructions${partial?' akpi-trend-partial-note':''}" aria-valuemin="1" aria-valuemax="${rows.length}" aria-valuenow="${selected+1}" aria-valuetext="${esc(dayText)}"></canvas></div><p id="akpi-trend-instructions" class="akpi-sr-only">Explore dates with Left and Right arrow keys, Home or End. ${grouped?'Grouped period':'Daily'} values are listed below.</p><div class="akpi-trend-readout" data-kpi-trend-readout>${esc(dayText)}</div><details class="akpi-trend-data"><summary>${grouped?'View period values':'View daily values'}</summary><div class="akpi-scroll"><table><thead><tr><th scope="col">${grouped?'Date range':'Date'}</th>${keys.map(key=>`<th scope="col">${label(key)}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><th scope="row">${esc(grouped?trendPeriodLabel(row):row.date||row.label)}</th>${keys.map(key=>`<td>${finite(trendValue(report,row,key,role))?num(trendValue(report,row,key,role)):'—'}</td>`).join('')}</tr>`).join('')}</tbody></table></div></details>`:'<div class="akpi-empty">Trend data unavailable for this selection.</div>'}<footer class="akpi-chart-footer"><span>Selected period</span><strong>${esc(dateLabel(report.range.startDate))} – ${esc(dateLabel(report.range.endDate))}</strong></footer></section>`;
   }
   const MEETING_DISTRIBUTION=[
-    {id:'company',label:'Done - Company',color:'blue'},
-    {id:'outside',label:'Done - Outside',color:'green'},
-    {id:'video',label:'Done - Video Meeting',color:'gold'},
+    {id:'company',label:'Company',color:'blue'},
+    {id:'outside',label:'Outside',color:'green'},
+    {id:'video',label:'Video Meeting',color:'gold'},
     {id:'attempt',label:'Attempt',color:'red'},
     {id:'unclassified',label:'Unclassified outcome / mode',color:'neutral'}
   ];
@@ -446,7 +495,7 @@
     if(ready)root.requestAnimationFrame?.(()=>{if(ui===state&&host.active())drawTrend();});
     const applied=ready?`<div class="akpi-snapshot" aria-live="polite"><span>${esc(dateLabel(report.range.startDate))} - ${esc(dateLabel(report.range.endDate))} &#183; Pakistan time</span><span>${esc(role==='HR'?'Aggregate only':filteredAgentText(state))}${report.range.asOf?' &#183; As of '+evidenceTime({at:report.range.asOf}):''} &#183; ${refreshEligible(state)?refreshBlocked(state)?'Auto refresh paused':'Auto refresh about every 2 min':'Historical snapshot: manual refresh'}</span></div>`:'';
     const drawer=ready?evidenceMarkup(state.drawer,report,role):'';
-    return `<section id="report-panel-kpi" class="aureum-kpi" aria-label="KPI report"><div class="akpi-workspace" ${drawer?'inert':''}><header class="akpi-title"><div><div class="akpi-eyebrow">Reports / KPI</div><h2>KPI Report</h2><p>Track agent performance, work coverage, task outcomes and sales.</p></div><div class="akpi-actions"><button class="akpi-btn" data-kpi-reload ${state.loading?'disabled':''}>Refresh</button><button class="akpi-btn akpi-primary" data-kpi-export ${ready&&report.snapshotId&&!state.exporting&&!draftChanged(state)?'':'disabled'}>${state.exporting?'Exporting...':'Download CSV'}</button></div></header>${filtersMarkup(state,role)}${state.loading?'<div class="akpi-panel akpi-empty" role="status">Loading permission-scoped KPI report.</div>':state.error?`<div class="akpi-panel akpi-empty" role="alert"><strong>Unable to load KPI report</strong><p>${esc(state.error)}</p><button class="akpi-btn" data-kpi-reload>Retry</button></div>`:ready?`${applied}<div class="akpi-charts ${role==='HR'?'akpi-aggregate':''}">${role==='HR'?'':coverageMarkup(report,role)}${trendMarkup(report,state.trend,role,state.trendIndex)}${meetingPieMarkup(report)}</div>${tableMarkup(report,state,role)}${definitionsMarkup()}`:'<div class="akpi-panel akpi-empty">Refresh to load the KPI report.</div>'}</div>${drawer}</section>`;
+    return `<section id="report-panel-kpi" class="aureum-kpi" aria-label="KPI report"><div class="akpi-workspace" ${drawer?'inert':''}><header class="akpi-title"><div><div class="akpi-eyebrow">Reports / KPI</div><h2>KPI Report</h2><p>Track agent performance, work coverage, task outcomes and sales.</p></div><div class="akpi-actions"><button class="akpi-btn" data-kpi-reload ${state.loading?'disabled':''}>Refresh</button><button class="akpi-btn akpi-primary" data-kpi-export ${ready&&report.snapshotId&&!state.exporting&&!draftChanged(state)?'':'disabled'}>${state.exporting?'Exporting...':'Download CSV'}</button></div></header>${state.loading?'<div class="akpi-panel akpi-empty" role="status">Loading permission-scoped KPI report.</div>':state.error?`<div class="akpi-panel akpi-empty" role="alert"><strong>Unable to load KPI report</strong><p>${esc(state.error)}</p><button class="akpi-btn" data-kpi-reload>Retry</button></div>`:ready?`${applied}<div class="akpi-charts ${role==='HR'?'akpi-aggregate':''}">${chartSection(state,'coverage',role)}${chartSection(state,'comparison',role)}${chartSection(state,'meetings',role)}</div>${filtersMarkup(state,role)}${tableMarkup(report,state,role)}${definitionsMarkup()}`:'<div class="akpi-panel akpi-empty">Refresh to load the KPI report.</div>'}</div>${drawer}</section>`;
   }
   function drawTrend(){
     const canvas=root.document?.querySelector('[data-kpi-canvas]');
@@ -515,7 +564,7 @@
     if(start!==ui.draft.startDate||end!==ui.draft.endDate)ui.draft.period='custom';
     ui.draft.startDate=start;ui.draft.endDate=end;
     if(!validFilterDates(ui.draft)||ui.draft.agentIds===null){host.toast('Select a valid period and at least one permitted agent.');return;}
-    ui.filters=cloneFilters(ui.draft);ui.picker=false;syncUrl(true);void load();
+    ui.filters=cloneFilters(ui.draft);ui.picker=false;syncUrl(true);void load(host,{keepCharts:true});
   }
   async function moreEvidence(drawer,owner){
     const request=owner.request,snapshot=owner.report?.snapshotId;
@@ -559,14 +608,16 @@
   let bound=false;
   function bind(){
     if(bound||!root.document)return;bound=true;
+    root.document.addEventListener('toggle',event=>{if(event.target?.open&&event.target.querySelector?.('[data-kpi-canvas]')&&host?.active())drawTrend();},true);
     root.document.addEventListener('click',event=>{
       if(!host?.active()||!ui)return;
-      const target=event.target,button=target.closest?.('[data-kpi-reload],[data-kpi-export],[data-kpi-reset],[data-kpi-apply],[data-kpi-picker],[data-kpi-group],[data-kpi-expand],[data-kpi-collapse],[data-kpi-metric],[data-kpi-close],[data-kpi-more]');
+      const target=event.target,button=target.closest?.('[data-kpi-reload],[data-kpi-export],[data-kpi-reset],[data-kpi-apply],[data-kpi-picker],[data-kpi-group],[data-kpi-expand],[data-kpi-collapse],[data-kpi-metric],[data-kpi-close],[data-kpi-more],[data-kpi-chart-retry]');
       if(!button){if(ui.picker&&!target.closest('.akpi-agent-field')){ui.picker=false;const pop=root.document.querySelector('.akpi-agent-pop'),toggle=root.document.querySelector('[data-kpi-picker]');if(pop)pop.hidden=true;toggle?.setAttribute('aria-expanded','false');}return;}
       if(button.disabled)return;
-      if(button.hasAttribute('data-kpi-reload')){void load();return;}
+      if(button.hasAttribute('data-kpi-reload')){ui.charts={};void load();return;}
+      if(button.hasAttribute('data-kpi-chart-retry')){const id=button.dataset.kpiChartRetry;if(CHARTS.includes(id))void loadChart(ui,id);repaint();return;}
       if(button.hasAttribute('data-kpi-export')){void exportReport();return;}
-      if(button.hasAttribute('data-kpi-reset')){const [startDate,endDate]=periodDates('this_month');ui.filters={period:'this_month',startDate,endDate,agentIds:[]};ui.draft=cloneFilters(ui.filters);ui.picker=false;syncUrl(true);void load();return;}
+      if(button.hasAttribute('data-kpi-reset')){const [startDate,endDate]=periodDates('this_month');ui.filters={period:'this_month',startDate,endDate,agentIds:[]};ui.draft=cloneFilters(ui.filters);ui.picker=false;syncUrl(true);void load(host,{keepCharts:true});return;}
       if(button.hasAttribute('data-kpi-apply')){applyDates();return;}
       if(button.hasAttribute('data-kpi-picker')){ui.picker=!ui.picker;repaint(ui.picker?'[data-kpi-all]':'[data-kpi-picker]');return;}
       if(button.hasAttribute('data-kpi-group')){const id=button.dataset.kpiGroup;if(ui.expanded.has(id))ui.expanded.delete(id);else ui.expanded.add(id);repaint(`[data-kpi-group="${id}"]`);return;}
@@ -580,7 +631,13 @@
       if(!host?.active()||!ui)return;
       const el=event.target;
       if(ui.loading)return;
-      if(el.matches('[data-kpi-period]')){
+      if(el.matches('[data-kpi-chart-period],[data-kpi-chart-agent]')){
+        const period=el.matches('[data-kpi-chart-period]'),id=period?el.dataset.kpiChartPeriod:el.dataset.kpiChartAgent;
+        if(!CHARTS.includes(id)||!ui.charts[id])return;
+        if(period){if(!PERIODS.some(([key])=>key===el.value&&key!=='custom'))return;ui.charts[id].period=el.value;}
+        else{if(el.value&&!ui.agents.some(agent=>String(agent.id)===el.value))return;ui.charts[id].agent=el.value;}
+        void loadChart(ui,id);repaint(`[data-kpi-chart-${period?'period':'agent'}="${id}"]`);
+      }else if(el.matches('[data-kpi-period]')){
         ui.draft.period=el.value;
         if(el.value!=='custom')[ui.draft.startDate,ui.draft.endDate]=periodDates(el.value);
         repaint(el.value==='custom'?'[data-kpi-start]':'[data-kpi-period]');
@@ -589,6 +646,10 @@
         ui.draft.startDate=root.document.querySelector('[data-kpi-start]')?.value??ui.draft.startDate;
         ui.draft.endDate=root.document.querySelector('[data-kpi-end]')?.value??ui.draft.endDate;
         repaint(el.matches('[data-kpi-start]')?'[data-kpi-start]':'[data-kpi-end]');
+      }else if(el.matches('[data-kpi-compare]')&&COMPARISONS.includes(el.value)){
+        const index=Number(el.dataset.kpiCompare);
+        if(index!==0&&index!==1)return;
+        ui.comparison[index]=el.value;repaint(`[data-kpi-compare="${index}"]`);
       }else if(el.matches('[data-kpi-trend]')&&TREND[el.value]){
         ui.trend=el.value;ui.trendIndex=null;repaint('[data-kpi-trend]');
       }else if(el.matches('[data-kpi-all],[data-kpi-agent-option]')){

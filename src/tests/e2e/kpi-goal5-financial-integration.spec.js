@@ -57,10 +57,10 @@ test('real relational route integrates both verified candidates only with two tr
     assert.equal(report.totals.salesCount.value,1);
     assert.equal(report.totals.salesValue.value,1250000.09);
     assert.equal(report.totals.averageSale.value,1250000.09);
-    assert.equal(report.totals.targetQty.value,8);
-    assert.equal(report.totals.targetValue.value,8000000);
-    assert.equal(report.totals.targetQtyPct.value,12.5);
-    assert.ok(Math.abs(report.totals.targetValuePct.value-(1250000.09/8000000*100))<1e-10);
+    assert.equal(report.totals.targetQty.value,4);
+    assert.equal(report.totals.targetValue.value,4000000);
+    assert.equal(report.totals.targetQtyPct.value,25);
+    assert.ok(Math.abs(report.totals.targetValuePct.value-(1250000.09/4000000*100))<1e-10);
     assert.equal(report.totals.targetAchieved.value,'Below target');
     assert.equal(report.availability.sales,true);
     assert.equal(report.availability.targets,true);
@@ -81,7 +81,7 @@ test('real relational route integrates both verified candidates only with two tr
     const targetEvidence=await request(api,admin,evidence('targetQtyPct'));
     assert.equal(targetEvidence.status,200,JSON.stringify(targetEvidence.body));
     assert.equal(targetEvidence.body.data.value,report.totals.targetQtyPct.value);
-    assert.ok(targetEvidence.body.data.records.length>=4,'target contribution evidence unavailable');
+    assert.ok(targetEvidence.body.data.records.length>=2,'target contribution evidence unavailable');
     assert.doesNotMatch(JSON.stringify(targetEvidence.body),/provenance|password_hash|customerId|unitId|verifierId/i);
     const exported=await request(api,admin,'/api/reports/kpi/export','POST',{snapshotId:idSnapshot});
     assert.equal(exported.status,200,JSON.stringify(exported.body));

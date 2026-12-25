@@ -3461,14 +3461,18 @@ html[data-theme] .app-shell .customer-summary-detail.is-green {
 .registry-filter-panel .registry-filter-primary > select,
 .registry-filter-panel .registry-filter-advanced > select { flex: 1 1 135px; min-width: 120px; max-width: 240px; }
 .registry-filter-panel .lead-workflow-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; min-width: 0; }
+.followup-filter-row .followup-temperature-filter,
 .registry-filter-panel .lead-temperature-filter,
 .registry-filter-panel .lead-task-filter { display: grid; align-content: start; gap: 5px; min-width: 0; }
 .registry-filter-panel .lead-temperature-filter { flex: 2 1 410px; }
 .registry-filter-panel .lead-task-filter { flex: 1 1 150px; }
+.followup-filter-row .lead-workflow-label,
 .registry-filter-panel .lead-workflow-label { font-size: 11px; font-weight: 650; color: var(--ink); }
 .registry-filter-panel .lead-task-filter > select { box-sizing: border-box; width: 100%; min-height: 37px; }
 .registry-filter-panel .lead-task-filter > select:disabled { opacity: .6; cursor: not-allowed; }
+.followup-filter-row .followup-temperature-filter .followup-choice-chip,
 .registry-filter-panel .lead-temperature-filter .followup-choice-chip { min-height: 37px; padding: 7px 10px; font-size: 11px; cursor: pointer; }
+.followup-filter-row .followup-temperature-filter .followup-choice-chip:focus-visible,
 .registry-filter-panel .lead-temperature-filter .followup-choice-chip:focus-visible,
 .registry-filter-panel .lead-task-filter > select:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .registry-filter-panel .date-filter-control { display: grid; gap: 4px; flex: 1 1 150px; min-width: 135px; max-width: 240px; }
@@ -3491,20 +3495,29 @@ html[data-theme] .app-shell .customer-summary-detail.is-green {
 .customer-status-scroll:disabled { opacity: .3; cursor: default; }
 .customer-status-scroll[hidden] { display: none; }
 .registry-filter-chip:focus-visible, .customer-status-tab:focus-visible, .customer-status-scroll:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
-.followup-filter-row-primary { align-items: end; }
+.followup-filter-row-primary, .followup-filter-row-secondary { align-items: end; }
+.followup-filter-row-secondary .followup-temperature-filter { flex: 0 1 auto; }
+.followup-filter-row-secondary > select { flex: 1 1 180px; min-width: 0; max-width: 240px; }
+.followup-filter-row-secondary > button { min-height: 37px; }
 .followup-filter-row-primary .search-box { flex: 1 1 180px; min-width: 145px; }
 .followup-filter-row-primary > select { flex: 0 1 150px; min-width: 125px; }
 .followup-filter-row-primary > .date-filter-control,
 .followup-filter-row-primary > .followup-task-type-control { display: grid; align-content: start; gap: 4px; min-width: 130px; flex: 0 1 145px; }
 .followup-filter-row-primary > label > span { font-size: 11px; font-weight: 600; }
 .followup-filter-row-primary > label > select { width: 100%; min-height: 36px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+/* Keep the three labeled registry selects and their native menus legible in dark mode. */
+html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filter-control, .followup-task-type-control) > select,
+html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filter-control, .followup-task-type-control) > select option { color: var(--ink); background: var(--white); color-scheme: dark; }
 @media (max-width: 650px) {
   .registry-filter-panel .registry-filter-primary > :is(.lead-search-field,.customer-search-field) { flex: 1 1 100%; min-width: 0; }
   .registry-filter-panel .registry-filter-primary > select,
   .registry-filter-panel .registry-filter-advanced > select { flex: 1 1 calc(50% - 9px); min-width: 0; max-width: none; }
-  .registry-filter-panel .lead-temperature-filter { flex-basis: 100%; }
+  .registry-filter-panel .lead-temperature-filter,
+  .followup-filter-row-secondary .followup-temperature-filter { flex-basis: 100%; }
+  .followup-filter-row-secondary > :is(select,button) { max-width: none; flex: 1 1 calc(50% - 9px); min-width: 0; }
   .registry-filter-panel .lead-task-filter { flex: 1 1 calc(50% - 14px); }
-  .registry-filter-panel .lead-temperature-filter .followup-choice-chip { min-height: 40px; }
+  .registry-filter-panel .lead-temperature-filter .followup-choice-chip,
+  .followup-filter-row .followup-temperature-filter .followup-choice-chip { min-height: 40px; }
   .registry-filter-panel .date-filter-control { flex: 1 1 calc(50% - 9px); min-width: 135px; max-width: none; }
   .registry-filter-actions { flex: 1 1 100%; }
   .registry-filter-actions > button { flex: 1 1 135px; justify-content: center; min-height: 40px; }

@@ -59,10 +59,26 @@ test('KPI matrix group expansion, unrounded server totals, escaping and read-onl
 });
 test('coverage and trend charts are derived only from returned values',()=>{
   const report=fixture();
-  assert.match(kpi.coverageMarkup(report,'SALES_MANAGER'),/Lead coverage since inception/);
+  assert.match(kpi.coverageMarkup(report,'SALES_MANAGER'),/Lead work by sales agent/);
   assert.match(kpi.coverageMarkup(report,'SALES_MANAGER'),/width:100%/);
   assert.match(kpi.trendMarkup(report,'calls'),/data-kpi-canvas/);
   assert.match(kpi.trendMarkup(report,'meetings'),/Trend data unavailable/);
+});
+
+test('performance comparisons and chart filters are independent of table filters',async()=>{
+  const report=fixture(),b=interactiveFixture({read:()=>({data:report})});
+  await b.module.load(b.host);
+  assert.match(b.markup,/data-kpi-compare="0"/);
+  assert.match(b.markup,/data-kpi-compare="1"/);
+  assert.match(b.markup,/data-kpi-chart-period="comparison"/);
+  const initial=b.requests.length;
+  b.change(b.el('data-kpi-compare',{kpiCompare:'1'},{value:'connected'}));
+  assert.equal(b.requests.length,initial);
+  b.change(b.el('data-kpi-chart-period',{kpiChartPeriod:'comparison'},{value:'last_month'}));
+  await flushInteractions();
+  assert.equal(b.requests.length,initial+1);
+  assert.notEqual(b.requests.at(-1).query.get('startDate'),b.requests[0].query.get('startDate'));
+  assert.match(b.markup,/Performance comparison/);
 });
 function meetingFixture(counts={}){
   const report=fixture();
@@ -102,14 +118,14 @@ test('dedicated KPI load has no hero summary cards or mock fallback; HR is aggre
   await module.load(host);
   assert.match(endpoint,/^\/api\/reports\/kpi\?/);
   assert.match(endpoint,/agentIds=agent1/);
-  assert.match(markup,/Lead coverage since inception/);
-  assert.match(markup,/Performance trend/);
+  assert.match(markup,/Lead work by sales agent/);
+  assert.match(markup,/Performance comparison/);
   assert.match(markup,/Download CSV/);
   assert.doesNotMatch(markup,/report-metric-grid|report-goal-metrics/);
   const hr={...host,sessionKey:'fixture-hr',role:'HR',render:()=>{markup=module.render(hr);}};
   await module.load(hr);
   assert.doesNotMatch(endpoint,/agentIds/);
-  assert.doesNotMatch(markup,/data-kpi-picker|Lead coverage since inception|Agent &lt;script&gt;|data-kpi-metric/);
+  assert.doesNotMatch(markup,/data-kpi-picker|Lead work by sales agent|Agent &lt;script&gt;|data-kpi-metric/);
   assert.match(markup,/Aggregate only/);
   hr.read=async()=>{throw new Error('Test unavailable');};
   await module.load(hr);
@@ -352,14 +368,17 @@ test('all six approved group controls expand/collapse independently without any 
   assert.doesNotMatch(b.markup,/report-metric-grid|report-goal-metrics/);
 });
 
-test('meeting pie reflects the loaded date-and-agent snapshot, not stale or separately loaded counts',async()=>{
+test('meeting pie has its own date and agent scope independent of table filters',async()=>{
   const initial=meetingFixture(),filtered=meetingFixture({totalMeeting:1,done:0,attemptMeeting:1,company:0,outside:0,video:0,meetingUnknownMode:0,meetingUnknownOutcome:0});
   filtered.snapshotId='filtered-meetings';filtered.range={startDate:'2025-01-01',endDate:'2025-01-31'};
   let sequence=0;const b=interactiveFixture({url:'https://example.test/reports/kpi?report_agentId=agent1',read:async()=>({data:sequence++===0?initial:filtered})});
   await b.module.load(b.host);assert.match(b.markup,/Total meetings: 8/);assert.equal(b.requests.length,1);
   prepareDateInputs(b,'2025-01-01','2025-01-31');b.click('data-kpi-apply');await flushInteractions();
-  assert.match(b.markup,/Total meetings: 1/);assert.doesNotMatch(b.markup,/Total meetings: 8/);assert.equal(b.requests.length,2);
+  assert.match(b.markup,/Total meetings: 8/);assert.equal(b.requests.length,2);
   assert.equal(b.requests[1].query.get('startDate'),'2025-01-01');assert.equal(b.requests[1].query.get('agentIds'),'agent1');
+  b.change(b.el('data-kpi-chart-period',{kpiChartPeriod:'meetings'},{value:'last_month'}));await flushInteractions();
+  assert.equal(b.requests.length,3);assert.equal(b.requests[2].query.get('agentIds'),'agent1');
+  assert.match(b.markup,/Total meetings: 1/);assert.doesNotMatch(b.markup,/Total meetings: 8/);
   assert.match(b.markup,/Attempt<\/span><strong>1<\/strong>/);assert.match(b.markup,/100%/);
 });
 test('invalid custom dates never trigger a query, while the latest applied date range wins over a slow old request',async()=>{
@@ -484,7 +503,7 @@ test('denied, malformed and empty KPI sources show explicit safe states with no 
     assert.match(b.markup,/data-kpi-export[^>]*disabled/);
   }
   mode='empty';await b.module.load(b.host);
-  assert.match(b.markup,/No agent coverage available|No permitted (?:agent|records?|data)|No data available/);
+  assert.match(b.markup,/No sales agents available|No permitted (?:agent|records?|data)|No data available/);
   assert.match(b.markup,/Trend data unavailable/);
   assert.doesNotMatch(b.markup,/Agent &lt;script&gt;|data-kpi-canvas|data-kpi-metric/);
 });
@@ -507,7 +526,7 @@ test('aggregate-only source contract suppresses agent detail even if the caller 
   const b=interactiveFixture({role:'SUPER_ADMIN',report:{...financialFixture(),aggregateOnly:true,canDrilldown:false}});
   await b.module.load(b.host);
   assert.match(b.markup,/Aggregate only/);
-  assert.doesNotMatch(b.markup,/Agent &lt;script&gt;|data-kpi-metric=|data-kpi-picker|Lead coverage since inception|3,000,000\.25/);
+  assert.doesNotMatch(b.markup,/Agent &lt;script&gt;|data-kpi-metric=|data-kpi-picker|Lead work by sales agent|3,000,000\.25/);
 });
 
 test('browser route deactivation while a report request is in flight cannot paint or restore obsolete data',async()=>{
@@ -570,8 +589,8 @@ test('aggregate-only helpers fail closed even if agent rows and drill-down permi
   assert.match(html,/Aggregate only/);
   assert.doesNotMatch(html,/Agent &lt;script&gt;|data-kpi-metric=|3,000,000\.25/);
   assert.doesNotMatch(kpi.metricCell('total',metric(18),'agent1',report,'SUPER_ADMIN'),/data-kpi-metric/);
-  assert.doesNotMatch(kpi.coverageMarkup(report,'SUPER_ADMIN'),/Lead coverage since inception|Agent &lt;script&gt;|data-kpi-metric/);
-  assert.doesNotMatch(kpi.coverageMarkup(fixture(),'HR'),/Lead coverage since inception|Agent &lt;script&gt;|data-kpi-metric/);
+  assert.doesNotMatch(kpi.coverageMarkup(report,'SUPER_ADMIN'),/Lead work by sales agent|Agent &lt;script&gt;|data-kpi-metric/);
+  assert.doesNotMatch(kpi.coverageMarkup(fixture(),'HR'),/Lead work by sales agent|Agent &lt;script&gt;|data-kpi-metric/);
 });
 
 

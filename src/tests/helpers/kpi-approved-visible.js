@@ -2,7 +2,7 @@
 // Independent acceptance fixture: the user's approved visible columns in order.
 // Do not derive this from either runtime registry; the tests detect contract drift.
 const groups={
-  leads:{total:'Total Leads',assigned:'Assigned Leads',worked:'Worked Leads (Intake)',workedPct:'% Lead Worked',art:'ART % on New Leads',overdue:'Overdue',lost:'Not Interested'},
+ leads:{total:'Total Leads',assigned:'Assigned Leads',worked:'Worked Leads',workedPct:'% Lead Worked',art:'ART % on New Leads',overdue:'Overdue',lost:'Not Interested'},
   calls:{calling:'Total Call',connected:'Answered',attemptCalls:'Not Answered'},
   meetings:{totalMeeting:'Total Meetings',done:'Done',attemptMeeting:'Attempt',company:'Company',outside:'Outside',video:'Video Meeting',scheduled:'Meeting Scheduled',meetClient:'Meet Client'},
   messages:{messageTotal:'Total Messages',whatsapp:'WhatsApp',sms:'SMS',email:'Email',catalogue:'Catalogue'},

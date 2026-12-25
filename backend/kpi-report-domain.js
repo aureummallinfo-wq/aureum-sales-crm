@@ -18,12 +18,12 @@ const KPI_GROUPS = Object.freeze([
 ].map(group=>Object.freeze({...group,metrics:Object.freeze(group.metrics)})));
 const metric = (label,desc,format='count') => Object.freeze({label,desc,format});
 const KPI_METRICS=Object.freeze({
- total:metric('Total Leads','Unique leads received in the selected date range, by owner at the cutoff.'),
- assigned:metric('Assigned Leads','Assigned subset of the period intake cohort.'),
- worked:metric('Worked Leads (Intake)','Assigned intake leads with a qualifying performed action by the cutoff.'),
- eligiblePool:metric('Eligible Leads (Inception)','Lifetime pool through the cutoff, excluding distinct canonical Not Interested (legacy Closed Lost inclusive).'),
- workedInception:metric('Worked Since Inception','Eligible lifetime leads with a qualifying performed action through the cutoff.'),
- workedPct:metric('% Lead Worked','Worked eligible lifetime leads divided by eligible lifetime leads.','percent'),
+ total:metric('Total Leads','Unique leads through the selected end date, by owner at the cutoff, including Not Interested.'),
+ assigned:metric('Assigned Leads','Leads assigned through the selected end date.'),
+ worked:metric('Worked Leads','Assigned leads with a recorded sales action through the selected end date.'),
+ eligiblePool:metric('Leads excluding Not Interested','Total leads excluding Not Interested and legacy Closed Lost through the selected end date.'),
+ workedInception:metric('Worked leads excluding Not Interested','Leads with a recorded sales action, excluding Not Interested.'),
+ workedPct:metric('% Lead Worked','Worked leads excluding Not Interested divided by all leads excluding Not Interested, multiplied by 100.','percent'),
  art:metric('ART % on New Leads','First qualifying action within 24h of receipt divided by measurable first actions in assigned intake; unworked excluded.','percent'),
  overdue:metric('Overdue','Distinct open leads with their latest unresolved next task past its due time.'),
  lost:metric('Not Interested','Distinct opportunities transitioned to canonical Not Interested during the period.'),
@@ -363,11 +363,13 @@ function buildKpiReport(facts={},filters={}) {
    add(agent,'workedPct',{...entry,numerator:Boolean(worked),denominator:true});
    if(worked)add(agent,'workedInception',{...entry,at:worked.at});
   }
-  if(created<from)continue;
+  // Lead totals describe the full owned pool through the selected end date.
+  // The start date applies to activity and new-lead response time.
   add(agent,'total',entry);
   if(agent===UNASSIGNED)continue;
   add(agent,'assigned',entry);
   if(worked)add(agent,'worked',{...entry,at:worked.at});
+  if(created<from)continue;
   const measurable=!!worked&&received!=null&&worked.at>=received;
   add(agent,'art',{...entry,at:worked?.at??created,state:measurable?(worked.at-received<=24*HOUR?'within24h':'over24h'):worked?'invalidReceipt':'unworked',numerator:measurable&&worked.at-received<=24*HOUR,denominator:measurable});
   if(worked&&!measurable)diagnostics.invalidTimestamps++;

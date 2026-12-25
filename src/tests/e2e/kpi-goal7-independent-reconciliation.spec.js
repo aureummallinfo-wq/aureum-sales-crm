@@ -33,9 +33,9 @@ WITH leads AS (
 SELECT
  (SELECT count(*) FROM scoped WHERE status NOT IN ('Not Interested','Closed Lost'))::int AS "eligiblePool",
  (SELECT count(*) FROM scoped WHERE status NOT IN ('Not Interested','Closed Lost') AND first_work IS NOT NULL)::int AS "workedInception",
- (SELECT count(*) FROM scoped WHERE created_at >= $2::timestamptz)::int AS total,
- (SELECT count(*) FROM scoped WHERE created_at >= $2::timestamptz AND owner<>'unassigned')::int AS assigned,
- (SELECT count(*) FROM scoped WHERE created_at >= $2::timestamptz AND owner<>'unassigned' AND first_work IS NOT NULL)::int AS worked,
+ (SELECT count(*) FROM scoped)::int AS total,
+ (SELECT count(*) FROM scoped WHERE owner<>'unassigned')::int AS assigned,
+ (SELECT count(*) FROM scoped WHERE owner<>'unassigned' AND first_work IS NOT NULL)::int AS worked,
  (SELECT count(*) FROM scoped WHERE created_at >= $2::timestamptz AND owner<>'unassigned' AND first_work>=received_at)::int AS measurable,
  (SELECT count(*) FROM scoped WHERE created_at >= $2::timestamptz AND owner<>'unassigned' AND first_work BETWEEN received_at AND received_at+INTERVAL '24 hours')::int AS timely,
  (SELECT count(*) FROM scoped WHERE created_at >= $2::timestamptz AND owner<>'unassigned' AND first_work IS NULL)::int AS unworked,
@@ -150,7 +150,7 @@ test('Goal 7 independently reconciles CRM operational totals, lead cohort/SLA, a
   const req=endpoint(f,()=>new Date(CUT));
   const report=await getReport(req,'2026-12-01','2026-12-21');
   const counts=(await q(SOURCE,[id.w1,START,CUT,null])).rows[0];compare(report.totals,counts);
-  assert.equal(report.totals.total.value,9,'old, future and deleted records excluded from intake');
+  assert.equal(report.totals.total.value,12,'all leads through cutoff, excluding future and deleted records');
   assert.equal(report.totals.lost.value,3,'distinct transitions including reopened and alias history');
   assert.equal(report.totals.won.value,1,'Closed Won stays operational only');
   assert.equal(report.totals.nextTasks.value,2,'performed+next and schedule-only, excluding receipt replay');
@@ -164,7 +164,7 @@ test('Goal 7 independently reconciles CRM operational totals, lead cohort/SLA, a
   }
   const shifted=await getReport(req,'2026-12-09','2026-12-21');
   for(const key of ['eligiblePool','workedInception','workedPct'])assert.equal(shifted.totals[key].value,report.totals[key].value,'lifetime does not restart at filter start');
-  assert.ok(shifted.totals.total.value<report.totals.total.value);
+  assert.equal(shifted.totals.total.value,report.totals.total.value,'lead totals include prior months');
   const ledger=await drill(req,report,'calling');assert.equal(ledger.total,counts.calling);assert.equal(new Set(ledger.records.map(x=>x.id)).size,counts.calling);
   assert.equal(ledger.records.filter(r=>r.leadId===added.boundary).length,3);
   assert.ok(ledger.records.filter(r=>r.leadId===added.boundary).every(r=>r.agentId==='a'),'performed credited to historical actor');
@@ -208,7 +208,7 @@ test('Goal 7 independently reconciles verified sale ledger, half-up paisa roundi
     SELECT u.legacy_id AS agent,count(*)::int AS n,sum(last.amount_pkr*100)::bigint::text AS minor
     FROM last JOIN crm.kpi_verified_sales s ON s.id=last.sale_id JOIN crm.users u ON u.id=s.credited_agent_id
     JOIN crm.kpi_verified_sale_events first ON first.sale_id=s.id AND first.sequence=1
-    WHERE last.type<>'void' AND first.verified_at>=$2::timestamptz AND first.verified_at<$3::timestamptz GROUP BY u.legacy_id
+    WHERE last.type<>'void' AND u.role_key='sales_agent' AND u.status='active' AND first.verified_at>=$2::timestamptz AND first.verified_at<$3::timestamptz GROUP BY u.legacy_id
   `;
   const targetSql=String.raw`
     WITH last AS (
@@ -219,10 +219,10 @@ test('Goal 7 independently reconciles verified sale ledger, half-up paisa roundi
       cardinality(c.working_dates) AS days,
       (SELECT count(*) FROM unnest(c.working_dates) AS d(day) WHERE d.day BETWEEN DATE '2025-01-01' AND DATE '2025-01-15')::int AS allocation
     FROM last JOIN crm.kpi_verified_sales_targets t ON t.id=last.target_id JOIN crm.users u ON u.id=t.agent_id
-    JOIN crm.kpi_sales_target_calendars c ON c.id=t.calendar_id WHERE last.type<>'void'
+    JOIN crm.kpi_sales_target_calendars c ON c.id=t.calendar_id WHERE last.type<>'void' AND u.role_key='sales_agent' AND u.status='active'
   `;
   const sales=(await q(salesSql,bounds)).rows,targets=(await q(targetSql,[id.w1,bounds[2]])).rows;
-  assert.equal(sales.length,2);assert.equal(targets.length,4);assert.ok(targets.every(r=>r.days===31&&r.allocation===15));
+  assert.equal(sales.length,2);assert.equal(targets.length,2);assert.ok(targets.every(r=>r.days===31&&r.allocation===15));
   const actual=sales.reduce((n,r)=>n+r.n,0),minor=sales.reduce((n,r)=>n+BigInt(r.minor),0n);
   const quantityNumerator=targets.reduce((n,r)=>n+BigInt(r.qty*r.allocation),0n);
   const valueNumerator=targets.reduce((n,r)=>n+BigInt(r.minor)*BigInt(r.allocation),0n),days=31n;

@@ -144,7 +144,7 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
           "SELECT u.id,coalesce(u.legacy_id,u.id::text) AS agent_id,u.full_name," +
           "coalesce(t.legacy_id,t.id::text) AS team_id " +
           "FROM crm.users u LEFT JOIN crm.teams t ON t.id=u.team_id AND t.workspace_id=u.workspace_id " +
-          "WHERE u.workspace_id=$1 AND u.deleted_at IS NULL AND u.role_key IN ('sales_agent','sales_manager','project_manager') " +
+          "WHERE u.workspace_id=$1 AND u.deleted_at IS NULL AND u.status='active' AND u.role_key='sales_agent' " +
           "AND ($2::uuid IS NULL OR u.team_id=$2::uuid) ORDER BY u.id LIMIT $3",
           [workspaceId, teamId], LIMITS.agents);
         const agents = agentRows.map(row => ({ id: text(row.agent_id), name: row.full_name, teamId: text(row.team_id) }));
@@ -157,12 +157,13 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
 
         const leadRows = await bounded(query,
           "SELECT l.id,l.created_at,l.received_at,l.updated_at,l.assigned_agent_id,s.name AS status," +
-          "CASE WHEN " + hasTerminalTag('l') + " THEN true ELSE false END AS has_terminal_tag " +
+          "CASE WHEN " + hasTerminalTag('l') + " THEN true ELSE false END AS has_terminal_tag," +
+          "CASE WHEN jsonb_typeof(l.metadata->'tags')='array' THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(l.metadata->'tags') tag WHERE lower(trim(tag)) IN ('not interested','closed lost','not interested client','closed lost / not interested client')) ELSE false END AS has_not_interested_tag " +
           "FROM crm.leads l LEFT JOIN crm.lead_statuses s ON s.id=l.status_id AND s.workspace_id=l.workspace_id " +
           "WHERE " + leadScope + " ORDER BY l.id LIMIT $4", base, LIMITS.leads);
         const leads = leadRows.map(row => ({
           id: text(row.id), createdAt: iso(row.created_at), receivedAt: iso(row.received_at),
-          ownerId: ownerId(row.assigned_agent_id), status: canonicalStatus(row.status), assignments: [], statuses: [],
+          ownerId: ownerId(row.assigned_agent_id), status: row.has_not_interested_tag ? 'Not Interested' : canonicalStatus(row.status), assignments: [], statuses: [],
           historyComplete: false,
         }));
         const leadMap = new Map(leads.map(lead => [lead.id, lead]));
@@ -285,8 +286,8 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
             metadata: planMetadata, completedAt: null, cancelledAt: null,
           });
         }
-        const statePartial = !consistentSnapshot || leads.some(lead =>
-          !lead.status || lead.ownerId === OUT_OF_SCOPE_OWNER ||
+        const statePartial = !consistentSnapshot || leads.filter(lead => lead.ownerId !== OUT_OF_SCOPE_OWNER).some(lead =>
+          !lead.status ||
           Date.parse(leadRowMap.get(lead.id)?.updated_at) >= Date.parse(cutoff) ||
           (leadRowMap.get(lead.id)?.has_terminal_tag && !TERMINAL.has(lowered(lead.status))));
         const financialAccess = {
@@ -299,7 +300,14 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
         // and both manager roles) or when the snapshot cannot be guaranteed.
         if (financialAccess.authorized) {
           const args = {workspaceId,user,range};
-          const allowed = new Set(allowedAgentIds.filter(id => id !== 'unassigned'));
+        const allowed = new Set(allowedAgentIds.filter(id => id !== 'unassigned'));
+        // Financial repositories validate credits for all sales roles. Validate
+        // that source mapping first, then project only the active sales agents
+        // included in this report.
+        const financialUsers = await bounded(query,
+          "SELECT coalesce(legacy_id,id::text) AS agent_id FROM crm.users WHERE workspace_id=$1 AND deleted_at IS NULL " +
+          "AND role_key IN ('sales_agent','sales_manager','project_manager') ORDER BY id LIMIT $2", [workspaceId], LIMITS.agents);
+        const financialAllowed = new Set(financialUsers.map(row => text(row.agent_id)));
           const saleSource = await withFinancialSavepoint(query, 'sales',
             () => salesRepository.readFactsInSnapshot(query,args));
           const targetSource = !saleSource?.authorizationDenied ? await withFinancialSavepoint(query, 'targets',
@@ -307,10 +315,10 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
           if (saleSource?.authorizationDenied || targetSource?.authorizationDenied) {
             financialAccess.authorized = false;
           } else {
-            const sale = validatedFinancialSource(saleSource,'sales',allowed);
-            const target = validatedFinancialSource(targetSource,'targets',allowed);
-            sales = sale.facts;
-            targets = target.facts;
+            const sale = validatedFinancialSource(saleSource,'sales',financialAllowed);
+            const target = validatedFinancialSource(targetSource,'targets',financialAllowed);
+            sales = sale.facts.filter(row => allowed.has(row.creditedAgentId));
+            targets = target.facts.filter(row => allowed.has(row.agentId));
             financialAccess.sales = sale.ready;
             financialAccess.targets = target.ready;
             financialAccess.salesFingerprint = sale.fingerprint;
