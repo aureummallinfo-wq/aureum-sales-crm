@@ -357,6 +357,15 @@ function buildKpiReport(facts={},filters={}) {
   if(!state.known){diagnostics.unknownLeadState++;flag(LEAD_KEYS,'partial','Some historical lead states are not proven');continue;}
   const agent=state.ownerId,worked=work.get(lid),eligible=!isNI(state.status);
   if(!selectedSet.has(agent))continue;
+  if(current&&lead.stateIncomplete){
+   flag([...LEAD_KEYS,'openNext','overdue','overdueTasks'],'partial','Some lead status or cutoff records are incomplete',agent);
+  }
+  // Not Interested tags have already been canonicalized by the repository.
+  // Other terminal-tag conflicts affect the open queue, not the count of
+  // owned leads or the percentage whose denominator excludes only Not Interested.
+  if(current&&lead.terminalTagConflict){
+   flag(['openNext','overdue','overdueTasks'],'partial','Some terminal tags conflict with the recorded lead status',agent);
+  }
   const entry={id:lid,leadId:lid,at:created,category:'lead',state:isNI(state.status)?'notInterested':isWon(state.status)?'closedWon':'eligible'};
   if(eligible){
    add(agent,'eligiblePool',entry);
@@ -505,7 +514,10 @@ function buildKpiReport(facts={},filters={}) {
  const totalMinor=[...saleMinorByAgent.values()].reduce((sum,minor)=>sum+minor,0n);
  function metricsFor(records,localFlags,agent=null){
   const values={};
-  const activeFlag=k=>localFlags?.get(k)||flags.get(k);
+  const activeFlag=k=>{
+   const global=flags.get(k),local=localFlags?.get(k);
+   return global?.status==='unavailable'?global:local||global;
+  };
   for(const k of KEYS){
    const f=activeFlag(k),value=records[k].length;
    values[k]=f?.status==='unavailable'?unavailable(f.reason):f?.status==='partial'?partial(SALES_KEYS.includes(k)||TARGET_KEYS.includes(k)?null:value,f.reason):available(value);
@@ -566,7 +578,11 @@ function buildKpiReport(facts={},filters={}) {
   return values;
  }
  const rows=selected.map(a=>({agentId:a.id,name:a.name,teamId:a.teamId,metrics:metricsFor(byAgent.get(a.id).records,byAgent.get(a.id).flags,a.id)}));
- const totals=metricsFor(allRecords);
+ const totalFlags=new Map();
+ for(const row of byAgent.values())for(const [key,value] of row.flags){
+  if(!totalFlags.has(key)||value.status==='unavailable')totalFlags.set(key,value);
+ }
+ const totals=metricsFor(allRecords,totalFlags);
  // Single additive trend across period buckets; labels remain the first real PKT day of
  // each explicit interval (at most 31). Use the exact same deduplicated metric evidence.
  // Operational partial counts are KNOWN recorded events, not estimates of missing work.

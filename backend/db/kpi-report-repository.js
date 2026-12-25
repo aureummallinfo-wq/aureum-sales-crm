@@ -164,6 +164,8 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
         const leads = leadRows.map(row => ({
           id: text(row.id), createdAt: iso(row.created_at), receivedAt: iso(row.received_at),
           ownerId: ownerId(row.assigned_agent_id), status: row.has_not_interested_tag ? 'Not Interested' : canonicalStatus(row.status), assignments: [], statuses: [],
+          stateIncomplete: !canonicalStatus(row.status) && !row.has_not_interested_tag || Date.parse(row.updated_at) >= Date.parse(cutoff),
+          terminalTagConflict: row.has_terminal_tag && !TERMINAL.has(lowered(row.has_not_interested_tag ? 'Not Interested' : canonicalStatus(row.status))),
           historyComplete: false,
         }));
         const leadMap = new Map(leads.map(lead => [lead.id, lead]));
@@ -286,10 +288,6 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
             metadata: planMetadata, completedAt: null, cancelledAt: null,
           });
         }
-        const statePartial = !consistentSnapshot || leads.filter(lead => lead.ownerId !== OUT_OF_SCOPE_OWNER).some(lead =>
-          !lead.status ||
-          Date.parse(leadRowMap.get(lead.id)?.updated_at) >= Date.parse(cutoff) ||
-          (leadRowMap.get(lead.id)?.has_terminal_tag && !TERMINAL.has(lowered(lead.status))));
         const financialAccess = {
           authorized: enabled && includeVerifiedFinancialCandidates === true && consistentSnapshot && actor.role === 'super_admin' &&
             !actor.must_change_password && !user.must_change_password,
@@ -330,7 +328,7 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
           financialAccess, sales, targets,
           availability: {
             historicalLeadState: false, historicalPending: false,
-            currentLeadState: statePartial ? 'partial' : true,
+              currentLeadState: consistentSnapshot ? true : 'partial',
             currentPending: pendingPartial ? 'partial' : true,
             events: eventsPartial ? 'partial' : true,
             // Actor totals in a team-scoped view omit activities on leads now
