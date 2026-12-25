@@ -8,14 +8,16 @@ const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 
 test('CRM exposes a stable Meta versus manual lead origin contract', () => {
   const repository = read('backend/db/neon-repository.js');
+  const origin = read('backend/lead-origin.js');
   const api = read('backend/db/relational-api.js');
   const shell = read('frontend/app-shell.js');
   const leads = read('frontend/features/leads/leads-module.js');
   const css = read('frontend/aureum-design-system.css');
   const index = read('frontend/index.html');
 
-  assert.match(repository, /lead_origin_label: 'Meta Lead Ads'/);
-  assert.match(repository, /lead_origin_label: 'Manual \/ CRM'/);
+  assert.match(origin, /lead_origin_label: 'Meta Lead Ads'/);
+  assert.match(origin, /lead_origin_label: 'Manual \/ CRM'/);
+  assert.match(origin, /lead_origin_label: 'Lead Bank'/);
   assert.match(repository, /if \(origin === 'meta'\)/);
   assert.match(repository, /if \(origin === 'manual'\)/);
   assert.match(api, /origin: url\.searchParams\.get\('origin'\)/);
