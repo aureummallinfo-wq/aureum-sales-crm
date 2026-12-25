@@ -1,0 +1,43 @@
+name: Inspect CRM rollback slot
+on:
+  push:
+    branches: [ops/lead-bank-release-4544b9d]
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Inspect VPS without changing containers
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$VPS_HOST" && test -n "$VPS_USER" && test -n "$VPS_SSH_KEY" && test -n "$VPS_KNOWN_HOSTS"
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$VPS_USER@$VPS_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          active=aureum-sales-crm
+          prior=aureum-sales-crm.previous
+          test "$(docker inspect -f '{{.State.Running}}' "$active")" = true
+          test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$active")" = host
+          expected='[{"Type":"bind","Source":"/opt/aureum-sales-crm/android-releases","Target":"/var/lib/aureum/releases/android"},{"Type":"bind","Source":"/opt/aureum-sales-crm/data","Target":"/data"}]'
+          test "$(docker inspect -f '{{json .HostConfig.Binds}}' "$active")" = null
+          test "$(docker inspect -f '{{json .HostConfig.Mounts}}' "$active")" = "$expected"
+          curl -fsS --max-time 8 http://127.0.0.1:4173/api/health/ready >/dev/null
+          test "$(docker inspect -f '{{.State.Running}}' "$prior")" = false
+          active_rev="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$active")"
+          prior_rev="$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$prior")"
+          [[ "$active_rev" =~ ^[0-9a-f]{40}$ && "$prior_rev" =~ ^[0-9a-f]{40}$ && "$active_rev" != "$prior_rev" ]]
+          echo "Active revision: $active_rev"
+          echo "Previous revision: $prior_rev"
+          echo "Active running and readiness successful. Previous stopped. Runtime mounts and network verified."
+          docker inspect -f 'Previous ID: {{.Id}} image: {{.Image}} status: {{.State.Status}}' "$prior"
+          REMOTE
