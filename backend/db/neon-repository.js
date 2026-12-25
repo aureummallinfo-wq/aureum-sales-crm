@@ -2256,7 +2256,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       ELSE coalesce(${column('status')},'Pending') END`;
   }
 
-  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, customerId, leadId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', taskGroup = '', recentTaskType = '', nextTaskType = '', overdueTask = '', leadStatus = '', priority = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
+  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, customerId, leadId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', taskGroup = '', recentTaskType = '', nextTaskType = '', overdueTask = '', leadStatus = '', priority = '', temperature = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
     if (customStart && customEnd && customEnd < customStart) [customStart, customEnd] = [customEnd, customStart];
     if (!user || (user.workspace_id && user.workspace_id !== workspace)) return pagination ? { rows: [], meta: paginationMeta(pagination, 0) } : [];
     const normalizedSortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(sortKey) ? sortKey : 'dueDate';
@@ -2316,6 +2316,8 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (nextTaskType) { params.push(nextTaskType); conditions.push(`(${sqlNextType('f')})=$${params.length}`); }
     if (leadStatus) { params.push(leadStatus); conditions.push(`ls.name=$${params.length}`); }
     if (priority) { params.push(priority); conditions.push(`f.priority=$${params.length}`); }
+    // The linked lead is the same authority used by Task Centre, Leads and Clients.
+    if (temperature) { params.push(canonicalTemperature(temperature)); conditions.push(`to_jsonb(l)->>'lead_temperature' = $${params.length}`); }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`(${clientTypeSqlFromPhone("regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '^=', '')")} = $${params.length})`); }
     if (city) { params.push(String(city).trim().toLowerCase()); conditions.push(`lower(btrim(coalesce(nullif(c.metadata->>'city',''), nullif(l.city,''), ''))) = $${params.length}`); }
     if (search) { params.push(`%${String(search).toLowerCase()}%`); const p=`$${params.length}`; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR ${storedPhoneSearchSql('l.id', p)} OR lower(coalesce(f.follow_up_type,'')) LIKE ${p} OR lower(coalesce(f.notes,'')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p})`); }
@@ -2385,6 +2387,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT NULLIF(BTRIM(followup_city),'') AS value,COUNT(*)::integer AS count FROM authorized WHERE NULLIF(BTRIM(followup_city),'') IS NOT NULL GROUP BY NULLIF(BTRIM(followup_city),'')) f) AS cities,
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',initcap(value),'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT coalesce(nullif(client_type,''),'unknown') AS value,COUNT(*)::integer AS count FROM authorized GROUP BY coalesce(nullif(client_type,''),'unknown')) f) AS client_types,
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT NULLIF(BTRIM(priority),'') AS value,COUNT(*)::integer AS count FROM authorized WHERE NULLIF(BTRIM(priority),'') IS NOT NULL GROUP BY NULLIF(BTRIM(priority),'')) f) AS priorities,
+          (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',initcap(replace(value,'_',' ')),'count',count) ORDER BY initcap(replace(value,'_',' '))),'[]'::jsonb) FROM (SELECT lead_temperature AS value,COUNT(*)::integer AS count FROM authorized WHERE lead_temperature IN ('very_hot','hot','moderate','cold','very_cold') GROUP BY lead_temperature) f) AS temperatures,
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT NULLIF(BTRIM(lead_status),'') AS value,COUNT(*)::integer AS count FROM authorized WHERE NULLIF(BTRIM(lead_status),'') IS NOT NULL GROUP BY NULLIF(BTRIM(lead_status),'')) f) AS lead_statuses,
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT ${computedStatusSql} AS value,COUNT(*)::integer AS count FROM authorized GROUP BY ${computedStatusSql}) f) AS statuses,
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT legacy_values.value,COUNT(*)::integer AS count FROM authorized f CROSS JOIN (VALUES ('Call'),('Meeting'),('Message')) legacy_values(value) WHERE ${sqlLegacyGroup('f', 'legacy_values.value')} GROUP BY legacy_values.value) counted) AS task_groups,
@@ -2395,7 +2398,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       meta.summary = { all: Number(summary.all_count || 0), overdue: Number(summary.overdue_count || 0), today: Number(summary.today_count || 0), tomorrow: Number(summary.tomorrow_count || 0) };
       meta.facets = {
         agents: jsonArray(facets.agents) || [], cities: jsonArray(facets.cities) || [], clientTypes: jsonArray(facets.client_types) || [],
-        priorities: jsonArray(facets.priorities) || [], leadStatuses: jsonArray(facets.lead_statuses) || [], statuses: jsonArray(facets.statuses) || [], taskGroups: jsonArray(facets.task_groups) || [], recentTaskTypes: jsonArray(facets.recent_task_types) || [], nextTaskTypes: jsonArray(facets.next_task_types) || []
+        priorities: jsonArray(facets.priorities) || [], temperatures: jsonArray(facets.temperatures) || [], leadStatuses: jsonArray(facets.lead_statuses) || [], statuses: jsonArray(facets.statuses) || [], taskGroups: jsonArray(facets.task_groups) || [], recentTaskTypes: jsonArray(facets.recent_task_types) || [], nextTaskTypes: jsonArray(facets.next_task_types) || []
       };
       meta.filters = { cities: meta.facets.cities.map(item => item.value), clientTypes: meta.facets.clientTypes.map(item => item.value) };
       const limit=params.length+1; const offset=params.length+2;

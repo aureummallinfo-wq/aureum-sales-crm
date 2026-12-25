@@ -64,6 +64,13 @@ test('Client active-filter buttons use readable themed surfaces in light and dar
   for (const [, ink, control] of pairs) assert.ok(contrast(ink, control) >= 4.5, `readable Client filter: ${ink} on ${control}`);
 });
 
+test('Follow-ups labeled filter selects and their native option menus use readable dark theme controls', () => {
+  assert.match(css, /html\[data-theme="dark"\] \.app-shell \.followup-filter-row-primary > :is\(\.date-filter-control, \.followup-task-type-control\) > select,\s*html\[data-theme="dark"\] \.app-shell \.followup-filter-row-primary > :is\(\.date-filter-control, \.followup-task-type-control\) > select option\s*\{[^}]*color:\s*var\(--ink\);[^}]*background:\s*var\(--white\);[^}]*color-scheme:\s*dark;/);
+  const pairs = [...css.matchAll(/\{[^{}]*--ink:\s*(#[0-9a-f]{6});[^{}]*--white:\s*(#[0-9a-f]{6});[^{}]*\}/gi)];
+  assert.ok(pairs.length >= 2);
+  for (const [, ink, control] of pairs) assert.ok(contrast(ink, control) >= 4.5);
+});
+
 test('Clients mobile grid handles seven KPI cards and the narrow-screen action group without hiding controls', () => {
   assert.match(css, /\.app-shell \.page > \.customer-summary-grid \{\s*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/);
   assert.match(css, /\.customer-summary-grid > \.customer-summary-card:last-child:nth-child\(odd\) \{\s*grid-column: 1 \/ -1;\s*display: grid/);

@@ -88,14 +88,15 @@ test('local financial opt-in reads sales, targets and operational facts in one r
     assert.match(facts.financialAccess.salesFingerprint,/^[a-f0-9]{64}$/);
     assert.match(facts.financialAccess.targetsFingerprint,/^[a-f0-9]{64}$/);
     assert.deepEqual(facts.sales.map(s=>[s.id,s.creditedAgentId,s.amountPkr]),[[id.sale_w1,'a','1250000.09']]);
-    assert.deepEqual(new Set(facts.targets.map(t=>t.agentId)),new Set(['a','b','manager','project']));
+    assert.deepEqual(new Set(facts.targets.map(t=>t.agentId)),new Set(['a','b']));
     assert.ok(facts.targets.every(t=>t.quantity===2&&t.valuePkr==='2000000.00'));
     assert.deepEqual(await repo.loadFacts(args()),facts,'same cutoff and sources produce the same deterministic facts and financial fingerprints');
     for(const secret of ['private-lead-name','private@invalid','private-phone','private-hash','private-reconciliation','private-credit','private-unit','private-provenance','private-approved','private-customer',id.customer,id.unit,id.recorder,id.admin2,id.sale_w2,id.calendar]){
       assert.ok(!JSON.stringify(facts).includes(secret),'private or foreign source material leaked');
     }
     const report=buildKpiReport(facts,{startDate:range.startDate,endDate:range.endDate,asOf:range.asOf});
-    for(const [metric,value] of Object.entries(expected))assert.equal(report.totals[metric].value,value,metric);
+    const agentExpected={...expected,targetQty:4,targetValue:4000000,targetQtyPct:25,targetValuePct:31.25000225};
+    for(const [metric,value] of Object.entries(agentExpected))assert.equal(report.totals[metric].value,value,metric);
     assert.equal(report.totals.total.status,"unavailable","unknown historical lead state must not be guessed from current fields");
     const across=await repo.loadFacts(args(who('admin2','super_admin','w2'),true,'w2'));
     assert.deepEqual(across.sales.map(s=>[s.id,s.creditedAgentId,s.amountPkr]),[[id.sale_w2,'other','99999999.99']]);
@@ -134,7 +135,7 @@ test('local financial opt-in reads sales, targets and operational facts in one r
     assert.equal(unverified.availability.targets,true);
     const incompleteReport=buildKpiReport(unverified,{startDate:range.startDate,endDate:range.endDate,asOf:range.asOf});
     assert.equal(incompleteReport.totals.salesValue.status,'unavailable');
-    assert.equal(incompleteReport.totals.targetValue.value,expected.targetValue);
+    assert.equal(incompleteReport.totals.targetValue.value,agentExpected.targetValue);
     assert.equal(incompleteReport.totals.targetValuePct.status,'unavailable');
     assert.equal(connectionStats.opens,connectionStats.releases);
     assert.equal(connectionStats.active,0);

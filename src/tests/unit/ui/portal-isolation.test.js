@@ -43,21 +43,31 @@ test('profile changes clear customer records, follow-ups, details and cached res
   assert.equal(current.data[0].id, 'result-2');
 });
 
-test('Follow-ups requests ignore retired client type and lead status filters', async () => {
+test('Follow-ups requests use lead temperature and ignore retired client type, status and priority filters', async () => {
   const urls = [];
   const app = browser(async url => { urls.push(url); return response('reminder'); });
   app.state.authUser = user('agent');
   Object.assign(app.state.followupModule, {
-    leadStatus: 'Contacted', clientType: 'international', status: 'Pending', priority: 'High', city: 'Lahore'
+    leadStatus: 'Contacted', clientType: 'international', status: 'Pending', priority: 'High', temperature: 'very_hot', city: 'Lahore', date: 'today', recentTaskType: 'Call', nextTaskType: 'Follow-up', search: 'Sample'
   });
   await app.loadFollowups();
   assert.equal(urls.length, 1);
   const params = new URL(urls[0], 'https://crm.example.test').searchParams;
   assert.equal(params.has('leadStatus'), false);
   assert.equal(params.has('clientType'), false);
-  assert.equal(params.get('status'), 'Pending');
-  assert.equal(params.get('priority'), 'High');
+  assert.equal(params.has('status'), false);
+  assert.equal(params.has('priority'), false);
+  assert.equal(params.get('temperature'), 'very_hot');
   assert.equal(params.get('city'), 'Lahore');
+  assert.equal(params.get('date'), 'today');
+  assert.equal(params.get('recentTaskType'), 'Call');
+  assert.equal(params.get('nextTaskType'), 'Follow-up');
+  assert.equal(params.get('q'), 'Sample');
+  assert.equal(app.state.followups.appliedTemperature, 'very_hot');
+  app.state.followupModule.temperature = '';
+  await app.loadFollowups();
+  assert.equal(new URL(urls[1], 'https://crm.example.test').searchParams.has('temperature'), false);
+  assert.equal(app.state.followups.appliedTemperature, '');
 });
 
 test('late follow-up and customer responses cannot overwrite the new profile', async () => {

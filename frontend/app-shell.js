@@ -332,7 +332,7 @@ function clearPortalData() {
     leadFilters: { q: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
     customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', city: '', clientType: '', interestedIn: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
-    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', status: '', search: '', agentId: '', type: '', priority: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
+    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
     tasks: { ...collection(), users: [], leads: [], customers: [], followUps: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 }, formOpen: false, editing: null },
     users: { ...collection(), teams: [], detail: null, filters: { search: '', role: 'All', status: 'All', inviteStatus: 'All', teamId: 'All', activityStatus: 'All' }, drawer: '' },
     account: { loading: false, error: '', data: null },
@@ -1190,8 +1190,7 @@ async function loadFollowups(force = false) {
     const query = new Map([['page', String(paging.page)], ['pageSize', String(paging.pageSize)]]);
     if (moduleState.search) query.set('q', moduleState.search);
     const effectiveDateFilter = moduleState.date;
-    const effectiveStatus = moduleState.status;
-    if (effectiveStatus) query.set('status', effectiveStatus);
+    if (moduleState.temperature) query.set('temperature', moduleState.temperature);
     if (effectiveDateFilter && effectiveDateFilter !== 'all') query.set('date', effectiveDateFilter);
     if (moduleState.customStart) query.set('customStart', moduleState.customStart);
     if (moduleState.customEnd) query.set('customEnd', moduleState.customEnd);
@@ -1203,7 +1202,6 @@ async function loadFollowups(force = false) {
     if (moduleState.recentTaskType) query.set('recentTaskType', moduleState.recentTaskType);
     if (moduleState.nextTaskType) query.set('nextTaskType', moduleState.nextTaskType);
     if (moduleState.overdueType) query.set('overdueTask', moduleState.overdueType);
-    if (moduleState.priority) query.set('priority', moduleState.priority);
     if (moduleState.city) query.set('city', moduleState.city);
     if (moduleState.sortKey) query.set('sortKey', moduleState.sortKey);
     if (moduleState.sortDirection) query.set('sortDirection', moduleState.sortDirection);
@@ -1212,7 +1210,7 @@ async function loadFollowups(force = false) {
     const result = await apiFetch(endpoint, { cacheTtl: 15 * 1000, force });
     if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return;
     const terminal = item => window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags) || item.cancelled_by_closure;
-    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null, lastSuccessfulAt: Date.now() };
+    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null, appliedTemperature: query.get('temperature') || '', lastSuccessfulAt: Date.now() };
   } catch (error) { if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return; state.followups = { ...state.followups, requestToken, loading: false, error: error.message, items: state.followups.items || [] }; }
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-followup-module-search], [data-followup-search]'); else render();
 }

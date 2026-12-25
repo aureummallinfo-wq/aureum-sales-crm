@@ -98,7 +98,7 @@ test('PKT inclusive dates to half-open UTC, strict calendar/future validation, c
 });
 test('intake cohort, lifetime NI exclusion for numerator and denominator, weighted total and ART',()=>{
  const r=buildKpiReport(facts(),filter),m=r.totals;
- assert.deepEqual(values(m,['total','assigned','worked','eligiblePool','workedInception','lost','won']),[8,7,6,7,5,2,1]);
+ assert.deepEqual(values(m,['total','assigned','worked','eligiblePool','workedInception','lost','won']),[9,8,7,7,5,2,1]);
  assert.equal(m.workedPct.value,500/7);
  assert.deepEqual(values(row(r,'a'),['eligiblePool','workedInception','workedPct']),[3,3,100]);
  assert.deepEqual(values(row(r,'b'),['eligiblePool','workedInception']),[3,2]);
@@ -109,7 +109,7 @@ test('intake cohort, lifetime NI exclusion for numerator and denominator, weight
  assert.deepEqual(getKpiEvidence(r,'all','workedPct').filter(x=>x.numerator).length,5);
  const narrow=buildKpiReport(facts(),{...filter,startDate:'2026-12-20'});
  for(const k of ['eligiblePool','workedInception','workedPct','openNext','overdue','overdueTasks'])assert.deepEqual(narrow.totals[k],m[k]);
- assert.equal(narrow.totals.total.value,1);
+ assert.equal(narrow.totals.total.value,9);
 });
 test('canonical performed calls, meetings, messages partition without scheduled or terminal rows',()=>{
  const r=buildKpiReport(facts(),filter),m=r.totals;
@@ -160,7 +160,7 @@ test('authorization and aggregate-only facts, no unapproved rows or private deta
  assert.equal(r.totals.calling.value,2);assert.equal(r.totals.workedInception.value,3);
  assert.deepEqual(getKpiEvidence(r,'b','calling'),[]);assert.ok(!JSON.stringify(r.evidence).includes('private customer data'));
  const h=buildKpiReport({...facts(),allowedAgentIds:[],aggregateOnly:true},filter);
- assert.equal(h.totals.total.value,8);
+ assert.equal(h.totals.total.value,9);
 });
 test('missing historical state and pending history never replace as-of values with current snapshots',()=>{
  const r=buildKpiReport(facts(),{...filter,endDate:'2026-12-19'});

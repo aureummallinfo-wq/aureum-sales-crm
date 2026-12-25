@@ -163,21 +163,20 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       return true;
     };
     const query = String(moduleState.search || '').trim().toLowerCase();
-    const filtered = allRows.filter(item => dateMatches(item)
-      && (!moduleState.selectedDate || item.due_date === moduleState.selectedDate)
-      && (!moduleState.status || item.status === moduleState.status)
-      && (!moduleState.agentId || item.assigned_agent_id === moduleState.agentId)
+    const summaryRows = allRows.filter(item => (!moduleState.agentId || item.assigned_agent_id === moduleState.agentId)
       && (!moduleState.type || item.type === moduleState.type || item.follow_up_type === moduleState.type)
       && taskMatches(item, moduleState.taskType)
       && taskMatches(item, moduleState.taskGroup)
       && (!moduleState.recentTaskType || item.recorded_task_type === moduleState.recentTaskType)
       && (!moduleState.nextTaskType || item.pending_task_type === moduleState.nextTaskType)
       && (!moduleState.overdueType || (item.status === 'Overdue' && taskMatches(item, moduleState.overdueType)))
-      && (!moduleState.priority || item.priority === moduleState.priority)
+      && (!moduleState.temperature || String(item.lead_temperature || '').trim().toLowerCase().replace(/[\s-]+/g, '_') === moduleState.temperature)
       && (!moduleState.city || String(item.city || '').trim().toLowerCase() === String(moduleState.city).trim().toLowerCase())
       && (!query || [item.customer, item.customer_name, item.phone, item.agent, item.assigned_agent, item.type,
         item.follow_up_type, item.task_type, item.notes, item.last_activity_description, item.city]
         .some(value => String(value || '').toLowerCase().includes(query))));
+    const filtered = summaryRows.filter(item => dateMatches(item)
+      && (!moduleState.selectedDate || item.due_date === moduleState.selectedDate));
     const direction = moduleState.sortDirection === 'desc' ? -1 : 1;
     const statusOrder = { Overdue: 0, Pending: 1, Contacted: 2, Rescheduled: 3, Missed: 4, Completed: 5, Cancelled: 6 };
     const comparable = item => {
@@ -211,6 +210,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       ...state.followups,
       loading: false,
       error: '',
+      appliedTemperature: moduleState.temperature || '',
       items: sorted.slice((page - 1) * pageSize, page * pageSize),
       meta: {
         page,
@@ -220,10 +220,10 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
         hasNextPage: page < totalPages,
         hasPreviousPage: page > 1 && totalPages > 0,
         summary: {
-          all: allRows.length,
-          overdue: allRows.filter(item => item.status === 'Overdue').length,
-          today: allRows.filter(item => item.due_date === today).length,
-          tomorrow: allRows.filter(item => item.due_date === tomorrow && !['Completed', 'Cancelled'].includes(item.status)).length
+          all: summaryRows.length,
+          overdue: summaryRows.filter(item => item.status === 'Overdue').length,
+          today: summaryRows.filter(item => item.due_date === today).length,
+          tomorrow: summaryRows.filter(item => item.due_date === tomorrow && !['Completed', 'Cancelled'].includes(item.status)).length
         },
         facets,
         filters: {
@@ -327,6 +327,10 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
     changeTaskFilter(kind, value) {
       const select = { value, matches: selector => selector === `[data-followup-module-${kind}-task-type]` };
       for (const listener of listeners.change) listener({ target: select });
+    },
+    clickTemperature(value) {
+      const button = { dataset: { followupModuleTemperatureChip: value } };
+      for (const listener of listeners.click) listener({ preventDefault() {}, target: { closest: selector => selector === '[data-followup-module-temperature-chip]' ? button : null } });
     },
     clearFollowupFilters() {
       for (const listener of listeners.click) listener({ preventDefault() {}, target: { closest: selector => selector === '[data-followup-module-clear]' ? {} : null } });
@@ -759,7 +763,7 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.doesNotMatch(html, /Salesperson portal(?: follow-up)? report|followup-command-eyebrow/i);
   assert.match(html, /aria-labelledby="followup-command-title"/);
   assert.match(html, /<h2 id="followup-command-title">Follow-up command center<\/h2>/);
-  assert.match(html, /Review overdue and upcoming work by date, task, priority, status, and city\./);
+  assert.match(html, /Review overdue and upcoming work by date, task, lead temperature, and city\./);
   const hero = html.slice(html.indexOf('followup-command-summary'), html.indexOf('followup-registry-card'));
   assert.equal((hero.match(/data-followup-module-hero-date=/g) || []).length, 4);
   for (const removed of ['followup-summary-stat-needs-action', 'New / No Activity', 'Needs first action']) assert.ok(!hero.includes(removed));
@@ -778,11 +782,15 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.match(recentFilter, /value="Closed Won"/);
   assert.doesNotMatch(nextFilter, /Closed Won|Not Interested/);
   assert.doesNotMatch(html, /data-followup-module-task-group/);
-  assert.match(html, /data-followup-module-status-filter/);
-  assert.match(html, />All statuses</);
+  assert.doesNotMatch(html, /data-followup-module-status-filter|>All statuses</);
+  assert.match(html, /role="group" aria-label="Filter by lead temperature"/);
+  assert.deepEqual(Array.from(html.matchAll(/data-followup-module-temperature-chip="([^"]*)" aria-pressed="([^"]+)">([^<]+)<\/button>/g), match => match.slice(1)), [
+    ['', 'true', 'All temperatures'], ['very_hot', 'false', 'Very Hot'], ['hot', 'false', 'Hot'],
+    ['moderate', 'false', 'Moderate'], ['cold', 'false', 'Cold'], ['very_cold', 'false', 'Very Cold']
+  ]);
   assert.doesNotMatch(html, />All clients<|data-followup-module-client-type/);
   assert.doesNotMatch(html, />All lead statuses<|data-followup-module-lead-status/);
-  assert.match(html, />All priorities</);
+  assert.doesNotMatch(html, /data-followup-module-priority|>All priorities</);
   assert.match(html, />All cities</);
   assert.doesNotMatch(html, /followup-filter-more/);
   assert.doesNotMatch(html, />More filters</);
@@ -851,14 +859,89 @@ test('Recent and Next Task list selects keep independent query state and reset t
   assert.equal(app.state.followups.meta.total, 3);
 });
 
-test('retired client type and lead status filters never exclude otherwise eligible follow-ups', () => {
+test('Follow-up temperature chips use saved lead temperature independently from priority and status', () => {
+  const app = screen(undefined, [
+    { ...reminder('Very Hot prospect', '2026-10-20'), lead_temperature: 'very_hot', priority: 'Low', recorded_task_type: 'Call', pending_task_type: 'Message' },
+    { ...reminder('Hot prospect', '2026-10-20'), lead_temperature: 'hot', priority: 'Low', recorded_task_type: 'Call', pending_task_type: 'Call' },
+    { ...reminder('Moderate prospect', '2026-10-20'), lead_temperature: 'moderate', priority: 'High', recorded_task_type: 'Meeting', pending_task_type: 'Message' },
+    { ...reminder('Cold prospect', '2026-10-20'), lead_temperature: 'cold', priority: 'High', recorded_task_type: 'Call', pending_task_type: 'Message' },
+    { ...reminder('Very Cold prospect', '2026-10-20'), lead_temperature: 'very_cold', priority: 'High', recorded_task_type: 'Call', pending_task_type: 'Message' },
+    { ...reminder('Legacy priority only', '2026-10-20'), priority: 'High', lead_status: 'Hot', recorded_task_type: 'Call', pending_task_type: 'Message' }
+  ]);
+  const filters = app.state.followupModule;
+  const options = ['very_hot', 'hot', 'moderate', 'cold', 'very_cold'];
+  for (const temperature of options) {
+    filters.pagination.page = 2;
+    app.clickTemperature(temperature);
+    assert.equal(filters.temperature, temperature);
+    assert.equal(filters.pagination.page, 1);
+    assert.equal(app.state.followups.meta.total, 1);
+    assert.equal(app.state.followups.items[0].lead_temperature, temperature);
+    assert.equal(app.state.followups.meta.summary.all, 1);
+    const html = app.render();
+    assert.match(html, new RegExp(`data-followup-module-temperature-chip="${temperature}" aria-pressed="true"`));
+    assert.equal(Array.from(html.matchAll(/data-followup-module-temperature-chip="[^"]*" aria-pressed="true"/g)).length, 1);
+    assert.match(html, /<th scope="col">Status<\/th>/, 'table keeps its lifecycle status column');
+  }
+  app.clickTemperature('high');
+  assert.equal(filters.temperature, 'very_cold', 'invalid legacy priority is not a chip option');
+  app.changeTaskFilter('recent', 'Meeting');
+  assert.equal(app.state.followups.meta.total, 0);
+  app.clickTemperature('moderate');
+  assert.equal(filters.recentTaskType, 'Meeting');
+  assert.equal(app.state.followups.meta.total, 1);
+  app.clickTemperature('');
+  assert.equal(filters.recentTaskType, 'Meeting');
+  assert.equal(app.state.followups.meta.total, 1);
+  app.clickTemperature('moderate');
+  app.clearFollowupFilters();
+  assert.equal(filters.recentTaskType, '');
+  assert.equal(filters.temperature, '');
+  assert.equal(app.state.followups.meta.total, 6);
+  assert.match(app.render(), /data-followup-module-temperature-chip="" aria-pressed="true"/);
+});
+
+test('temperature changes never show mismatched rows or counts during refresh or errors, including empty results', () => {
+  const app = screen(undefined, [{ ...reminder('Previous prospect', '2026-10-20'), lead_temperature: 'hot' }]);
+  app.state.followupModule.temperature = 'cold';
+  app.state.followups.loading = true;
+  let html = app.render();
+  assert.match(html, /Applying lead temperature filter/);
+  assert.match(html, /data-followup-module-temperature-chip="cold" aria-pressed="true"/);
+  assert.doesNotMatch(html, /Open tasks for Previous prospect/);
+  assert.match(html, /data-followup-module-hero-date="all"[^>]*><span>All follow-ups<\/span><small>Current view<\/small><strong>—<\/strong>/);
+  assert.match(html, /class="card table-card followup-registry-card" aria-busy="true"/);
+  app.state.followups.loading = false;
+  app.state.followups.error = 'Request failed';
+  html = app.render();
+  assert.match(html, /Unable to apply the selected lead temperature/);
+  assert.match(html, /data-followup-module-reload>Retry/);
+  assert.doesNotMatch(html, /Open tasks for Previous prospect/);
+  app.clickTemperature('very_cold');
+  assert.equal(app.state.followups.meta.total, 0);
+  assert.match(app.render(), /No follow-ups match the selected lead temperature/);
+  app.state.followupModule.temperature = 'hot';
+  app.state.followups.loading = true;
+  html = app.render();
+  assert.match(html, /Applying lead temperature filter/);
+  assert.match(html, /data-followup-module-temperature-chip="hot" aria-pressed="true"/);
+  app.load();
+  assert.match(app.render(), /Open tasks for Previous prospect/);
+});
+
+test('retired client type, lead status, follow-up status and priority filters never exclude eligible follow-ups', () => {
   const app = screen(undefined, [
     { ...reminder('Local contacted', '2026-10-20'), lead_status: 'Contacted', client_type: 'local' },
     { ...reminder('International new', '2026-10-20'), lead_status: 'New', client_type: 'international' }
   ]);
   assert.equal(Object.hasOwn(app.state.followupModule, 'leadStatus'), false);
   assert.equal(Object.hasOwn(app.state.followupModule, 'clientType'), false);
-  Object.assign(app.state.followupModule, { leadStatus: 'Qualified', clientType: 'unknown' });
+  assert.equal(Object.hasOwn(app.state.followupModule, 'status'), false);
+  assert.equal(Object.hasOwn(app.state.followupModule, 'priority'), false);
+  Object.assign(app.state.followupModule, { leadStatus: 'Qualified', clientType: 'unknown', status: 'Completed', priority: 'High' });
+  app.render();
+  assert.equal(Object.hasOwn(app.state.followupModule, 'status'), false);
+  assert.equal(Object.hasOwn(app.state.followupModule, 'priority'), false);
   app.load();
   assert.equal(app.state.followups.meta.total, 2);
   const html = app.render();

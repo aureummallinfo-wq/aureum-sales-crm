@@ -823,6 +823,18 @@ function refreshFollowUpStatuses() {
   });
 }
 
+// The lead, not legacy reminder/customer copies or priority, owns temperature.
+// Match the same relationship/ownership constraints as the relational registry.
+function memoryFollowUpTemperature(item) {
+  const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id));
+  if (!customer || customer.deleted_at || (item.lead_id && item.lead_id !== customer.lead_id)) return '';
+  const lead = leads.find(record => record.id === customer.lead_id && !record.deleted_at
+    && (record.workspace_id ?? null) === (customer.workspace_id ?? null)
+    && (record.assigned_agent_id ?? null) === (customer.assigned_agent_id ?? null)
+    && (record.assigned_team_id ?? null) === (customer.assigned_team_id ?? null));
+  return canonicalTemperature(lead?.lead_temperature);
+}
+
 function followUpView(item) {
   const related=NEON_REPOSITORY ? {} : customers.find(record=>record.id===item.customer_id) || leads.find(record=>record.id===item.lead_id) || {};
   const contact = memoryContactView({ ...related, phone: related.phone || item.customer_phone, city: related.city || item.city });
@@ -837,7 +849,7 @@ function followUpView(item) {
     city_province: contact.city_province
   });
   item.needs_action = memoryNeedsAction(related);
-  return { ...item, ...pendingTaskMetadata(item), needs_action: Boolean(related.needs_action || item.needs_action), followup_tags: Array.isArray(related.tags) ? related.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: statusTags.normalize(related.customer_status || related.status || item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
+  return { ...item, ...pendingTaskMetadata(item), lead_temperature: (NEON_REPOSITORY ? canonicalTemperature(item.lead_temperature) : memoryFollowUpTemperature(item)) || null, needs_action: Boolean(related.needs_action || item.needs_action), followup_tags: Array.isArray(related.tags) ? related.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: statusTags.normalize(related.customer_status || related.status || item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
 }
 function memoryFollowUpLeadSourceContext(item) {
   const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id)) || {};
@@ -3413,6 +3425,9 @@ async function handle(req, res) {
       if (invalidDate) { json(res, 422, { error: `${invalidDate[0]} must use YYYY-MM-DD.` }); return; }
       const date = url.searchParams.get('date') || '';
       if (date && !['all', 'today', 'yesterday', 'tomorrow', 'week', 'month', 'overdue', 'custom'].includes(date)) { json(res, 422, { error: 'Choose a valid follow-up date filter.' }); return; }
+      const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
+      const temperature = canonicalTemperature(rawTemperature);
+      if (rawTemperature && !temperature) { json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' }); return; }
       const authorized = uniqueFollowUps(followUps.filter(item => canViewFollowUp(user,item) && (!url.pathname.endsWith('/my') || item.assigned_agent_id === user.id)));
       let data = [...authorized];
       const status = url.searchParams.get('status') || '';
@@ -3450,6 +3465,7 @@ async function handle(req, res) {
         return canonical === overdueTask;
       });
       if (priority) data = data.filter(item => item.priority === priority);
+      if (temperature) data = data.filter(item => memoryFollowUpTemperature(item) === temperature);
       const followUpContact = item => customers.find(customer => customer.id === item.customer_id || (!item.customer_id && customer.lead_id === item.lead_id)) || {};
       const followUpLead = item => leads.find(lead => lead.id === (item.lead_id || followUpContact(item).lead_id)) || {};
       if (leadStatus) data = data.filter(item => statusTags.normalize(followUpContact(item).customer_status || followUpLead(item).status || item.lead_status) === statusTags.normalize(leadStatus));
@@ -3511,6 +3527,7 @@ async function handle(req, res) {
         cities: facetList(counts(item => String(followUpContact(item).city || followUpLead(item).city || '').trim())),
         clientTypes: facetList(counts(item => clientTypeForPhone(followUpContact(item).phone || followUpContact(item).whatsapp_number)), value => value.charAt(0).toUpperCase() + value.slice(1)),
         priorities: facetList(counts(item => item.priority || '')),
+        temperatures: facetList(counts(memoryFollowUpTemperature), value => value.split('_').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ')),
         leadStatuses: facetList(counts(item => statusTags.normalize(followUpContact(item).customer_status || followUpLead(item).status || item.lead_status))),
         statuses: facetList(counts(item => displayStatus(item))),
         taskGroups: facetList(counts(legacyTaskGroups)),
