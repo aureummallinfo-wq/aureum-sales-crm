@@ -11,6 +11,7 @@ const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
 const { analyzePhone, clientTypeForPhone, normalizePhoneEntries, sameSupportingIdentity } = require('../phone-quality');
 const { maskPhone } = require('../lead-bank-domain');
+const { metaAttributionRecord, leadOriginRecord, sqlLeadBankSource, sqlMetaOrigin } = require('../lead-origin');
 const { transitionCoachingAction } = require('../manager-coaching');
 const { canonicalTaskType, canonicalTemperature, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
 const { NEXT_TYPES, sqlRecentType, sqlRecentLeadTask, sqlRecentCustomerTask, sqlNextType, sqlLegacyGroup } = require('../followup-filter-types');
@@ -204,55 +205,6 @@ function metaContactField(raw, ...keys) {
 
 function valueObject(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-}
-
-function metaAttributionRecord(source = {}, overrides = {}) {
-  const row = valueObject(source);
-  const nested = valueObject(row.meta_attribution);
-  const pick = (...keys) => {
-    for (const key of keys) {
-      for (const candidate of [overrides, row, nested]) {
-        const value = candidate?.[key];
-        if (value !== undefined && value !== null && String(value).trim() !== '') return value;
-      }
-    }
-    return null;
-  };
-  const attribution = {
-    external_lead_id: pick('external_lead_id', 'meta_lead_id'),
-    source: pick('source_label', 'source', 'lead_source'),
-    source_channel: pick('source_channel'),
-    source_medium: pick('source_medium', 'medium'),
-    form_id: pick('form_id'),
-    form_name: pick('form_name', 'source_form', 'source_form_name'),
-    campaign_id: pick('campaign_id'),
-    campaign_name: pick('campaign_name'),
-    adset_id: pick('adset_id', 'ad_set_id'),
-    adset_name: pick('adset_name', 'ad_set_name'),
-    ad_id: pick('ad_id'),
-    ad_name: pick('ad_name'),
-    page_id: pick('page_id'),
-    platform: pick('platform'),
-    ingested_via: pick('ingested_via', 'ingest_source'),
-    received_at: pick('received_at', 'submitted_at', 'created_time'),
-    staging_id: pick('staging_id', 'meta_staging_id'),
-    reconciliation_status: pick('reconciliation_status'),
-    match_method: pick('match_method')
-  };
-  const compact = Object.fromEntries(Object.entries(attribution).filter(([, value]) => value !== null && value !== undefined && String(value).trim() !== ''));
-  const hasMetaEvidence = Boolean(
-    compact.external_lead_id || compact.form_id || compact.form_name || compact.staging_id ||
-    String(row.external_source || '').toLowerCase() === 'meta' || compact.source_channel
-  );
-  return hasMetaEvidence ? compact : null;
-}
-
-function leadOriginRecord({ metadata = {}, externalSource = '', metaAttribution = null } = {}) {
-  const external = String(externalSource || metadata.external_source || '').trim().toLowerCase();
-  const hasMetaEvidence = Boolean(metaAttribution || external === 'meta' || external === 'facebook' || external === 'instagram' || metadata.form_id || metadata.form_name || metadata.external_lead_id || metadata.meta_lead_id);
-  if (hasMetaEvidence) return { lead_origin: 'meta', lead_origin_label: 'Meta Lead Ads', is_meta_lead: true };
-  if (external) return { lead_origin: 'other', lead_origin_label: 'Other inbound', is_meta_lead: false };
-  return { lead_origin: 'manual', lead_origin_label: 'Manual / CRM', is_meta_lead: false };
 }
 
 function valueArray(value) {
@@ -1227,10 +1179,12 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       `nullif(btrim(l.metadata->>'${key}'),'') IS NOT NULL`,
       `nullif(btrim(l.metadata->'meta_attribution'->>'${key}'),'') IS NOT NULL`
     ]).join(' OR ');
-    const metaOriginClause = `(${externalOrigin} IN ('meta','facebook','instagram') OR nullif(btrim(l.external_lead_id),'') IS NOT NULL OR ${metaEvidence})`;
+    const bankOriginClause = sqlLeadBankSource(externalOrigin);
+    const metaOriginClause = sqlMetaOrigin(externalOrigin, 'l.external_lead_id', metaEvidence);
+    if (origin === 'lead_bank') conditions.push(bankOriginClause);
     if (origin === 'meta') conditions.push(metaOriginClause);
     if (origin === 'manual') conditions.push(`NOT ${metaOriginClause} AND ${externalOrigin} = ''`);
-    if (origin === 'other') conditions.push(`NOT ${metaOriginClause} AND ${externalOrigin} <> ''`);
+    if (origin === 'other') conditions.push(`NOT ${metaOriginClause} AND NOT (${bankOriginClause}) AND ${externalOrigin} <> ''`);
     if (interest) {
       const value = String(interest).trim();
       params.push(value === 'Commercial Shop' ? 'Commercial' : value === 'Corporate Office' ? 'Office' : value);
@@ -2496,7 +2450,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const origin = isMeta ? 'meta' : isWebsite ? 'website' : externalSource ? 'other' : 'manual'; const fallbackLabel = isMeta ? 'Meta - Lead Ads' : isWebsite ? 'Website enquiry' : (row.lead_source || originRecord.lead_origin_label || 'Manual / CRM');
     const staging = isMeta ? await getMetaLeadStagingForLeadSource(workspace, { stagingId: leadSourceValue(retained.meta_staging_id, attribution.staging_id), externalLeadId: leadSourceValue(row.external_lead_id, retained.external_lead_id, attribution.external_lead_id) }) : null;
     const pick = (...values) => leadSourceValue(...values); const sourceLabel = pick(staging?.source_label, attribution.source, fallbackLabel) || fallbackLabel; const originalPayload = staging?.raw_payload || retained.meta_raw_payload || null;
-    const contact = { internal_crm_id: row.legacy_id || null, meta_lead_id: pick(staging?.external_lead_id, row.external_lead_id, retained.external_lead_id), full_name: pick(staging?.full_name, row.full_name, row.customer_name), phone: pick(staging?.phone, row.phone, row.customer_phone), whatsapp_number: pick(staging?.whatsapp_number, row.whatsapp_number, row.customer_whatsapp_number), email: pick(staging?.email, row.email, row.customer_email), city: pick(staging?.city, customerMetadata.city, row.city), country: pick(staging?.country, retained.country), area: pick(staging?.area, row.area, retained.area), active_contact: pick(staging?.active_contact, retained.active_contact), consent_status: pick(staging?.consent_status, retained.consent_status) };
+    const contact = { internal_crm_id: row.legacy_id || null, meta_lead_id: isMeta ? pick(staging?.external_lead_id, row.external_lead_id, retained.external_lead_id) : '', full_name: pick(staging?.full_name, row.full_name, row.customer_name), phone: pick(staging?.phone, row.phone, row.customer_phone), whatsapp_number: pick(staging?.whatsapp_number, row.whatsapp_number, row.customer_whatsapp_number), email: pick(staging?.email, row.email, row.customer_email), city: pick(staging?.city, customerMetadata.city, row.city), country: pick(staging?.country, retained.country), area: pick(staging?.area, row.area, retained.area), active_contact: pick(staging?.active_contact, retained.active_contact), consent_status: pick(staging?.consent_status, retained.consent_status) };
     const dataQuality = { original_phone: pick(staging?.phone, row.phone), normalized_phone: pick(staging?.normalized_phone, retained.normalized_phone), phone_validation_status: pick(staging?.phone_validation_status, retained.phone_validation_status), phone_validation_reason: pick(staging?.phone_validation_reason, retained.phone_validation_reason), duplicate_status: pick(staging?.duplicate_status, retained.duplicate_status), duplicate_review_status: pick(staging?.duplicate_review_status, retained.duplicate_review_status), matching_record: pick(staging?.duplicate_match_name, staging?.duplicate_match_lead_id, staging?.duplicate_match_staging_name), duplicate_reason: pick(staging?.duplicate_reason, retained.duplicate_reason) };
     const qualification = { interested_in: pick(staging?.interested_in, staging?.interest_category, row.interested_in, retained.interested_in), property_type: pick(staging?.property_type, row.property_type, retained.property_type), residential_property_type: pick(staging?.residential_property_type, retained.residential_property_type), commercial_property_type: pick(staging?.commercial_property_type, retained.commercial_property_type), residential_budget: pick(staging?.residential_budget, retained.residential_budget), commercial_budget: pick(staging?.commercial_budget, retained.commercial_budget), budget: pick(staging?.budget, row.budget, retained.budget), residential_investment_purpose: pick(staging?.residential_investment_purpose, retained.residential_investment_purpose), commercial_investment_purpose: pick(staging?.commercial_investment_purpose, retained.commercial_investment_purpose), purpose: pick(staging?.purpose, row.purpose, retained.purpose), investment_type: pick(staging?.investment_type, retained.investment_type), down_payment: pick(staging?.down_payment, retained.down_payment), preferred_contact_method: pick(staging?.preferred_contact_method, retained.preferred_contact_method), payment_preference: pick(staging?.payment_preference, retained.payment_preference), buying_timeline: pick(staging?.buying_timeline, staging?.purchase_timeline, row.buying_timeline, retained.buying_timeline), site_visit_interest: pick(staging?.site_visit_interest, retained.site_visit_interest) };
     const sourceAttribution = { source_channel: pick(staging?.source_channel, attribution.source_channel, retained.source_channel), source_medium: pick(staging?.source_medium, attribution.source_medium, retained.source_medium), platform: pick(staging?.platform, attribution.platform, retained.platform), form_name: pick(staging?.form_name, attribution.form_name, retained.source_form_name, retained.source_form), form_id: pick(staging?.form_id, attribution.form_id, retained.form_id), campaign_name: pick(staging?.campaign_name, attribution.campaign_name, retained.campaign_name), campaign_id: pick(staging?.campaign_id, attribution.campaign_id, retained.campaign_id), adset_name: pick(staging?.adset_name, attribution.adset_name, retained.adset_name), adset_id: pick(staging?.adset_id, attribution.adset_id, retained.adset_id), ad_name: pick(staging?.ad_name, attribution.ad_name, retained.ad_name), ad_id: pick(staging?.ad_id, attribution.ad_id, retained.ad_id), page_id: pick(staging?.page_id, attribution.page_id, retained.page_id), ingested_via: pick(staging?.ingested_via, attribution.ingested_via) };
