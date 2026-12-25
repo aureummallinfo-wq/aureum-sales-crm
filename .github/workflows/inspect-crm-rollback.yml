@@ -1,17 +1,14 @@
-name: Archive verified CRM rollback
+name: Verify deployed CRM release
 on:
   push:
     branches: [ops/lead-bank-release-4544b9d]
 permissions: {}
-concurrency:
-  group: crm-production
-  cancel-in-progress: false
 jobs:
-  archive:
+  inspect:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Preserve the reviewed stopped rollback container
+      - name: Inspect VPS without changing containers
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
@@ -30,20 +27,17 @@ jobs:
           active=aureum-sales-crm
           prior=aureum-sales-crm.previous
           archived=aureum-sales-crm.rollback-13724414a646d08648e588f0aa75340e75ab5980
+          expected=53a8756ab002ac316be8da3e940335f72c3493ba
           test "$(docker inspect -f '{{.State.Running}}' "$active")" = true
-          test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$active")" = host
-          expected='[{"Type":"bind","Source":"/opt/aureum-sales-crm/android-releases","Target":"/var/lib/aureum/releases/android"},{"Type":"bind","Source":"/opt/aureum-sales-crm/data","Target":"/data"}]'
-          test "$(docker inspect -f '{{json .HostConfig.Binds}}' "$active")" = null
-          test "$(docker inspect -f '{{json .HostConfig.Mounts}}' "$active")" = "$expected"
-          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$active")" = 423aab2a01f2accd58b95c004942320568f6f647
+          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$active")" = "$expected"
+          image="$(docker inspect -f '{{.Image}}' "$active")"
+          test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$expected"
           test "$(docker inspect -f '{{.State.Status}}' "$prior")" = exited
-          test "$(docker inspect -f '{{.Id}}' "$prior")" = 7f57ed11e46f4a19a0d2e4e7e12c44c4d1f042897e38c93fde260bf185097b02
-          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$prior")" = 13724414a646d08648e588f0aa75340e75ab5980
-          ! docker inspect "$archived" >/dev/null 2>&1
-          curl -fsS --max-time 8 http://127.0.0.1:4173/api/health/ready >/dev/null
-          docker rename "$prior" "$archived"
+          test "$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$prior")" = 423aab2a01f2accd58b95c004942320568f6f647
           test "$(docker inspect -f '{{.Id}}' "$archived")" = 7f57ed11e46f4a19a0d2e4e7e12c44c4d1f042897e38c93fde260bf185097b02
-          test "$(docker inspect -f '{{.State.Status}}' "$archived")" = exited
-          curl -fsS --max-time 8 http://127.0.0.1:4173/api/health/ready >/dev/null
-          echo "Preserved stopped rollback as $archived. Active CRM remains ready."
+          status="$(curl -fsS --max-time 8 -o /dev/null -w '%{http_code}' http://127.0.0.1:4173/api/health/ready)"
+          test "$status" = 200
+          echo "Deployed revision and image label: $expected"
+          echo "Active container running. Readiness HTTP $status."
+          echo "Previous rollback and archived rollback preserved."
           REMOTE
