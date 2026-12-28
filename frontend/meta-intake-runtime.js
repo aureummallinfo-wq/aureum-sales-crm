@@ -109,7 +109,7 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
   }
 
   function metaTable(items) {
-    if (!items.length) return '<div class="empty-state"><strong>No Meta leads are waiting here</strong><br/>Once the Meta connection is switched to Staging inbox, new leads will appear here before CRM delivery.</div>';
+    if (!items.length) return '<div class="empty-state" role="status"><strong>No Meta leads match these filters</strong><br/>Adjust the selected card or other filters to see more records.</div>';
     const selected = selectedMetaIds();
     const selectableItems = items.filter(canBulkSelect);
     const allSelectableSelected = selectableItems.length > 0 && selectableItems.every(item => selected.has(String(item.id)));
@@ -138,13 +138,14 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
   }
 
   function renderMetaIntake() {
-    const data = state.metaInbox; const items = data.items || []; const summary = data.summary || {};
+    const data = state.metaInbox; const items = data.items || []; const summary = data.error || data.loading || data.retrying ? {} : (data.summary || {});
     const busy = Boolean(data.loading || data.retrying);
-    const pending = summary.pendingReview ?? items.filter(item => item.review_status === 'Pending review').length;
-    const sent = summary.sentToCrm ?? items.filter(item => item.review_status === 'Sent to CRM').length;
-    const ready = summary.readyForMeta ?? items.filter(item => ['Ready for Meta', 'Queued'].includes(item.feedback_status)).length;
-    const dataQualitySummary = `<span class="badge badge-danger">${Number(summary.duplicateCount ?? items.filter(item => item.duplicate_status === 'Duplicate' && item.duplicate_review_status !== 'Not a duplicate').length)} duplicates</span><span class="badge badge-warning">${Number(summary.invalidPhoneCount ?? items.filter(item => ['too_long', 'incomplete', 'invalid_format'].includes(item.phone_validation_status)).length)} phone issues</span>`;
-    const duplicates = summary.duplicateCount ?? items.filter(item => item.is_duplicate || item.duplicate_status === 'Duplicate').length;
+    // Page rows are not a complete count. Wait for a server summary instead.
+    const pending = summary.pendingReview ?? '—';
+    const sent = summary.sentToCrm ?? '—';
+    const ready = summary.readyForMeta ?? '—';
+    const dataQualitySummary = `<span class="badge badge-danger">${esc(summary.duplicateCount ?? '—')} duplicates</span><span class="badge badge-warning">${esc(summary.invalidPhoneCount ?? '—')} phone issues</span>`;
+    const duplicates = summary.duplicateCount ?? '—';
     const pager = !busy && !data.error && window.AureumPagination?.render(data.meta || data.pagination, 'meta-intake', { busy }) || '';
     const body = busy ? '<div class="empty-state">Checking for Meta intake records…</div>' : data.error ? `<div class="empty-state"><strong>Meta intake could not be loaded</strong><br/>${esc(data.error)}<br/><button class="btn btn-secondary btn-sm" data-meta-intake-reload>Retry</button></div>` : `${metaTable(items)}${pager}`;
     ensureMetaAssignees();
@@ -152,10 +153,12 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
     const deletableSelectedCount = [...selectedMetaIds()].filter(id => (items || []).some(item => String(item.id) === String(id) && canBulkDelete(item))).length;
     const deleteSelected = state.role === 'SUPER_ADMIN' && deletableSelectedCount ? `<button class="btn btn-danger btn-sm" data-meta-bulk-delete>Delete ${deletableSelectedCount} confirmed duplicate${deletableSelectedCount === 1 ? '' : 's'}</button>` : '';
     const bulkToolbar = selectedCount ? `<div class="meta-bulk-toolbar" role="status"><strong>${selectedCount} selected</strong><label class="meta-bulk-assignment"><span>Assign to</span><select data-meta-bulk-agent aria-label="Assign selected Meta leads">${metaAssigneeOptions()}</select></label><span class="meta-bulk-help">Selected leads will appear in All Leads. Choose an agent to place them directly in that agent’s My Leads.</span><button class="btn btn-gold btn-sm" data-meta-bulk-send>Send to All Leads</button>${deleteSelected}<button class="btn btn-secondary btn-sm" data-meta-clear-selection>Clear selection</button></div>` : '';
-    const metricValue = value => busy ? '<span class="kpi-loading" aria-label="Loading">…</span>' : value;
+    const metricValue = value => busy ? '<span class="kpi-loading" aria-label="Loading">…</span>' : esc(value);
+    const selectedCard = data.filters?.cardFilter || '';
+    const card = (key, label, value, description) => `<button type="button" class="card kpi-card meta-intake-kpi${selectedCard === key ? ' is-active' : ''}" data-meta-card="${key}" aria-pressed="${selectedCard === key}" aria-busy="${busy}"><span class="kpi-label">${esc(label)}</span><span class="kpi-value">${metricValue(value)}</span><span class="kpi-foot">${esc(description)}</span></button>`;
     const loadLabel = busy ? 'Loading' : data.refreshing ? 'Refreshing' : `${items.length} visible`;
     const importAction = canImportHistoricalMeta() ? '<button class="btn btn-gold" data-meta-historical-import>Import historical leads</button>' : '';
-    return pageHeader('Pre-CRM review queue', 'Meta Intake', 'Review Meta leads, add the business outcome, and send approved records into the CRM.', `${importAction}<button class="btn btn-secondary" data-meta-intake-reload>Refresh</button>`) + `<section class="grid grid-4 meta-intake-kpis">${kpi('Pending review', metricValue(pending), 'Needs a decision', 'down')}${kpi('Sent to CRM', metricValue(sent), 'Approved records')}${kpi('Ready for Meta', metricValue(ready), 'Outcome captured')}${kpi('Duplicate leads', metricValue(duplicates), 'Existing CRM matches', 'down')}</section><section class="card table-card meta-intake-card" style="margin-top:18px"><div class="section-title"><div><div class="eyebrow">Meta lead staging</div><h3>Review before CRM</h3><p>Raw Meta data is retained for reconciliation. Internal notes stay in the CRM; Meta receives only approved outcome signals through the later Conversions API step.</p></div><div class="meta-quality-summary">${dataQualitySummary}<span class="badge badge-neutral">${loadLabel}</span></div></div>${metaFilters()}${bulkToolbar}${body}</section>${renderMetaHistoricalImportDialog()}`;
+    return pageHeader('Pre-CRM review queue', 'Meta Intake', 'Review Meta leads, add the business outcome, and send approved records into the CRM.', `${importAction}<button class="btn btn-secondary" data-meta-intake-reload>Refresh</button>`) + `<section class="grid grid-4 meta-intake-kpis">${card('pending', 'Pending review', pending, 'Needs a decision')}${card('sent', 'Sent to CRM', sent, 'Linked or sent records')}${card('ready', 'Ready for Meta', ready, 'Ready or queued for feedback')}${card('duplicate', 'Duplicate leads', duplicates, 'CRM or Meta matches')}</section><section class="card table-card meta-intake-card" style="margin-top:18px"><div class="section-title"><div><div class="eyebrow">Meta lead staging</div><h3>Review before CRM</h3><p>Raw Meta data is retained for reconciliation. Internal notes stay in the CRM; Meta receives only approved outcome signals through the later Conversions API step.</p></div><div class="meta-quality-summary">${dataQualitySummary}<span class="badge badge-neutral">${loadLabel}</span></div></div>${metaFilters()}${bulkToolbar}${body}</section>${renderMetaHistoricalImportDialog()}`;
   }
 
   function renderMetaHistoricalImportDialog() {
@@ -252,11 +255,13 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
   }
 
   function renderMetaIntakeState() {
+    const focusedCard = document.activeElement?.closest?.('[data-meta-card]')?.dataset.metaCard;
     if (typeof window.renderWithSearchFocus === 'function') {
       window.renderWithSearchFocus('[data-meta-intake-search]');
-      return;
-    }
-    render();
+    } else render();
+    // The screen is rerendered on load, so restore keyboard focus to the same
+    // card after its pressed state and count have changed.
+    if (focusedCard && ['pending', 'sent', 'ready', 'duplicate'].includes(focusedCard)) document.querySelector(`[data-meta-card="${focusedCard}"]`)?.focus();
   }
 
   function currentMetaRequestSignature() {
@@ -359,6 +364,20 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
   }
 
   function bindMetaIntakeEvents() {
+    document.querySelectorAll('[data-meta-card]').forEach(element => element.addEventListener('click', () => {
+      const filters = state.metaInbox.filters || (state.metaInbox.filters = {});
+      const key = element.dataset.metaCard;
+      if (!['pending', 'sent', 'ready', 'duplicate'].includes(key)) return;
+      const next = filters.cardFilter === key ? '' : key;
+      // Replace a conflicting control on the same dimension, while keeping
+      // unrelated filters such as date, source and city intact.
+      if (next && ['pending', 'sent'].includes(next)) filters.status = '';
+      if (next === 'duplicate') filters.quality = '';
+      filters.cardFilter = next;
+      state.metaInbox.pagination.page = 1;
+      state.metaInbox.selectedIds = [];
+      loadMetaIntake();
+    }));
     document.querySelectorAll('[data-meta-historical-import]').forEach(element => element.addEventListener('click', chooseHistoricalMetaFile));
     document.querySelectorAll('[data-meta-import-choose]').forEach(element => element.addEventListener('click', chooseHistoricalMetaFile));
     document.querySelectorAll('[data-meta-import-start]').forEach(element => element.addEventListener('click', importHistoricalMetaLeads));
@@ -372,9 +391,9 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
     document.querySelectorAll('[data-meta-bulk-delete]').forEach(element => element.addEventListener('click', bulkDeleteMetaLeads));
     document.querySelectorAll('[data-meta-clear-selection]').forEach(element => element.addEventListener('click', () => { state.metaInbox.selectedIds = []; render(); }));
     document.querySelectorAll('[data-meta-intake-reload]').forEach(element => element.addEventListener('click', () => loadMetaIntake(true)));
-    document.querySelectorAll('[data-meta-intake-clear]').forEach(element => element.addEventListener('click', () => { state.metaInbox.filters = { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', dateFrom: '', dateTo: '' }; state.metaInbox.pagination.page = 1; loadMetaIntake(); }));
-    const search = document.querySelector('[data-meta-intake-search]'); if (search) search.addEventListener('input', event => { const snapshot = window.AureumSearch?.capture?.(event.target); state.metaInbox.filters.q = event.target.value; state.metaInbox.pagination.page = 1; render(); window.AureumSearch?.restore?.('[data-meta-intake-search]', snapshot); window.clearTimeout(state.metaInbox.searchTimer); state.metaInbox.searchTimer = window.setTimeout(() => loadMetaIntake(), 300); });
-    const bindFilter = (selector, key) => { const element = document.querySelector(selector); if (element) element.addEventListener('change', event => { state.metaInbox.filters[key] = event.target.value; state.metaInbox.pagination.page = 1; loadMetaIntake(); }); };
+    document.querySelectorAll('[data-meta-intake-clear]').forEach(element => element.addEventListener('click', () => { state.metaInbox.filters = { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', dateFrom: '', dateTo: '' }; state.metaInbox.pagination.page = 1; state.metaInbox.selectedIds = []; loadMetaIntake(); }));
+    const search = document.querySelector('[data-meta-intake-search]'); if (search) search.addEventListener('input', event => { const snapshot = window.AureumSearch?.capture?.(event.target); state.metaInbox.filters.q = event.target.value; state.metaInbox.pagination.page = 1; state.metaInbox.selectedIds = []; render(); window.AureumSearch?.restore?.('[data-meta-intake-search]', snapshot); window.clearTimeout(state.metaInbox.searchTimer); state.metaInbox.searchTimer = window.setTimeout(() => loadMetaIntake(), 300); });
+    const bindFilter = (selector, key) => { const element = document.querySelector(selector); if (element) element.addEventListener('change', event => { const filters = state.metaInbox.filters; filters[key] = event.target.value; if ((key === 'status' && ['pending', 'sent'].includes(filters.cardFilter)) || (key === 'quality' && filters.cardFilter === 'duplicate')) filters.cardFilter = ''; state.metaInbox.pagination.page = 1; state.metaInbox.selectedIds = []; loadMetaIntake(); }); };
     bindFilter('[data-meta-intake-source]', 'source'); bindFilter('[data-meta-intake-status]', 'status'); bindFilter('[data-meta-intake-quality]', 'quality'); bindFilter('[data-meta-intake-interest]', 'interest'); bindFilter('[data-meta-intake-client-type]', 'clientType'); bindFilter('[data-meta-intake-city]', 'city'); bindFilter('[data-meta-intake-from]', 'dateFrom'); bindFilter('[data-meta-intake-to]', 'dateTo');
     const form = document.querySelector('#meta-staging-review-form'); if (form) form.addEventListener('submit', async event => { event.preventDefault(); try { const data = Object.fromEntries(new FormData(form).entries()); if (data.outcome) data.feedback_status = 'Ready for Meta'; const result = await apiFetch(`/api/meta/staging/${encodeURIComponent(state.metaInbox.selected.id)}`, { method: 'PATCH', body: JSON.stringify(data) }); state.metaInbox.selected = result.data; showToast('Meta intake review saved'); await loadMetaIntake(); } catch (error) { showToast(error.message); } });
     document.querySelectorAll('[data-meta-duplicate-decision]').forEach(button => button.addEventListener('click', async () => { try { const result = await apiFetch(`/api/meta/staging/${encodeURIComponent(state.metaInbox.selected.id)}`, { method: 'PATCH', body: JSON.stringify({ duplicate_review_status: button.dataset.metaDuplicateDecision }) }); state.metaInbox.selected = result.data; showToast(button.dataset.metaDuplicateDecision === 'Not a duplicate' ? 'Marked as a separate lead' : 'Duplicate confirmed'); await loadMetaIntake(); } catch (error) { showToast(error.message); } }));

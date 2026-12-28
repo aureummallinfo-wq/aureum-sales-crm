@@ -3434,10 +3434,23 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     LEFT JOIN crm.teams t ON t.id=l.assigned_team_id
     LEFT JOIN crm.leads dl ON dl.id=m.duplicate_of_lead_id AND dl.workspace_id=m.workspace_id AND dl.deleted_at IS NULL
     LEFT JOIN crm.meta_lead_staging ds ON ds.id=m.duplicate_of_staging_id AND ds.workspace_id=m.workspace_id`;
+  // The card predicates are also used by the aggregate counts, so each card's
+  // count and paginated list share one definition. Legacy dropdown semantics
+  // remain independent of these opt-in card filters.
+  const metaCardPredicates = Object.freeze({
+    pending: "m.review_status='Pending review'",
+    sent: "(m.review_status='Sent to CRM' OR m.crm_lead_id IS NOT NULL)",
+    ready: "m.feedback_status IN ('Ready for Meta','Queued')",
+    duplicate: "(coalesce(m.duplicate_review_status,'') <> 'Not a duplicate' AND (m.duplicate_status='Duplicate' OR m.duplicate_review_status IN ('Confirmed duplicate','Merged')))"
+  });
   function metaStagingFilter(filters = {}) {
     const clauses = ['m.workspace_id=$1']; const params = [filters.workspace || null];
     const add = (value, sqlPart) => { if (value) { params.push(value); clauses.push(sqlPart.replace('?', `$${params.length}`)); } };
     add(filters.status, 'm.review_status=?'); add(filters.formId, 'm.form_id=?'); add(filters.dateFrom, 'm.submitted_at >= ?::date');
+    if (filters.cardFilter) {
+      if (!Object.hasOwn(metaCardPredicates, filters.cardFilter)) throw new Error('Invalid Meta Intake card filter.');
+      clauses.push(metaCardPredicates[filters.cardFilter]);
+    }
     if (filters.quality === 'duplicate') clauses.push(`m.duplicate_status='Duplicate' AND m.duplicate_review_status <> 'Not a duplicate'`);
     if (filters.quality === 'possible_duplicate') clauses.push(`m.duplicate_status='Possible duplicate' AND m.duplicate_review_status <> 'Not a duplicate'`);
     if (filters.quality === 'invalid_phone') clauses.push(`m.phone_validation_status IN ('incomplete','too_long','invalid_format')`);
@@ -3459,12 +3472,12 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   async function listMetaLeadStaging(workspace, filters = {}) {
     const { clauses, params } = metaStagingFilter({ ...filters, workspace }); const { pageSize, offset } = metaStagingPage(filters);
     params.push(pageSize, offset);
-    const rows = await sql.query(`SELECT ${metaStagingListColumns} ${metaStagingFrom} WHERE ${clauses.join(' AND ')} ORDER BY m.submitted_at DESC NULLS LAST, m.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+    const rows = await sql.query(`SELECT ${metaStagingListColumns} ${metaStagingFrom} WHERE ${clauses.join(' AND ')} ORDER BY m.submitted_at DESC NULLS LAST, m.created_at DESC, m.id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
     return rows.map(metaStagingRecord);
   }
   async function getMetaLeadStagingSummary(workspace, filters = {}) {
     const { clauses, params } = metaStagingFilter({ ...filters, workspace });
-    const rows = await sql.query(`SELECT count(*)::int AS total, max(m.updated_at) AS latest_updated_at, count(*) FILTER (WHERE m.review_status='Pending review')::int AS pending_review, count(*) FILTER (WHERE m.review_status='Sent to CRM' OR m.crm_lead_id IS NOT NULL)::int AS sent_to_crm, count(*) FILTER (WHERE m.feedback_status IN ('Ready for Meta','Queued'))::int AS ready_for_meta, count(*) FILTER (WHERE m.duplicate_status='Duplicate' AND m.duplicate_review_status <> 'Not a duplicate')::int AS duplicate_count, count(*) FILTER (WHERE m.phone_validation_status IN ('incomplete','too_long','invalid_format'))::int AS invalid_phone_count FROM crm.meta_lead_staging m WHERE ${clauses.join(' AND ')}`, params);
+    const rows = await sql.query(`SELECT count(*)::int AS total, max(m.updated_at) AS latest_updated_at, count(*) FILTER (WHERE ${metaCardPredicates.pending})::int AS pending_review, count(*) FILTER (WHERE ${metaCardPredicates.sent})::int AS sent_to_crm, count(*) FILTER (WHERE ${metaCardPredicates.ready})::int AS ready_for_meta, count(*) FILTER (WHERE ${metaCardPredicates.duplicate})::int AS duplicate_count, count(*) FILTER (WHERE m.phone_validation_status IN ('incomplete','too_long','invalid_format'))::int AS invalid_phone_count FROM crm.meta_lead_staging m WHERE ${clauses.join(' AND ')}`, params);
     const summary = rows[0] || {};
     const cityRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(m.city),'') AS city FROM crm.meta_lead_staging m WHERE m.workspace_id=$1 ORDER BY city NULLS LAST`, [workspace]);
     const total = Number(summary.total || 0); const updatedAt = summary.latest_updated_at ? new Date(summary.latest_updated_at).toISOString() : '';
