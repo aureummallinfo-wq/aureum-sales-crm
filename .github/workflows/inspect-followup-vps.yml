@@ -1,16 +1,19 @@
-name: Inspect Follow-up VPS rollout
+name: Recover and deploy reviewed Follow-up release
 on:
   push:
     branches: [codex/inspect-city-origin-vps]
     paths: [.github/workflows/inspect-followup-vps.yml]
 permissions:
   contents: read
+concurrency:
+  group: crm-production
+  cancel-in-progress: false
 jobs:
-  inspect:
+  deploy:
     runs-on: ubuntu-latest
     environment: production
     steps:
-      - name: Inspect live and rollback containers
+      - name: Preserve reviewed rollback and deploy exact release
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
@@ -26,12 +29,38 @@ jobs:
           chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
           ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$VPS_USER@$VPS_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
-          for name in aureum-sales-crm aureum-sales-crm.previous; do
-            docker inspect -f '{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}} created={{.Created}} image={{.Image}}' "$name"
-            image="$(docker inspect -f '{{.Image}}' "$name")"
-            docker image inspect -f 'revision={{index .Config.Labels "org.opencontainers.image.revision"}}' "$image"
-          done
-          ps -eo comm,args | grep -E '[d]eploy-vps-release.sh|[m]aintenance-phase-journal.py|[h]ba_freeze_controller.py' | cut -c 1-220 || true
+          release_sha=ec60832b3d4b11856e1a1484c566fa424ebd89fe
+          current_sha=462a9443a94c6a4aa869ebfe3f0d32595ac688dd
+          old_sha=fdf6435daec5a1c66167d808410b5fa3deaf1ce1
+          manifest=32d2eec438f07088cf08edf58a92c82879274060afdeefc17ad473af1999f7d7
+          release_dir="/opt/aureum-sales-crm/releases/$release_sha"
+          active=aureum-sales-crm
+          previous=aureum-sales-crm.previous
+          archive=aureum-sales-crm.rollback-fdf6435daec5
+          revision() {
+            local image
+            image="$(docker inspect -f '{{.Image}}' "$1")"
+            docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image"
+          }
+          if ps -eo args | grep -E '[m]aintenance-phase-journal.py|[h]ba_freeze_controller.py|[d]eploy-vps-release.sh' >/dev/null; then echo 'Another maintenance or deployment process is active'; exit 1; fi
+          test "$(docker inspect -f '{{.State.Status}}' "$active")" = running
+          test "$(revision "$active")" = "$current_sha"
+          curl -fsS --max-time 10 http://127.0.0.1:4173/api/health/ready >/dev/null
+          test "$(cat "$release_dir/.aureum-release-sha")" = "$release_sha"
+          test "$(sha256sum "$release_dir/.aureum-release-manifest.sha256" | awk '{print $1}')" = "$manifest"
+          (cd "$release_dir" && sha256sum -c --quiet .aureum-release-manifest.sha256)
+          if docker inspect "$previous" >/dev/null 2>&1; then
+            test "$(docker inspect -f '{{.State.Status}}' "$previous")" = exited
+            test "$(revision "$previous")" = "$old_sha"
+            ! docker inspect "$archive" >/dev/null 2>&1
+            docker rename "$previous" "$archive"
+          else
+            test "$(docker inspect -f '{{.State.Status}}' "$archive")" = exited
+            test "$(revision "$archive")" = "$old_sha"
+          fi
+          AUREUM_MIGRATION_MODE=require-current AUREUM_RELEASE_MANIFEST_SHA256="$manifest" \
+            bash "$release_dir/scripts/deploy-vps-release.sh" "$release_dir" "$release_sha"
+          test "$(revision "$active")" = "$release_sha"
           curl -fsS --max-time 10 http://127.0.0.1:4173/api/health/ready
           printf '\n'
           REMOTE
