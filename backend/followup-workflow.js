@@ -58,6 +58,15 @@ function displayStatus(item, now = new Date()) {
   return dates.getComputedFollowUpStatus(item, now);
 }
 
+// The active Follow-up list uses two display labels. Keep lifecycle and task
+// outcomes unchanged so history and workflow commands retain their meaning.
+function activeFollowUpStatus(item, now = new Date()) {
+  const lifecycle = item?.lifecycle_status || item?.status;
+  if (['Completed', 'Cancelled'].includes(lifecycle)) return lifecycle;
+  const due = item?.due_at ? Date.parse(item.due_at) : dates.toInstant(item?.due_date || item?.dueDate, item?.due_time || item?.dueTime);
+  return !item?.completed_at && Number.isFinite(due) && due <= now.getTime() ? 'Overdue' : 'Contacted';
+}
+
 function activitySummary(type, description, actor, now = new Date()) {
   return { last_activity_at: now.toISOString(), last_activity_type: type, last_activity_description: description, last_activity_by: actor.full_name || actor.id, last_activity_user_id: actor.id };
 }
@@ -80,4 +89,4 @@ function uniqueFollowUps(items) {
 
 function isCompletedFollowUp(item) { return (item.lifecycle_status || item.status) === 'Completed'; }
 
-module.exports = { notePlan, validateFollowUpSchedule, terminalStatusFromTags, displayStatus, activitySummary, uniqueFollowUps, isCompletedFollowUp };
+module.exports = { activeFollowUpStatus, notePlan, validateFollowUpSchedule, terminalStatusFromTags, displayStatus, activitySummary, uniqueFollowUps, isCompletedFollowUp };

@@ -2,7 +2,7 @@ const statusTags = require('../../frontend/shared/crm-status-tags');
 const crypto = require('node:crypto');
 const { canViewOwnedRecord, hasCompanyDataAccess, isSalesManagerScopeRole, normalizeScreenAccessForRole, normalizeScreenAccess, HR_ACCESS_CONTROLLED_SCREENS } = require('../security-utils');
 const { createFollowUpPipeline } = require('./followup-pipeline');
-const { notePlan, validateFollowUpSchedule, terminalStatusFromTags, displayStatus, uniqueFollowUps, activitySummary } = require('../followup-workflow');
+const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, terminalStatusFromTags, displayStatus, uniqueFollowUps, activitySummary } = require('../followup-workflow');
 const { customerCreationPlan } = require('../customer-creation');
 const { insertLeadCustomer } = require('./customer-creation');
 const { deriveAureumEmail } = require('../user-email');
@@ -1043,7 +1043,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     // Backward-compatible alias for legacy metadata/status formatting.
     parts.due_time = parts.time;
-    return { ...metadata, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, followup_tags: Array.isArray(row.relationship_tags) ? row.relationship_tags.filter(statusTags.isValidTag) : metadata.followup_tags || (metadata.followup_tag ? [metadata.followup_tag] : []), workspace_id: row.workspace_id, cancelled_by_closure: row.cancelled_by_closure, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, customer_id: row.customer_id_legacy || metadata.customer_id || null, customer_name: row.customer_name || row.lead_name || metadata.customer_name || metadata.lead_name || null, lead_name: row.lead_name || metadata.lead_name || null, phone: primaryPhone?.number || row.customer_phone || row.lead_phone || metadata.phone || metadata.customer_phone || null, customer_phone: primaryPhone?.number || row.customer_phone || row.lead_phone || metadata.customer_phone || null, phone_numbers: phoneNumbers, phone_country_code: primaryPhone?.country_code || row.relationship_country_code || metadata.phone_country_code || null, phone_country_name: primaryPhone?.country_name || metadata.phone_country_name || null, city: followUpCity.canonical, city_key: followUpCity.key, city_province: followUpCity.province, client_type: row.client_type || metadata.client_type || 'unknown', lead_status: statusTags.normalize(row.lead_status || metadata.lead_status), follow_up_type: pendingType, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.time, priority: row.priority, lifecycle_status: row.status, status: displayStatus({ ...metadata, status: row.status, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.due_time }), last_activity_at: row.relationship_activity_at || metadata.last_activity_at || row.updated_at, last_activity_description: row.relationship_activity_description || metadata.last_activity_description || row.notes || '', last_activity_by: row.relationship_activity_by || metadata.last_activity_by || '', notes: row.notes, completed_at: row.completed_at, assigned_agent_id: row.assigned_agent_id_legacy || metadata.assigned_agent_id || null, assigned_agent: row.assigned_agent || metadata.assigned_agent || 'Unassigned', assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, followup_tags: Array.isArray(row.relationship_tags) ? row.relationship_tags.filter(statusTags.isValidTag) : metadata.followup_tags || (metadata.followup_tag ? [metadata.followup_tag] : []), due_at: row.due_at, workspace_id: row.workspace_id, cancelled_by_closure: row.cancelled_by_closure, id: row.legacy_id || row.id, lead_id: row.lead_id_legacy || metadata.lead_id || null, customer_id: row.customer_id_legacy || metadata.customer_id || null, customer_name: row.customer_name || row.lead_name || metadata.customer_name || metadata.lead_name || null, lead_name: row.lead_name || metadata.lead_name || null, phone: primaryPhone?.number || row.customer_phone || row.lead_phone || metadata.phone || metadata.customer_phone || null, customer_phone: primaryPhone?.number || row.customer_phone || row.lead_phone || metadata.customer_phone || null, phone_numbers: phoneNumbers, phone_country_code: primaryPhone?.country_code || row.relationship_country_code || metadata.phone_country_code || null, phone_country_name: primaryPhone?.country_name || metadata.phone_country_name || null, city: followUpCity.canonical, city_key: followUpCity.key, city_province: followUpCity.province, client_type: row.client_type || metadata.client_type || 'unknown', lead_status: statusTags.normalize(row.lead_status || metadata.lead_status), follow_up_type: pendingType, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.time, priority: row.priority, lifecycle_status: row.status, status: displayStatus({ ...metadata, status: row.status, due_date: metadata.due_date || parts.date, due_time: metadata.due_time || parts.due_time }), last_activity_at: row.relationship_activity_at || metadata.last_activity_at || row.updated_at, last_activity_description: row.relationship_activity_description || metadata.last_activity_description || row.notes || '', last_activity_by: row.relationship_activity_by || metadata.last_activity_by || '', notes: row.notes, completed_at: row.completed_at, assigned_agent_id: row.assigned_agent_id_legacy || metadata.assigned_agent_id || null, assigned_agent: row.assigned_agent || metadata.assigned_agent || 'Unassigned', assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, created_by: row.created_by_legacy || metadata.created_by || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function taskRecord(row) {
@@ -2229,8 +2229,12 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     LEFT JOIN crm.teams t ON t.id=f.assigned_team_id AND t.workspace_id=f.workspace_id
     LEFT JOIN crm.users cu ON cu.id=f.created_by AND cu.workspace_id=f.workspace_id`;
 
-  function followUpComputedStatusSql(alias = '') {
+  function followUpComputedStatusSql(alias = '', activeList = false) {
     const column = name => alias ? `${alias}.${name}` : name;
+    if (activeList) return `CASE
+      WHEN ${column('status')} NOT IN ('Completed','Cancelled') AND ${column('completed_at')} IS NULL AND ${column('due_at')} <= now() THEN 'Overdue'
+      WHEN ${column('status')} IN ('Completed','Cancelled') THEN ${column('status')}
+      ELSE 'Contacted' END`;
     return `CASE
       WHEN ${column('status')} NOT IN ('Completed','Cancelled') AND ${column('completed_at')} IS NULL AND ${column('due_at')} <= now() THEN 'Overdue'
       WHEN lower(coalesce(${column('metadata')}->>'outcome',''))='contacted' AND ${column('status')} IN ('Completed','Rescheduled','Contacted') THEN 'Contacted'
@@ -2238,7 +2242,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       ELSE coalesce(${column('status')},'Pending') END`;
   }
 
-  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, customerId, leadId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', taskGroup = '', recentTaskType = '', nextTaskType = '', overdueTask = '', leadStatus = '', priority = '', temperature = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
+  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, activeList = false, customerId, leadId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', taskGroup = '', recentTaskType = '', nextTaskType = '', overdueTask = '', leadStatus = '', priority = '', temperature = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
     if (customStart && customEnd && customEnd < customStart) [customStart, customEnd] = [customEnd, customStart];
     if (!user || (user.workspace_id && user.workspace_id !== workspace)) return pagination ? { rows: [], meta: paginationMeta(pagination, 0) } : [];
     const normalizedSortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(sortKey) ? sortKey : 'dueDate';
@@ -2314,7 +2318,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       }
       conditions.push(followUpSearchSql(textParameter, phoneParameter));
     }
-    if (status) { params.push(status); conditions.push(`${followUpComputedStatusSql('f')}=$${params.length}`); }
+    if (status) { params.push(status); conditions.push(`${followUpComputedStatusSql('f', activeList)}=$${params.length}`); }
     const summaryConditions = [...conditions];
     const summaryParams = [...params];
     const localDate = "(f.due_at AT TIME ZONE 'Asia/Karachi')::date"; const today = "(now() AT TIME ZONE 'Asia/Karachi')::date";
@@ -2351,7 +2355,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const uniqueSql = uniqueSqlFor(where);
     const listTaskTypes = alias => `${sqlRecentType(alias)} AS recorded_task_type, ${sqlNextType(alias)} AS pending_task_type`;
     const listRecord = row => ({ ...followUpRecord(row), recorded_task_type: row.recorded_task_type || '', pending_task_type: row.pending_task_type || '' });
-    const computedStatusSql = followUpComputedStatusSql();
+    const computedStatusSql = followUpComputedStatusSql('', activeList);
     const statusSortSql = `CASE
       WHEN ${computedStatusSql}='Overdue' THEN 0
       WHEN ${computedStatusSql}='Pending' THEN 1
@@ -2418,7 +2422,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const statusOrder = { Overdue: 0, Pending: 1, Contacted: 2, Rescheduled: 3, Missed: 4, Completed: 5, Cancelled: 6 };
     const comparable = record => {
       if (normalizedSortKey === 'lastActivityDate') return Date.parse(record.last_activity_at || record.updated_at || '') || 0;
-      if (normalizedSortKey === 'status') return statusOrder[record.status] ?? 99;
+      if (normalizedSortKey === 'status') return statusOrder[activeList ? activeFollowUpStatus(record) : record.status] ?? 99;
       if (normalizedSortKey === 'assignedAgent') return String(record.assigned_agent || '').toLowerCase();
       if (normalizedSortKey === 'name') return String(record.customer_name || record.lead_name || '').toLowerCase();
       return `${record.due_date || ''} ${record.due_time || ''}`;
