@@ -5,7 +5,7 @@
 const { isDeepStrictEqual } = require('node:util');
 
 function assertSame(a, b, field) {
-  if (!isDeepStrictEqual(a, b)) throw new Error(`CANDIDATE_PARITY_${field}`);
+  if (!isDeepStrictEqual(a, b)) throw new Error(`CANDIDATE_PARITY_${field.toUpperCase()}`);
 }
 function envMap(env) {
   if (!Array.isArray(env)) throw new Error('CANDIDATE_PARITY_ENV');
@@ -49,7 +49,10 @@ function verifyCandidate(oldContainer, candidate, options) {
   }
   const oldHost = { ...oldContainer.HostConfig }, newHost = { ...candidate.HostConfig };
   delete oldHost.NetworkMode; delete newHost.NetworkMode; delete oldHost.RestartPolicy; delete newHost.RestartPolicy;
-  assertSame(newHost, oldHost, 'HOST_CONFIG');
+  for (const key of [...new Set([...Object.keys(oldHost), ...Object.keys(newHost)])].sort()) {
+    // Field names, not configuration values, are safe to report for failed QA.
+    assertSame(newHost[key], oldHost[key], `HOST_CONFIG_${key}`);
+  }
   return { ok: true, stage: options.stage };
 }
 module.exports = { verifyCandidate };

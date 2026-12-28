@@ -47,6 +47,18 @@ for name in "${migration_names[@]}"; do
   [[ "$name" =~ ^[0-9]{3}_[a-z0-9_]+\.sql$ ]] || { echo QA_MIGRATION_FILENAME_INVALID >&2; exit 1; }
   echo "Preparing old schema: $name"
   docker run --rm --network none "$old_image" cat "/app/db/migrations/$name" | docker exec -i "$pg_id" psql -X -U qa_admin -d source_freeze_qa -v ON_ERROR_STOP=1 >/dev/null
+  # These statuses are application data that historically predated migration
+  # 013. Migration 040 also requires a per-workspace Not Interested status.
+  # Provide only the minimum synthetic bootstrap rows, before either runs.
+  if [[ "$name" == 002_* ]]; then
+    docker exec -i "$pg_id" psql -X -U qa_admin -d source_freeze_qa -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
+INSERT INTO crm.workspaces(id,legacy_id,name) VALUES('10000000-0000-0000-0000-000000000001','source-freeze-qa','Synthetic QA');
+INSERT INTO crm.lead_statuses(workspace_id,name,slug,is_default,sort_order) VALUES
+ ('10000000-0000-0000-0000-000000000001','New','new',true,1),
+ ('10000000-0000-0000-0000-000000000001','Not Interested','not-interested',false,90),
+ ('10000000-0000-0000-0000-000000000001','Closed Lost','closed-lost',false,91);
+SQL
+  fi
 done
 docker run --rm --network "container:$pg_id" --env-file "$qa/private/db.env" "$old_image" node scripts/apply-schema-migrations.js --baseline-through=058 >/dev/null
 docker run --rm --network "container:$pg_id" --env-file "$qa/private/db.env" "$old_image" node scripts/apply-schema-migrations.js --require-current >/dev/null
@@ -56,7 +68,6 @@ docker run --rm --network "container:$pg_id" --env-file "$qa/private/db.env" "$o
 # and current agent; raw categories are retained and one conflict is present.
 docker exec -i "$pg_id" psql -X -U qa_admin -d source_freeze_qa -v ON_ERROR_STOP=1 >/dev/null <<'SQL'
 BEGIN;
-INSERT INTO crm.workspaces(id,legacy_id,name) VALUES('10000000-0000-0000-0000-000000000001','source-freeze-qa','Synthetic QA');
 INSERT INTO crm.teams(id,workspace_id,name) VALUES
  ('11000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','Synthetic Team A'),
  ('11000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001','Synthetic Team B');
