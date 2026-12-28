@@ -514,7 +514,7 @@
     const draft = currentDateDraft(my);
     const dateFilter = window.AureumDateFilter?.render('leads', draft ? 'custom' : f.dateRange || 'all', draft?.startDate ?? f.startDate ?? '', draft?.endDate ?? f.endDate ?? '') || '';
     const chips = advanced.map(([key, label, value]) => `<button type="button" class="registry-filter-chip" data-leads-clear-filter="${escape(key)}" aria-label="Clear ${escape(label)} filter"><span>${escape(label)}: ${escape(value)}</span><span aria-hidden="true">×</span></button>`).join('');
-    const statusFilter = `<select class="select" data-leads-status aria-label="Filter by lead status">${selectOptions(allStatuses.filter(status => status !== 'Closed Lost'), f.status || '', 'All lead statuses')}</select>`;
+    const statusFilter = `<select class="select" data-leads-status aria-label="Filter by lifecycle status">${selectOptions(allStatuses.filter(status => status !== 'Closed Lost'), f.status || '', 'All lead statuses')}</select>`;
     const temperature = temperatures.some(([value]) => value === f.temperature) ? f.temperature : '';
     const tagOptions = window.AureumCRMStatusTags?.tagValues || tags;
     const statusTagFilter = `<label class="lead-task-filter"><span class="lead-workflow-label">Status tag</span><select class="select" data-leads-status-tag aria-label="Filter by status tag">${selectOptions(tagOptions, f.statusTag || '', 'All status tags')}</select></label>`;
