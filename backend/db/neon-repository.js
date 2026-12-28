@@ -19,6 +19,7 @@ const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempo
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
 const { sqlLeadStatusTag } = require('../lead-status-tag-filter');
+const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, sqlLeadCityMatch } = require('../lead-city-filter');
 const { createKpiReportRepository } = require('./kpi-report-repository');
 const { normalizeFollowUpSearch, followUpPhoneVariants, followUpSearchSql } = require('../followup-search');
 
@@ -982,7 +983,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     metadata.tags = normalizeTags(metadata.tags);
     metadata.phone_numbers = storedPhoneEntries(metadata.phone_numbers, row.phone, row.whatsapp_number);
     const primaryPhone = metadata.phone_numbers.find(entry => entry.is_primary) || metadata.phone_numbers[0] || null;
-    const normalizedCity = contactGeo.normalizeCity(row.city || metadata.city || '', { countryCode: primaryPhone?.country_code || metadata.phone_country_code || 'PK' });
+    const normalizedCity = contactGeo.normalizeCity(leadCityDisplay(row.city || metadata.city || ''));
     metadata.phone_country_code = metadata.phone_country_code || primaryPhone?.country_code || null;
     metadata.phone_country_name = metadata.phone_country_name || primaryPhone?.country_name || null;
     metadata.city_key = metadata.city_key || normalizedCity.key;
@@ -1239,7 +1240,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       conditions.push(sqlRecentLeadTask('l', typeParameter, subtypeParameter));
     }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`${clientTypeExpression} = $${params.length}`); }
-    if (city) { params.push(String(city).trim().toLowerCase()); conditions.push(`lower(btrim(coalesce(l.city,''))) = $${params.length}`); }
+    if (city) { const filter = leadCityFilter(city); params.push(filter.aliases || filter.raw); conditions.push(sqlLeadCityMatch("coalesce(nullif(l.city,''),l.metadata->>'city')", '$' + params.length, filter)); }
     if (assignment === 'assigned') conditions.push('l.assigned_agent_id IS NOT NULL');
     if (assignment === 'unassigned') conditions.push('l.assigned_agent_id IS NULL');
     if (assignment === 'reassigned') conditions.push("assignment.event_type = 'reassigned' AND assignment.acknowledged_at IS NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id");
@@ -1282,8 +1283,8 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (pagination) {
       const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${leadSelect} WHERE ${where}) scoped_leads`, params);
       const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
-      const facetRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(l.city),'') AS city FROM crm.leads l WHERE ${scoped.conditions.join(' AND ')} ORDER BY city NULLS LAST`, scoped.params);
-      meta.filters = { cities: facetRows.map(row => row.city).filter(Boolean), clientTypes: ['local', 'international', 'unknown'] };
+      const facetRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(coalesce(nullif(l.city,''),l.metadata->>'city')),'') AS city FROM crm.leads l WHERE ${scoped.conditions.join(' AND ')} ORDER BY city NULLS LAST`, scoped.params);
+      meta.filters = { cities: leadCityOptions(facetRows.map(row => row.city)), clientTypes: ['local', 'international', 'unknown'] };
       const limit = params.length + 1; const offset = params.length + 2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
       const rows = await sql.query(`${leadSelect} WHERE ${where} ORDER BY ${leadOrder} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params, pagination.pageSize, pagination.offset]);

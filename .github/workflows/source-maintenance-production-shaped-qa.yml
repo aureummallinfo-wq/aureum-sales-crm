@@ -56,7 +56,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          old_sha=462a9443a94c6a4aa869ebfe3f0d32595ac688dd
+          old_sha=ec60832b3d4b11856e1a1484c566fa424ebd89fe
           old_tree="$(mktemp -d)"
           new_tree="$(mktemp -d)"
           git archive "$old_sha" | tar -xf - -C "$old_tree"

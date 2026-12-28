@@ -137,7 +137,8 @@ create_old() {
 }
 app_id="$(create_old "$app")"
 [[ "$app_id" =~ ^[a-f0-9]{64}$ ]] || { echo FIXTURE_APP_ID_INVALID >&2; exit 1; }
-[[ "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$app_id")" == null ]] || { echo FIXTURE_OLD_OOM_DEFAULT_INVALID >&2; exit 1; }
+old_oom="$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$app_id")"
+[[ "$old_oom" == null || "$old_oom" == false ]] || { echo FIXTURE_OLD_OOM_DEFAULT_INVALID >&2; exit 1; }
 docker start "$app_id" >/dev/null
 # Deliberately retain one stopped prior container for actual deploy archival
 # verification. Not started; the production deployment must archive it safely.

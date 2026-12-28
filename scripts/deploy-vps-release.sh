@@ -200,12 +200,16 @@ assert_supported_container_config() {
   assert_image_defaults "$candidate_name" "$built_image_id"
   current_host_config="$(docker inspect -f '{{json .HostConfig}}' "$container_name")"
   candidate_host_config="$(docker inspect -f '{{json .HostConfig}}' "$candidate_name")"
-  # Docker records the old container's default as null and CLI-created
-  # containers as false. Both leave the OOM killer enabled. Normalize only
-  # this exact default representation before comparing every other setting.
-  test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$container_name")" = null || die 'Unexpected live OOM-killer setting.'
-  test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$candidate_name")" = false || die 'Unexpected candidate OOM-killer setting.'
+  # Docker daemon versions/API and CLI may represent the same enabled OOM
+  # killer default as null or false in either old or candidate inspect. Never
+  # accept true (disabling the killer); normalize only these two defaults.
+  local old_oom='' new_oom=''
+  old_oom="$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$container_name")"
+  new_oom="$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$candidate_name")"
+  [[ "$old_oom" = null || "$old_oom" = false ]] || die 'Unexpected live OOM-killer setting.'
+  [[ "$new_oom" = null || "$new_oom" = false ]] || die 'Unexpected candidate OOM-killer setting.'
   current_host_config="${current_host_config/\"OomKillDisable\":null/\"OomKillDisable\":false}"
+  candidate_host_config="${candidate_host_config/\"OomKillDisable\":null/\"OomKillDisable\":false}"
   test "$current_host_config" = "$candidate_host_config" || die 'Current HostConfig contains an unsupported security, resource, log, restart, mount, network, or runtime setting; candidate parity failed closed.'
   for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr; do
     current_value="$(container_config_value "$container_name" "$field")"

@@ -14,7 +14,9 @@ const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { followUpDateBucket } = require('./followup-date-buckets');
 const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-search');
+const { leadOriginRecord } = require('./lead-origin');
 const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-filter');
+const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, matchesLeadCity } = require('./lead-city-filter');
 const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
@@ -475,7 +477,8 @@ function leadView(lead) {
   lead.tags = statusTags.withStatus([], lead.tags);
   lead.needs_action = memoryNeedsAction(lead);
   const customerId = NEON_SQL ? lead.customer_id : customers.find(item => item.lead_id === lead.id && item.assigned_agent_id === lead.assigned_agent_id && item.assigned_team_id === lead.assigned_team_id)?.id;
-  Object.assign(lead, memoryContactView(lead), memoryLeadOrigin(lead));
+  const city = leadCityDisplay(lead.city);
+  Object.assign(lead, memoryContactView(lead), memoryLeadOrigin(lead), { city });
   const assignedTeamName = lead.assigned_team_name || teams.find(team => team.id === lead.assigned_team_id)?.name || '';
   return { ...lead, assigned_team_name: assignedTeamName, customer_id: customerId || null, meta: `${lead.phone} · ${lead.city}`, interest: lead.interested_in, budget: lead.budget, source: lead.lead_source, agent: lead.assigned_agent || 'Unassigned', tag: lead.tags?.[0] || '', next: lead.next_follow_up_at, contacted: lead.last_contacted_at };
 }
@@ -484,9 +487,11 @@ function memoryLeadOrigin(lead) {
   const metadata = lead.metadata || {};
   const evidence = { ...metadata, ...lead };
   const external = String(lead.external_source || metadata.external_source || '').trim().toLowerCase();
-  const meta = Boolean(evidence.meta_attribution || evidence.is_meta_lead || ['meta', 'facebook', 'instagram'].includes(external)
-    || evidence.form_id || evidence.form_name || evidence.external_lead_id || evidence.meta_lead_id);
-  return { lead_origin: meta ? 'meta' : external ? 'other' : 'manual', lead_origin_label: meta ? 'Meta Lead Ads' : external ? 'Other inbound' : 'Manual / CRM', is_meta_lead: meta };
+  return leadOriginRecord({
+    metadata: evidence,
+    externalSource: external,
+    metaAttribution: evidence.meta_attribution || (evidence.is_meta_lead ? true : null)
+  });
 }
 
 function memoryLeadInterest(value) {
@@ -525,7 +530,7 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, temperature 
     if (status && statusTags.normalize(lead.status) !== status) return false;
     if (!matchesLeadStatusTag(lead, statusTag)) return false;
     if (source && lead.lead_source !== source) return false;
-    if (['meta', 'manual', 'other'].includes(origin) && memoryLeadOrigin(lead).lead_origin !== origin) return false;
+    if (['lead_bank', 'meta', 'manual', 'other'].includes(origin) && memoryLeadOrigin(lead).lead_origin !== origin) return false;
     if (interest && memoryLeadInterest(lead.interested_in) !== memoryLeadInterest(interest)) return false;
     if (priority && lead.priority !== priority) return false;
     if (temperature && canonicalTemperature(lead.lead_temperature) !== temperature) return false;
@@ -534,7 +539,7 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, temperature 
       if (recorded.type !== recentTaskType || (recentTaskSubtype && recorded.subtype !== recentTaskSubtype)) return false;
     }
     if (['local', 'international', 'unknown'].includes(clientType) && clientTypeForPhone(lead.phone || lead.whatsapp_number) !== clientType) return false;
-    if (city && contactGeo.normalizeCity(lead.city, { countryCode: lead.phone_country_code || 'PK' }).key !== contactGeo.normalizeCity(city, { countryCode: lead.phone_country_code || 'PK' }).key) return false;
+    if (city && !matchesLeadCity(lead.city, leadCityFilter(city))) return false;
     if (agentId && lead.assigned_agent_id !== agentId) return false;
     if (assignment === 'assigned' && !lead.assigned_agent_id) return false;
     if (assignment === 'unassigned' && lead.assigned_agent_id) return false;
@@ -554,7 +559,7 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, temperature 
   if (!paging) return { data: data.map(leadView) };
   const meta = paginationMeta(paging, data.length);
   meta.filters = {
-    cities: [...new Set(scoped.map(lead => contactGeo.normalizeCity(lead.city, { countryCode: lead.phone_country_code || 'PK' }).canonical).filter(Boolean))].sort((a, b) => a.localeCompare(b)),
+    cities: leadCityOptions(scoped.map(lead => lead.city)),
     clientTypes: ['local', 'international', 'unknown']
   };
   data = data.slice(paging.offset, paging.offset + paging.pageSize);
