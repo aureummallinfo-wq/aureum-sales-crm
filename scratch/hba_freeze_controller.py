@@ -219,6 +219,22 @@ if(e.code==='28000' && /pg_hba\.conf rejects connection/i.test(e.message))proces
     run(["docker", "exec", config["app_container"], "node", "-e", script, config["database"]])
 
 
+def probe_host_rejected(config: dict) -> None:
+    # Unlike the initial app probe, this works after the live app is stopped.
+    # It contains no password and succeeds only for the expected HBA rejection;
+    # connection errors and authentication failures are not accepted as proof.
+    inspection = json.loads(run(["docker", "inspect", config["app_container"]]))
+    if len(inspection) != 1 or inspection[0]["HostConfig"]["NetworkMode"] != "host":
+        raise FreezeError("The reviewed CRM container cannot be used for the network probe")
+    image_id = inspection[0].get("Image", "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+        raise FreezeError("The reviewed CRM image identity is invalid")
+    script = r'''const {Client}=require('pg');(async()=>{const c=new Client({host:'127.0.0.1',port:5432,user:process.argv[1],database:process.argv[2],password:'',ssl:false,connectionTimeoutMillis:5000});
+try{await c.connect();await c.end();process.exit(21)}catch(e){if(e.code==='28000' && /pg_hba\.conf rejects connection/i.test(e.message))process.exit(0);process.exit(22)}})().catch(()=>process.exit(23));'''
+    run(["docker", "run", "--rm", "--network", "host", "--entrypoint", "node", image_id, "-e", script,
+         config["role"], config["database"]])
+
+
 def state_paths(config: dict) -> tuple[Path, Path]:
     root = Path(config["state_dir"])
     return root / (config["session"] + ".json"), root / (config["session"] + ".hba.backup")
@@ -302,6 +318,13 @@ def freeze(config: dict, wait_seconds: int, terminate: bool) -> None:
         timestamp = sql(config, "SELECT pg_conf_load_time()::text")
         atomic_replace(hba, frozen, {**state["file"], "expected_hash": state["original_hash"]})
         reload_checked(config, timestamp)
+        state["loaded_at"] = sql(config, "SELECT pg_conf_load_time()::text")
+        # Record the observed reload before any cutover; a later reload is a
+        # reason to fail closed, even when the file appears unchanged.
+        old_state = secure_file(manifest_path, 0)
+        atomic_replace(manifest_path, (json.dumps(state, sort_keys=True) + "\n").encode(),
+                       {"uid": 0, "gid": old_state.st_gid, "mode": 0o600,
+                        "expected_hash": digest(manifest_path.read_bytes())})
         probe_app_rejected(config)
         deadline = time.monotonic() + wait_seconds
         while session_count(config):
@@ -335,6 +358,8 @@ def mark_cutover(config: dict) -> None:
     state, _ = state_read(config)
     if state["phase"] != "installed" or digest(hba.read_bytes()) != state["frozen_hash"]:
         raise FreezeError("Frozen HBA no longer matches the reviewed state")
+    if not state.get("loaded_at") or sql(config, "SELECT pg_conf_load_time()::text") != state["loaded_at"]:
+        raise FreezeError("PostgreSQL configuration was reloaded since the verified freeze")
     if session_count(config):
         raise FreezeError("Cannot start cutover while other CRM database clients exist")
     assert_no_background_write_hazards(config)
@@ -347,9 +372,26 @@ def mark_cutover(config: dict) -> None:
     print("Cutover marked started; network restoration now requires reviewed recovery acknowledgement.")
 
 
+def verify_freeze(config: dict) -> None:
+    hba, _ = validate_target(config)
+    state, _ = state_read(config)
+    if state["phase"] not in ("installed", "cutover_started") or digest(hba.read_bytes()) != state["frozen_hash"]:
+        raise FreezeError("Frozen HBA no longer matches the reviewed state")
+    if not state.get("loaded_at") or sql(config, "SELECT pg_conf_load_time()::text") != state["loaded_at"]:
+        raise FreezeError("PostgreSQL configuration was reloaded since the verified freeze")
+    assert_no_background_write_hazards(config)
+    if session_count(config):
+        raise FreezeError("An unexpected client session exists while the freeze is being verified")
+    probe_host_rejected(config)
+    # Probe may race an outside reload, so check both again after it completes.
+    if digest(hba.read_bytes()) != state["frozen_hash"] or sql(config, "SELECT pg_conf_load_time()::text") != state["loaded_at"]:
+        raise FreezeError("Freeze changed during the host-network probe")
+    print("Freeze state, absence of client sessions, and host-network rejection verified.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["freeze", "mark-cutover", "restore"])
+    parser.add_argument("action", choices=["freeze", "verify", "mark-cutover", "restore"])
     parser.add_argument("--container", required=True)
     parser.add_argument("--app-container", required=True)
     parser.add_argument("--data-dir", required=True)
@@ -382,6 +424,8 @@ def main() -> None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.action == "freeze":
             freeze(config, args.wait_seconds, args.terminate_existing)
+        elif args.action == "verify":
+            verify_freeze(config)
         elif args.action == "mark-cutover":
             mark_cutover(config)
         else:
