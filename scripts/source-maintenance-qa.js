@@ -14,9 +14,15 @@ const CLI_ENV = Object.freeze({PATH:'/usr/local/sbin:/usr/local/bin:/usr/sbin:/u
 const PHASES = ['PREPARED','FREEZE_INTENT','FROZEN','WRITE_INTENT','MUTATION_STARTED','MIGRATED','BACKFILLED','PRIVATE_READY','HBA_RESTORE_INTENT','NETWORK_RESTORED','LIVE_READY','COMPLETED'];
 
 function fail(code) {throw new Error(code);}
+function commandTag(program,args) {
+  const p=String(program).toUpperCase();
+  if(program==='python3'||program==='bash'||program==='node') return `${p}_${path.basename(args[0]||'').replace(/[^a-z0-9]/gi,'_').toUpperCase()}${program==='python3'&&/^(init|advance|status|freeze|verify|mark-cutover|restore)$/.test(args[1])?'_'+args[1].replaceAll('-','_').toUpperCase():''}`;
+  if(program==='docker') return `${p}_${/^(run|inspect|image|stop|start|container|ps|--host)$/.test(args[0])?args[0].replaceAll('-','_').toUpperCase():'COMMAND'}`;
+  return /^[A-Z]+$/.test(p)?p:'COMMAND';
+}
 function run(program,args,extraEnv={}) {
   const r = cp.spawnSync(program,args,{encoding:'utf8',timeout:900000,maxBuffer:16*1024*1024,stdio:['ignore','pipe','pipe'],env:{...CLI_ENV,...extraEnv}});
-  if (r.error || r.status!==0) { const e=new Error('QA_COMMAND_FAILED'); e.status=r.status;e.stdout=r.stdout;throw e; }
+  if (r.error || r.status!==0) { const e=new Error('QA_COMMAND_FAILED_'+commandTag(program,args)); e.status=r.status;e.stdout=r.stdout;throw e; }
   return r.stdout;
 }
 function parseJson(raw) {try {return JSON.parse(raw);} catch {fail('QA_JSON_INVALID');}}
@@ -55,7 +61,7 @@ class Coordinator {
     const {CandidateTransport} = require('./source-candidate-qa');
     this.candidate=new CandidateTransport(this.c,{run:(program,args,input)=>{
       const r=cp.spawnSync(program,args,{input,encoding:'utf8',timeout:900000,maxBuffer:16*1024*1024,stdio:['pipe','pipe','pipe'],env:CLI_ENV});
-      if(r.error||r.status!==0)fail('QA_CANDIDATE_COMMAND_FAILED');
+      if(r.error||r.status!==0)fail('QA_CANDIDATE_COMMAND_FAILED_'+commandTag(program,args));
       return r.stdout;
     }});
     this.evidence={session:config.session,release:config.releaseSha,reviewedDigest:config.planDigest,backups:[]};

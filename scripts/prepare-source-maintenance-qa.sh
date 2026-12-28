@@ -46,7 +46,7 @@ mapfile -t migration_names < <(docker run --rm --network none "$old_image" sh -c
 for name in "${migration_names[@]}"; do
   [[ "$name" =~ ^[0-9]{3}_[a-z0-9_]+\.sql$ ]] || { echo QA_MIGRATION_FILENAME_INVALID >&2; exit 1; }
   echo "Preparing old schema: $name"
-  docker run --rm --network none "$old_image" cat "/app/db/migrations/$name" | docker exec -i "$pg_id" psql -X -U qa_admin -d source_freeze_qa -v ON_ERROR_STOP=1 >/dev/null
+  docker run --rm --network none "$old_image" cat "/app/db/migrations/$name" | docker exec -i "$pg_id" psql -X -U qa_admin -d source_freeze_qa -v ON_ERROR_STOP=1 --single-transaction -f - >/dev/null
   # These statuses are application data that historically predated migration
   # 013. Migration 040 also requires a per-workspace Not Interested status.
   # Provide only the minimum synthetic bootstrap rows, before either runs.

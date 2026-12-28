@@ -56,6 +56,11 @@ jobs:
         run: |
           set -euo pipefail
           sudo "$(command -v node)" scripts/source-maintenance-qa.js DISPOSABLE_QA_ONLY
+      - name: Verify database-enforced assignments and team boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo docker exec -i aureum-source-freeze-qa-pg psql -X -U qa_admin -d source_freeze_qa -v ON_ERROR_STOP=1 < scripts/verify-source-assignment-qa.sql
       - name: Verify final live health and stopped prior application
         shell: bash
         run: |
