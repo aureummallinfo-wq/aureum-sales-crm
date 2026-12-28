@@ -227,4 +227,20 @@ test('follow-up pages expose stable database totals, complete facets, and comput
   assert.ok(!todayBucket.rows.some(row => ['followup-003', 'followup-001'].includes(row.id)));
   assert.ok(!tomorrowBucket.rows.some(row => row.id === 'followup-005'));
   assert.ok(!overdueBucket.rows.some(row => row.id === 'older-duplicate'));
+
+  await db.exec(`CREATE TABLE crm.lead_phone_numbers (
+    lead_id uuid, raw_number text, normalized_e164 text, deleted_at timestamptz
+  )`);
+  await sql.query(`UPDATE crm.follow_ups SET notes='Roof terrace follow-up'
+    WHERE workspace_id=$1 AND legacy_id='followup-006'`, [workspace.id]);
+  await sql.query(`UPDATE crm.customers SET metadata=coalesce(metadata,'{}'::jsonb) ||
+    '{"last_activity_description":"Client requested floor plan","phone_numbers":[{"number":"+92 311 5557788"}]}'::jsonb
+    WHERE workspace_id=$1 AND legacy_id='customer-006'`, [workspace.id]);
+  for (const search of ['  ROOF   terrace ', 'requested floor', '03115557788', '+92 311 5557788']) {
+    const result = await page(1, { search });
+    assert.equal(result.meta.total, 1, search);
+    assert.equal(result.rows[0].id, 'followup-006', search);
+    assert.equal(result.meta.summary.all, 1, search);
+  }
+  assert.equal((await page(1, { search: 'Roof%terrace' })).meta.total, 0, 'search treats wildcard characters literally');
 });

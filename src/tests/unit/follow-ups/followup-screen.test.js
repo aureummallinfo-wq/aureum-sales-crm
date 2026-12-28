@@ -211,6 +211,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       loading: false,
       error: '',
       appliedTemperature: moduleState.temperature || '',
+      appliedSearch: query,
       items: sorted.slice((page - 1) * pageSize, page * pageSize),
       meta: {
         page,
@@ -463,7 +464,11 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       for (const listener of listeners.click) listener({ target: { closest: selector => selector === '[data-followup-module-month]' ? button : null } });
     },
     search(value, start, end, direction) {
-      const input = { value, selectionStart: start, selectionEnd: end, selectionDirection: direction, matches: selector => selector === '[data-followup-module-search]' };
+      const input = { value, focused: true, selection: [start, end, direction], selectionStart: start, selectionEnd: end, selectionDirection: direction,
+        focus() { this.focused = true; },
+        setSelectionRange(from, to, dir) { this.selection = [from, to, dir]; },
+        matches: selector => selector === '[data-followup-module-search]' };
+      searchInput = input;
       for (const listener of listeners.input) listener({ target: input });
       mockLoadFollowups();
       return searchInput;

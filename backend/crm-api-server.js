@@ -13,6 +13,7 @@ const { createHrApi, createMemoryHrStore, createSqlHrStore, isIclockPath } = req
 const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { followUpDateBucket } = require('./followup-date-buckets');
+const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-search');
 const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
@@ -3450,7 +3451,7 @@ async function handle(req, res) {
       const rangeStart = customStart && customEnd && customEnd < customStart ? customEnd : customStart;
       const rangeEnd = customStart && customEnd && customEnd < customStart ? customStart : customEnd;
       const selectedDate = url.searchParams.get('selectedDate') || '';
-      const q = (url.searchParams.get('q') || '').toLowerCase();
+      const q = normalizeFollowUpSearch(url.searchParams.get('q'));
       const requestedSortKey = url.searchParams.get('sortKey') || 'dueDate';
       const sortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(requestedSortKey) ? requestedSortKey : 'dueDate';
       const sortDirection = url.searchParams.get('sortDirection') === 'desc' ? 'desc' : 'asc';
@@ -3472,7 +3473,7 @@ async function handle(req, res) {
       if (leadStatus) data = data.filter(item => statusTags.normalize(followUpContact(item).customer_status || followUpLead(item).status || item.lead_status) === statusTags.normalize(leadStatus));
       if (clientType) data = data.filter(item => clientTypeForPhone(followUpContact(item).phone || followUpContact(item).whatsapp_number) === clientType);
       if (city) data = data.filter(item => String(followUpContact(item).city || followUpLead(item).city || '').trim().toLowerCase() === String(city).trim().toLowerCase());
-      if (q) data = data.filter(item => [item.customer_name, item.customer_phone, item.assigned_agent, item.notes].some(value => String(value || '').toLowerCase().includes(q)));
+      if (q) data = data.filter(item => matchesFollowUpSearch(item, q, followUpContact(item), followUpLead(item)));
       const bucketNow = new Date();
       const todayKey = followUpDates.todayInTimezone(bucketNow);
       const summarySource = [...data];

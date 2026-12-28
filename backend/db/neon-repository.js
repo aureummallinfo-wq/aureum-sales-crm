@@ -19,6 +19,7 @@ const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempo
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
 const { createKpiReportRepository } = require('./kpi-report-repository');
+const { normalizeFollowUpSearch, followUpPhoneVariants, followUpSearchSql } = require('../followup-search');
 
 function hashToken(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -2301,7 +2302,18 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (temperature) { params.push(canonicalTemperature(temperature)); conditions.push(`to_jsonb(l)->>'lead_temperature' = $${params.length}`); }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`(${clientTypeSqlFromPhone("regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '^=', '')")} = $${params.length})`); }
     if (city) { params.push(String(city).trim().toLowerCase()); conditions.push(`lower(btrim(coalesce(nullif(c.metadata->>'city',''), nullif(l.city,''), ''))) = $${params.length}`); }
-    if (search) { params.push(`%${String(search).toLowerCase()}%`); const p=`$${params.length}`; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR ${storedPhoneSearchSql('l.id', p)} OR lower(coalesce(f.follow_up_type,'')) LIKE ${p} OR lower(coalesce(f.notes,'')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p})`); }
+    const normalizedSearch = normalizeFollowUpSearch(search);
+    if (normalizedSearch) {
+      params.push(normalizedSearch);
+      const textParameter = `$${params.length}`;
+      const phones = followUpPhoneVariants(search);
+      let phoneParameter = '';
+      if (phones.length) {
+        params.push(phones);
+        phoneParameter = `$${params.length}`;
+      }
+      conditions.push(followUpSearchSql(textParameter, phoneParameter));
+    }
     if (status) { params.push(status); conditions.push(`${followUpComputedStatusSql('f')}=$${params.length}`); }
     const summaryConditions = [...conditions];
     const summaryParams = [...params];
