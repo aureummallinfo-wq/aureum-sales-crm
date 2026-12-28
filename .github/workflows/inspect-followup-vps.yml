@@ -1,0 +1,37 @@
+name: Verify live Leads release
+on:
+  push:
+    branches: [codex/inspect-city-origin-vps]
+    paths: [.github/workflows/inspect-followup-vps.yml]
+permissions:
+  contents: read
+concurrency:
+  group: crm-production
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Verify deployed release
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$VPS_USER@$VPS_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          image="$(docker inspect -f '{{.Image}}' aureum-sales-crm)"
+          revision="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
+          test "$revision" = ec60832b3d4b11856e1a1484c566fa424ebd89fe
+          curl -fsS --max-time 10 http://127.0.0.1:4173/api/health/ready
+          curl -fsS --max-time 10 http://127.0.0.1:4173/ | grep -q 'city-origin-fix=20261228-1'
+          docker exec aureum-sales-crm node -e "const assert=require('node:assert/strict');const c=require('./backend/lead-city-filter');const o=require('./backend/lead-origin');assert.equal(c.leadCityDisplay('=Lahore'),'Lahore');assert.equal(c.leadCityDisplay('LHR'),'Lahore');assert.equal(c.leadCityDisplay('=Dammam'),'Dammam');assert.equal(c.matchesLeadCity('LHR',c.cityFilter('Lahore')),true);assert.equal(o.leadOriginRecord({externalSource:'lead_bank',metadata:{external_lead_id:'membership-1'}}).lead_origin,'lead_bank');process.stdout.write('Deployed city and origin checks passed\\n')"
+          REMOTE
