@@ -24,7 +24,7 @@ async function fixture(t) {
     INSERT INTO crm.workspaces VALUES ('${w1}'),('${w2}');
     INSERT INTO crm.lead_bank_import_batches VALUES ('${b1}','${w1}','${'a'.repeat(64)}','published','BTL_Lead_Bank_Stage_01.xlsx'),('${b2}','${w1}','${'b'.repeat(64)}','staged','BTL_Lead_Bank_Stage_02.xlsx'),('${b3}','${w2}','${'c'.repeat(64)}','published','BTL_Lead_Bank_Stage_03.xlsx');`);
   await db.exec(fs.readFileSync(path.join(__dirname,'../../../db/migrations/059_society_source_tags.sql'),'utf8'));
-  await db.exec(`INSERT INTO crm.society_source_tags(id,workspace_id,tag_key,display_name) VALUES ('${tag1}','${w1}','bahria_orchard','Bahria Orchard'),('${tag2}','${w2}','bahria_town_lahore','Bahria Town Lahore');
+  await db.exec(`INSERT INTO crm.society_source_tags(id,workspace_id,tag_key,display_name) VALUES ('${tag1}','${w1}','bahria_town_lahore','Bahria Town Lahore'),('${tag2}','${w2}','bahria_town_lahore','Bahria Town Lahore');
     INSERT INTO crm.lead_bank_records(id,workspace_id,import_batch_id,state,qa_status,society_area,raw_row) VALUES
       ('${rec(1)}','${w1}','${b1}','available','ready','Bahria Orchard','{}'),
       ('${rec(2)}','${w1}','${b1}','claimed','ready','Bahria Orchard','{}'),
@@ -52,12 +52,16 @@ test('summary uses current states, excludes staged duplicates and reports unclas
   assert.equal(refreshed.tags[0].assigned,2); assert.equal(refreshed.tags[0].available,0);
 });
 
-test('database rejects cross-workspace, wrong-batch and duplicate classifications', async t=>{
+test('database rejects cross-workspace, wrong-batch, wrong-source and duplicate classifications', async t=>{
   const db=await fixture(t);
   const insert='INSERT INTO crm.lead_bank_source_classifications(workspace_id,lead_bank_record_id,import_batch_id,source_tag_id,dataset_key,mapping_version) VALUES ($1,$2,$3,$4,$5,$6)';
   await assert.rejects(db.query(insert,[w1,rec(4),b1,tag2,'btl_lahore_register','v1']));
   await assert.rejects(db.query(insert,[w1,rec(4),b2,tag1,'btl_lahore_register','v1']));
   await assert.rejects(db.query(insert,[w1,rec(1),b1,tag1,'btl_lahore_register','v1']));
+  await assert.rejects(db.query(insert,[w1,rec(4),b1,tag1,'sui_gas_register','v1']));
+  await assert.rejects(db.query("UPDATE crm.lead_bank_source_classifications SET dataset_key='sui_gas_register' WHERE lead_bank_record_id=$1",[rec(1)]));
+  await assert.rejects(db.query("UPDATE crm.society_source_tags SET tag_key='sui_gas_housing_society' WHERE id=$1",[tag1]));
+  await assert.rejects(db.query("INSERT INTO crm.society_source_tags(workspace_id,tag_key,display_name) VALUES ($1,'bahria_orchard','Bahria Orchard')",[w1]));
   const counts=await db.query('SELECT state,qa_status FROM crm.lead_bank_records WHERE id=$1',[rec(3)]);
   assert.deepEqual(counts.rows[0],{state:'quarantined',qa_status:'review'});
 });
