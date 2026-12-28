@@ -85,19 +85,21 @@ jobs:
             tool_dir=/root/aureum-crm-tools
             install -d -m 700 "$tool_dir"
             tool_image=node@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0
-            docker pull "$tool_image"
-            tool_id="$(docker create "$tool_image")"
+            docker pull --platform linux/amd64 "$tool_image"
+            tool_id="$(docker create --platform linux/amd64 "$tool_image")"
             docker cp "$tool_id:/usr/local/bin/node" "$tool_dir/node"
             docker rm "$tool_id" >/dev/null
             chown root:root "$tool_dir/node"; chmod 500 "$tool_dir/node"
             (umask 077; sha256sum "$tool_dir/node" | awk "{print \$1}" > "$tool_dir/node.sha256")
-            test "$(cat "$tool_dir/node.sha256")" = 6295488653f0d93b0a157841746fcf7e72cc4328cfb60c4bbe0ca2668a836ffd
+            printf "Disposable host Node: architecture=%s image_architecture=%s checksum=%s version=%s\n" "$(uname -m)" "$(docker image inspect -f "{{.Architecture}}" "$tool_image")" "$(cat "$tool_dir/node.sha256")" "$("$tool_dir/node" --version)"
+            test "$(cat "$tool_dir/node.sha256")" = 6295488653f0d93b0a157841746fcf7e72cc4328cfb60c4bbe0ca2668a836ffd || { echo FIXTURE_NODE_CHECKSUM_MISMATCH; exit 1; }
             release_dir=/opt/aureum-sales-crm/releases/$GITHUB_SHA
             install -d -m 755 /opt/aureum-sales-crm/releases
-            test ! -e "$release_dir"
+            test ! -e "$release_dir" || { echo FIXTURE_RELEASE_PATH_ALREADY_EXISTS; exit 1; }
             cp -a "$RELEASE_TREE" "$release_dir"
-            test -f /root/source-production-shaped-qa.env
+            test -f /root/source-production-shaped-qa.env || { echo FIXTURE_APPROVAL_PATH_MISSING; exit 1; }
             set -a; source /root/source-production-shaped-qa.env; set +a
+            echo FIXTURE_INVOKING_ACTUAL_DEPLOY_WRAPPER
             AUREUM_MIGRATION_MODE=apply AUREUM_SOURCE_BACKFILL_MODE=apply AUREUM_SOURCE_BACKFILL_RELEASE_SHA="$GITHUB_SHA" AUREUM_DEPLOYMENT_RUN_ID="$GITHUB_RUN_ID" AUREUM_RELEASE_MANIFEST_SHA256="$RELEASE_MANIFEST_SHA256" bash "$release_dir/scripts/deploy-vps-release.sh" "$release_dir" "$GITHUB_SHA"
             test "$(docker inspect -f "{{.State.Running}}" aureum-sales-crm)" = true
             test "$(docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" aureum-sales-crm)" = "$GITHUB_SHA"

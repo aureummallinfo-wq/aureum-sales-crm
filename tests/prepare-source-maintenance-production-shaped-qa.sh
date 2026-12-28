@@ -120,9 +120,11 @@ assert p['candidateOnly'] is True and p['verifiedBatches']==16 and p['summary']=
 print(p['rowsDigestSha256'])
 PY
 )"
+old_cmd=(node backend/crm-api-server.js)
+for ((i=2;i<57;i++)); do old_cmd+=(''); done
 shape_id="$(docker create --name "$app.fixture-shape" --network host --restart unless-stopped --env-file "$fixture_dir/db.env" \
   --mount "type=bind,source=$app_dir/android-releases,target=/var/lib/aureum/releases/android" \
-  --mount "type=bind,source=$app_dir/data,target=/data" "$old_image")"
+  --mount "type=bind,source=$app_dir/data,target=/data" "$old_image" "${old_cmd[@]}")"
 [[ "$shape_id" =~ ^[a-f0-9]{64}$ && "$(docker inspect -f '{{.State.Running}}' "$shape_id")" == false ]] || { echo FIXTURE_SHAPE_INVALID >&2; exit 1; }
 # Reproduce the live container's reviewed historical null OOM-killer default
 # via the Docker API. Current CLI writes false; both mean OOM killer enabled.
@@ -139,6 +141,7 @@ app_id="$(create_old "$app")"
 [[ "$app_id" =~ ^[a-f0-9]{64}$ ]] || { echo FIXTURE_APP_ID_INVALID >&2; exit 1; }
 old_oom="$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$app_id")"
 [[ "$old_oom" == null || "$old_oom" == false ]] || { echo FIXTURE_OLD_OOM_DEFAULT_INVALID >&2; exit 1; }
+[[ "$(docker inspect -f '{{len .Config.Cmd}}' "$app_id")" == 57 ]] || { echo FIXTURE_OLD_CMD_COUNT_INVALID >&2; exit 1; }
 docker start "$app_id" >/dev/null
 # Deliberately retain one stopped prior container for actual deploy archival
 # verification. Not started; the production deployment must archive it safely.
