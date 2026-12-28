@@ -168,6 +168,32 @@ test('follow-up pages expose stable database totals, complete facets, and comput
     assert.ok(pageOne.meta.facets[key].length > 0, `${key} facet should contain database values`);
   }
 
+  // The active screen presents scheduled and rescheduled reminders as
+  // Contacted, while preserving their lifecycle and excluding finished rows.
+  const active = await page(1, { activeList: true, includeCompleted: false });
+  const activeContacted = await page(1, { activeList: true, includeCompleted: false, status: 'Contacted' });
+  const activeOverdue = await page(1, { activeList: true, includeCompleted: false, status: 'Overdue' });
+  assert.equal(active.meta.total, 67);
+  assert.equal(activeContacted.meta.total, 66);
+  assert.equal(activeOverdue.meta.total, 1);
+  assert.deepEqual(active.meta.facets.statuses.map(row => [row.value, row.count]).sort(), [['Contacted', 66], ['Overdue', 1]]);
+  assert.equal(activeOverdue.rows[0].id, 'followup-000');
+  assert.ok(activeContacted.rows.every(row => require('../../../backend/followup-workflow').activeFollowUpStatus(row) === 'Contacted'));
+  assert.ok(activeContacted.rows.some(row => row.id === 'followup-002' && row.lifecycle_status === 'Rescheduled'));
+
+  const { createRelationalApi } = require('../../../backend/db/relational-api');
+  const api = createRelationalApi({
+    repository, workspaceId: workspace.id,
+    json: (res, status, body) => { Object.assign(res, { status, body }); return true; },
+    followUpView: row => row
+  });
+  const response = {};
+  await api.handle({ method: 'GET' }, response, new URL('http://crm.test/api/follow-ups?activeList=1&page=1&pageSize=100'), user);
+  assert.equal(response.status, 200);
+  assert.ok(response.body.data.every(row => ['Contacted', 'Overdue'].includes(row.status)));
+  assert.ok(response.body.data.some(row => row.id === 'followup-002' && row.status === 'Contacted' && row.lifecycle_status === 'Rescheduled'));
+
+
   const overdueStatus = await page(1, { status: 'Overdue' });
   assert.equal(overdueStatus.meta.total, 1);
   assert.deepEqual(overdueStatus.rows.map(row => [row.id, row.lifecycle_status, row.status]), [

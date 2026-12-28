@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const { createKpiReportApi } = require('../kpi-report-api');
 const { canViewOwnedRecord, canAccessScreen, canAccessOperationalRequest, hasCompanyDataAccess, normalizeScreenAccess, normalizeScreenAccessForRole, HR_ACCESS_CONTROLLED_SCREENS, isSalesManagerScopeRole } = require('../security-utils');
 const { deriveAureumEmail } = require('../user-email');
-const { notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
+const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, uniqueFollowUps, isCompletedFollowUp } = require('../followup-workflow');
 const { parsePagination, PaginationValidationError } = require('../pagination');
 const { canonicalTemperature } = require('../followup-task-contract');
 const { readTaskTypeFilters, readRecentTaskFilters } = require('../followup-filter-types');
@@ -1123,8 +1123,9 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const requestedSortKey = url.searchParams.get('sortKey') || 'dueDate';
       const sortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(requestedSortKey) ? requestedSortKey : 'dueDate';
       const sortDirection = url.searchParams.get('sortDirection') === 'desc' ? 'desc' : 'asc';
+      const activeList = url.searchParams.get('activeList') === '1';
       const result = await repository.listFollowUps({
-        workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), includeCompleted: true, notify: true,
+        workspaceId, user: pathname.endsWith('/my') ? { ...user, role: 'sales_agent' } : companyScopeUser(user), includeCompleted: !activeList, activeList, notify: true,
         search: url.searchParams.get('q') || '', status: url.searchParams.get('status') || '', dateFilter: requestedDateFilter,
         customStart: url.searchParams.get('customStart') || '', customEnd: url.searchParams.get('customEnd') || '', selectedDate: url.searchParams.get('selectedDate') || '',
         agentId: url.searchParams.get('agentId') || '', type: url.searchParams.get('type') || '', taskType: url.searchParams.get('taskType') || '', taskGroup: url.searchParams.get('taskGroup') || '', overdueTask: url.searchParams.get('overdueTask') || '', leadStatus: url.searchParams.get('leadStatus') || '',
@@ -1132,7 +1133,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         ...taskTypeFilters, sortKey, sortDirection, pagination: paging.value
       });
       const data = paging.value ? result.rows : uniqueFollowUps(result);
-      return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(followUpView), ...(paging.value ? { meta: result.meta } : {}) });
+      return json(res, 200, { scope: pathname.endsWith('/my') ? 'assigned' : hasCompanyDataAccess(user) ? 'company' : 'team', data: data.map(item => ({ ...followUpView(item), ...(activeList ? { status: activeFollowUpStatus(item) } : {}) })), ...(paging.value ? { meta: result.meta } : {}) });
     }
     if (req.method === 'POST' && pathname === '/api/follow-ups') { if (!user) return unauthenticated(res); if (!canAccessScreen(user, 'follow-ups')) return deny(res); const body = await readBody(req); if (!body.due_date || !body.due_time || !validateIsoDate(body.due_date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(String(body.due_time))) return json(res, 400, { error: 'A valid due date and time are required' }); try { validateFollowUpSchedule(body.due_date, body.due_time); } catch (error) { return json(res, 422, { error: error.message }); } const customer=body.customer_id ? await repository.getCustomer(workspaceId,body.customer_id) : null; const lead=body.lead_id ? await repository.getLead(workspaceId,body.lead_id) : null;
       if ((body.customer_id && !customer) || (body.lead_id && !lead) || (!customer && !lead)) return json(res,400,{error:'A valid customer or lead is required'});
