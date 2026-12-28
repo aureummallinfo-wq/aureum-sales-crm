@@ -267,14 +267,24 @@
     render();
   }
 
+  function commandDateBucket(item, now = new Date()) {
+    if (['Completed', 'Cancelled'].includes(status(item)) || item.completed_at) return '';
+    const stored = item.due_at ? Date.parse(item.due_at) : NaN;
+    const instant = Number.isFinite(stored) ? stored : dateUtils.toInstant(item.due_date, item.due_time);
+    if (!Number.isFinite(instant)) return '';
+    if (instant <= now.getTime()) return 'overdue';
+    const today = dateUtils.todayInTimezone(now);
+    const dueDay = dateUtils.todayInTimezone(new Date(instant));
+    if (dueDay === today) return 'today';
+    if (dueDay === addCalendarDays(today, 1)) return 'tomorrow';
+    return '';
+  }
   function followupDateMatches(item, filter, moduleState) {
     const date = item.due_date; const today = currentDate();
     if (filter === 'all') return true;
-    if (filter === 'overdue') return status(item) === 'Overdue';
+    if (['today', 'tomorrow', 'overdue'].includes(filter)) return commandDateBucket(item) === filter;
     if (filter === 'custom') return (!moduleState.customStart || date >= moduleState.customStart) && (!moduleState.customEnd || date <= moduleState.customEnd);
-    if (filter === 'today') return date === today;
     if (filter === 'yesterday') return date === addCalendarDays(today, -1);
-    if (filter === 'tomorrow') return date === addCalendarDays(today, 1);
     if (filter === 'week') return date >= today && date < addCalendarDays(today, 7);
     if (filter === 'month') return date.slice(0, 7) === today.slice(0, 7);
     return true;
@@ -416,7 +426,7 @@
     const summary = temperatureMismatch ? { all: '—', overdue: '—', today: '—', tomorrow: '—' }
       : serverSummary && typeof serverSummary === 'object'
       ? { all: Number(serverSummary.all || 0), overdue: Number(serverSummary.overdue || 0), today: Number(serverSummary.today || 0), tomorrow: Number(serverSummary.tomorrow || 0) }
-      : { all: matchingTotal, overdue: localSummary.overdue, today: localSummary.today, tomorrow: visible.filter(item => item.due_date === addCalendarDays(currentDate(), 1) && !['Completed', 'Cancelled'].includes(status(item))).length };
+      : { all: matchingTotal, overdue: localSummary.overdue, today: visible.filter(item => commandDateBucket(item) === 'today').length, tomorrow: visible.filter(item => commandDateBucket(item) === 'tomorrow').length };
     const facets = state.followups?.meta?.facets || {};
     const facetOptions = (name, fallback = []) => Array.isArray(facets[name]) && facets[name].length
       ? facets[name].map(item => [String(item.value ?? ''), String(item.label ?? item.value ?? '')]).filter(([facetValue]) => facetValue)
@@ -448,7 +458,7 @@
     const heroDate = ['all', 'overdue', 'today', 'tomorrow'].includes(moduleState.date) && !moduleState.selectedDate ? moduleState.date : '';
     const heroScope = role() === 'SALES_AGENT' ? 'My follow-up report' : role() === 'SALES_MANAGER' ? 'Manager-level report' : 'Admin-level report';
     const heroStat = (key, label, helper, count, tone = '') => `<button type="button" class="followup-summary-stat ${tone} ${heroDate === key ? 'is-active' : ''}" data-followup-module-hero-date="${key}" aria-pressed="${heroDate === key}"><span>${label}</span><small>${helper}</small><strong>${esc(count)}</strong></button>`;
-    const summaryStrip = `<section class="card followup-command-summary" aria-labelledby="followup-command-title"><div class="followup-command-head"><div><h2 id="followup-command-title">Follow-up command center</h2><p>Review overdue and upcoming work by date, task, lead temperature, and city.</p></div><div class="followup-command-actions"><button type="button" class="btn btn-secondary btn-sm followup-command-clear" data-followup-module-clear>Clear filters</button><span class="followup-command-scope">${esc(heroScope)}</span></div></div><div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${heroStat('all', 'All follow-ups', 'Current view', summary.all)}${heroStat('overdue', 'Overdue', 'Needs recovery', summary.overdue, 'is-overdue')}${heroStat('today', 'Today', 'Due today', summary.today)}${heroStat('tomorrow', 'Tomorrow', 'Plan next', summary.tomorrow)}</div></section>`;
+    const summaryStrip = `<section class="card followup-command-summary" aria-labelledby="followup-command-title"><div class="followup-command-head"><div><h2 id="followup-command-title">Follow-up command center</h2><p>Review overdue and upcoming work by date, task, lead temperature, and city.</p></div><div class="followup-command-actions"><button type="button" class="btn btn-secondary btn-sm followup-command-clear" data-followup-module-clear>Clear filters</button><span class="followup-command-scope">${esc(heroScope)}</span></div></div><div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${heroStat('all', 'All follow-ups', 'Current view', summary.all)}${heroStat('overdue', 'Overdue', 'Needs recovery', summary.overdue, 'is-overdue')}${heroStat('today', 'Today', 'Upcoming today', summary.today)}${heroStat('tomorrow', 'Tomorrow', 'Due tomorrow', summary.tomorrow)}</div></section>`;
     const filterMarkup = `<div class="followup-filter-layout"><div class="followup-filter-row followup-filter-row-primary"><div class="search-box">${icons.search}<input data-followup-module-search aria-label="Search follow-ups" value="${esc(moduleState.search)}" placeholder="Search client, phone, or notes..." /></div>${dateFilter}${agentFilter}${taskFilter}</div><div class="followup-filter-row followup-filter-row-secondary">${temperatureFilter}${cityFilter}<button class="btn btn-secondary btn-sm" data-followup-module-clear>Clear</button></div></div>`;
     const registryContent = temperatureMismatch
       ? state.followups?.error

@@ -12,6 +12,7 @@ const { createRelationalApi } = require('./db/relational-api');
 const { createHrApi, createMemoryHrStore, createSqlHrStore, isIclockPath } = require('./hr-attendance');
 const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
+const { followUpDateBucket } = require('./followup-date-buckets');
 const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
@@ -3472,21 +3473,19 @@ async function handle(req, res) {
       if (clientType) data = data.filter(item => clientTypeForPhone(followUpContact(item).phone || followUpContact(item).whatsapp_number) === clientType);
       if (city) data = data.filter(item => String(followUpContact(item).city || followUpLead(item).city || '').trim().toLowerCase() === String(city).trim().toLowerCase());
       if (q) data = data.filter(item => [item.customer_name, item.customer_phone, item.assigned_agent, item.notes].some(value => String(value || '').toLowerCase().includes(q)));
-      const todayKey = followUpDates.todayInTimezone();
+      const bucketNow = new Date();
+      const todayKey = followUpDates.todayInTimezone(bucketNow);
       const summarySource = [...data];
       const summary = {
         all: summarySource.length,
-        overdue: summarySource.filter(item => displayStatus(item) === 'Overdue').length,
-        today: summarySource.filter(item => item.due_date === todayKey).length,
-        tomorrow: summarySource.filter(item => {
-          const target = new Date(`${todayKey}T12:00:00Z`); target.setUTCDate(target.getUTCDate() + 1);
-          return item.due_date === target.toISOString().slice(0, 10) && !['Completed', 'Cancelled'].includes(displayStatus(item));
-        }).length
+        overdue: summarySource.filter(item => followUpDateBucket(item, bucketNow) === 'overdue').length,
+        today: summarySource.filter(item => followUpDateBucket(item, bucketNow) === 'today').length,
+        tomorrow: summarySource.filter(item => followUpDateBucket(item, bucketNow) === 'tomorrow').length
       };
-      if (date === 'overdue') data = data.filter(item => displayStatus(item) === 'Overdue');
       if (selectedDate) data = data.filter(item => item.due_date === selectedDate);
+      else if (['today', 'tomorrow', 'overdue'].includes(date)) data = data.filter(item => followUpDateBucket(item, bucketNow) === date);
       if (date === 'custom') data = data.filter(item => (!rangeStart || item.due_date >= rangeStart) && (!rangeEnd || item.due_date <= rangeEnd));
-      if (date && !['all', 'overdue', 'custom'].includes(date)) {
+      if (!selectedDate && date && !['all', 'today', 'tomorrow', 'overdue', 'custom'].includes(date)) {
         const target = new Date(`${todayKey}T12:00:00Z`);
         if (date === 'yesterday') target.setUTCDate(target.getUTCDate() - 1);
         if (date === 'tomorrow') target.setUTCDate(target.getUTCDate() + 1);
