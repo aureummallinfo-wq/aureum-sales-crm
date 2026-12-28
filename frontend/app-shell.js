@@ -1188,7 +1188,7 @@ async function loadFollowups(force = false) {
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-followup-module-search], [data-followup-search]'); else render();
   try {
     const query = new Map([['page', String(paging.page)], ['pageSize', String(paging.pageSize)]]);
-    const search = String(moduleState.search || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const search = String(moduleState.search || '').trim().replace(/\s+/g, ' ');
     if (search) query.set('q', search);
     const effectiveDateFilter = moduleState.date;
     if (moduleState.temperature) query.set('temperature', moduleState.temperature);
@@ -1211,7 +1211,7 @@ async function loadFollowups(force = false) {
     const result = await apiFetch(endpoint, { cacheTtl: 15 * 1000, force });
     if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return;
     const terminal = item => window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags) || item.cancelled_by_closure;
-    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null, appliedTemperature: query.get('temperature') || '', appliedSearch: query.get('q') || '', lastSuccessfulAt: Date.now() };
+    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null, appliedTemperature: query.get('temperature') || '', appliedSearch: (query.get('q') || '').toLowerCase(), lastSuccessfulAt: Date.now() };
   } catch (error) { if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return; state.followups = { ...state.followups, requestToken, loading: false, error: error.message, items: state.followups.items || [] }; }
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-followup-module-search], [data-followup-search]'); else render();
 }
