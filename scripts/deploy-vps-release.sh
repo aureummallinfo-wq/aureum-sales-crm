@@ -7,6 +7,13 @@ die() { echo "deploy-vps-release: $*" >&2; exit 1; }
 [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]] || die 'Release commit must be a full 40-character lowercase hexadecimal SHA.'
 test -n "$release_dir" || die 'Release directory is required.'
 
+# Cooperative host lock shared by all reviewed VPS deploy/recovery paths.
+lock_helper="$release_dir/scripts/maintenance-deploy-lock.py"
+if [[ "${AUREUM_MAINTENANCE_LOCK_FD:-}" != 9 ]]; then
+  exec python3 "$lock_helper" --exec bash "$0" "$release_dir" "$release_sha"
+fi
+python3 "$lock_helper" --check || die 'Exclusive maintenance host lock is unavailable.'
+
 container_name="${AUREUM_CONTAINER_NAME:-aureum-sales-crm}"
 health_url="${AUREUM_HEALTH_URL:-http://127.0.0.1:4173/api/health/ready}"
 image_name="${AUREUM_IMAGE_NAME:-aureum-sales-crm}:${release_sha}"
@@ -22,6 +29,7 @@ source_manifest_sha="${AUREUM_SOURCE_BACKFILL_MANIFEST_SHA256:-}"
 source_plan_digest="${AUREUM_SOURCE_BACKFILL_PLAN_SHA256:-}"
 source_workspace="${AUREUM_SOURCE_BACKFILL_WORKSPACE_ID:-}"
 source_run_id="${AUREUM_DEPLOYMENT_RUN_ID:-}"
+host_node='/root/aureum-crm-tools/node'
 minimum_free_kb="${AUREUM_MIN_FREE_KB:-5242880}"
 runtime_env_file=''
 gate_env_file=''
@@ -246,23 +254,16 @@ validate_source_backfill() {
   [[ ! -L "$source_manifest_path" && -f "$source_manifest_path" && -s "$source_manifest_path" ]] || die 'Source manifest must be a non-empty regular file.'
   [[ "$(stat -c '%u:%a' /root/aureum-source-tag-backups)" = '0:700' && "$(stat -c '%u:%a' "$source_manifest_path")" = '0:600' ]] || die 'Source manifest and directory must be root-owned and private.'
   [[ "$(sha256sum "$source_manifest_path" | awk '{print $1}')" = "$source_manifest_sha" ]] || die 'Source manifest checksum differs from the reviewed checksum.'
-  require_write_freeze_ack
-}
-
-run_source_backfill() {
-  # Use only the existing database connection, in a mode-0600 temporary file.
-  # Prefer the direct connection for table locks and serializable transactions.
-  source_env_file="$(mktemp)"
-  chmod 600 "$source_env_file"
-  awk 'BEGIN { FS="=" } /^DATABASE_URL_UNPOOLED=./ { sub(/^DATABASE_URL_UNPOOLED=/,"DATABASE_URL="); print; found=1; exit } END { if (!found) exit 1 }' "$gate_env_file" > "$source_env_file" ||
-    awk '/^DATABASE_URL=./ { print; found=1; exit } END { if (!found) exit 1 }' "$gate_env_file" > "$source_env_file" || die 'No database connection is available for source backfill.'
-  [[ "$(sha256sum "$source_manifest_path" | awk '{print $1}')" = "$source_manifest_sha" ]] || die 'Source manifest changed before backfill.'
-  source_change_attempted=1
-  docker run --rm --network host --env-file "$source_env_file" \
-    -e AUREUM_DEPLOYMENT_SYSTEM=github-actions -e "AUREUM_RELEASE_SHA=${release_sha}" -e "AUREUM_DEPLOYMENT_RUN_ID=${source_run_id}" \
-    --mount "type=bind,source=${source_manifest_path},target=/run/aureum-source-manifest.json,readonly" \
-    "$image_name" node scripts/society-source-backfill.js "$source_workspace" \
-    /run/aureum-source-manifest.json "$source_plan_digest" --system --apply || die 'Source backfill failed; candidate was not promoted.'
+  # The VPS need not have a global Node installation. Only the reviewed private
+  # official executable is used, after owner, mode, checksum and compatibility.
+  local node_hash=''
+  [[ ! -L /root/aureum-crm-tools && -d /root/aureum-crm-tools && "$(stat -c '%u:%a' /root/aureum-crm-tools)" = '0:700' ]] || die 'Private host Node directory is missing or unsafe.'
+  [[ ! -L "$host_node" && -f "$host_node" && "$(stat -c '%u:%a:%h' "$host_node")" = '0:500:1' ]] || die 'Private host Node executable is missing or unsafe.'
+  [[ ! -L "${host_node}.sha256" && -f "${host_node}.sha256" && "$(stat -c '%u:%a:%h' "${host_node}.sha256")" = '0:600:1' ]] || die 'Private host Node checksum file is missing or unsafe.'
+  node_hash="$(cat "${host_node}.sha256")"
+  [[ "$node_hash" = '6295488653f0d93b0a157841746fcf7e72cc4328cfb60c4bbe0ca2668a836ffd' && "$(sha256sum "$host_node" | awk '{print $1}')" = "$node_hash" ]] || die 'Private host Node integrity check failed.'
+  [[ "$(env -i PATH=/usr/bin:/bin HOME=/root "$host_node" --version)" = 'v20.20.2' ]] || die 'Private host Node 20 runtime cannot execute safely.'
+  # Source coordinator itself establishes the real freeze. A string cannot prove it.
 }
 
 stop_current_for_change() {
@@ -280,7 +281,10 @@ preflight_disk_space 'before the image build'
 docker inspect "$container_name" >/dev/null 2>&1 || die "Existing container not found: ${container_name}"
 test "$(docker inspect -f '{{.State.Running}}' "$container_name")" = true || die 'Existing CRM container must be running before deployment.'
 ! docker inspect "$candidate_name" >/dev/null 2>&1 || die "Candidate container already exists: ${candidate_name}"
-require_free_rollback_slot
+# Source staging may archive a *verified stopped* previous image by exact ID
+# under this same lock. It never deletes it. Normal deploys retain the original
+# rollback-slot refusal until an operator separately reviews that container.
+if [[ "$source_backfill_mode" != apply ]]; then require_free_rollback_slot; fi
 current_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
 docker image inspect "$current_image_id" >/dev/null 2>&1 || die 'Existing container image is unavailable for configuration verification.'
 write_runtime_env_files
@@ -322,6 +326,22 @@ assert_supported_container_config "$current_image_id"
 
 if [[ "${AUREUM_PREFLIGHT_ONLY:-0}" = 1 ]]; then
   echo 'Candidate image and runtime configuration parity passed; live CRM was not changed.'
+  exit 0
+fi
+
+if [[ "$source_backfill_mode" = apply ]]; then
+  # The exact old-style candidate was created, compared and never started.
+  # Remove only our owned parity probe before the coordinator creates its
+  # separate private and final candidates. The original app has not stopped.
+  remove_owned_candidate
+  ! docker inspect "$candidate_name" >/dev/null 2>&1 || die 'Parity probe cleanup could not be verified.'
+  candidate_created=0
+  source_config="$("$host_node" "$release_dir/scripts/stage-source-maintenance-production.js" "$release_sha" "$built_image_id")" || die 'Source maintenance staging refused; no writes attempted.'
+  [[ "$source_config" =~ ^/root/aureum-crm-maintenance/release-[1-9][0-9]{0,19}-[a-f0-9]{12}/coordinator\.json$ ]] || die 'Invalid protected maintenance configuration path.'
+  # Coordinator alone owns recovery. Never arm this legacy rollback trap on
+  # the source path, since old code may be incompatible after WRITE_INTENT.
+  "$host_node" "$release_dir/scripts/source-maintenance-production.js" "$source_config" || die 'Source maintenance held or recovered; review durable journal before another release.'
+  echo 'Source maintenance completed using verified namespace freeze.'
   exit 0
 fi
 
@@ -434,7 +454,6 @@ esac
 run_gate --require-current || die 'Schema verification failed; the candidate was not promoted.'
 
 stop_current_for_change
-if [[ "$source_backfill_mode" = apply ]]; then run_source_backfill; fi
 docker rename "$container_name" "$backup_name"
 docker rename "$candidate_name" "$container_name"
 docker start "$container_name" >/dev/null
