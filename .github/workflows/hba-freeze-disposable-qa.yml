@@ -20,5 +20,11 @@ jobs:
           printf 'FROM node:20-alpine\nWORKDIR /app\nRUN npm init -y >/dev/null && npm install --omit=dev pg@8.16.3\n' | docker build -t aureum-hba-ci-app -
       - name: Exercise freeze verification and executable-aware namespace inventory
         run: sudo bash scratch/test_hba_namespace_inventory_postgres.sh "$GITHUB_WORKSPACE/scratch/hba_freeze_controller.py" aureum-hba-ci-app
+  disposable-backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker pull postgres:16-alpine
       - name: Exercise namespace backup and restore
         run: sudo bash scratch/source-freeze-release-draft/tests/backup-namespace-qa.sh
