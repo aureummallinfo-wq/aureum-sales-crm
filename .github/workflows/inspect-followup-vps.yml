@@ -32,6 +32,6 @@ jobs:
           revision="$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
           test "$revision" = ec60832b3d4b11856e1a1484c566fa424ebd89fe
           curl -fsS --max-time 10 http://127.0.0.1:4173/api/health/ready
-          curl -fsS --max-time 10 http://127.0.0.1:4173/ | grep -q 'city-origin-fix=20261228-1'
+          curl -fsS --max-time 10 http://127.0.0.1:4173/ | grep 'city-origin-fix=20261228-1' >/dev/null
           docker exec aureum-sales-crm node -e "const assert=require('node:assert/strict');const c=require('./backend/lead-city-filter');const o=require('./backend/lead-origin');assert.equal(c.leadCityDisplay('=Lahore'),'Lahore');assert.equal(c.leadCityDisplay('LHR'),'Lahore');assert.equal(c.leadCityDisplay('=Dammam'),'Dammam');assert.equal(c.matchesLeadCity('LHR',c.cityFilter('Lahore')),true);assert.equal(o.leadOriginRecord({externalSource:'lead_bank',metadata:{external_lead_id:'membership-1'}}).lead_origin,'lead_bank');process.stdout.write('Deployed city and origin checks passed\\n')"
           REMOTE
