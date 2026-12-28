@@ -1,0 +1,36 @@
+name: Inspect Follow-up VPS rollout
+on:
+  push:
+    branches: [codex/inspect-followup-vps-20261228]
+    paths: [.github/workflows/inspect-followup-vps.yml]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Inspect live and rollback containers
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$VPS_HOST" && test -n "$VPS_USER" && test -n "$VPS_SSH_KEY" && test -n "$VPS_KNOWN_HOSTS"
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes "$VPS_USER@$VPS_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          for name in aureum-sales-crm aureum-sales-crm.previous; do
+            docker inspect -f '{{.Name}} status={{.State.Status}} exit={{.State.ExitCode}} created={{.Created}} image={{.Image}}' "$name"
+            image="$(docker inspect -f '{{.Image}}' "$name")"
+            docker image inspect -f 'revision={{index .Config.Labels "org.opencontainers.image.revision"}}' "$image"
+          done
+          curl -fsS --max-time 10 http://127.0.0.1:4173/api/health/ready
+          printf '\n'
+          REMOTE
