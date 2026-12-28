@@ -65,11 +65,29 @@ def snapshot(target_namespace):
                     raise RuntimeError('Process identity changed during inventory')
             except (OSError, ValueError) as error:
                 raise RuntimeError('Cannot reverify namespace process identity') from error
-            result[pid] = (parent, started, executable.st_dev, executable.st_ino)
+            try:
+                with open('/proc/' + str(pid) + '/cmdline', 'rb') as handle:
+                    title = handle.read(4097)
+                if len(title) > 4096 or not title:
+                    raise RuntimeError('Cannot verify namespace process command')
+                if read_process(pid) != (namespace, parent, started):
+                    raise RuntimeError('Process identity changed while reading command')
+            except OSError as error:
+                raise RuntimeError('Cannot verify namespace process command') from error
+            result[pid] = (parent, started, executable.st_dev, executable.st_ino, title.rstrip(b'\x00 '))
     return result
 
 
-def unknown_processes(processes, roots):
+def unknown_processes(processes, roots, postgres_pid):
+    # This is intentionally limited to the idle built-in PostgreSQL 16
+    # workers. A client backend or any unfamiliar worker fails closed.
+    allowed_workers = {
+        b'postgres: checkpointer',
+        b'postgres: background writer',
+        b'postgres: walwriter',
+        b'postgres: autovacuum launcher',
+        b'postgres: logical replication launcher',
+    }
     unknown = []
     for pid in processes:
         current = pid
@@ -77,13 +95,18 @@ def unknown_processes(processes, roots):
         while current in processes and current not in roots and current not in seen:
             seen.add(current)
             current = processes[current][0]
-        # Children must execute the exact same file as their approved init.
-        # An allowed process spawning a shell or another binary is not enough
-        # to authorize that child. This is still only a point-in-time check.
-        if current not in roots or processes[pid][2:] != processes[current][2:]:
+        if current not in roots:
+            unknown.append(pid)
+        elif pid == current:
+            continue
+        elif current != postgres_pid:
+            # Never authorize maintenance subprocesses by ancestry. Even
+            # same-inode executables can be different BusyBox applets.
+            unknown.append(pid)
+        elif (processes[pid][2:4] != processes[postgres_pid][2:4] or
+              processes[pid][4] not in allowed_workers):
             unknown.append(pid)
     return sorted(unknown)
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -111,7 +134,7 @@ def main():
         raise RuntimeError('Namespace changed during inventory; retry from a safe state')
     if {name: docker_identity(name) for name in names} != identities:
         raise RuntimeError('Container identity changed during inventory')
-    unknown = unknown_processes(second, roots)
+    unknown = unknown_processes(second, roots, postgres_pid)
     if unknown:
         raise RuntimeError('Unexpected process IDs in PostgreSQL network namespace: ' + ','.join(map(str, unknown)))
     print(json.dumps({'ok': True, 'process_count': len(second), 'approved_container_count': len(names),
