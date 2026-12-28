@@ -167,6 +167,26 @@ test('relational registry uses the same latest typed event, ignores reminder ali
   await sql.query(`UPDATE crm.leads SET metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),'{tags}',to_jsonb('Qualified; closed_lost'::text),true) WHERE id=$1`, [closed]);
   assert.deepEqual((await get(actor)(`/api/leads/my?${query('Closed Won', '', { statusTag: 'Not Interested' })}`)).data.map(row => row.id), ['recent-qa-19']);
   assert.deepEqual((await get(actor)(`/api/leads/my?${query('Closed Won', '', { statusTag: 'Qualified' })}`)).data.map(row => row.id), ['recent-qa-19']);
+  // City facets and server predicates agree with the displayed canonical name
+  // even when a Pakistani city is stored as an alias with an overseas phone.
+  await sql.query(`UPDATE crm.leads SET city='LHR', phone='+447911123456',
+    metadata='{"phone_country_code":"GB"}'::jsonb WHERE id=$1`, [closed]);
+  await sql.query(`UPDATE crm.leads SET city=NULL, metadata='{"city":"=Dammam"}'::jsonb WHERE id=$1`, [meeting]);
+  await sql.query(`UPDATE crm.leads SET city='Lāhore' WHERE id=$1`, [cold]);
+  await sql.query(`UPDATE crm.leads SET city='=03370798141' WHERE id=$1`, [scheduled]);
+  const citiesPage = await get(actor)('/api/leads/my?page=1&pageSize=10');
+  assert.ok(citiesPage.meta.filters.cities.includes('Lahore'));
+  assert.ok(citiesPage.meta.filters.cities.includes('Dammam'));
+  assert.ok(!citiesPage.meta.filters.cities.includes('LHR'));
+  assert.ok(!citiesPage.meta.filters.cities.includes('=03370798141'));
+  const lahore = await get(actor)('/api/leads/my?city=Lahore&page=1&pageSize=100');
+  assert.ok(lahore.data.some(row => row.id === 'recent-qa-19' && row.city === 'Lahore'));
+  assert.ok(lahore.data.some(row => row.id === 'recent-qa-17' && row.city === 'Lahore'));
+  assert.ok(!lahore.data.some(row => row.id === 'recent-qa-16'));
+  const london = await get(actor)('/api/leads/my?city=Dammam&page=1&pageSize=100');
+  assert.deepEqual(london.data.map(row => row.id), ['recent-qa-16']);
+  const malformedStillSearchable = await get(actor)('/api/leads/my?q=Recent%20Task%20Registry%20QA%2013');
+  assert.ok(malformedStillSearchable.data.some(row => row.id === 'recent-qa-13'));
   assert.equal((await send('/api/leads/my?statusTag=Unapproved', actor)).status, 400);
   for (const filter of invalid) assert.equal((await send(`/api/leads/my?${filter}`, actor)).status, 400);
 });

@@ -509,8 +509,9 @@
     const assignmentFilter = (my || isManager()) ? `<select class="select" data-leads-assignment aria-label="Filter by lead assignment">${assignmentFilterOptions(assignment, my)}</select>` : '';
     const agentFilter = canFilterAgent(my) ? `<select class="select" data-leads-agent aria-label="Filter by assigned agent">${agentFilterOptions(f.agentId || '')}</select>` : '';
     const facetCities = Array.isArray(state.leads?.meta?.filters?.cities) ? state.leads.meta.filters.cities : [];
-    const pageCities = items.map(item => String(item.city || '').trim()).filter(Boolean);
-    const cityOptions = [...new Set([...facetCities, ...pageCities, f.city].filter(Boolean))].sort((left, right) => left.localeCompare(right));
+    // The server facets cover the full permitted scope and exclude malformed
+    // imported values. Retain a selected value while the facet is loading.
+    const cityOptions = [...new Set([...facetCities, f.city].filter(Boolean))].sort((left, right) => left.localeCompare(right));
     const draft = currentDateDraft(my);
     const dateFilter = window.AureumDateFilter?.render('leads', draft ? 'custom' : f.dateRange || 'all', draft?.startDate ?? f.startDate ?? '', draft?.endDate ?? f.endDate ?? '') || '';
     const chips = advanced.map(([key, label, value]) => `<button type="button" class="registry-filter-chip" data-leads-clear-filter="${escape(key)}" aria-label="Clear ${escape(label)} filter"><span>${escape(label)}: ${escape(value)}</span><span aria-hidden="true">×</span></button>`).join('');
