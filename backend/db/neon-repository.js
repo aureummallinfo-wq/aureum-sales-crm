@@ -2023,7 +2023,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     return { customer, created: Boolean(result), follow_up_id: result?.follow_up_id || null };
   }
 
-  async function listCustomers({ workspaceId: workspace, user, status, source, search, city, interest, priority, temperature, recentTaskType, recentTaskSubtype, agentId, clientType, dateFrom = '', dateTo = '', pagination = null }) {
+  async function listCustomers({ workspaceId: workspace, user, status, source, search, city, interest, priority, temperature, recentTaskType, recentTaskSubtype, agentId, clientType, quickFilter = '', dateFrom = '', dateTo = '', pagination = null }) {
     const scoped = await scope(workspace, user, 'c'); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     const clientTypeExpression = clientTypeSqlExpression('c');
     if (status) { params.push(status); conditions.push('c.customer_status = $' + params.length); }
@@ -2050,10 +2050,37 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     addDateBounds(conditions, params, "COALESCE(l.received_at AT TIME ZONE 'Asia/Karachi', l.created_at AT TIME ZONE 'Asia/Karachi', c.created_at AT TIME ZONE 'Asia/Karachi')::date", dateFrom, dateTo);
     if (search) { params.push(`%${String(search).toLowerCase()}%`); const p = '$' + params.length; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.email,'')) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR ${storedPhoneSearchSql('c.lead_id', p)} OR lower(coalesce(c.metadata->>'city','')) LIKE ${p} OR lower(coalesce(c.metadata->>'interested_in','')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p} OR EXISTS (SELECT 1 FROM crm.customer_notes n WHERE n.customer_id=c.id AND n.deleted_at IS NULL AND lower(n.note) LIKE ${p}) OR EXISTS (SELECT 1 FROM crm.customer_activities a WHERE a.customer_id=c.id AND lower(a.description) LIKE ${p}))`); }
+    // The cards and their result filters share these predicates. Counts are
+    // calculated over the authorized, otherwise-filtered registry before the
+    // selected card is applied, so switching cards remains possible.
+    const quickPredicates = {
+      needsAction: `c.assigned_agent_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM (SELECT h.to_agent_id,h.requires_action,h.first_action_at
+          FROM crm.lead_assignment_history h WHERE h.lead_id=c.lead_id
+          ORDER BY h.created_at DESC,h.id DESC LIMIT 1) a
+        WHERE a.to_agent_id=c.assigned_agent_id AND a.requires_action AND a.first_action_at IS NULL)`,
+      active: "lower(btrim(coalesce(c.customer_status,''))) NOT IN ('closed won','not interested','closed lost','invalid')",
+      followUps: `EXISTS (SELECT 1 FROM crm.follow_ups f WHERE f.workspace_id=c.workspace_id
+        AND f.lead_id=c.lead_id AND f.deleted_at IS NULL AND f.status IN ('Pending','Overdue','Missed','Rescheduled')
+        AND f.completed_at IS NULL AND NOT f.cancelled_by_closure
+        AND coalesce(f.metadata->>'consolidated_into','')='')`
+    };
+    const baseWhere = conditions.join(' AND ');
+    if (Object.hasOwn(quickPredicates, quickFilter)) conditions.push('(' + quickPredicates[quickFilter] + ')');
     const where = conditions.join(' AND ');
     if (pagination) {
-      const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${customerSelect} WHERE ${where}) scoped_customers`, params);
+      const summaryRows = await sql.query(`SELECT count(*) AS matching,
+        count(*) FILTER (WHERE ${quickPredicates.needsAction}) AS needs_action,
+        count(*) FILTER (WHERE ${quickPredicates.active}) AS active,
+        count(*) FILTER (WHERE ${quickPredicates.followUps}) AS follow_ups
+        ${customerSelect.slice(customerSelect.indexOf(' FROM crm.customers c'))} WHERE ${baseWhere}`, params);
+      const summary = summaryRows[0] || {};
+      const quickCounts = { all: Number(summary.matching || 0), needsAction: Number(summary.needs_action || 0),
+        active: Number(summary.active || 0), followUps: Number(summary.follow_ups || 0) };
+      const totalRows = Object.hasOwn(quickPredicates, quickFilter)
+        ? [{ total: quickCounts[quickFilter] }] : [{ total: quickCounts.all }];
       const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
+      meta.quickCounts = quickCounts;
       const facetRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(c.metadata->>'city'),'') AS city FROM crm.customers c WHERE ${scoped.conditions.join(' AND ')} ORDER BY city NULLS LAST`, scoped.params);
       meta.filters = { cities: facetRows.map(row => row.city).filter(Boolean), clientTypes: ['local', 'international', 'unknown'] };
       // Only names belonging to owners of authorized registry records;

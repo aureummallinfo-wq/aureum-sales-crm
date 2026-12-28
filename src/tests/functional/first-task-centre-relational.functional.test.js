@@ -61,6 +61,29 @@ async function fixture(t) {
   return { sql, repository, workspaceId: workspace.id, actor, other, createLead, request };
 }
 
+test('client quick filters count the full authorized scope and match paginated results', { timeout: 60_000 }, async t => {
+  const { sql, repository, workspaceId, actor, createLead, request } = await fixture(t);
+  const first = await createLead('quick-first');
+  const second = await createLead('quick-second');
+  const [agent] = await sql.query("SELECT id FROM crm.users WHERE legacy_id='agent'");
+  await sql.query(`INSERT INTO crm.customers(workspace_id,legacy_id,lead_id,full_name,assigned_agent_id,customer_status)
+    VALUES($1,'quick-c1',$2,'First',$4,'Contacted'),($1,'quick-c2',$3,'Second',$4,'Closed Won')`,
+  [workspaceId, first.id, second.id, agent.id]);
+  await sql.query(`INSERT INTO crm.lead_assignment_history(lead_id,to_agent_id,requires_action) VALUES($1,$2,true)`, [first.id, agent.id]);
+  await sql.query(`INSERT INTO crm.follow_ups(workspace_id,lead_id,assigned_agent_id,follow_up_type,due_at)
+    VALUES($1,$2,$3,'Call',now()+interval '1 day')`, [workspaceId, first.id, agent.id]);
+  const options = { workspaceId, user: actor, pagination: { page: 1, pageSize: 1, offset: 0 } };
+  const all = await repository.listCustomers(options);
+  assert.deepEqual(all.meta.quickCounts, { all: 2, needsAction: 1, active: 1, followUps: 1 });
+  for (const quickFilter of ['needsAction','active','followUps']) {
+    const result = await repository.listCustomers({ ...options, quickFilter });
+    assert.equal(result.meta.total, 1);
+    assert.equal(result.rows[0].lead_id, 'quick-first');
+    assert.deepEqual(result.meta.quickCounts, all.meta.quickCounts);
+  }
+  assert.equal((await request('/api/customers?quickFilter=invalid', null, null, actor, 'GET')).status, 400);
+});
+
 test('relational first Call records one attempt and future task, then replays without duplicate effects', { timeout: 60_000 }, async t => {
   const { sql, repository, workspaceId, actor, other, createLead, request } = await fixture(t);
   const lead = await createLead('new-prospect');
