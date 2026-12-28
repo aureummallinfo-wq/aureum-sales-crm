@@ -1530,29 +1530,14 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
     if (pathname === '/api/meta/staging' || pathname.startsWith('/api/meta/staging/')) {
       if (!role(user, ['super_admin', 'sales_manager'], res, 'meta-inbox')) return true;
-      const cardFilter = url.searchParams.get('cardFilter') || '';
-      if (cardFilter && !['pending', 'sent', 'ready', 'duplicate'].includes(cardFilter)) return json(res, 400, { error: 'Invalid Meta Intake card filter.', code: 'INVALID_CARD_FILTER' });
-      const metaFilters = { cardFilter, status: url.searchParams.get('status') || '', formId: url.searchParams.get('formId') || '', source: url.searchParams.get('source') || '', interest: url.searchParams.get('interest') || '', quality: url.searchParams.get('quality') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '' };
-      if (req.method === 'GET' && pathname === '/api/meta/staging/version') {
-        const data = await repository.getMetaLeadStagingVersion(workspaceId, metaFilters);
-        if (cardFilter) {
-          const base = await repository.getMetaLeadStagingVersion(workspaceId, { ...metaFilters, cardFilter: '' });
-          data.version = `${base.version}|${data.version}`;
-        }
-        return json(res, 200, { data });
-      }
+      const metaFilters = { status: url.searchParams.get('status') || '', formId: url.searchParams.get('formId') || '', source: url.searchParams.get('source') || '', interest: url.searchParams.get('interest') || '', quality: url.searchParams.get('quality') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '' };
+      if (req.method === 'GET' && pathname === '/api/meta/staging/version') return json(res, 200, { data: await repository.getMetaLeadStagingVersion(workspaceId, metaFilters) });
       if (req.method === 'GET' && pathname === '/api/meta/staging') {
         const page = Math.max(1, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1);
         const pageSize = Math.min(100, Math.max(10, Number.parseInt(url.searchParams.get('pageSize') || '25', 10) || 25));
         const filters = { ...metaFilters, page, pageSize };
-        const [data, matching, base] = await Promise.all([
-          repository.listMetaLeadStaging(workspaceId, filters),
-          repository.getMetaLeadStagingSummary(workspaceId, filters),
-          cardFilter ? repository.getMetaLeadStagingSummary(workspaceId, { ...filters, cardFilter: '' }) : Promise.resolve(null)
-        ]);
-        const summary = base || matching;
-        const version = base ? `${base.version}|${matching.version}` : matching.version;
-        return json(res, 200, { data, summary, meta: { total: matching.total, page, pageSize, totalPages: Math.ceil(matching.total / pageSize), version } });
+        const [data, summary] = await Promise.all([repository.listMetaLeadStaging(workspaceId, filters), repository.getMetaLeadStagingSummary(workspaceId, filters)]);
+        return json(res, 200, { data, summary, meta: { total: summary.total, page, pageSize, totalPages: Math.ceil(summary.total / pageSize), version: summary.version } });
       }
       if (req.method === 'POST' && pathname === '/api/meta/staging') { const body = await readBody(req); const item = await repository.createMetaLeadStaging(workspaceId, body.payload || body); return json(res, 201, { data: item }); }
       if (req.method === 'POST' && pathname === '/api/meta/staging/bulk-import') {
