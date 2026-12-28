@@ -1,0 +1,71 @@
+name: Disposable source-tag maintenance rehearsal
+
+on:
+  push:
+    branches: ['codex/source-candidate-disposable-qa-20261228']
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      OLD_RELEASE: 462a9443a94c6a4aa869ebfe3f0d32595ac688dd
+      CANDIDATE_RELEASE: 3bc1d5a7369330ad0c13367fa7b712d329bec17f
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Candidate lifecycle safety tests
+        run: node --test scripts/source-candidate-qa.test.js
+      - name: Verify fresh disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/codex/source-candidate-disposable-qa-20261228
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /tmp/aureum-source-freeze-qa
+          sudo test ! -e /root/aureum-source-freeze-qa-journal
+          test -z "$(docker ps -aq --filter 'name=^/aureum-source-freeze-qa')"
+          test -z "$(ss -Hlnpt '( sport = :5432 or sport = :19172 or sport = :19173 )')"
+          docker info --format '{{.OSType}}' | grep -Fx linux
+      - name: Build exact old and candidate CRM source snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 0700 "$RUNNER_TEMP/old-source" "$RUNNER_TEMP/candidate-source"
+          git archive "$OLD_RELEASE" | tar -x -C "$RUNNER_TEMP/old-source"
+          git archive "$CANDIDATE_RELEASE" | tar -x -C "$RUNNER_TEMP/candidate-source"
+          docker build --label "org.opencontainers.image.revision=$OLD_RELEASE" -t aureum-source-freeze-qa-old "$RUNNER_TEMP/old-source"
+          docker build --label "org.opencontainers.image.revision=$CANDIDATE_RELEASE" -t aureum-source-freeze-qa-candidate "$RUNNER_TEMP/candidate-source"
+      - name: Prepare synthetic six-record PostgreSQL fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          old_id=$(docker image inspect --format '{{.Id}}' aureum-source-freeze-qa-old)
+          candidate_id=$(docker image inspect --format '{{.Id}}' aureum-source-freeze-qa-candidate)
+          sudo bash scripts/prepare-source-maintenance-qa.sh "$old_id" "$candidate_id" "$CANDIDATE_RELEASE" "$GITHUB_RUN_ID"
+      - name: Rehearse real maintenance with backup restores and backfill
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo "$(command -v node)" scripts/source-maintenance-qa.js DISPOSABLE_QA_ONLY
+      - name: Verify final live health and stopped prior application
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker inspect --format '{{.State.Running}}' aureum-source-freeze-qa-app2 | grep -Fx true
+          docker inspect --format '{{.State.Running}}' aureum-source-freeze-qa-app2-previous | grep -Fx false
+          docker inspect --format '{{.State.Running}}' aureum-source-freeze-qa-app2-private | grep -Fx false
+          docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' aureum-source-freeze-qa-app2 | grep -Fx "$CANDIDATE_RELEASE"
+          curl --fail --silent --show-error --max-time 10 http://127.0.0.1:19172/api/health/ready | python3 -c 'import json,sys; j=json.load(sys.stdin); assert j=={"status":"ready","database":"connected"}; print("Final host-network health: connected")'
+          ! curl --silent --max-time 2 http://127.0.0.1:19173/api/health/ready >/dev/null
+      - name: Disposable container status only
+        if: always()
+        run: docker ps -a --filter 'name=aureum-source-freeze-qa' --format '{{.Names}} {{.Status}}'
