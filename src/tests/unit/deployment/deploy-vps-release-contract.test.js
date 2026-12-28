@@ -9,7 +9,12 @@ const read = relative => fs.readFileSync(path.join(root, relative), 'utf8');
 test('pull requests to main run verification but cannot enter the production deploy job', () => {
   const workflow = read('.github/workflows/deploy-production.yml');
   assert.match(workflow, /pull_request:\s*\n\s+branches: \[main\]/);
-  assert.match(workflow, /deploy:\s*\n[\s\S]*?if: \$\{\{ github\.event_name == 'push' && contains\(github\.event\.head_commit\.message, '\[deploy-vps\]'\) \}\}/);
+  assert.match(workflow, /push:\s*\n\s+branches: \[main\]/);
+  assert.match(workflow, /workflow_dispatch:\s*\n\s+inputs:\s*\n\s+deploy_source_tags:\s*\n\s+description:[^\n]*\n\s+required: false\s*\n\s+type: boolean\s*\n\s+default: false/);
+  const deploy = workflow.match(/^  deploy:\s*\n([\s\S]*)/m)?.[1] || '';
+  assert.equal(deploy.match(/^    if: (.*)$/m)?.[1].trim(), "${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[deploy-vps]')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.deploy_source_tags) }}");
+  assert.match(deploy, /^    needs: verify\s*$/m);
+  assert.match(deploy, /^    environment: production\s*$/m);
   assert.match(workflow, /group: \$\{\{ github\.event_name == 'pull_request'[\s\S]*?'crm-production' \}\}/);
   assert.match(workflow, /cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/);
 });
@@ -130,20 +135,43 @@ test('rollback is armed immediately before stop and disarmed only after readines
   assert.ok(renameOld < renameNew && renameNew < start && start < ready && ready < disarm);
 });
 
-test('existing rollback container blocks deployment and successful cutover retains its predecessor', () => {
+test('normal deploy refuses an occupied rollback slot; source maintenance archives only a verified stopped predecessor', () => {
   const script = read('scripts/deploy-vps-release.sh');
   const workflow = read('.github/workflows/deploy-production.yml');
+  const stage = read('scripts/stage-source-maintenance-production.js');
+  const candidate = read('scripts/source-candidate-production.js');
   const liveRunning = script.indexOf('Existing CRM container must be running before deployment.');
-  const slotCheck = script.indexOf('\nrequire_free_rollback_slot\n', liveRunning);
+  const slotCheck = script.indexOf('if [[ "$source_backfill_mode" != apply ]]; then require_free_rollback_slot; fi', liveRunning);
   const build = script.indexOf('docker build ');
   const ready = script.lastIndexOf('test "$healthy" = 1');
   const disarm = script.lastIndexOf('cutover_armed=0');
   const retained = script.lastIndexOf('Rollback container preserved:');
   assert.match(script, /require_free_rollback_slot\(\) \{[\s\S]*docker inspect "\$backup_name"[\s\S]*Previous container already exists/);
-  assert.ok(liveRunning < slotCheck && slotCheck < build);
+  assert.ok(liveRunning >= 0 && liveRunning < slotCheck && slotCheck < build);
   assert.ok(ready < disarm && disarm < retained);
   assert.doesNotMatch(script, /docker rm(?: -f)? "\$backup_name"/);
   assert.doesNotMatch(workflow, /CLEAR_STALE_PREVIOUS|clear-stale-rollback/);
+  const lock = script.indexOf('exec python3 "$lock_helper" --exec bash');
+  const staging = script.indexOf('scripts/stage-source-maintenance-production.js');
+  const coordinator = script.indexOf('scripts/source-maintenance-production.js', staging);
+  assert.ok(lock >= 0 && lock < slotCheck && slotCheck < staging && staging < coordinator);
+  assert.match(stage, /process\.env\.AUREUM_MAINTENANCE_LOCK_FD==='9'/);
+  assert.match(stage, /lock\.dev===actual\.dev&&lock\.ino===actual\.ino/);
+  assert.match(stage, /id!==app\.Id&&id!==pg\.Id&&prev\.Id===id&&prev\.Name==='\/'\+oldName&&prev\.State\?\.Running===false&&prev\.State\?\.Restarting===false&&prev\.State\?\.Paused===false&&prev\.State\?\.Pid===0&&prev\.HostConfig\?\.NetworkMode==='host'&&IMAGE\.test\(prev\.Image\)&&image\.Id===prev\.Image&&H40\.test\(revision\|\|''\)/);
+  assert.match(stage, /binds\(prev\)===binds\(app\)/);
+  assert.match(stage, /archive=oldName\+'\.archive-'\+id\.slice\(0,12\);need\(!named\(archive\)/);
+  const intent = stage.indexOf("write(sessionDir+'/previous-archive-intent.json'");
+  const rename = stage.indexOf("docker(['rename',id,archive])");
+  const verifyArchive = stage.indexOf("named(archive)===id&&!named(oldName)&&after.Id===id&&after.Image===prev.Image&&after.State?.Running===false");
+  const evidence = stage.indexOf("write(sessionDir+'/previous-archive-evidence.json'");
+  assert.ok(intent >= 0 && intent < rename && rename < verifyArchive && verifyArchive < evidence);
+  assert.match(stage.slice(intent, rename), /syncDir\(sessionDir\)/);
+  assert.match(stage.slice(evidence), /syncDir\(sessionDir\)/);
+  assert.doesNotMatch(stage, /docker\(\[\s*['"](?:rm|rmi)['"]/);
+  assert.match(candidate, /previous && previous\.Id !== old\.Id/);
+  assert.match(candidate, /this\.docker\(\['rename',old\.Id,NAMES\.previous\]\)/);
+  assert.match(candidate, /old\.Name !== '\/'\+NAMES\.previous/);
+  assert.match(candidate, /return \{finalId:final\.Id,previousId:old\.Id,ready:true\}/);
 });
 
 test('every pre-migration backup must publish exact paths and pass an isolated restore drill', () => {

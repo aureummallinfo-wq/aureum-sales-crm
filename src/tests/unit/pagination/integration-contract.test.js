@@ -75,10 +75,16 @@ test('direct record routes load their server-paginated datasets on boot and navi
   assert.match(shell, /window\.addEventListener\('popstate',[\s\S]*state\.screen === 'leads'[\s\S]*loadLeads\(false\)/);
 });
 
-test('production deployment requires an explicit marker and makes schema updates opt-in', () => {
+test('production deployment and schema updates require explicit opt-in, including protected main source maintenance', () => {
   const workflow = read('.github/workflows/deploy-production.yml');
-  assert.match(workflow, /contains\(github\.event\.head_commit\.message, '\[deploy-vps\]'\)/);
-  assert.match(workflow, /contains\(github\.event\.head_commit\.message, '\[migrate-vps\]'\) && 'apply' \|\| 'require-current'/);
+  assert.match(workflow, /if: \$\{\{ \(github\.event_name == 'push' && contains\(github\.event\.head_commit\.message, '\[deploy-vps\]'\)\) \|\| \(github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main' && inputs\.deploy_source_tags\) \}\}/);
+  assert.match(workflow, /deploy_source_tags:\s*\n\s+description:[^\n]*\n\s+required: false\s*\n\s+type: boolean\s*\n\s+default: false/);
+  const migrationModes = [...workflow.matchAll(/^\s+MIGRATION_MODE: (.+)$/gm)].map(match => match[1].trim());
+  const sourceModes = [...workflow.matchAll(/^\s+SOURCE_BACKFILL_MODE: (.+)$/gm)].map(match => match[1].trim());
+  assert.deepEqual(migrationModes, Array(2).fill("${{ (contains(github.event.head_commit.message, '[migrate-vps]') || (github.event_name == 'workflow_dispatch' && inputs.deploy_source_tags)) && 'apply' || 'require-current' }}"));
+  assert.deepEqual(sourceModes, Array(2).fill("${{ (contains(github.event.head_commit.message, '[source-backfill-vps]') || (github.event_name == 'workflow_dispatch' && inputs.deploy_source_tags)) && 'apply' || 'off' }}"));
+  assert.match(workflow, /if \[\[ "\$MIGRATION_MODE" = apply && "\$SOURCE_BACKFILL_MODE" != apply \]\]; then[\s\S]*?expected_ack="writes-paused:\$\{GITHUB_SHA\}"/);
+  assert.match(workflow, /if \[\[ "\$SOURCE_BACKFILL_MODE" = apply \]\]; then[\s\S]*?test "\$MIGRATION_MODE" = apply[\s\S]*?test "\$SOURCE_RELEASE_SHA" = "\$GITHUB_SHA"/);
   assert.match(workflow, /AUREUM_MIGRATION_MODE='\$MIGRATION_MODE'/);
   assert.doesNotMatch(workflow, /AUREUM_SCHEMA_BASELINE_THROUGH=013 bash/);
 });
