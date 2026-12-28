@@ -3450,6 +3450,12 @@ html[data-theme] .app-shell .customer-summary-detail.is-green {
   }
 }
 
+/* Optional lead filter visibility controls. */
+.lead-filter-choices { flex: 1 1 100%; }
+.lead-filter-choices fieldset { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 10px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
+.lead-filter-choices legend { font-size: 11px; font-weight: 650; }
+.lead-filter-choices label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+
 /* Progressive registry filters preserve the working query as panels collapse. */
 .registry-filter-panel.lead-filter-bar,
 .registry-filter-panel.customer-filter-bar { display: grid; gap: 10px; min-width: 0; }

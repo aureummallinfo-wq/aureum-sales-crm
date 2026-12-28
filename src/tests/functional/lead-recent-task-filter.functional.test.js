@@ -35,8 +35,8 @@ test('memory leads filter actual latest Task Centre work and subtask before pagi
   const admin = await api.login('waqas@aureum.com');
   const request = (route, user = cookie, method = 'GET', body, key) => api.request(route, { method, headers: { cookie: user, 'content-type': 'application/json', ...(key ? { 'idempotency-key': key } : {}) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const get = user => async route => { const reply = await request(route, user); assert.equal(reply.response.status, 200, reply.text); return reply.body; };
-  const create = async (i, user = cookie, city = 'Lahore') => {
-    const created = await request('/api/leads', user, 'POST', { full_name: `Recent Task Registry QA ${i}`, phone: `+92309678${String(i).padStart(4, '0')}`, city, interested_in: 'Apartment' });
+  const create = async (i, user = cookie, city = 'Lahore', tags = []) => {
+    const created = await request('/api/leads', user, 'POST', { full_name: `Recent Task Registry QA ${i}`, phone: `+92309678${String(i).padStart(4, '0')}`, city, interested_in: 'Apartment', tags });
     assert.equal(created.response.status, 201, created.text);
     return created.body.data.id;
   };
@@ -79,6 +79,11 @@ test('memory leads filter actual latest Task Centre work and subtask before pagi
   assert.deepEqual((await get(other)(`/api/leads/my?${query('Call', 'Answered')}`)).data.map(row => row.id), [otherLead]);
   for (const filter of invalid) assert.equal((await request(`/api/leads/my?${filter}`)).response.status, 400);
   assert.equal((await request(`/api/leads?${query('Call')}`)).response.status, 403);
+  const tagged = await create(22, cookie, 'Lahore', ['Qualified']);
+  await task(tagged);
+  const taggedCall = await get(cookie)(`/api/leads/my?${query('Call', 'Answered', { statusTag: 'Contacted', q: 'Recent Task Registry QA 22' })}`);
+  assert.deepEqual(taggedCall.data.map(row => row.id), [tagged]);
+  assert.equal((await request('/api/leads/my?statusTag=Unapproved')).response.status, 400);
   const terminal = await request(`/api/follow-ups/${reminder}/task-centre`, cookie, 'PATCH', {
     recent: { ...recentCall, task_subtype: 'Not answered', task_outcome: 'Busy' }, next: null, temperature: 'cold',
     terminal_disposition: { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Not Interested Client', task_outcome: 'Not Interested', notes: 'Do not schedule another task.' }
@@ -131,6 +136,7 @@ test('relational registry uses the same latest typed event, ignores reminder ali
   await activity(otherLead, 'Call', { task_subtype: 'Answered' });
   const closed = await makeLead(19);
   await activity(closed, 'Closed Won', { task_outcome: 'Won' });
+  await sql.query(`UPDATE crm.leads SET metadata=coalesce(metadata,'{}'::jsonb) || '{"tags":["Qualified","Follow-up"]}'::jsonb WHERE id=$1`, [closed]);
   const wrongWorkspace = await makeLead(20, owner, 'hot', outsideWs.id);
   await activity(wrongWorkspace, 'Call', { task_subtype: 'Answered' });
   // A subsequent real event with no subtype must not match an older specific subtask.
@@ -153,6 +159,15 @@ test('relational registry uses the same latest typed event, ignores reminder ali
   assert.ok((await filteredIds('Call')).includes('recent-qa-21'));
   assert.ok(!(await filteredIds('Call', 'Answered')).includes('recent-qa-21'));
   assert.deepEqual((await get(otherActor)(`/api/leads/my?${query('Call', 'Answered')}`)).data.map(row => row.id), ['recent-qa-18']);
+  const newLead = await get(actor)(`/api/leads/my?${query('Closed Won', '', { status: 'New' })}`);
+  assert.deepEqual(newLead.data.map(row => row.id), ['recent-qa-19']);
+  const tagged = await get(actor)(`/api/leads/my?${query('Closed Won', '', { statusTag: 'Qualified' })}`);
+  assert.deepEqual(tagged.data.map(row => row.id), ['recent-qa-19']);
+  assert.equal((await get(actor)(`/api/leads/my?${query('Call', 'Answered', { statusTag: 'Qualified' })}`)).data.length, 0);
+  await sql.query(`UPDATE crm.leads SET metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),'{tags}',to_jsonb('Qualified; closed_lost'::text),true) WHERE id=$1`, [closed]);
+  assert.deepEqual((await get(actor)(`/api/leads/my?${query('Closed Won', '', { statusTag: 'Not Interested' })}`)).data.map(row => row.id), ['recent-qa-19']);
+  assert.deepEqual((await get(actor)(`/api/leads/my?${query('Closed Won', '', { statusTag: 'Qualified' })}`)).data.map(row => row.id), ['recent-qa-19']);
+  assert.equal((await send('/api/leads/my?statusTag=Unapproved', actor)).status, 400);
   for (const filter of invalid) assert.equal((await send(`/api/leads/my?${filter}`, actor)).status, 400);
 });
 

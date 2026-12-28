@@ -14,6 +14,7 @@ const { spreadsheetToCsv, spreadsheetToRows } = require('./spreadsheet-parser');
 const followUpDates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const { followUpDateBucket } = require('./followup-date-buckets');
 const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-search');
+const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-filter');
 const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
@@ -495,7 +496,7 @@ function memoryLeadInterest(value) {
 
 // Apply every list filter after the ownership scope, before sorting and paging.
 // Keep unpaged callers compatible (e.g. global list badges).
-function memoryLeadList(scoped, searchParams, paging, { my = false, temperature = '', recentTaskType = '', recentTaskSubtype = '' } = {}) {
+function memoryLeadList(scoped, searchParams, paging, { my = false, temperature = '', statusTag = '', recentTaskType = '', recentTaskSubtype = '' } = {}) {
   const get = key => searchParams.get(key) || '';
   const normalizeSearch = value => String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
   const compact = value => normalizeSearch(value).replace(/[\s().-]/g, '');
@@ -522,6 +523,7 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, temperature 
       if (!tokens.every(token => haystack.includes(token)) && !compact(haystack).includes(compact(q))) return false;
     }
     if (status && statusTags.normalize(lead.status) !== status) return false;
+    if (!matchesLeadStatusTag(lead, statusTag)) return false;
     if (source && lead.lead_source !== source) return false;
     if (['meta', 'manual', 'other'].includes(origin) && memoryLeadOrigin(lead).lead_origin !== origin) return false;
     if (interest && memoryLeadInterest(lead.interested_in) !== memoryLeadInterest(interest)) return false;
@@ -2686,10 +2688,11 @@ async function handle(req, res) {
       const temperature = canonicalTemperature(rawTemperature);
       if (rawTemperature && !temperature) { json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' }); return; }
       let taskFilters;
-      try { taskFilters = readRecentTaskFilters(url.searchParams); }
+      let statusTag;
+      try { taskFilters = readRecentTaskFilters(url.searchParams); statusTag = readLeadStatusTag(url.searchParams); }
       catch (error) { json(res, 400, { error: error.message }); return; }
       const scoped = leads.filter(lead => my ? lead.assigned_agent_id === user.id : canViewLead(user, lead));
-      json(res, 200, { scope: my ? 'my' : 'all', requestedBy: user.role, ...memoryLeadList(scoped, url.searchParams, paging, { my, temperature, ...taskFilters }) });
+      json(res, 200, { scope: my ? 'my' : 'all', requestedBy: user.role, ...memoryLeadList(scoped, url.searchParams, paging, { my, temperature, statusTag, ...taskFilters }) });
     }
     return;
   }
