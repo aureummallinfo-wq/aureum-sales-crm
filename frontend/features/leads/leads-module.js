@@ -391,7 +391,7 @@
       const location = [lead.city, lead.area].filter(Boolean).join(' · ') || '—';
       const priority = escape(valueOf(lead, 'priority', 'Medium'));
       const owner = escape(ownerLabel(lead));
-      const sourceDetails = [valueOf(lead, 'lead_source', valueOf(lead, 'source')), sourceForm(lead)].filter(value => value && value !== '—').join(' · ');
+      const sourceDetails = [valueOf(lead, 'lead_source', valueOf(lead, 'source')), lead.society_source_tag, sourceForm(lead)].filter(value => value && value !== '—').join(' · ');
       const source = `<div class="lead-source-stack">${leadOriginBadge(lead)}${sourceDetails ? `<small class="person-meta">${escape(sourceDetails)}</small>` : ''}</div>`;
       const selection = !my && canManage() ? `<td data-label="Select"><input type="checkbox" data-lead-select="${id}" aria-label="Select ${name}" ${selected.has(String(lead.id)) ? 'checked' : ''} /></td>` : '';
       const rowClasses = [selected.has(String(lead.id)) ? 'is-selected' : '', lead.needs_action ? 'needs-action' : ''].filter(Boolean).join(' ');

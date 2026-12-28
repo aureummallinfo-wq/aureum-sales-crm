@@ -49,6 +49,7 @@ async function loadCurrentSchema(db) {
     }
     await db.exec(sql);
   }
+  await db.exec(fs.readFileSync(path.join(directory, '059_society_source_tags.sql'),'utf8'));
   return workspace;
 }
 
@@ -81,12 +82,15 @@ test('Lead Bank relational flow stages, publishes and atomically claims without 
   const batch = await repository.createLeadBankImportBatch(workspace.id, admin, {
     sourceName: 'members.xlsx',
     sourceSha256: 'a'.repeat(64),
+    sourceTagKey: 'sui_gas_housing_society',
     sheetName: 'Members',
     headerRow: 4,
     preview
   });
   assert.equal(batch.total, 2);
   assert.equal(batch.ready, 2);
+  assert.equal((await db.query('SELECT count(*)::int n FROM crm.lead_bank_source_classifications WHERE import_batch_id=$1',[batch.id])).rows[0].n,2);
+  await assert.rejects(repository.createLeadBankImportBatch(workspace.id,admin,{sourceName:'members.xlsx',sourceSha256:'a'.repeat(64),sourceTagKey:'bahria_town_lahore',preview}),/LEAD_BANK_SOURCE_CONFLICT/);
 
   const published = await repository.publishLeadBankBatch(workspace.id, admin, batch.id);
   assert.equal(Number(published.available), 2);
@@ -98,6 +102,7 @@ test('Lead Bank relational flow stages, publishes and atomically claims without 
   const duplicateBatch = await repository.createLeadBankImportBatch(workspace.id, admin, {
     sourceName: 'members-correction.xlsx',
     sourceSha256: 'b'.repeat(64),
+    sourceTagKey: 'bahria_town_lahore',
     sheetName: 'Members',
     headerRow: 4,
     preview: duplicatePreview
@@ -156,6 +161,7 @@ test('Lead Bank relational flow stages, publishes and atomically claims without 
   assert.ok(lead);
   assert.equal(lead.assigned_agent_id, 'agent-a');
   assert.equal(lead.lead_source, 'Lead Bank');
+  assert.equal(lead.society_source_tag, 'Sui Gas Housing Society');
   assert.equal(lead.status, 'New');
   assert.equal(lead.lead_temperature, 'very_cold');
 

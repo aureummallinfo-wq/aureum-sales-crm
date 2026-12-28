@@ -16,8 +16,8 @@ test('batch list hides row counts while retaining status and publish actions', (
 
 test('updated Lead Bank assets use a new cache version', () => {
   const index = read('frontend/index.html');
-  assert.match(index, /lead-bank-module\.js\?v=20261225-lead-bank-3/);
-  assert.match(index, /lead-bank\.css\?v=20261225-lead-bank-3/);
+  assert.match(index, /lead-bank-module\.js\?v=20261228-source-tags-1/);
+  assert.match(index, /lead-bank\.css\?v=20261228-source-tags-1/);
   assert.match(index, /leads-module\.js\?v=[^"]*lead-origin=20261225-1/);
 });
 

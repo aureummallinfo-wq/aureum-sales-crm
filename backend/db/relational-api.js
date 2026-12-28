@@ -619,10 +619,14 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
       if (typeof repository.createLeadBankImportBatch !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
       try {
-        const parsed = parseLeadBankWorkbook(await readBodyLimited(req, 15_000_000));
+        const importBody = await readBodyLimited(req, 15_000_000);
+        const sourceTagKey = safeText(importBody.source_tag_key || importBody.sourceTagKey, 64);
+        if (!['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey)) return json(res, 422, { code: 'LEAD_BANK_SOURCE_REQUIRED', error: 'Choose the source for this import.' });
+        const parsed = parseLeadBankWorkbook(importBody);
         const data = await repository.createLeadBankImportBatch(workspaceId, user, {
           sourceName: parsed.fileName,
           sourceSha256: parsed.sourceSha256,
+          sourceTagKey,
           sheetName: parsed.sheetName,
           headerRow: parsed.headerRow,
           preview: parsed.preview
@@ -635,6 +639,13 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
           : 422;
         return json(res, status, { code: error.code || error.message || 'LEAD_BANK_IMPORT_FAILED', error: error.message || 'Lead Bank import could not be staged.' });
       }
+    }
+
+    if (pathname === '/api/lead-bank/source-tags/summary' && req.method === 'GET') {
+      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (typeof repository.listSocietySourceSummary !== 'function') return json(res, 503, { error: 'Source tag reporting is unavailable.' });
+      const data = await repository.listSocietySourceSummary(workspaceId);
+      return json(res, 200, { data });
     }
 
     if (pathname === '/api/lead-bank/import-batches' && req.method === 'GET') {
@@ -739,6 +750,8 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const targetAgentId = safeText(body.target_agent_id || body.targetAgentId || body.agent_id || body.agentId, 120);
       const count = Number(body.count ?? body.lead_count ?? body.leadCount);
       const idempotencyKey = safeText(body.idempotency_key || body.idempotencyKey, 128);
+      const sourceTagKey = safeText(body.source_tag_key || body.sourceTagKey, 64);
+      if (!['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey)) return json(res, 422, { code: 'LEAD_BANK_SOURCE_REQUIRED', error: 'Choose Sui Gas Housing Society or Bahria Town Lahore.' });
       if (!targetAgentId || !Number.isInteger(count) || count < 1 || count > 50) {
         return json(res, 422, { code: 'LEAD_BANK_ASSIGNMENT_INPUT_INVALID', error: 'Choose an active sales agent and a lead count between 1 and 50.' });
       }
@@ -746,7 +759,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         return json(res, 422, { code: 'LEAD_BANK_IDEMPOTENCY_REQUIRED', error: 'A valid assignment idempotency key is required.' });
       }
       try {
-        const result = await repository.assignLeadBankCount(workspaceId, user, { targetAgentId, count, idempotencyKey });
+        const result = await repository.assignLeadBankCount(workspaceId, user, { targetAgentId, count, idempotencyKey, sourceTagKey });
         return result ? json(res, 201, { data: result, openUrl: '/leads' }) : json(res, 409, { code: 'LEAD_BANK_ASSIGNMENT_FAILED', error: 'The requested Lead Bank allocation could not be completed.' });
       } catch (error) {
         const message = String(error.message || '');
@@ -1517,14 +1530,29 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
     if (pathname === '/api/meta/staging' || pathname.startsWith('/api/meta/staging/')) {
       if (!role(user, ['super_admin', 'sales_manager'], res, 'meta-inbox')) return true;
-      const metaFilters = { status: url.searchParams.get('status') || '', formId: url.searchParams.get('formId') || '', source: url.searchParams.get('source') || '', interest: url.searchParams.get('interest') || '', quality: url.searchParams.get('quality') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '' };
-      if (req.method === 'GET' && pathname === '/api/meta/staging/version') return json(res, 200, { data: await repository.getMetaLeadStagingVersion(workspaceId, metaFilters) });
+      const cardFilter = url.searchParams.get('cardFilter') || '';
+      if (cardFilter && !['pending', 'sent', 'ready', 'duplicate'].includes(cardFilter)) return json(res, 400, { error: 'Invalid Meta Intake card filter.', code: 'INVALID_CARD_FILTER' });
+      const metaFilters = { cardFilter, status: url.searchParams.get('status') || '', formId: url.searchParams.get('formId') || '', source: url.searchParams.get('source') || '', interest: url.searchParams.get('interest') || '', quality: url.searchParams.get('quality') || '', clientType: url.searchParams.get('clientType') || '', city: url.searchParams.get('city') || '', search: url.searchParams.get('q') || '', dateFrom: url.searchParams.get('dateFrom') || '', dateTo: url.searchParams.get('dateTo') || '' };
+      if (req.method === 'GET' && pathname === '/api/meta/staging/version') {
+        const data = await repository.getMetaLeadStagingVersion(workspaceId, metaFilters);
+        if (cardFilter) {
+          const base = await repository.getMetaLeadStagingVersion(workspaceId, { ...metaFilters, cardFilter: '' });
+          data.version = `${base.version}|${data.version}`;
+        }
+        return json(res, 200, { data });
+      }
       if (req.method === 'GET' && pathname === '/api/meta/staging') {
         const page = Math.max(1, Number.parseInt(url.searchParams.get('page') || '1', 10) || 1);
         const pageSize = Math.min(100, Math.max(10, Number.parseInt(url.searchParams.get('pageSize') || '25', 10) || 25));
         const filters = { ...metaFilters, page, pageSize };
-        const [data, summary] = await Promise.all([repository.listMetaLeadStaging(workspaceId, filters), repository.getMetaLeadStagingSummary(workspaceId, filters)]);
-        return json(res, 200, { data, summary, meta: { total: summary.total, page, pageSize, totalPages: Math.ceil(summary.total / pageSize), version: summary.version } });
+        const [data, matching, base] = await Promise.all([
+          repository.listMetaLeadStaging(workspaceId, filters),
+          repository.getMetaLeadStagingSummary(workspaceId, filters),
+          cardFilter ? repository.getMetaLeadStagingSummary(workspaceId, { ...filters, cardFilter: '' }) : Promise.resolve(null)
+        ]);
+        const summary = base || matching;
+        const version = base ? `${base.version}|${matching.version}` : matching.version;
+        return json(res, 200, { data, summary, meta: { total: matching.total, page, pageSize, totalPages: Math.ceil(matching.total / pageSize), version } });
       }
       if (req.method === 'POST' && pathname === '/api/meta/staging') { const body = await readBody(req); const item = await repository.createMetaLeadStaging(workspaceId, body.payload || body); return json(res, 201, { data: item }); }
       if (req.method === 'POST' && pathname === '/api/meta/staging/bulk-import') {
