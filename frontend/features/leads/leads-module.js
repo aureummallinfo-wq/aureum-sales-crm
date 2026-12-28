@@ -52,6 +52,52 @@
   const leadFilterScreen = my => my ? 'my-leads' : 'leads';
   const canFilterAgent = my => !my && isManager();
   const permittedAssignments = my => my ? ['needs-action', 'reassigned'] : isManager() ? ['needs-action', 'assigned', 'reassigned', 'unassigned'] : [];
+  const optionalLeadFields = [
+    ['tasks', 'Recent task and sub-task'], ['agentId', 'Assigned agent'],
+    ['origin', 'Lead origin'], ['source', 'Source'], ['clientType', 'Client type'],
+    ['city', 'City'], ['interest', 'Interest'], ['dateRange', 'Date']
+  ];
+  const availableLeadFields = my => optionalLeadFields.filter(([key]) => key !== 'agentId' || canFilterAgent(my));
+  const fieldPreferenceKey = my => filterPreferenceKey(my) ? filterPreferenceKey(my) + ':fields' : '';
+  const filterFieldNames = field => field === 'tasks' ? ['recentTaskType', 'recentTaskSubtype']
+    : field === 'dateRange' ? ['dateRange', 'startDate', 'endDate'] : field === 'interest' ? ['interest', 'propertyType'] : [field];
+  function leadFieldVisibility(my) {
+    const key = fieldPreferenceKey(my);
+    let hidden = state.leadModule.hiddenFilterFields || (state.leadModule.hiddenFilterFields = {});
+    const scope = leadFilterScreen(my);
+    if (!Object.hasOwn(hidden, scope)) {
+      let stored = [];
+      try { stored = key ? JSON.parse(window.localStorage?.getItem(key) || '[]') : []; } catch { /* Use defaults. */ }
+      hidden[scope] = Array.isArray(stored) ? stored.filter(value => optionalLeadFields.some(([field]) => field === value)) : [];
+      hidden[scope + ':owner'] = key;
+    }
+    if (hidden[scope + ':owner'] !== key) {
+      delete hidden[scope];
+      return leadFieldVisibility(my);
+    }
+    // A filter inherited from another registry scope must remain visible.
+    const filters = state.leadFilters || {};
+    hidden[scope] = hidden[scope].filter(field => !filterFieldNames(field).some(name => filters[name] && filters[name] !== 'all'));
+    return field => !hidden[scope].includes(field);
+  }
+  function setLeadFieldVisible(my, field, visible) {
+    if (!availableLeadFields(my).some(([key]) => key === field)) return false;
+    const isVisible = leadFieldVisibility(my);
+    if (isVisible(field) === visible) return false;
+    const scope = leadFilterScreen(my);
+    const hidden = state.leadModule.hiddenFilterFields;
+    hidden[scope] = visible ? hidden[scope].filter(key => key !== field) : [...hidden[scope], field];
+    const key = fieldPreferenceKey(my);
+    try { if (key) window.localStorage?.setItem(key, JSON.stringify(hidden[scope])); } catch { /* Keep the session preference. */ }
+    const fields = filterFieldNames(field);
+    const filters = state.leadFilters || (state.leadFilters = {});
+    const changed = !visible && fields.some(name => filters[name] && filters[name] !== 'all');
+    if (!visible) {
+      for (const name of fields) filters[name] = name === 'dateRange' ? 'all' : '';
+      if (field === 'dateRange') clearDateDraft(my);
+    }
+    return changed ? 'reload' : 'render';
+  }
   const filterPreferenceKey = my => {
     const user = state.authUser;
     const id = user?.id || user?.db_id;
@@ -468,24 +514,35 @@
     const draft = currentDateDraft(my);
     const dateFilter = window.AureumDateFilter?.render('leads', draft ? 'custom' : f.dateRange || 'all', draft?.startDate ?? f.startDate ?? '', draft?.endDate ?? f.endDate ?? '') || '';
     const chips = advanced.map(([key, label, value]) => `<button type="button" class="registry-filter-chip" data-leads-clear-filter="${escape(key)}" aria-label="Clear ${escape(label)} filter"><span>${escape(label)}: ${escape(value)}</span><span aria-hidden="true">×</span></button>`).join('');
-    const statusFilter = `<select class="select" data-leads-status aria-label="Filter by lifecycle status">${selectOptions(allStatuses.filter(status => status !== 'Closed Lost'), f.status || '', 'All statuses')}</select>`;
+    const statusFilter = `<select class="select" data-leads-status aria-label="Filter by lifecycle status">${selectOptions(allStatuses.filter(status => status !== 'Closed Lost'), f.status || '', 'All lead statuses')}</select>`;
     const temperature = temperatures.some(([value]) => value === f.temperature) ? f.temperature : '';
-    const temperatureChips = [['', 'All temperatures'], ...temperatures].map(([value, label]) =>
-      `<button type="button" class="followup-choice-chip${value ? ` temperature-${value.replace(/_/g, '-')}` : ''}${temperature === value ? ' is-selected' : ''}" data-leads-temperature-chip="${value}" aria-pressed="${temperature === value}">${label}</button>`
-    ).join('');
+    const tagOptions = window.AureumCRMStatusTags?.tagValues || tags;
+    const statusTagFilter = `<label class="lead-task-filter"><span class="lead-workflow-label">Status tag</span><select class="select" data-leads-status-tag aria-label="Filter by status tag">${selectOptions(tagOptions, f.statusTag || '', 'All status tags')}</select></label>`;
+    const temperatureFilter = `<label class="lead-task-filter"><span class="lead-workflow-label">Lead temperature</span><select class="select" data-leads-temperature aria-label="Filter by lead temperature">${pairedOptions(temperatures, temperature, 'All temperatures')}</select></label>`;
+    const visible = leadFieldVisibility(my);
+    const chooserOpen = Boolean(state.leadModule.fieldChooserOpen?.[scope]);
+    const fieldChooser = `<div class="lead-filter-choices"><button type="button" class="btn btn-secondary btn-sm" data-leads-field-chooser aria-expanded="${chooserOpen}">Choose filter fields</button>${chooserOpen ? `<fieldset><legend>Optional filters</legend>${availableLeadFields(my).map(([key, label]) => `<label><input type="checkbox" data-leads-field="${key}" ${visible(key) ? 'checked' : ''}> ${escape(label)}</label>`).join('')}</fieldset>` : ''}</div>`;
     const task = recentTaskSelection(f);
     const taskSubtypes = recentTaskGroups.find(group => group.type === task.recentTaskType)?.subtypes || [];
     const taskFilters = `<div class="lead-workflow-filters">
-      <div class="lead-temperature-filter"><span class="lead-workflow-label">Lead temperature</span><div class="followup-choice-chips" role="group" aria-label="Filter by lead temperature">${temperatureChips}</div></div>
-      <label class="lead-task-filter"><span class="lead-workflow-label">Main task (recent)</span><select class="select" data-leads-recent-task-type aria-label="Filter by recent main task">${pairedOptions(recentTaskGroups.map(group => [group.type, group.label]), task.recentTaskType, 'All tasks')}</select></label>
-      <label class="lead-task-filter"><span class="lead-workflow-label">Sub-task</span><select class="select" data-leads-recent-task-subtype aria-label="Filter by recent sub-task" ${taskSubtypes.length ? '' : 'disabled'}>${pairedOptions(taskSubtypes.map(subtype => [subtype, subtype]), task.recentTaskSubtype, taskSubtypes.length ? 'All sub-tasks' : task.recentTaskType ? 'No sub-task' : 'Choose main task first')}</select></label>
+      ${temperatureFilter}
+      ${statusTagFilter}
+      ${visible('tasks') ? `<label class="lead-task-filter"><span class="lead-workflow-label">Main task (recent)</span><select class="select" data-leads-recent-task-type aria-label="Filter by recent main task">${pairedOptions(recentTaskGroups.map(group => [group.type, group.label]), task.recentTaskType, 'All tasks')}</select></label>
+      <label class="lead-task-filter"><span class="lead-workflow-label">Sub-task</span><select class="select" data-leads-recent-task-subtype aria-label="Filter by recent sub-task" ${taskSubtypes.length ? '' : 'disabled'}>${pairedOptions(taskSubtypes.map(subtype => [subtype, subtype]), task.recentTaskSubtype, taskSubtypes.length ? 'All sub-tasks' : task.recentTaskType ? 'No sub-task' : 'Choose main task first')}</select></label>` : ''}
     </div>`;
     return `<div class="lead-filter-bar registry-filter-panel" data-lead-filter-scope="${scope}">
       <div class="registry-filter-primary"><label class="lead-search-field"><span aria-hidden="true">⌕</span><input data-leads-search value="${escape(f.q || '')}" placeholder="Search by name, phone, email, city…" aria-label="Search leads" /></label>${statusFilter}${assignmentFilter}
         <div class="registry-filter-actions"><button type="button" class="btn btn-secondary btn-sm registry-filter-toggle" data-leads-advanced-toggle="${scope}" aria-expanded="${expanded}" aria-controls="${panelId}">Advanced filters${advanced.length ? ` <span class="registry-filter-count">${advanced.length}</span>` : ''}</button><button type="button" class="btn btn-secondary btn-sm registry-filter-clear" data-leads-reset>Clear filters</button></div>
       </div>
       ${taskFilters}
-      <div id="${panelId}" class="registry-filter-advanced" data-leads-advanced-panel ${expanded ? '' : 'hidden'}>${agentFilter}<select class="select" data-leads-origin aria-label="Filter by lead origin">${pairedOptions(leadOrigins, f.origin, 'All lead origins')}</select><select class="select" data-leads-source aria-label="Filter by source">${selectOptions(sources, f.source || '', 'All sources')}</select><select class="select" data-leads-client-type aria-label="Filter by client type">${pairedOptions(clientTypes, f.clientType, 'All client types')}</select><select class="select" data-leads-city aria-label="Filter by city">${selectOptions(cityOptions, f.city || '', 'All cities')}</select><select class="select" data-leads-interest aria-label="Filter by interest">${selectOptions(propertyTypes, f.interest || f.propertyType || '', 'All interests')}</select>${dateFilter}${draft ? '<span class="person-meta">Apply the custom dates to update results.</span>' : ''}</div>
+      <div id="${panelId}" class="registry-filter-advanced" data-leads-advanced-panel ${expanded ? '' : 'hidden'}>${visible('agentId') ? agentFilter : ''}
+        ${visible('origin') ? `<select class="select" data-leads-origin aria-label="Filter by lead origin">${pairedOptions(leadOrigins, f.origin, 'All lead origins')}</select>` : ''}
+        ${visible('source') ? `<select class="select" data-leads-source aria-label="Filter by source">${selectOptions(sources, f.source || '', 'All sources')}</select>` : ''}
+        ${visible('clientType') ? `<select class="select" data-leads-client-type aria-label="Filter by client type">${pairedOptions(clientTypes, f.clientType, 'All client types')}</select>` : ''}
+        ${visible('city') ? `<select class="select" data-leads-city aria-label="Filter by city">${selectOptions(cityOptions, f.city || '', 'All cities')}</select>` : ''}
+        ${visible('interest') ? `<select class="select" data-leads-interest aria-label="Filter by interest">${selectOptions(propertyTypes, f.interest || f.propertyType || '', 'All interests')}</select>` : ''}
+        ${visible('dateRange') ? dateFilter : ''}${draft && visible('dateRange') ? '<span class="person-meta">Apply the custom dates to update results.</span>' : ''}
+        ${fieldChooser}</div>
       ${chips ? `<div class="registry-filter-active" aria-label="Active advanced filters">${chips}</div>` : ''}
       <span class="person-meta" role="status" data-leads-results-status>${state.leads?.loading ? 'Updating results…' : state.leads?.error ? 'Could not update results.' : ''}</span>
     </div>`;
@@ -765,14 +822,13 @@
       if (panel) panel.hidden = !expanded;
       return;
     }
-    const temperatureChip = event.target.closest('[data-leads-temperature-chip]');
-    if (temperatureChip) {
+    const chooser = event.target.closest('[data-leads-field-chooser]');
+    if (chooser) {
       event.preventDefault();
-      const value = temperatureChip.dataset.leadsTemperatureChip;
-      if (value !== '' && !temperatures.some(([temperature]) => temperature === value)) return;
-      if ((state.leadFilters.temperature || '') === value) return;
-      state.leadFilters.temperature = value;
-      reloadFilteredLeadPage(`[data-leads-temperature-chip="${value}"]`);
+      const scope = leadFilterScreen(state.screen === 'my-leads');
+      const open = state.leadModule.fieldChooserOpen || (state.leadModule.fieldChooserOpen = {});
+      open[scope] = !open[scope];
+      render();
       return;
     }
     const clearFilter = event.target.closest('[data-leads-clear-filter]');
@@ -789,7 +845,7 @@
       return;
     }
     const reset = event.target.closest('[data-leads-reset]');
-    if (reset) { event.preventDefault(); state.leadFilters = { q: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' }; clearDateDraft(state.screen === 'my-leads'); reloadFilteredLeadPage('[data-leads-reset]'); return; }
+    if (reset) { event.preventDefault(); state.leadFilters = { q: '', status: '', statusTag: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' }; clearDateDraft(state.screen === 'my-leads'); reloadFilteredLeadPage('[data-leads-reset]'); return; }
     const dateApply = event.target.closest('[data-date-apply="leads"]');
     if (dateApply) { event.preventDefault(); applyCustomLeadDates(state.screen === 'my-leads'); return; }
     const action = event.target.closest('[data-leads-action]');
@@ -854,6 +910,25 @@
     if (input.matches('[data-import-duplicates]') && state.leadModule.importDialog) { state.leadModule.importDialog.duplicateMode = input.value === 'allow' ? 'allow' : 'skip'; return; }
     if (input.matches('[data-interest-select]')) { syncOtherInterestField(input.closest('form')); return; }
     const my = state.screen === 'my-leads';
+    if (input.matches('[data-leads-field]')) {
+      const result = setLeadFieldVisible(my, input.dataset.leadsField, input.checked);
+      if (result === 'reload') reloadFilteredLeadPage();
+      else if (result) render();
+      return;
+    }
+    if (input.matches('[data-leads-status-tag]')) {
+      const allowed = window.AureumCRMStatusTags?.tagValues || tags;
+      if (input.value && !allowed.includes(input.value)) return;
+      state.leadFilters.statusTag = input.value;
+      reloadFilteredLeadPage('[data-leads-status-tag]');
+      return;
+    }
+    if (input.matches('[data-leads-temperature]')) {
+      if (input.value && !temperatures.some(([value]) => value === input.value)) return;
+      state.leadFilters.temperature = input.value;
+      reloadFilteredLeadPage('[data-leads-temperature]');
+      return;
+    }
     if (input.matches('[data-date-filter="leads"]')) {
       if (input.value === 'custom') { ensureCustomDateDraft(my); render(); }
       else { clearDateDraft(my); Object.assign(state.leadFilters, { dateRange: input.value, startDate: '', endDate: '' }); reloadFilteredLeadPage(); }

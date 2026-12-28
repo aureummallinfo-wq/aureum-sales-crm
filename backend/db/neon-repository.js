@@ -18,6 +18,7 @@ const { NEXT_TYPES, sqlRecentType, sqlRecentLeadTask, sqlRecentCustomerTask, sql
 const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempotencyKey, createFollowUpDomainError } = require('../followup-command-reliability');
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
+const { sqlLeadStatusTag } = require('../lead-status-tag-filter');
 const { createKpiReportRepository } = require('./kpi-report-repository');
 const { normalizeFollowUpSearch, followUpPhoneVariants, followUpSearchSql } = require('../followup-search');
 
@@ -1191,10 +1192,23 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     return rows.map(row => leadRecord({ ...row, society_source_tag: byLead.get(row.id) || null }));
   }
 
-  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, temperature, recentTaskType = '', recentTaskSubtype = '', assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, prioritizeNeedsAction = false, pagination = null }) {
+  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, temperature, statusTag = '', recentTaskType = '', recentTaskSubtype = '', assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, prioritizeNeedsAction = false, pagination = null }) {
     const scoped = await scope(workspace, user, 'l', { allSalesManagerLeads }); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     const clientTypeExpression = clientTypeSqlExpression('l');
-    if (status) { params.push(status); conditions.push('ls.name = $' + params.length); }
+    if (status) {
+      params.push(status);
+      const canonicalStatuses = statusTags.values.map(value => "'" + value.toLowerCase().replaceAll("'", "''") + "'").join(',');
+      const normalizedStatus = `lower(btrim(coalesce(ls.name,'')))`;
+      conditions.push(`CASE
+        WHEN ${normalizedStatus} IN (${canonicalStatuses}) THEN ${normalizedStatus}
+        WHEN ${normalizedStatus}='active' THEN 'new'
+        WHEN ${normalizedStatus}='interested' THEN 'hot'
+        WHEN ${normalizedStatus}='booking interested' THEN 'booking'
+        WHEN ${normalizedStatus}='follow-up needed' THEN 'follow-up'
+        WHEN ${normalizedStatus}='closed lost' THEN 'not interested'
+        ELSE 'new' END = lower($${params.length})`);
+    }
+    if (statusTag) { params.push(statusTag); conditions.push(sqlLeadStatusTag('l', '$' + params.length)); }
     if (source) { params.push(source); conditions.push('src.name = $' + params.length); }
     // Every predicate must return a boolean: a missing attribution object
     // must not turn NOT(meta evidence) into SQL NULL and hide manual rows.
