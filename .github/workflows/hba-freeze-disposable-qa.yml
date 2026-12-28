@@ -12,9 +12,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run controller unit tests
         run: python3 -m unittest -v scratch/test_hba_freeze_controller.py
+      - name: Run journal unit and Linux CLI tests
+        run: sudo python3 -m unittest -v scratch/test_maintenance_phase_journal.py scratch/test_maintenance_journal_linux_cli.py
       - name: Build disposable test images
         run: |
           docker pull postgres:16-alpine
           printf 'FROM node:20-alpine\nWORKDIR /app\nRUN npm init -y >/dev/null && npm install --omit=dev pg@8.16.3\n' | docker build -t aureum-hba-ci-app -
-      - name: Exercise freeze verification and namespace inventory
+      - name: Exercise freeze verification and executable-aware namespace inventory
         run: sudo bash scratch/test_hba_namespace_inventory_postgres.sh "$GITHUB_WORKSPACE/scratch/hba_freeze_controller.py" aureum-hba-ci-app
+      - name: Exercise namespace backup and restore
+        run: sudo bash scratch/source-freeze-release-draft/tests/backup-namespace-qa.sh

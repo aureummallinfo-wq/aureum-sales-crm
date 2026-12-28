@@ -133,6 +133,19 @@ if python3 "$inventory" --postgres-container "$pg"; then
 fi
 python3 "$inventory" --postgres-container "$pg" --allow-container "$candidate"
 docker rm -f "$candidate" >/dev/null
+# Even an approved root must not make a different executable in its process
+# tree implicitly trusted.  Wait until the child is visible before checking.
+docker run -d --name "$candidate" --network "container:$pg" --label "com.aureum.test-id=${suffix}" --entrypoint sh "$app_image" -c 'sleep 300 & wait' >/dev/null
+found_child=0
+for _ in {1..20}; do
+  if docker top "$candidate" -eo comm | grep -qx sleep; then found_child=1; break; fi
+  sleep 0.2
+done
+[[ "$found_child" == 1 ]] || { echo 'Approved-container child did not start.' >&2; exit 1; }
+if python3 "$inventory" --postgres-container "$pg" --allow-container "$candidate"; then
+  echo 'Different executable under an approved root was accepted.' >&2; exit 1
+fi
+docker rm -f "$candidate" >/dev/null
 
 # Test the database-namespace alternative with a synthetic CRM image. This
 # deliberately uses port 5432 inside the database namespace, independently of
