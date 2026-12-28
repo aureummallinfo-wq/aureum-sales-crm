@@ -28,7 +28,7 @@ jobs:
             set -eu
             for name in aureum-sales-crm aureum-sales-crm.previous; do
               if docker inspect "$name" >/dev/null 2>&1; then
-                docker inspect -f "{{.Name}} status={{.State.Status}} image={{.Image}}" "$name"
+                docker inspect -f "{{.Name}} id={{.Id}} status={{.State.Status}} image={{.Image}}" "$name"
               else
                 printf "%s absent\n" "$name"
               fi
