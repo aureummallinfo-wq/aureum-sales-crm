@@ -14,6 +14,8 @@ jobs:
         run: python3 -m unittest -v scratch/test_hba_freeze_controller.py
       - name: Run journal unit and Linux CLI tests
         run: sudo python3 -m unittest -v scratch/test_maintenance_phase_journal.py scratch/test_maintenance_journal_linux_cli.py
+      - name: Test conservative namespace process policy
+        run: python3 -m unittest -v scratch/test_namespace_policy_strict.py
       - name: Build disposable test images
         run: |
           docker pull postgres:16-alpine

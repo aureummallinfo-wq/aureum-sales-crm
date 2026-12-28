@@ -109,6 +109,7 @@ python3 "$controller" mark-cutover "${common[@]}" --session qa_success_01
 
 python3 "$controller" verify "${common[@]}" --session qa_success_01
 # A stable namespace containing only the database is approved.
+docker top "$pg" -eo pid,args
 python3 "$inventory" --postgres-container "$pg"
 # A docker exec process must be identified as unexpected, even though it is
 # inside the PostgreSQL container and shares its namespace.
