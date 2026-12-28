@@ -154,3 +154,7 @@ html[data-theme="dark"] .lead-bank-assignment-form input { background: #0d151d; 
   .lead-bank-assignment-form { grid-template-columns: 1fr; }
   .lead-bank-assignment-form .btn { width: 100%; }
 }
+.lead-bank-source-summary { margin-top: 1.25rem; }
+.lead-bank-source-table-wrap { max-width: 100%; overflow-x: auto; }
+.lead-bank-source-table-wrap table { width: 100%; border-collapse: collapse; }
+.lead-bank-source-table-wrap th, .lead-bank-source-table-wrap td { padding: .6rem; border-bottom: 1px solid var(--border-color, #ddd); text-align: left; white-space: nowrap; }

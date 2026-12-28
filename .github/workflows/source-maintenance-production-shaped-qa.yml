@@ -1,0 +1,110 @@
+name: Source maintenance production-shaped disposable QA
+
+on:
+  push:
+    branches: ['qa/source-maintenance-production-shaped-*']
+
+permissions:
+  contents: read
+
+jobs:
+  lock-qa:
+    name: Lock and durable journal test (separate disposable host)
+    if: ${{ startsWith(github.ref, 'refs/heads/qa/source-maintenance-production-shaped-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Test real host lock, FD inheritance, orphan journal refusal
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted bash tests/test-production-maintenance-lock.sh DISPOSABLE_PRODUCTION_SHAPED_QA
+  qa:
+    name: Production code on isolated synthetic VPS topology
+    if: ${{ startsWith(github.ref, 'refs/heads/qa/source-maintenance-production-shaped-') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Syntax validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in scripts/deploy-vps-release.sh scripts/backup-vps-postgres-namespace-production.sh tests/test-production-maintenance-lock.sh tests/prepare-source-maintenance-production-shaped-qa.sh; do bash -n "$f"; done
+          shellcheck scripts/deploy-vps-release.sh scripts/backup-vps-postgres-namespace-production.sh tests/test-production-maintenance-lock.sh tests/prepare-source-maintenance-production-shaped-qa.sh
+          for f in scripts/stage-source-maintenance-production.js scripts/source-maintenance-production.js scripts/source-namespace-transport-production.js scripts/source-reconcile-production.js scripts/source-candidate-production.js; do node --check "$f"; done
+          python3 - <<'PY'
+          import ast, pathlib
+          for f in ['maintenance-deploy-lock.py','maintenance-phase-journal.py','maintenance-netns-inventory.py','hba_freeze_controller.py']:
+              ast.parse((pathlib.Path('scripts') / f).read_text())
+          PY
+      - name: Build exact images and immutable archive on the disposable runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          old_sha=ec60832b3d4b11856e1a1484c566fa424ebd89fe
+          old_tree="$(mktemp -d)"
+          new_tree="$(mktemp -d)"
+          git archive "$old_sha" | tar -xf - -C "$old_tree"
+          git archive "$GITHUB_SHA" | tar -xf - -C "$new_tree"
+          printf '%s\n' "$GITHUB_SHA" > "$new_tree/.aureum-release-sha"
+          (cd "$new_tree"; find . -type f ! -path './.aureum-release-manifest.sha256' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > .aureum-release-manifest.sha256)
+          manifest_sha="$(sha256sum "$new_tree/.aureum-release-manifest.sha256" | awk '{print $1}')"
+          chmod -R a-w "$new_tree"
+          docker build --label "org.opencontainers.image.revision=${old_sha}" -t aureum-production-shaped-old "$old_tree"
+          docker build --label "org.opencontainers.image.revision=${GITHUB_SHA}" -t "aureum-sales-crm:${GITHUB_SHA}" "$new_tree"
+          old_id="$(docker image inspect -f '{{.Id}}' aureum-production-shaped-old)"
+          new_id="$(docker image inspect -f '{{.Id}}' "aureum-sales-crm:${GITHUB_SHA}")"
+          printf 'OLD_SHA=%s\nOLD_ID=%s\nNEW_ID=%s\nRELEASE_TREE=%s\nRELEASE_MANIFEST_SHA256=%s\n' "$old_sha" "$old_id" "$new_id" "$new_tree" "$manifest_sha" >> "$GITHUB_ENV"
+      - name: Create isolated production-shaped synthetic database and app
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo env PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted bash tests/prepare-source-maintenance-production-shaped-qa.sh DISPOSABLE_PRODUCTION_SHAPED_QA_ONLY "$OLD_ID" "$NEW_ID" "$OLD_SHA" "$GITHUB_SHA" "$GITHUB_RUN_ID"
+      - name: Rehearse actual immutable release deployment using only disposable data
+        shell: bash
+        # No production environment, SSH credentials, CRM data or deploy markers.
+        run: |
+          set -euo pipefail
+          sudo env PATH="$PATH" GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_SHA="$GITHUB_SHA" RELEASE_TREE="$RELEASE_TREE" RELEASE_MANIFEST_SHA256="$RELEASE_MANIFEST_SHA256" bash -euc '
+            test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted
+            tool_dir=/root/aureum-crm-tools
+            install -d -m 700 "$tool_dir"
+            tool_image=node@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0
+            docker pull --platform linux/amd64 "$tool_image"
+            tool_id="$(docker create --platform linux/amd64 "$tool_image")"
+            docker cp "$tool_id:/usr/local/bin/node" "$tool_dir/node"
+            docker rm "$tool_id" >/dev/null
+            chown root:root "$tool_dir/node"; chmod 500 "$tool_dir/node"
+            (umask 077; sha256sum "$tool_dir/node" | awk "{print \$1}" > "$tool_dir/node.sha256")
+            printf "Disposable host Node: architecture=%s image_architecture=%s checksum=%s version=%s\n" "$(uname -m)" "$(docker image inspect -f "{{.Architecture}}" "$tool_image")" "$(cat "$tool_dir/node.sha256")" "$("$tool_dir/node" --version)"
+            test "$(cat "$tool_dir/node.sha256")" = 6295488653f0d93b0a157841746fef7e72cc4328cfb60c4bbe0ca2668a836ffd || { echo FIXTURE_NODE_CHECKSUM_MISMATCH; exit 1; }
+            release_dir=/opt/aureum-sales-crm/releases/$GITHUB_SHA
+            install -d -m 755 /opt/aureum-sales-crm/releases
+            test ! -e "$release_dir" || { echo FIXTURE_RELEASE_PATH_ALREADY_EXISTS; exit 1; }
+            cp -a "$RELEASE_TREE" "$release_dir"
+            test -f /root/source-production-shaped-qa.env || { echo FIXTURE_APPROVAL_PATH_MISSING; exit 1; }
+            set -a; source /root/source-production-shaped-qa.env; set +a
+            echo FIXTURE_INVOKING_ACTUAL_DEPLOY_WRAPPER
+            AUREUM_MIGRATION_MODE=apply AUREUM_SOURCE_BACKFILL_MODE=apply AUREUM_SOURCE_BACKFILL_RELEASE_SHA="$GITHUB_SHA" AUREUM_DEPLOYMENT_RUN_ID="$GITHUB_RUN_ID" AUREUM_RELEASE_MANIFEST_SHA256="$RELEASE_MANIFEST_SHA256" bash "$release_dir/scripts/deploy-vps-release.sh" "$release_dir" "$GITHUB_SHA"
+            test "$(docker inspect -f "{{.State.Running}}" aureum-sales-crm)" = true
+            test "$(docker inspect -f "{{index .Config.Labels \"org.opencontainers.image.revision\"}}" aureum-sales-crm)" = "$GITHUB_SHA"
+            test "$(docker inspect -f "{{.State.Running}}" aureum-sales-crm.previous)" = false
+            test -n "$(docker ps -aq --filter name=aureum-sales-crm.previous.archive-)"
+            curl --fail --silent --max-time 10 http://127.0.0.1:4173/api/health/ready >/dev/null
+            echo "Production-shaped synthetic cutover passed. No live CRM contacted."
+          '

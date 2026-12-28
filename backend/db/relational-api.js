@@ -516,6 +516,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
   async function handle(req, res, url, user) {
     const pathname = url.pathname;
+    const authenticatedRole = user?.role;
     if (pathname === '/api/chat' || pathname.startsWith('/api/chat/')) return json(res, 410, { error: 'Team Communication has been removed from this CRM.' });
     // Project Managers use the same operational data contract as Sales
     // Managers: team-scoped leads, customers, follow-ups, Meta intake, and
@@ -620,10 +621,14 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
       if (typeof repository.createLeadBankImportBatch !== 'function') return json(res, 503, { error: 'Lead Bank storage is unavailable.' });
       try {
-        const parsed = parseLeadBankWorkbook(await readBodyLimited(req, 15_000_000));
+        const importBody = await readBodyLimited(req, 15_000_000);
+        const sourceTagKey = safeText(importBody.source_tag_key || importBody.sourceTagKey, 64);
+        if (!['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey)) return json(res, 422, { code: 'LEAD_BANK_SOURCE_REQUIRED', error: 'Choose the source for this import.' });
+        const parsed = parseLeadBankWorkbook(importBody);
         const data = await repository.createLeadBankImportBatch(workspaceId, user, {
           sourceName: parsed.fileName,
           sourceSha256: parsed.sourceSha256,
+          sourceTagKey,
           sheetName: parsed.sheetName,
           headerRow: parsed.headerRow,
           preview: parsed.preview
@@ -635,6 +640,19 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
           : /INVALID|FILE|ROW_LIMIT/.test(error.code || error.message || '') ? 422
           : 422;
         return json(res, status, { code: error.code || error.message || 'LEAD_BANK_IMPORT_FAILED', error: error.message || 'Lead Bank import could not be staged.' });
+      }
+    }
+
+    if (pathname === '/api/lead-bank/source-tags/summary' && req.method === 'GET') {
+      if (authenticatedRole === 'project_manager') return deny(res);
+      if (!strictRole(user, ['super_admin', 'sales_manager'], res, 'lead-bank')) return true;
+      if (typeof repository.listSocietySourceSummary !== 'function') return json(res, 503, { error: 'Source tag reporting is unavailable.' });
+      try {
+        const data = await repository.listSocietySourceSummary(workspaceId, user);
+        return json(res, 200, { data });
+      } catch (error) {
+        if (/SOURCE_SUMMARY_FORBIDDEN/.test(error.message || '')) return json(res, 403, { code: 'SOURCE_SUMMARY_FORBIDDEN', error: 'Source counts are unavailable for your account.' });
+        throw error;
       }
     }
 
@@ -734,12 +752,15 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (pathname === '/api/lead-bank/assign-count' && req.method === 'POST') {
-      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (authenticatedRole === 'project_manager') return deny(res);
+      if (!strictRole(user, ['super_admin', 'sales_manager'], res, 'lead-bank')) return true;
       if (typeof repository.assignLeadBankCount !== 'function') return json(res, 503, { error: 'Lead Bank count assignment is unavailable.' });
       const body = await readBody(req);
       const targetAgentId = safeText(body.target_agent_id || body.targetAgentId || body.agent_id || body.agentId, 120);
       const count = Number(body.count ?? body.lead_count ?? body.leadCount);
       const idempotencyKey = safeText(body.idempotency_key || body.idempotencyKey, 128);
+      const sourceTagKey = safeText(body.source_tag_key || body.sourceTagKey, 64);
+      if (!['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey)) return json(res, 422, { code: 'LEAD_BANK_SOURCE_REQUIRED', error: 'Choose Sui Gas Housing Society or Bahria Town Lahore.' });
       if (!targetAgentId || !Number.isInteger(count) || count < 1 || count > 50) {
         return json(res, 422, { code: 'LEAD_BANK_ASSIGNMENT_INPUT_INVALID', error: 'Choose an active sales agent and a lead count between 1 and 50.' });
       }
@@ -747,11 +768,12 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         return json(res, 422, { code: 'LEAD_BANK_IDEMPOTENCY_REQUIRED', error: 'A valid assignment idempotency key is required.' });
       }
       try {
-        const result = await repository.assignLeadBankCount(workspaceId, user, { targetAgentId, count, idempotencyKey });
+        const result = await repository.assignLeadBankCount(workspaceId, user, { targetAgentId, count, idempotencyKey, sourceTagKey });
         return result ? json(res, 201, { data: result, openUrl: '/leads' }) : json(res, 409, { code: 'LEAD_BANK_ASSIGNMENT_FAILED', error: 'The requested Lead Bank allocation could not be completed.' });
       } catch (error) {
         const message = String(error.message || '');
         if (/INSUFFICIENT_SAFE_INVENTORY/.test(message)) return json(res, 409, { code: 'LEAD_BANK_INSUFFICIENT_SAFE_INVENTORY', error: 'There are not enough safe Lead Bank members available for that count.' });
+        if (/SOURCE_MISMATCH/.test(message)) return json(res, 409, { code: 'LEAD_BANK_SOURCE_MISMATCH', error: 'A selected record no longer matches the requested source; no partial allocation was kept.' });
         if (/EXISTING_CRM_LEAD/.test(message)) return json(res, 409, { code: 'DUPLICATE_CONTACT', error: 'At least one selected member already exists in the active CRM; no partial allocation was kept.' });
         if (/ASSIGNMENT_LOCK_CONFLICT/.test(message)) return json(res, 409, { code: 'LEAD_BANK_ASSIGNMENT_LOCK_CONFLICT', error: 'Inventory changed while assigning. No partial allocation was kept; try the same count again.' });
         if (/IDEMPOTENCY_CONFLICT/.test(message)) return json(res, 409, { code: 'LEAD_BANK_IDEMPOTENCY_CONFLICT', error: 'That assignment request key was already used with different values.' });

@@ -7,6 +7,13 @@ die() { echo "deploy-vps-release: $*" >&2; exit 1; }
 [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]] || die 'Release commit must be a full 40-character lowercase hexadecimal SHA.'
 test -n "$release_dir" || die 'Release directory is required.'
 
+# Cooperative host lock shared by all reviewed VPS deploy/recovery paths.
+lock_helper="$release_dir/scripts/maintenance-deploy-lock.py"
+if [[ "${AUREUM_MAINTENANCE_LOCK_FD:-}" != 9 ]]; then
+  exec python3 "$lock_helper" --exec bash "$0" "$release_dir" "$release_sha"
+fi
+python3 "$lock_helper" --check || die 'Exclusive maintenance host lock is unavailable.'
+
 container_name="${AUREUM_CONTAINER_NAME:-aureum-sales-crm}"
 health_url="${AUREUM_HEALTH_URL:-http://127.0.0.1:4173/api/health/ready}"
 image_name="${AUREUM_IMAGE_NAME:-aureum-sales-crm}:${release_sha}"
@@ -15,15 +22,25 @@ backup_name="${container_name}.previous"
 migration_mode="${AUREUM_MIGRATION_MODE:-require-current}"
 manifest_sha="${AUREUM_RELEASE_MANIFEST_SHA256:-}"
 maintenance_ack="${AUREUM_MAINTENANCE_ACKNOWLEDGEMENT:-}"
+source_backfill_mode="${AUREUM_SOURCE_BACKFILL_MODE:-off}"
+source_release_sha="${AUREUM_SOURCE_BACKFILL_RELEASE_SHA:-}"
+source_manifest_path="${AUREUM_SOURCE_BACKFILL_MANIFEST_PATH:-}"
+source_manifest_sha="${AUREUM_SOURCE_BACKFILL_MANIFEST_SHA256:-}"
+source_plan_digest="${AUREUM_SOURCE_BACKFILL_PLAN_SHA256:-}"
+source_workspace="${AUREUM_SOURCE_BACKFILL_WORKSPACE_ID:-}"
+source_run_id="${AUREUM_DEPLOYMENT_RUN_ID:-}"
+host_node='/root/aureum-crm-tools/node'
 minimum_free_kb="${AUREUM_MIN_FREE_KB:-5242880}"
 runtime_env_file=''
 gate_env_file=''
 actual_manifest_file=''
 backup_result_file=''
+source_env_file=''
 built_image_id=''
 candidate_created=0
 cutover_armed=0
 current_stopped=0
+source_change_attempted=0
 
 for command_name in awk cat chmod cmp curl df docker find mktemp sha256sum sort xargs; do
   command -v "$command_name" >/dev/null 2>&1 || die "Required command is unavailable: ${command_name}"
@@ -42,7 +59,7 @@ remove_owned_candidate() {
 
 cleanup_files() {
   local path=''
-  for path in "$runtime_env_file" "$gate_env_file" "$actual_manifest_file" "$backup_result_file"; do [[ -z "$path" ]] || rm -f -- "$path"; done
+  for path in "$runtime_env_file" "$gate_env_file" "$actual_manifest_file" "$backup_result_file" "$source_env_file"; do [[ -z "$path" ]] || rm -f -- "$path"; done
 }
 
 cleanup_on_exit() {
@@ -77,7 +94,23 @@ rollback_on_exit() {
   local status=$?
   trap - EXIT
   set +e
-  if (( cutover_armed == 1 )); then rollback_release; fi
+  if (( cutover_armed == 1 )); then
+    if (( source_change_attempted == 1 )); then
+      # Migration 060 intentionally disables the old source-free API. Once a
+      # schema/backfill write may have happened, restarting the previous app
+      # is unsafe. Keep the CRM offline for an explicitly reviewed recovery.
+      local live_image=''
+      live_image="$(docker inspect -f '{{.Image}}' "$container_name" 2>/dev/null || true)"
+      if [[ -n "$built_image_id" && "$live_image" = "$built_image_id" ]]; then
+        if ! docker stop "$container_name" >/dev/null 2>&1; then
+          echo 'deploy-vps-release: could not stop the candidate; immediate operator action is required.' >&2
+        fi
+      fi
+      echo 'deploy-vps-release: source migration or backfill may have committed; automatic rollback was skipped. Verify CRM is stopped and recover manually.' >&2
+    else
+      rollback_release
+    fi
+  fi
   cleanup_files
   exit "$status"
 }
@@ -167,12 +200,16 @@ assert_supported_container_config() {
   assert_image_defaults "$candidate_name" "$built_image_id"
   current_host_config="$(docker inspect -f '{{json .HostConfig}}' "$container_name")"
   candidate_host_config="$(docker inspect -f '{{json .HostConfig}}' "$candidate_name")"
-  # Docker records the old container's default as null and CLI-created
-  # containers as false. Both leave the OOM killer enabled. Normalize only
-  # this exact default representation before comparing every other setting.
-  test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$container_name")" = null || die 'Unexpected live OOM-killer setting.'
-  test "$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$candidate_name")" = false || die 'Unexpected candidate OOM-killer setting.'
+  # Docker daemon versions/API and CLI may represent the same enabled OOM
+  # killer default as null or false in either old or candidate inspect. Never
+  # accept true (disabling the killer); normalize only these two defaults.
+  local old_oom='' new_oom=''
+  old_oom="$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$container_name")"
+  new_oom="$(docker inspect -f '{{json .HostConfig.OomKillDisable}}' "$candidate_name")"
+  [[ "$old_oom" = null || "$old_oom" = false ]] || die 'Unexpected live OOM-killer setting.'
+  [[ "$new_oom" = null || "$new_oom" = false ]] || die 'Unexpected candidate OOM-killer setting.'
   current_host_config="${current_host_config/\"OomKillDisable\":null/\"OomKillDisable\":false}"
+  candidate_host_config="${candidate_host_config/\"OomKillDisable\":null/\"OomKillDisable\":false}"
   test "$current_host_config" = "$candidate_host_config" || die 'Current HostConfig contains an unsupported security, resource, log, restart, mount, network, or runtime setting; candidate parity failed closed.'
   for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr; do
     current_value="$(container_config_value "$container_name" "$field")"
@@ -209,6 +246,30 @@ require_write_freeze_ack() {
   test "$maintenance_ack" = "$expected" || die "Pending migrations require AUREUM_MAINTENANCE_ACKNOWLEDGEMENT=${expected}."
 }
 
+validate_source_backfill() {
+  local uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  case "$source_backfill_mode" in off) return 0 ;; apply) ;; *) die 'Unsupported source backfill mode.' ;; esac
+  [[ "$migration_mode" = apply ]] || die 'Source backfill requires migration mode apply.'
+  [[ "$source_release_sha" = "$release_sha" ]] || die 'Source backfill approval is not bound to this release.'
+  [[ "$source_manifest_sha" =~ ^[0-9a-f]{64}$ && "$source_plan_digest" =~ ^[0-9a-f]{64}$ ]] || die 'Source manifest and reviewed plan hashes are required.'
+  [[ "$source_workspace" =~ $uuid_re && "$source_run_id" =~ ^[1-9][0-9]{0,19}$ ]] || die 'Source workspace and GitHub Actions run ID are required.'
+  [[ "$source_manifest_path" =~ ^/root/aureum-source-tag-backups/[a-zA-Z0-9._-]+\.json$ ]] || die 'Source manifest must be a protected file in the approved directory.'
+  command -v stat >/dev/null 2>&1 || die 'stat is required for source manifest validation.'
+  [[ ! -L "$source_manifest_path" && -f "$source_manifest_path" && -s "$source_manifest_path" ]] || die 'Source manifest must be a non-empty regular file.'
+  [[ "$(stat -c '%u:%a' /root/aureum-source-tag-backups)" = '0:700' && "$(stat -c '%u:%a' "$source_manifest_path")" = '0:600' ]] || die 'Source manifest and directory must be root-owned and private.'
+  [[ "$(sha256sum "$source_manifest_path" | awk '{print $1}')" = "$source_manifest_sha" ]] || die 'Source manifest checksum differs from the reviewed checksum.'
+  # The VPS need not have a global Node installation. Only the reviewed private
+  # official executable is used, after owner, mode, checksum and compatibility.
+  local node_hash=''
+  [[ ! -L /root/aureum-crm-tools && -d /root/aureum-crm-tools && "$(stat -c '%u:%a' /root/aureum-crm-tools)" = '0:700' ]] || die 'Private host Node directory is missing or unsafe.'
+  [[ ! -L "$host_node" && -f "$host_node" && "$(stat -c '%u:%a:%h' "$host_node")" = '0:500:1' ]] || die 'Private host Node executable is missing or unsafe.'
+  [[ ! -L "${host_node}.sha256" && -f "${host_node}.sha256" && "$(stat -c '%u:%a:%h' "${host_node}.sha256")" = '0:600:1' ]] || die 'Private host Node checksum file is missing or unsafe.'
+  node_hash="$(cat "${host_node}.sha256")"
+  [[ "$node_hash" = '6295488653f0d93b0a157841746fef7e72cc4328cfb60c4bbe0ca2668a836ffd' && "$(sha256sum "$host_node" | awk '{print $1}')" = "$node_hash" ]] || die 'Private host Node integrity check failed.'
+  [[ "$(env -i PATH=/usr/bin:/bin HOME=/root "$host_node" --version)" = 'v20.20.2' ]] || die 'Private host Node 20 runtime cannot execute safely.'
+  # Source coordinator itself establishes the real freeze. A string cannot prove it.
+}
+
 stop_current_for_change() {
   if (( current_stopped == 1 )); then return 0; fi
   cutover_armed=1
@@ -218,12 +279,16 @@ stop_current_for_change() {
 }
 
 validate_release_source
+validate_source_backfill
 docker info >/dev/null 2>&1 || die 'Docker daemon is not available to the deploy user.'
 preflight_disk_space 'before the image build'
 docker inspect "$container_name" >/dev/null 2>&1 || die "Existing container not found: ${container_name}"
 test "$(docker inspect -f '{{.State.Running}}' "$container_name")" = true || die 'Existing CRM container must be running before deployment.'
 ! docker inspect "$candidate_name" >/dev/null 2>&1 || die "Candidate container already exists: ${candidate_name}"
-require_free_rollback_slot
+# Source staging may archive a *verified stopped* previous image by exact ID
+# under this same lock. It never deletes it. Normal deploys retain the original
+# rollback-slot refusal until an operator separately reviews that container.
+if [[ "$source_backfill_mode" != apply ]]; then require_free_rollback_slot; fi
 current_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
 docker image inspect "$current_image_id" >/dev/null 2>&1 || die 'Existing container image is unavailable for configuration verification.'
 write_runtime_env_files
@@ -265,6 +330,22 @@ assert_supported_container_config "$current_image_id"
 
 if [[ "${AUREUM_PREFLIGHT_ONLY:-0}" = 1 ]]; then
   echo 'Candidate image and runtime configuration parity passed; live CRM was not changed.'
+  exit 0
+fi
+
+if [[ "$source_backfill_mode" = apply ]]; then
+  # The exact old-style candidate was created, compared and never started.
+  # Remove only our owned parity probe before the coordinator creates its
+  # separate private and final candidates. The original app has not stopped.
+  remove_owned_candidate
+  ! docker inspect "$candidate_name" >/dev/null 2>&1 || die 'Parity probe cleanup could not be verified.'
+  candidate_created=0
+  source_config="$("$host_node" "$release_dir/scripts/stage-source-maintenance-production.js" "$release_sha" "$built_image_id")" || die 'Source maintenance staging refused; no writes attempted.'
+  [[ "$source_config" =~ ^/root/aureum-crm-maintenance/release-[1-9][0-9]{0,19}-[a-f0-9]{12}/coordinator\.json$ ]] || die 'Invalid protected maintenance configuration path.'
+  # Coordinator alone owns recovery. Never arm this legacy rollback trap on
+  # the source path, since old code may be incompatible after WRITE_INTENT.
+  "$host_node" "$release_dir/scripts/source-maintenance-production.js" "$source_config" || die 'Source maintenance held or recovered; review durable journal before another release.'
+  echo 'Source maintenance completed using verified namespace freeze.'
   exit 0
 fi
 
@@ -320,7 +401,16 @@ backup_database() {
 }
 
 gate_status=0
-run_gate --status || gate_status=$?
+gate_output="$(run_gate --status)" || gate_status=$?
+printf '%s\n' "$gate_output"
+if [[ "$migration_mode" = apply && "$gate_status" = 3 ]]; then
+  # A release containing pending source migrations must not skip the backfill.
+  # Parse the gate's JSON inside the reviewed image, with no network access.
+  source_pending="$(printf '%s' "$gate_output" | docker run --rm -i --network none --entrypoint node "$image_name" -e 'let s=""; process.stdin.setEncoding("utf8"); process.stdin.on("data",x=>s+=x); process.stdin.on("end",()=>{try { const p=JSON.parse(s).pending; if (!Array.isArray(p)) throw Error(); process.stdout.write(p.some(x=>x==="059_society_source_tags.sql" || x==="060_lead_bank_source_assignment.sql") ? "yes" : "no"); } catch { process.exitCode=1; }});')" || die 'Could not inspect pending source migrations.'
+  if [[ "$source_pending" = yes && "$source_backfill_mode" != apply ]]; then
+    die 'Pending society source migrations require the reviewed source backfill.'
+  fi
+fi
 case "$migration_mode" in
   require-current)
     case "$gate_status" in
@@ -332,7 +422,20 @@ case "$migration_mode" in
     ;;
   apply)
     case "$gate_status" in
-      0) echo 'Database schema is current; no write freeze is needed for migration.' ;;
+      0)
+        if [[ "$source_backfill_mode" = apply ]]; then
+          backup_database "$image_name"
+          rm -f -- "$backup_result_file"
+          backup_result_file=''
+          # Source migration 060 is already present in this branch; the old
+          # application may not be compatible even if a later backup fails.
+          source_change_attempted=1
+          stop_current_for_change
+          backup_database
+        else
+          echo 'Database schema is current; no write freeze is needed for migration.'
+        fi
+        ;;
       3)
         # Rehearse the candidate against a fresh, consistent production dump
         # while the live container is still serving. A failure cannot cause
@@ -343,6 +446,7 @@ case "$migration_mode" in
         require_write_freeze_ack
         stop_current_for_change
         backup_database
+        if [[ "$source_backfill_mode" = apply ]]; then source_change_attempted=1; fi
         run_gate --apply || die 'Schema migration failed while writes were paused.'
         ;;
       4) die 'The database has no migration baseline. Deployment stopped before changing the running container.' ;;
