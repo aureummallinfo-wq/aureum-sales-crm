@@ -50,7 +50,7 @@ test('server and database layers keep the Meta Intake response fresh and fast', 
 test('Meta Intake exposes a server-backed duplicate-lead KPI card', () => {
   assert.match(runtime, /const duplicates = summary\.duplicateCount/);
   assert.match(runtime, /grid grid-4 meta-intake-kpis/);
-  assert.match(runtime, /kpi\('Duplicate leads', metricValue\(duplicates\), 'Existing CRM matches'/);
+  assert.match(runtime, /card\('duplicate', 'Duplicate leads', duplicates, 'CRM or Meta matches'/);
   assert.match(repository, /duplicate_count/);
   assert.match(repository, /m\.duplicate_status='Duplicate'/);
   assert.match(repository, /invalid_phone_count/);
