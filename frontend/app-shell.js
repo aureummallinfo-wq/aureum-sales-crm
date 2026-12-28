@@ -1188,6 +1188,7 @@ async function loadFollowups(force = false) {
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-followup-module-search], [data-followup-search]'); else render();
   try {
     const query = new Map([['page', String(paging.page)], ['pageSize', String(paging.pageSize)]]);
+    query.set('activeList', '1');
     const search = String(moduleState.search || '').trim().replace(/\s+/g, ' ');
     if (search) query.set('q', search);
     const effectiveDateFilter = moduleState.date;

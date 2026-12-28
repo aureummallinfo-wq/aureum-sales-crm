@@ -15,7 +15,7 @@ const followUpDates = require('../frontend/features/follow-ups/utils/followup-ov
 const { followUpDateBucket } = require('./followup-date-buckets');
 const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-search');
 const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
-const { notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
+const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
 const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, canonicalTemperature, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
 const { FollowUpDomainError, createFollowUpDomainError, classifyFollowUpError, hashFollowUpCommandRequest, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('./followup-command-reliability');
@@ -3430,7 +3430,9 @@ async function handle(req, res) {
       const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
       const temperature = canonicalTemperature(rawTemperature);
       if (rawTemperature && !temperature) { json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' }); return; }
-      const authorized = uniqueFollowUps(followUps.filter(item => canViewFollowUp(user,item) && (!url.pathname.endsWith('/my') || item.assigned_agent_id === user.id)));
+      const activeList = url.searchParams.get('activeList') === '1';
+      const listStatus = item => activeList ? activeFollowUpStatus(item) : displayStatus(item);
+      const authorized = uniqueFollowUps(followUps.filter(item => (!activeList || !['Completed','Cancelled'].includes(item.lifecycle_status || item.status)) && canViewFollowUp(user,item) && (!url.pathname.endsWith('/my') || item.assigned_agent_id === user.id)));
       let data = [...authorized];
       const status = url.searchParams.get('status') || '';
       const type = url.searchParams.get('type');
@@ -3455,7 +3457,7 @@ async function handle(req, res) {
       const requestedSortKey = url.searchParams.get('sortKey') || 'dueDate';
       const sortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(requestedSortKey) ? requestedSortKey : 'dueDate';
       const sortDirection = url.searchParams.get('sortDirection') === 'desc' ? 'desc' : 'asc';
-      if (status) data = data.filter(item => displayStatus(item) === status);
+      if (status) data = data.filter(item => listStatus(item) === status);
       if (agentId) data = data.filter(item => String(item.assigned_agent_id || '') === String(agentId));
       if (type) data = data.filter(item => item.follow_up_type === type);
       if (taskType) data = data.filter(item => canonicalTaskType(item.task_type || item.follow_up_type) === taskType);
@@ -3497,7 +3499,7 @@ async function handle(req, res) {
       const statusOrder = { Overdue: 0, Pending: 1, Contacted: 2, Rescheduled: 3, Missed: 4, Completed: 5, Cancelled: 6 };
       const comparable = item => {
         if (sortKey === 'lastActivityDate') return Date.parse(item.last_activity_at || item.updated_at || '') || 0;
-        if (sortKey === 'status') return statusOrder[displayStatus(item)] ?? 99;
+        if (sortKey === 'status') return statusOrder[listStatus(item)] ?? 99;
         if (sortKey === 'assignedAgent') return String(item.assigned_agent || '').toLowerCase();
         if (sortKey === 'name') return String(item.customer_name || item.lead_name || '').toLowerCase();
         return `${item.due_date || ''}T${item.due_time || ''}`;
@@ -3529,7 +3531,7 @@ async function handle(req, res) {
         priorities: facetList(counts(item => item.priority || '')),
         temperatures: facetList(counts(memoryFollowUpTemperature), value => value.split('_').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ')),
         leadStatuses: facetList(counts(item => statusTags.normalize(followUpContact(item).customer_status || followUpLead(item).status || item.lead_status))),
-        statuses: facetList(counts(item => displayStatus(item))),
+        statuses: facetList(counts(listStatus)),
         taskGroups: facetList(counts(legacyTaskGroups)),
         recentTaskTypes: facetList(counts(recordedType)),
         nextTaskTypes: facetList(counts(nextPendingType))
@@ -3541,7 +3543,7 @@ async function handle(req, res) {
       meta.summary = summary;
       meta.facets = facets;
       meta.filters = { cities: facets.cities.map(item => item.value), clientTypes: facets.clientTypes.map(item => item.value) };
-      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: pageRows.map(item => ({ ...followUpView(item), recorded_task_type: recordedType(item), pending_task_type: nextPendingType(item) })), meta });
+      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: pageRows.map(item => ({ ...followUpView(item), ...(activeList ? { status: activeFollowUpStatus(item) } : {}), recorded_task_type: recordedType(item), pending_task_type: nextPendingType(item) })), meta });
     }
     return;
   }

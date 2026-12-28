@@ -169,6 +169,10 @@ test('memory task type filters distinguish recorded events from pending reminder
     next: { task_type: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Sent', notes: 'Pending message.', due_date: '2099-12-21', due_time: '14:30' }
   });
   assert.equal(saved.response.status, 200, saved.text);
+  const active = await list('activeList=1&status=Contacted');
+  assert.equal(active.meta.total, 1);
+  assert.equal(active.data[0].status, 'Contacted');
+  assert.equal((await list('activeList=1&status=Rescheduled')).meta.total, 0);
   const matched = await list('recentTaskType=Call&nextTaskType=Message');
   assert.deepEqual(matched.data.map(row => [row.id, row.recorded_task_type, row.pending_task_type]), [[id, 'Call', 'Message']]);
   assert.equal(matched.meta.summary.all, 1);
@@ -186,4 +190,5 @@ test('memory task type filters distinguish recorded events from pending reminder
   assert.equal(completed.response.status, 200, completed.text);
   assert.equal((await list('nextTaskType=Message')).meta.total, 0);
   assert.equal((await list('recentTaskType=Call')).meta.total, 1);
+  assert.equal((await list('activeList=1')).meta.total, 0, 'completed tasks remain available through history');
 });
