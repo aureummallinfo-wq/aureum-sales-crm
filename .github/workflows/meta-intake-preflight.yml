@@ -1,0 +1,38 @@
+name: CRM release read-only preflight
+on:
+  push:
+    branches:
+      - codex/meta-intake-preflight-20261228
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - name: Inspect CRM readiness and rollback container
+        shell: bash
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$VPS_SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
+          ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" '
+            set -eu
+            for name in aureum-sales-crm aureum-sales-crm.previous; do
+              if docker inspect "$name" >/dev/null 2>&1; then
+                docker inspect -f "{{.Name}} status={{.State.Status}} image={{.Image}}" "$name"
+              else
+                printf "%s absent\n" "$name"
+              fi
+            done
+            if curl -fsS --max-time 5 http://127.0.0.1:4173/api/health/ready >/dev/null; then echo "CRM readiness: healthy"; else echo "CRM readiness: failed"; exit 1; fi
+            df -h /opt/aureum-sales-crm | tail -1
+          '
