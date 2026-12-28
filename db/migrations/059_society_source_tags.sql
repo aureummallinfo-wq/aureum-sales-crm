@@ -16,6 +16,14 @@ CREATE TABLE IF NOT EXISTS crm.society_source_tags (
   CONSTRAINT society_source_tags_dataset_identity UNIQUE(workspace_id, id, dataset_key)
 );
 
+-- Existing batches remain unclassified until their source has been verified.
+-- A batch source is the canonical value used by all of its classifications.
+ALTER TABLE crm.lead_bank_import_batches
+  ADD COLUMN IF NOT EXISTS source_dataset_key text
+  CHECK (source_dataset_key IN ('sui_gas_register', 'btl_lahore_register'));
+CREATE UNIQUE INDEX IF NOT EXISTS uq_lead_bank_batch_source_identity
+  ON crm.lead_bank_import_batches(workspace_id, id, source_dataset_key);
+
 -- Composite references prohibit associations across workspaces or import batches.
 CREATE UNIQUE INDEX IF NOT EXISTS uq_lead_bank_record_source_identity
   ON crm.lead_bank_records(workspace_id, id, import_batch_id);
@@ -35,6 +43,8 @@ CREATE TABLE IF NOT EXISTS crm.lead_bank_source_classifications (
   PRIMARY KEY(workspace_id, lead_bank_record_id),
   FOREIGN KEY(workspace_id, lead_bank_record_id, import_batch_id)
     REFERENCES crm.lead_bank_records(workspace_id, id, import_batch_id) ON DELETE RESTRICT,
+  FOREIGN KEY(workspace_id, import_batch_id, dataset_key)
+    REFERENCES crm.lead_bank_import_batches(workspace_id, id, source_dataset_key) ON DELETE RESTRICT,
   FOREIGN KEY(workspace_id, source_tag_id, dataset_key)
     REFERENCES crm.society_source_tags(workspace_id, id, dataset_key) ON DELETE RESTRICT,
   FOREIGN KEY(workspace_id, classified_by)

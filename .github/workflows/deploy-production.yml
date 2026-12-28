@@ -73,6 +73,12 @@ jobs:
           # deployments still refuse to run if a migration is pending.
           MIGRATION_MODE: ${{ contains(github.event.head_commit.message, '[migrate-vps]') && 'apply' || 'require-current' }}
           MAINTENANCE_ACKNOWLEDGEMENT: ${{ vars.AUREUM_MAINTENANCE_ACKNOWLEDGEMENT }}
+          SOURCE_BACKFILL_MODE: ${{ contains(github.event.head_commit.message, '[source-backfill-vps]') && 'apply' || 'off' }}
+          SOURCE_RELEASE_SHA: ${{ vars.AUREUM_SOURCE_BACKFILL_RELEASE_SHA }}
+          SOURCE_MANIFEST_PATH: ${{ vars.AUREUM_SOURCE_BACKFILL_MANIFEST_PATH }}
+          SOURCE_MANIFEST_SHA: ${{ vars.AUREUM_SOURCE_BACKFILL_MANIFEST_SHA256 }}
+          SOURCE_PLAN_SHA: ${{ vars.AUREUM_SOURCE_BACKFILL_PLAN_SHA256 }}
+          SOURCE_WORKSPACE: ${{ vars.AUREUM_SOURCE_BACKFILL_WORKSPACE_ID }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
           VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
         shell: bash
@@ -88,6 +94,14 @@ jobs:
               echo "Protected production variable AUREUM_MAINTENANCE_ACKNOWLEDGEMENT must equal ${expected_ack} for a migration release."
               exit 1
             }
+          fi
+          if [[ "$SOURCE_BACKFILL_MODE" = apply ]]; then
+            test "$MIGRATION_MODE" = apply || { echo 'Source backfill requires [migrate-vps].'; exit 1; }
+            test "$SOURCE_RELEASE_SHA" = "$GITHUB_SHA" || { echo 'Source backfill is not approved for this release.'; exit 1; }
+            [[ "$SOURCE_MANIFEST_PATH" =~ ^/root/aureum-source-tag-backups/[a-zA-Z0-9._-]+\.json$ ]] || { echo 'Invalid protected source manifest path.'; exit 1; }
+            [[ "$SOURCE_MANIFEST_SHA" =~ ^[0-9a-f]{64}$ && "$SOURCE_PLAN_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid source review digest.'; exit 1; }
+            uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+            [[ "$SOURCE_WORKSPACE" =~ $uuid_re && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || { echo 'Invalid workspace or deployment run identity.'; exit 1; }
           fi
 
       - name: Configure SSH
@@ -130,17 +144,42 @@ jobs:
             | ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes "$VPS_USER@$VPS_HOST" \
                 "set -eu; test ! -e '$release_dir'; test ! -e '$stage_dir'; cleanup() { chmod -R u+w '$stage_dir' 2>/dev/null || true; rm -rf -- '$stage_dir'; }; trap cleanup EXIT; install -d '$stage_dir'; tar -xzf - -C '$stage_dir'; chmod -R a-w '$stage_dir'; mv '$stage_dir' '$release_dir'; trap - EXIT"
 
-      - name: Build and switch the VPS container
+      - name: Preflight the source-tag release
+        if: ${{ contains(github.event.head_commit.message, '[source-backfill-vps]') }}
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
-          MIGRATION_MODE: ${{ contains(github.event.head_commit.message, '[migrate-vps]') && 'apply' || 'require-current' }}
-          MAINTENANCE_ACKNOWLEDGEMENT: ${{ vars.AUREUM_MAINTENANCE_ACKNOWLEDGEMENT }}
           RELEASE_MANIFEST_SHA256: ${{ env.RELEASE_MANIFEST_SHA256 }}
         shell: bash
         run: |
           set -euo pipefail
           release_dir="/opt/aureum-sales-crm/releases/${GITHUB_SHA}"
           ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes "$VPS_USER@$VPS_HOST" \
-            "AUREUM_MIGRATION_MODE='$MIGRATION_MODE' AUREUM_MAINTENANCE_ACKNOWLEDGEMENT='$MAINTENANCE_ACKNOWLEDGEMENT' AUREUM_RELEASE_MANIFEST_SHA256='$RELEASE_MANIFEST_SHA256' bash '$release_dir/scripts/deploy-vps-release.sh' '$release_dir' '${GITHUB_SHA}'"
+            "AUREUM_PREFLIGHT_ONLY=1 AUREUM_RELEASE_MANIFEST_SHA256='$RELEASE_MANIFEST_SHA256' bash '$release_dir/scripts/deploy-vps-release.sh' '$release_dir' '${GITHUB_SHA}'"
+
+      - name: Build and switch the VPS container
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          MIGRATION_MODE: ${{ contains(github.event.head_commit.message, '[migrate-vps]') && 'apply' || 'require-current' }}
+          MAINTENANCE_ACKNOWLEDGEMENT: ${{ vars.AUREUM_MAINTENANCE_ACKNOWLEDGEMENT }}
+          SOURCE_BACKFILL_MODE: ${{ contains(github.event.head_commit.message, '[source-backfill-vps]') && 'apply' || 'off' }}
+          SOURCE_RELEASE_SHA: ${{ vars.AUREUM_SOURCE_BACKFILL_RELEASE_SHA }}
+          SOURCE_MANIFEST_PATH: ${{ vars.AUREUM_SOURCE_BACKFILL_MANIFEST_PATH }}
+          SOURCE_MANIFEST_SHA: ${{ vars.AUREUM_SOURCE_BACKFILL_MANIFEST_SHA256 }}
+          SOURCE_PLAN_SHA: ${{ vars.AUREUM_SOURCE_BACKFILL_PLAN_SHA256 }}
+          SOURCE_WORKSPACE: ${{ vars.AUREUM_SOURCE_BACKFILL_WORKSPACE_ID }}
+          RELEASE_MANIFEST_SHA256: ${{ env.RELEASE_MANIFEST_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release_dir="/opt/aureum-sales-crm/releases/${GITHUB_SHA}"
+          if [[ "$SOURCE_BACKFILL_MODE" = apply ]]; then
+            # The previous validation step constrains every value interpolated here.
+            ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes "$VPS_USER@$VPS_HOST" \
+              "AUREUM_MIGRATION_MODE='$MIGRATION_MODE' AUREUM_MAINTENANCE_ACKNOWLEDGEMENT='$MAINTENANCE_ACKNOWLEDGEMENT' AUREUM_RELEASE_MANIFEST_SHA256='$RELEASE_MANIFEST_SHA256' AUREUM_SOURCE_BACKFILL_MODE='$SOURCE_BACKFILL_MODE' AUREUM_SOURCE_BACKFILL_RELEASE_SHA='$SOURCE_RELEASE_SHA' AUREUM_SOURCE_BACKFILL_MANIFEST_PATH='$SOURCE_MANIFEST_PATH' AUREUM_SOURCE_BACKFILL_MANIFEST_SHA256='$SOURCE_MANIFEST_SHA' AUREUM_SOURCE_BACKFILL_PLAN_SHA256='$SOURCE_PLAN_SHA' AUREUM_SOURCE_BACKFILL_WORKSPACE_ID='$SOURCE_WORKSPACE' AUREUM_DEPLOYMENT_RUN_ID='$GITHUB_RUN_ID' bash '$release_dir/scripts/deploy-vps-release.sh' '$release_dir' '${GITHUB_SHA}'"
+          else
+            ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes "$VPS_USER@$VPS_HOST" \
+              "AUREUM_MIGRATION_MODE='$MIGRATION_MODE' AUREUM_MAINTENANCE_ACKNOWLEDGEMENT='$MAINTENANCE_ACKNOWLEDGEMENT' AUREUM_RELEASE_MANIFEST_SHA256='$RELEASE_MANIFEST_SHA256' bash '$release_dir/scripts/deploy-vps-release.sh' '$release_dir' '${GITHUB_SHA}'"
+          fi
 

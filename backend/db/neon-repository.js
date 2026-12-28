@@ -285,10 +285,10 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
 
   async function findUserByIdentifier(workspace, identifier) {
     const rows = await sql.query(`SELECT u.id, u.legacy_id, u.workspace_id, u.email, u.full_name, u.phone, u.password_hash,
-      u.role_key AS role, t.legacy_id AS team_id, u.status, u.screen_access, u.must_change_password, u.last_login_at, u.last_activity_at,
+      u.role_key AS role, coalesce(nullif(t.legacy_id,''),t.id::text) AS team_id, u.status, u.screen_access, u.must_change_password, u.last_login_at, u.last_activity_at,
       presence.preference_value->>'status' AS presence_status, presence.preference_value->>'mode' AS presence_mode,
       u.created_at, u.updated_at, invite.status AS invite_status, invite.expires_at AS temporary_password_expires_at,
-      invite.created_at AS access_email_sent_at FROM crm.users u LEFT JOIN crm.teams t ON t.id = u.team_id
+      invite.created_at AS access_email_sent_at FROM crm.users u LEFT JOIN crm.teams t ON t.id = u.team_id AND t.workspace_id = u.workspace_id
       LEFT JOIN LATERAL (SELECT status, expires_at, created_at FROM crm.user_invites WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) invite ON true
       LEFT JOIN LATERAL (SELECT preference_value FROM crm.user_preferences WHERE user_id = u.id AND preference_key = 'presence_status' LIMIT 1) presence ON true
       WHERE u.workspace_id = $1 AND u.deleted_at IS NULL
@@ -300,10 +300,10 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
 
   async function findUser(workspace, identifier) {
     const rows = await sql.query(`SELECT u.id, u.legacy_id, u.workspace_id, u.email, u.full_name, u.phone, u.password_hash,
-      u.role_key AS role, t.legacy_id AS team_id, u.status, u.screen_access, u.must_change_password, u.last_login_at, u.last_activity_at,
+      u.role_key AS role, coalesce(nullif(t.legacy_id,''),t.id::text) AS team_id, u.status, u.screen_access, u.must_change_password, u.last_login_at, u.last_activity_at,
       presence.preference_value->>'status' AS presence_status, presence.preference_value->>'mode' AS presence_mode,
       u.created_at, u.updated_at, invite.status AS invite_status, invite.expires_at AS temporary_password_expires_at,
-      invite.created_at AS access_email_sent_at FROM crm.users u LEFT JOIN crm.teams t ON t.id = u.team_id
+      invite.created_at AS access_email_sent_at FROM crm.users u LEFT JOIN crm.teams t ON t.id = u.team_id AND t.workspace_id = u.workspace_id
       LEFT JOIN LATERAL (SELECT status, expires_at, created_at FROM crm.user_invites WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) invite ON true
       LEFT JOIN LATERAL (SELECT preference_value FROM crm.user_preferences WHERE user_id = u.id AND preference_key = 'presence_status' LIMIT 1) presence ON true
       WHERE u.workspace_id = $1 AND u.deleted_at IS NULL AND (u.id::text = $2 OR u.legacy_id = $2) LIMIT 1`, [workspace, String(identifier || '')]);
@@ -312,13 +312,24 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
 
   async function resolveUserId(workspace, identifier) {
     if (!identifier) return null;
-    const rows = await sql.query('SELECT id FROM crm.users WHERE workspace_id = $1 AND (id::text = $2 OR legacy_id = $2) AND deleted_at IS NULL LIMIT 1', [workspace, String(identifier)]);
-    return rows[0]?.id || null;
+    const rows = await sql.query('SELECT id FROM crm.users WHERE workspace_id = $1 AND (id::text = $2 OR legacy_id = $2) AND deleted_at IS NULL LIMIT 2', [workspace, String(identifier)]);
+    return rows.length === 1 ? rows[0].id : null;
   }
 
   async function resolveTeamId(workspace, identifier) {
     if (!identifier) return null;
-    const rows = await sql.query('SELECT id FROM crm.teams WHERE workspace_id = $1 AND (id::text = $2 OR legacy_id = $2) LIMIT 1', [workspace, String(identifier)]);
+    const rows = await sql.query('SELECT id FROM crm.teams WHERE workspace_id = $1 AND (id::text = $2 OR legacy_id = $2) LIMIT 2', [workspace, String(identifier)]);
+    return rows.length === 1 ? rows[0].id : null;
+  }
+
+  // The session carries the authenticated user's exact database id. Do not
+  // reinterpret an ambiguous public/legacy identifier as a different actor.
+  async function resolveLeadBankActorId(workspace, actor) {
+    if (!actor?.id) return null;
+    if (!actor.db_id) return resolveUserId(workspace, actor.id);
+    const rows = await sql.query(`SELECT id FROM crm.users WHERE workspace_id=$1 AND id::text=$2
+      AND (id::text=$3 OR legacy_id=$3) AND deleted_at IS NULL LIMIT 1`,
+      [workspace,String(actor.db_id),String(actor.id)]);
     return rows[0]?.id || null;
   }
 
@@ -349,10 +360,10 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   async function findSession(token, workspace) {
     if (!workspace) return null;
     const rows = await sql.query(`SELECT s.id AS session_id, s.user_id, s.expires_at, u.id, u.legacy_id, u.workspace_id, u.email,
-      u.full_name, u.phone, u.password_hash, u.role_key AS role, t.legacy_id AS team_id, u.status, u.screen_access,
+      u.full_name, u.phone, u.password_hash, u.role_key AS role, coalesce(nullif(t.legacy_id,''),t.id::text) AS team_id, u.status, u.screen_access,
       u.must_change_password, u.last_login_at, u.last_activity_at, presence.preference_value->>'status' AS presence_status, presence.preference_value->>'mode' AS presence_mode, u.created_at, u.updated_at,
       invite.status AS invite_status, invite.expires_at AS temporary_password_expires_at,
-      invite.created_at AS access_email_sent_at FROM crm.sessions s JOIN crm.users u ON u.id = s.user_id LEFT JOIN crm.teams t ON t.id = u.team_id
+      invite.created_at AS access_email_sent_at FROM crm.sessions s JOIN crm.users u ON u.id = s.user_id LEFT JOIN crm.teams t ON t.id = u.team_id AND t.workspace_id = u.workspace_id
       LEFT JOIN LATERAL (SELECT status, expires_at, created_at FROM crm.user_invites WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) invite ON true
       LEFT JOIN LATERAL (SELECT preference_value FROM crm.user_preferences WHERE user_id = u.id AND preference_key = 'presence_status' LIMIT 1) presence ON true
       WHERE s.token_hash = $1 AND u.workspace_id = $2 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.deleted_at IS NULL LIMIT 1`, [hashToken(token), workspace]);
@@ -410,9 +421,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const params = [workspace]; const conditions = ['u.workspace_id = $1', 'u.deleted_at IS NULL'];
     if (isSalesManagerScopeRole(actor?.role)) { params.push(await resolveTeamId(workspace, actor.team_id)); conditions.push(`t.id = $${params.length}`); }
     const rows = await sql.query(`SELECT u.id, u.legacy_id, u.email, u.full_name, u.phone, u.role_key AS role, u.status, u.screen_access,
-      u.must_change_password, u.last_login_at, u.last_activity_at, presence.preference_value->>'status' AS presence_status, presence.preference_value->>'mode' AS presence_mode, u.created_at, u.updated_at, t.legacy_id AS team_id, t.name AS team_name,
+      u.must_change_password, u.last_login_at, u.last_activity_at, presence.preference_value->>'status' AS presence_status, presence.preference_value->>'mode' AS presence_mode, u.created_at, u.updated_at, coalesce(nullif(t.legacy_id,''),t.id::text) AS team_id, t.name AS team_name,
       invite.status AS invite_status, invite.expires_at AS temporary_password_expires_at,
-      invite.created_at AS access_email_sent_at FROM crm.users u LEFT JOIN crm.teams t ON t.id = u.team_id
+      invite.created_at AS access_email_sent_at FROM crm.users u LEFT JOIN crm.teams t ON t.id = u.team_id AND t.workspace_id = u.workspace_id
       LEFT JOIN LATERAL (SELECT status, expires_at, created_at FROM crm.user_invites WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) invite ON true
       LEFT JOIN LATERAL (SELECT preference_value FROM crm.user_preferences WHERE user_id = u.id AND preference_key = 'presence_status' LIMIT 1) presence ON true
       WHERE ${conditions.join(' AND ')} ORDER BY u.created_at ASC`, params);
@@ -3994,6 +4005,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const sourceSha256 = String(input.sourceSha256 || '').trim().toLowerCase();
     const sourceTagKey = input.sourceTagKey;
     if (!['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey)) throw new Error('LEAD_BANK_SOURCE_REQUIRED');
+    const sourceDatasetKey = sourceTagKey === 'sui_gas_housing_society' ? 'sui_gas_register' : 'btl_lahore_register';
     const preview = input.preview || {};
     if (!sourceName || !/^[0-9a-f]{64}$/.test(sourceSha256) || !Array.isArray(preview.rows)) {
       throw new Error('LEAD_BANK_IMPORT_INVALID');
@@ -4001,14 +4013,15 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
 
     return repositoryTransaction(async tx => {
       const existing = await tx.query(
-        `SELECT id,status,total_rows,ready_rows,review_rows,duplicate_rows,rejected_rows,created_at,published_at,metadata
+        `SELECT id,status,total_rows,ready_rows,review_rows,duplicate_rows,rejected_rows,created_at,published_at,metadata,source_dataset_key
            FROM crm.lead_bank_import_batches
           WHERE workspace_id=$1 AND source_sha256=$2
           LIMIT 1`,
         [workspace, sourceSha256],
       );
       if (existing[0]) {
-        if (existing[0].metadata?.source_tag_key !== sourceTagKey) throw new Error('LEAD_BANK_SOURCE_CONFLICT');
+        if (existing[0].source_dataset_key !== sourceDatasetKey ||
+            (existing[0].metadata?.source_tag_key && existing[0].metadata.source_tag_key !== sourceTagKey)) throw new Error('LEAD_BANK_SOURCE_CONFLICT');
         return { ...existing[0], alreadyExisting: true };
       }
 
@@ -4020,10 +4033,10 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
 
       const batchRows = await tx.query(
         `INSERT INTO crm.lead_bank_import_batches
-           (workspace_id,source_name,source_sha256,created_by,metadata)
-         VALUES ($1,$2,$3,$4,$5::jsonb)
+           (workspace_id,source_name,source_sha256,created_by,metadata,source_dataset_key)
+         VALUES ($1,$2,$3,$4,$5::jsonb,$6)
          RETURNING id,status,created_at`,
-        [workspace, sourceName, sourceSha256, actorId, JSON.stringify({ sheet_name: input.sheetName || null, header_row: input.headerRow || null, source_tag_key: sourceTagKey })],
+        [workspace, sourceName, sourceSha256, actorId, JSON.stringify({ sheet_name: input.sheetName || null, header_row: input.headerRow || null, source_tag_key: sourceTagKey }), sourceDatasetKey],
       );
       const batch = batchRows[0];
       const counts = { total: preview.rows.length, ready: 0, review: 0, duplicate: 0, rejected: 0 };
@@ -4061,7 +4074,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         const recordId = inserted[0].id;
         await tx.query(`INSERT INTO crm.lead_bank_source_classifications(workspace_id,lead_bank_record_id,import_batch_id,source_tag_id,dataset_key,source_category,mapping_version,classified_by)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspace,recordId,batch.id,sourceTag[0].id,
-          sourceTagKey === 'sui_gas_housing_society' ? 'sui_gas_register' : 'btl_lahore_register',row.societyArea || null,'aureum-dataset-source-2026-12-28-v2',actorId]);
+          sourceDatasetKey,row.societyArea || null,'aureum-dataset-source-2026-12-28-v2',actorId]);
         counts[effectiveQaStatus] = (counts[effectiveQaStatus] || 0) + 1;
         for (const phone of row.phones || []) {
           if (phone.rawNumber === '') continue;
@@ -4098,8 +4111,17 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     });
   }
 
-  async function listSocietySourceSummary(workspace) {
-    return require('./society-source-summary').getSocietySourceSummary(sql, workspace);
+  async function listSocietySourceSummary(workspace, actor) {
+    const actorId = await resolveLeadBankActorId(workspace, actor);
+    if (!actorId) throw new Error('SOURCE_SUMMARY_FORBIDDEN');
+    const rows = await sql.query(`SELECT role_key,team_id FROM crm.users
+      WHERE workspace_id=$1 AND id=$2 AND status='active' AND deleted_at IS NULL`, [workspace,actorId]);
+    const current = rows[0];
+    if (!current || current.role_key !== actor.role || !['super_admin','sales_manager'].includes(current.role_key)
+        || (current.role_key === 'sales_manager' && !current.team_id)) throw new Error('SOURCE_SUMMARY_FORBIDDEN');
+    return require('./society-source-summary').getSocietySourceSummary(sql, workspace, {
+      isManager: current.role_key === 'sales_manager', managerTeamId: current.team_id
+    });
   }
 
   async function listLeadBankImportBatches(workspace) {
@@ -4241,7 +4263,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   }
 
   async function assignLeadBankCount(workspace, actor, input = {}) {
-    const actorId = await resolveUserId(workspace, actor?.id);
+    const actorId = await resolveLeadBankActorId(workspace, actor);
     const targetAgentId = await resolveUserId(workspace, input.targetAgentId || input.target_agent_id);
     const count = Number(input.count);
     const sourceTagKey = input.sourceTagKey;

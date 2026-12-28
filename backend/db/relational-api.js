@@ -515,6 +515,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
 
   async function handle(req, res, url, user) {
     const pathname = url.pathname;
+    const authenticatedRole = user?.role;
     if (pathname === '/api/chat' || pathname.startsWith('/api/chat/')) return json(res, 410, { error: 'Team Communication has been removed from this CRM.' });
     // Project Managers use the same operational data contract as Sales
     // Managers: team-scoped leads, customers, follow-ups, Meta intake, and
@@ -642,10 +643,16 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (pathname === '/api/lead-bank/source-tags/summary' && req.method === 'GET') {
-      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (authenticatedRole === 'project_manager') return deny(res);
+      if (!strictRole(user, ['super_admin', 'sales_manager'], res, 'lead-bank')) return true;
       if (typeof repository.listSocietySourceSummary !== 'function') return json(res, 503, { error: 'Source tag reporting is unavailable.' });
-      const data = await repository.listSocietySourceSummary(workspaceId);
-      return json(res, 200, { data });
+      try {
+        const data = await repository.listSocietySourceSummary(workspaceId, user);
+        return json(res, 200, { data });
+      } catch (error) {
+        if (/SOURCE_SUMMARY_FORBIDDEN/.test(error.message || '')) return json(res, 403, { code: 'SOURCE_SUMMARY_FORBIDDEN', error: 'Source counts are unavailable for your account.' });
+        throw error;
+      }
     }
 
     if (pathname === '/api/lead-bank/import-batches' && req.method === 'GET') {
@@ -744,7 +751,8 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (pathname === '/api/lead-bank/assign-count' && req.method === 'POST') {
-      if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
+      if (authenticatedRole === 'project_manager') return deny(res);
+      if (!strictRole(user, ['super_admin', 'sales_manager'], res, 'lead-bank')) return true;
       if (typeof repository.assignLeadBankCount !== 'function') return json(res, 503, { error: 'Lead Bank count assignment is unavailable.' });
       const body = await readBody(req);
       const targetAgentId = safeText(body.target_agent_id || body.targetAgentId || body.agent_id || body.agentId, 120);
@@ -764,6 +772,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       } catch (error) {
         const message = String(error.message || '');
         if (/INSUFFICIENT_SAFE_INVENTORY/.test(message)) return json(res, 409, { code: 'LEAD_BANK_INSUFFICIENT_SAFE_INVENTORY', error: 'There are not enough safe Lead Bank members available for that count.' });
+        if (/SOURCE_MISMATCH/.test(message)) return json(res, 409, { code: 'LEAD_BANK_SOURCE_MISMATCH', error: 'A selected record no longer matches the requested source; no partial allocation was kept.' });
         if (/EXISTING_CRM_LEAD/.test(message)) return json(res, 409, { code: 'DUPLICATE_CONTACT', error: 'At least one selected member already exists in the active CRM; no partial allocation was kept.' });
         if (/ASSIGNMENT_LOCK_CONFLICT/.test(message)) return json(res, 409, { code: 'LEAD_BANK_ASSIGNMENT_LOCK_CONFLICT', error: 'Inventory changed while assigning. No partial allocation was kept; try the same count again.' });
         if (/IDEMPOTENCY_CONFLICT/.test(message)) return json(res, 409, { code: 'LEAD_BANK_IDEMPOTENCY_CONFLICT', error: 'That assignment request key was already used with different values.' });

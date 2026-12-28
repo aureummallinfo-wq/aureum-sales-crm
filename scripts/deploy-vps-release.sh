@@ -15,15 +15,24 @@ backup_name="${container_name}.previous"
 migration_mode="${AUREUM_MIGRATION_MODE:-require-current}"
 manifest_sha="${AUREUM_RELEASE_MANIFEST_SHA256:-}"
 maintenance_ack="${AUREUM_MAINTENANCE_ACKNOWLEDGEMENT:-}"
+source_backfill_mode="${AUREUM_SOURCE_BACKFILL_MODE:-off}"
+source_release_sha="${AUREUM_SOURCE_BACKFILL_RELEASE_SHA:-}"
+source_manifest_path="${AUREUM_SOURCE_BACKFILL_MANIFEST_PATH:-}"
+source_manifest_sha="${AUREUM_SOURCE_BACKFILL_MANIFEST_SHA256:-}"
+source_plan_digest="${AUREUM_SOURCE_BACKFILL_PLAN_SHA256:-}"
+source_workspace="${AUREUM_SOURCE_BACKFILL_WORKSPACE_ID:-}"
+source_run_id="${AUREUM_DEPLOYMENT_RUN_ID:-}"
 minimum_free_kb="${AUREUM_MIN_FREE_KB:-5242880}"
 runtime_env_file=''
 gate_env_file=''
 actual_manifest_file=''
 backup_result_file=''
+source_env_file=''
 built_image_id=''
 candidate_created=0
 cutover_armed=0
 current_stopped=0
+source_change_attempted=0
 
 for command_name in awk cat chmod cmp curl df docker find mktemp sha256sum sort xargs; do
   command -v "$command_name" >/dev/null 2>&1 || die "Required command is unavailable: ${command_name}"
@@ -42,7 +51,7 @@ remove_owned_candidate() {
 
 cleanup_files() {
   local path=''
-  for path in "$runtime_env_file" "$gate_env_file" "$actual_manifest_file" "$backup_result_file"; do [[ -z "$path" ]] || rm -f -- "$path"; done
+  for path in "$runtime_env_file" "$gate_env_file" "$actual_manifest_file" "$backup_result_file" "$source_env_file"; do [[ -z "$path" ]] || rm -f -- "$path"; done
 }
 
 cleanup_on_exit() {
@@ -77,7 +86,23 @@ rollback_on_exit() {
   local status=$?
   trap - EXIT
   set +e
-  if (( cutover_armed == 1 )); then rollback_release; fi
+  if (( cutover_armed == 1 )); then
+    if (( source_change_attempted == 1 )); then
+      # Migration 060 intentionally disables the old source-free API. Once a
+      # schema/backfill write may have happened, restarting the previous app
+      # is unsafe. Keep the CRM offline for an explicitly reviewed recovery.
+      local live_image=''
+      live_image="$(docker inspect -f '{{.Image}}' "$container_name" 2>/dev/null || true)"
+      if [[ -n "$built_image_id" && "$live_image" = "$built_image_id" ]]; then
+        if ! docker stop "$container_name" >/dev/null 2>&1; then
+          echo 'deploy-vps-release: could not stop the candidate; immediate operator action is required.' >&2
+        fi
+      fi
+      echo 'deploy-vps-release: source migration or backfill may have committed; automatic rollback was skipped. Verify CRM is stopped and recover manually.' >&2
+    else
+      rollback_release
+    fi
+  fi
   cleanup_files
   exit "$status"
 }
@@ -209,6 +234,37 @@ require_write_freeze_ack() {
   test "$maintenance_ack" = "$expected" || die "Pending migrations require AUREUM_MAINTENANCE_ACKNOWLEDGEMENT=${expected}."
 }
 
+validate_source_backfill() {
+  local uuid_re='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+  case "$source_backfill_mode" in off) return 0 ;; apply) ;; *) die 'Unsupported source backfill mode.' ;; esac
+  [[ "$migration_mode" = apply ]] || die 'Source backfill requires migration mode apply.'
+  [[ "$source_release_sha" = "$release_sha" ]] || die 'Source backfill approval is not bound to this release.'
+  [[ "$source_manifest_sha" =~ ^[0-9a-f]{64}$ && "$source_plan_digest" =~ ^[0-9a-f]{64}$ ]] || die 'Source manifest and reviewed plan hashes are required.'
+  [[ "$source_workspace" =~ $uuid_re && "$source_run_id" =~ ^[1-9][0-9]{0,19}$ ]] || die 'Source workspace and GitHub Actions run ID are required.'
+  [[ "$source_manifest_path" =~ ^/root/aureum-source-tag-backups/[a-zA-Z0-9._-]+\.json$ ]] || die 'Source manifest must be a protected file in the approved directory.'
+  command -v stat >/dev/null 2>&1 || die 'stat is required for source manifest validation.'
+  [[ ! -L "$source_manifest_path" && -f "$source_manifest_path" && -s "$source_manifest_path" ]] || die 'Source manifest must be a non-empty regular file.'
+  [[ "$(stat -c '%u:%a' /root/aureum-source-tag-backups)" = '0:700' && "$(stat -c '%u:%a' "$source_manifest_path")" = '0:600' ]] || die 'Source manifest and directory must be root-owned and private.'
+  [[ "$(sha256sum "$source_manifest_path" | awk '{print $1}')" = "$source_manifest_sha" ]] || die 'Source manifest checksum differs from the reviewed checksum.'
+  require_write_freeze_ack
+}
+
+run_source_backfill() {
+  # Use only the existing database connection, in a mode-0600 temporary file.
+  # Prefer the direct connection for table locks and serializable transactions.
+  source_env_file="$(mktemp)"
+  chmod 600 "$source_env_file"
+  awk 'BEGIN { FS="=" } /^DATABASE_URL_UNPOOLED=./ { sub(/^DATABASE_URL_UNPOOLED=/,"DATABASE_URL="); print; found=1; exit } END { if (!found) exit 1 }' "$gate_env_file" > "$source_env_file" ||
+    awk '/^DATABASE_URL=./ { print; found=1; exit } END { if (!found) exit 1 }' "$gate_env_file" > "$source_env_file" || die 'No database connection is available for source backfill.'
+  [[ "$(sha256sum "$source_manifest_path" | awk '{print $1}')" = "$source_manifest_sha" ]] || die 'Source manifest changed before backfill.'
+  source_change_attempted=1
+  docker run --rm --network host --env-file "$source_env_file" \
+    -e AUREUM_DEPLOYMENT_SYSTEM=github-actions -e "AUREUM_RELEASE_SHA=${release_sha}" -e "AUREUM_DEPLOYMENT_RUN_ID=${source_run_id}" \
+    --mount "type=bind,source=${source_manifest_path},target=/run/aureum-source-manifest.json,readonly" \
+    "$image_name" node scripts/society-source-backfill.js "$source_workspace" \
+    /run/aureum-source-manifest.json "$source_plan_digest" --system --apply || die 'Source backfill failed; candidate was not promoted.'
+}
+
 stop_current_for_change() {
   if (( current_stopped == 1 )); then return 0; fi
   cutover_armed=1
@@ -218,6 +274,7 @@ stop_current_for_change() {
 }
 
 validate_release_source
+validate_source_backfill
 docker info >/dev/null 2>&1 || die 'Docker daemon is not available to the deploy user.'
 preflight_disk_space 'before the image build'
 docker inspect "$container_name" >/dev/null 2>&1 || die "Existing container not found: ${container_name}"
@@ -320,7 +377,16 @@ backup_database() {
 }
 
 gate_status=0
-run_gate --status || gate_status=$?
+gate_output="$(run_gate --status)" || gate_status=$?
+printf '%s\n' "$gate_output"
+if [[ "$migration_mode" = apply && "$gate_status" = 3 ]]; then
+  # A release containing pending source migrations must not skip the backfill.
+  # Parse the gate's JSON inside the reviewed image, with no network access.
+  source_pending="$(printf '%s' "$gate_output" | docker run --rm -i --network none --entrypoint node "$image_name" -e 'let s=""; process.stdin.setEncoding("utf8"); process.stdin.on("data",x=>s+=x); process.stdin.on("end",()=>{try { const p=JSON.parse(s).pending; if (!Array.isArray(p)) throw Error(); process.stdout.write(p.some(x=>x==="059_society_source_tags.sql" || x==="060_lead_bank_source_assignment.sql") ? "yes" : "no"); } catch { process.exitCode=1; }});')" || die 'Could not inspect pending source migrations.'
+  if [[ "$source_pending" = yes && "$source_backfill_mode" != apply ]]; then
+    die 'Pending society source migrations require the reviewed source backfill.'
+  fi
+fi
 case "$migration_mode" in
   require-current)
     case "$gate_status" in
@@ -332,7 +398,20 @@ case "$migration_mode" in
     ;;
   apply)
     case "$gate_status" in
-      0) echo 'Database schema is current; no write freeze is needed for migration.' ;;
+      0)
+        if [[ "$source_backfill_mode" = apply ]]; then
+          backup_database "$image_name"
+          rm -f -- "$backup_result_file"
+          backup_result_file=''
+          # Source migration 060 is already present in this branch; the old
+          # application may not be compatible even if a later backup fails.
+          source_change_attempted=1
+          stop_current_for_change
+          backup_database
+        else
+          echo 'Database schema is current; no write freeze is needed for migration.'
+        fi
+        ;;
       3)
         # Rehearse the candidate against a fresh, consistent production dump
         # while the live container is still serving. A failure cannot cause
@@ -343,6 +422,7 @@ case "$migration_mode" in
         require_write_freeze_ack
         stop_current_for_change
         backup_database
+        if [[ "$source_backfill_mode" = apply ]]; then source_change_attempted=1; fi
         run_gate --apply || die 'Schema migration failed while writes were paused.'
         ;;
       4) die 'The database has no migration baseline. Deployment stopped before changing the running container.' ;;
@@ -354,6 +434,7 @@ esac
 run_gate --require-current || die 'Schema verification failed; the candidate was not promoted.'
 
 stop_current_for_change
+if [[ "$source_backfill_mode" = apply ]]; then run_source_backfill; fi
 docker rename "$container_name" "$backup_name"
 docker rename "$candidate_name" "$container_name"
 docker start "$container_name" >/dev/null

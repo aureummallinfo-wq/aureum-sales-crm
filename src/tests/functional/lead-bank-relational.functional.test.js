@@ -89,6 +89,7 @@ test('Lead Bank relational flow stages, publishes and atomically claims without 
   });
   assert.equal(batch.total, 2);
   assert.equal(batch.ready, 2);
+  assert.equal((await db.query('SELECT source_dataset_key FROM crm.lead_bank_import_batches WHERE id=$1',[batch.id])).rows[0].source_dataset_key,'sui_gas_register');
   assert.equal((await db.query('SELECT count(*)::int n FROM crm.lead_bank_source_classifications WHERE import_batch_id=$1',[batch.id])).rows[0].n,2);
   await assert.rejects(repository.createLeadBankImportBatch(workspace.id,admin,{sourceName:'members.xlsx',sourceSha256:'a'.repeat(64),sourceTagKey:'bahria_town_lahore',preview}),/LEAD_BANK_SOURCE_CONFLICT/);
 

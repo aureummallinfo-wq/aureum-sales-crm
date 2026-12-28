@@ -43,6 +43,8 @@
     ? window.AureumUI.escape(String(value ?? ''))
     : String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
   const isAdmin = () => state.role === 'SUPER_ADMIN';
+  const isManager = () => state.role === 'SALES_MANAGER';
+  const canAllocate = () => isAdmin() || isManager();
   const isAgent = () => state.role === 'SALES_AGENT';
 
   function resultStatus(item) {
@@ -130,15 +132,18 @@
     if (!summary) return '<p class="person-meta">Loading source counts…</p>';
     const rows = Array.isArray(summary.tags) ? summary.tags : [];
     const coverage = summary.coverage || {};
+    const observed = summary.observed_at ? new Date(summary.observed_at) : null;
+    const observedLabel = observed && !Number.isNaN(observed.getTime())
+      ? ` Updated: ${escape(new Intl.DateTimeFormat('en-PK', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Karachi' }).format(observed))} PKT.` : '';
     return `<section class="lead-bank-source-summary" aria-label="Society source counts">
       <div class="lead-bank-section-title"><strong>Society source counts</strong><button type="button" class="table-action" data-lead-bank-refresh-source>Refresh</button></div>
-      <p class="person-meta">Published records only. Review records remain unavailable for assignment. Unclassified: ${num(coverage.unclassified)} of ${num(coverage.eligible)}. Refresh to update these counts.</p>
-      ${rows.length ? `<div class="lead-bank-source-table-wrap"><table><thead><tr><th scope="col">Source tag</th><th scope="col">Total</th><th scope="col">Assigned</th><th scope="col">Available</th><th scope="col">Under review</th></tr></thead><tbody>${rows.map(row => `<tr><th scope="row">${escape(row.display_name)}${row.active === false ? ' (inactive)' : ''}</th><td>${num(row.total)}</td><td>${num(row.assigned)}</td><td>${num(row.available)}</td><td>${num(row.under_review)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="person-meta">No source tags have been configured yet.</p>'}
+      <p class="person-meta">${summary.scope === 'team_and_bank' ? 'Claimed and assigned counts show leads linked to your team; bank inventory counts are workspace-wide. Visible total combines those two scopes and excludes claims outside your team or without a linked team. ' : ''}Published records only. Claimed records have left the bank; assigned now have a current owner on a valid CRM lead. Owner issues means a claimed record has no current owner or valid linked lead. Available records can include duplicate or shared phones, so fewer may be safe to assign. Under-review records cannot be assigned. Unclassified: ${num(coverage.unclassified)} of ${num(coverage.eligible)}.${observedLabel}</p>
+      ${rows.length ? `<div class="lead-bank-source-table-wrap"><table><thead><tr><th scope="col">Source tag</th><th scope="col">${summary.scope === 'team_and_bank' ? 'Visible total' : 'Total'}</th><th scope="col">Claimed</th><th scope="col">Assigned now</th><th scope="col">Owner issues</th><th scope="col">Available</th><th scope="col">Under review</th></tr></thead><tbody>${rows.map(row => `<tr><th scope="row">${escape(row.display_name)}${row.active === false ? ' (inactive)' : ''}</th><td>${num(row.total)}</td><td>${num(row.claimed)}</td><td>${num(row.assigned)}</td><td>${num(row.owner_issues)}</td><td>${num(row.available)}</td><td>${num(row.under_review)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="person-meta">No source tags have been configured yet.</p>'}
     </section>`;
   }
 
   function renderAdminPanel() {
-    if (!isAdmin()) return '';
+    if (!canAllocate()) return '';
     const agentOptions = (state.leadBank.agents || []).map(agent => {
       const id = agent.id || agent.agentId;
       const role = String(agent.role || agent.agentRole || '').toLowerCase();
@@ -147,7 +152,7 @@
     }).join('');
     const assignmentDisabled = state.leadBank.assignmentLoading || state.leadBank.agentsLoading || !agentOptions;
     return `<details class="card lead-bank-admin-panel" data-lead-bank-admin-panel ${state.leadBank.adminPanelOpen ? 'open' : ''}>
-      <summary><span><span class="eyebrow">Super Admin</span><strong>Lead Bank pipeline</strong></span><span class="lead-bank-admin-chevron">⌄</span></summary>
+      <summary><span><span class="eyebrow">${isAdmin() ? 'Super Admin' : 'Sales Manager'}</span><strong>Lead Bank pipeline</strong></span><span class="lead-bank-admin-chevron">⌄</span></summary>
       <div class="lead-bank-admin-body">
         <section class="lead-bank-assignment-panel">
           <div class="lead-bank-assignment-copy">
@@ -164,16 +169,16 @@
           ${state.leadBank.assignmentError ? `<div class="lead-bank-error compact" role="alert">${escape(state.leadBank.assignmentError)}</div>` : ''}
           <p class="lead-bank-assignment-safety"><strong>Safety:</strong> shared-phone and active-CRM duplicates are skipped; if the requested safe count is not available, nothing is assigned.</p>
         </section>
-        <div class="lead-bank-import-divider"><span>Inventory management</span></div>
+        ${isAdmin() ? `<div class="lead-bank-import-divider"><span>Inventory management</span></div>
         <div class="lead-bank-import-row">
           <label class="lead-bank-file-picker"><input type="file" accept=".xlsx,.xls" data-lead-bank-file /><span>Select Excel workbook</span><small>${state.leadBank.importFile ? escape(state.leadBank.importFile.name) : 'Member workbook · maximum 10 MB'}</small></label>
           <label><span>Import source</span><select data-lead-bank-import-source ${state.leadBank.importLoading ? 'disabled' : ''}><option value="">Select source</option><option value="sui_gas_housing_society" ${state.leadBank.importSource === 'sui_gas_housing_society' ? 'selected' : ''}>Sui Gas Housing Society</option><option value="bahria_town_lahore" ${state.leadBank.importSource === 'bahria_town_lahore' ? 'selected' : ''}>Bahria Town Lahore</option></select></label>
           <button type="button" class="btn btn-secondary" data-lead-bank-preview ${!state.leadBank.importFile || state.leadBank.importLoading ? 'disabled' : ''}>Preview import</button>
         </div>
         ${state.leadBank.importError ? `<div class="lead-bank-error compact" role="alert">${escape(state.leadBank.importError)}</div>` : ''}
-        ${renderImportSummary()}
+        ${renderImportSummary()}` : ''}
         ${renderSourceSummary()}
-        <div class="lead-bank-batches"><div class="lead-bank-section-title"><strong>Import batches</strong><button type="button" class="table-action" data-lead-bank-refresh-batches>Refresh</button></div>${state.leadBank.batches.length ? state.leadBank.batches.map(renderBatch).join('') : '<p class="person-meta">No Lead Bank import batches yet.</p>'}</div>
+        ${isAdmin() ? `<div class="lead-bank-batches"><div class="lead-bank-section-title"><strong>Import batches</strong><button type="button" class="table-action" data-lead-bank-refresh-batches>Refresh</button></div>${state.leadBank.batches.length ? state.leadBank.batches.map(renderBatch).join('') : '<p class="person-meta">No Lead Bank import batches yet.</p>'}</div>` : ''}
       </div>
     </details>`;
   }
@@ -202,7 +207,7 @@
   }
 
   async function loadAgents(force = false) {
-    if (!isAdmin()) return;
+    if (!canAllocate()) return;
     state.leadBank.agentsLoading = true;
     try {
       const result = await apiFetch('/api/agents', { cacheTtl: 15000, force });
@@ -227,7 +232,7 @@
   }
 
   async function loadSourceSummary() {
-    if (!isAdmin()) return;
+    if (!canAllocate()) return;
     try {
       const result = await apiFetch('/api/lead-bank/source-tags/summary', { cacheTtl: 0, force: true });
       state.leadBank.sourceSummary = result.data || null;
@@ -239,7 +244,7 @@
   }
 
   async function loadLeadBank(force = false) {
-    if (isAdmin()) await Promise.all([loadBatches(force), loadAgents(force), loadSourceSummary()]);
+    if (canAllocate()) await Promise.all([loadBatches(force), loadAgents(force), loadSourceSummary()]);
     if (state.screen === 'lead-bank') render();
   }
 
