@@ -79,7 +79,7 @@ class Coordinator {
   }
   controller(action,extra=[]) {
     const c=this.c;
-    this.t.verifyTarget('stopped');
+    this.t.verifyTarget(action==='freeze'?'running':'stopped');
     return run('python3',[path.join(__dirname,'hba_freeze_controller.py'),action,'--container',c.pgName,'--app-container',c.appName,'--data-dir',c.dataDir,'--state-dir',c.stateDir,'--database',c.database,'--role',c.role,'--session',c.session,'--scope','cluster','--approved-databases','postgres,source_freeze_qa,template1',...extra]);
   }
   rehearseBackup(label) {
@@ -142,9 +142,12 @@ class Coordinator {
       this.rehearseBackup('online');
       this.advance('FREEZE_INTENT');
       this.t.verifyTarget('running');
+      // Controller's initial rejection probe must execute in the RUNNING old
+      // host-network app, with its exact connection environment. Freeze drains
+      // existing clients; only then stop the old app and prove frozen state.
+      this.controller('freeze',['--terminate-existing','--wait-seconds','30']);
       run('docker',['stop','--time','30',this.c.appId]);
       this.t.verifyTarget('stopped');
-      this.controller('freeze',['--terminate-existing','--wait-seconds','30']);
       this.t.verifyNow();
       this.advance('FROZEN');
       this.reconcilePlan();
@@ -184,7 +187,7 @@ class Coordinator {
       return this.evidence;
     } catch(e) {
       const recovery=this.safetyRecovery();
-      process.stderr.write(JSON.stringify({status:'QA_FAILED',phase:this.phase,recovery,error:/^[A-Z_]+$/.test(e.message)?e.message:'QA_REDACTED_FAILURE'})+'\n');
+      process.stderr.write(JSON.stringify({status:'QA_FAILED',phase:this.phase,recovery,error:/^[A-Z0-9_]+$/.test(e.message)?e.message:'QA_REDACTED_FAILURE'})+'\n');
       throw Error('QA_MAINTENANCE_FAILED');
     }
   }
@@ -199,4 +202,4 @@ function main() {
     process.stdout.write(JSON.stringify({status:'DISPOSABLE_QA_COMPLETE',result})+'\n');
   } finally {fs.closeSync(fd);}
 }
-if(require.main===module) {try {main();} catch(e){process.stderr.write((/^[A-Z_]+$/.test(e.message)?e.message:'QA_MAINTENANCE_FAILED')+'\n');process.exitCode=1;}}
+if(require.main===module) {try {main();} catch(e){process.stderr.write((/^[A-Z0-9_]+$/.test(e.message)?e.message:'QA_MAINTENANCE_FAILED')+'\n');process.exitCode=1;}}
