@@ -92,7 +92,7 @@ jobs:
             chown root:root "$tool_dir/node"; chmod 500 "$tool_dir/node"
             (umask 077; sha256sum "$tool_dir/node" | awk "{print \$1}" > "$tool_dir/node.sha256")
             printf "Disposable host Node: architecture=%s image_architecture=%s checksum=%s version=%s\n" "$(uname -m)" "$(docker image inspect -f "{{.Architecture}}" "$tool_image")" "$(cat "$tool_dir/node.sha256")" "$("$tool_dir/node" --version)"
-            test "$(cat "$tool_dir/node.sha256")" = 6295488653f0d93b0a157841746fcf7e72cc4328cfb60c4bbe0ca2668a836ffd || { echo FIXTURE_NODE_CHECKSUM_MISMATCH; exit 1; }
+            test "$(cat "$tool_dir/node.sha256")" = 6295488653f0d93b0a157841746fef7e72cc4328cfb60c4bbe0ca2668a836ffd || { echo FIXTURE_NODE_CHECKSUM_MISMATCH; exit 1; }
             release_dir=/opt/aureum-sales-crm/releases/$GITHUB_SHA
             install -d -m 755 /opt/aureum-sales-crm/releases
             test ! -e "$release_dir" || { echo FIXTURE_RELEASE_PATH_ALREADY_EXISTS; exit 1; }

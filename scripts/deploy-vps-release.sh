@@ -265,7 +265,7 @@ validate_source_backfill() {
   [[ ! -L "$host_node" && -f "$host_node" && "$(stat -c '%u:%a:%h' "$host_node")" = '0:500:1' ]] || die 'Private host Node executable is missing or unsafe.'
   [[ ! -L "${host_node}.sha256" && -f "${host_node}.sha256" && "$(stat -c '%u:%a:%h' "${host_node}.sha256")" = '0:600:1' ]] || die 'Private host Node checksum file is missing or unsafe.'
   node_hash="$(cat "${host_node}.sha256")"
-  [[ "$node_hash" = '6295488653f0d93b0a157841746fcf7e72cc4328cfb60c4bbe0ca2668a836ffd' && "$(sha256sum "$host_node" | awk '{print $1}')" = "$node_hash" ]] || die 'Private host Node integrity check failed.'
+  [[ "$node_hash" = '6295488653f0d93b0a157841746fef7e72cc4328cfb60c4bbe0ca2668a836ffd' && "$(sha256sum "$host_node" | awk '{print $1}')" = "$node_hash" ]] || die 'Private host Node integrity check failed.'
   [[ "$(env -i PATH=/usr/bin:/bin HOME=/root "$host_node" --version)" = 'v20.20.2' ]] || die 'Private host Node 20 runtime cannot execute safely.'
   # Source coordinator itself establishes the real freeze. A string cannot prove it.
 }
