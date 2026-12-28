@@ -95,6 +95,11 @@ test('database enforces manager same-team scope at both assignment boundaries', 
   assert.deepEqual(await single(admin,otherAgent,'admin-cross-team','bahria_town_lahore',btl2),direct);
   await assert.rejects(single(admin,sameAgent,'admin-cross-team','bahria_town_lahore',btl2),/LEAD_BANK_IDEMPOTENCY_CONFLICT/);
   await assert.rejects(single(admin,otherAgent,'admin-cross-team','sui_gas_housing_society',btl2),/LEAD_BANK_SOURCE_MISMATCH/);
+  // A saved receipt cannot bypass an inactive source; restoring it permits the same replay.
+  await q('UPDATE crm.society_source_tags SET active=false WHERE id=$1',[tagMap.get('bahria_town_lahore')]);
+  await assert.rejects(single(admin,otherAgent,'admin-cross-team','bahria_town_lahore',btl2),/LEAD_BANK_SOURCE_MISMATCH/);
+  await q('UPDATE crm.society_source_tags SET active=true WHERE id=$1',[tagMap.get('bahria_town_lahore')]);
+  assert.deepEqual(await single(admin,otherAgent,'admin-cross-team','bahria_town_lahore',btl2),direct);
   assert.equal((await q('SELECT claimed_by FROM crm.lead_bank_records WHERE id=$1',[btl2]))[0].claimed_by,otherAgent);
   const managerDirect=await single(manager,sameAgent,'manager-direct-source','bahria_town_lahore',btl3);
   assert.deepEqual(await single(manager,sameAgent,'manager-direct-source','bahria_town_lahore',btl3),managerDirect);
@@ -105,4 +110,23 @@ test('database enforces manager same-team scope at both assignment boundaries', 
   await q("UPDATE crm.users SET status='inactive' WHERE id=$1",[manager]);
   await assert.rejects(count(manager,sameAgent,'manager-sui-count','sui_gas_housing_society'),/LEAD_BANK_ASSIGN_FORBIDDEN/);
   await assert.rejects(single(manager,sameAgent,'manager-direct-source','bahria_town_lahore',btl3),/LEAD_BANK_ASSIGN_FORBIDDEN/);
+});
+
+
+test('direct assignment takes record, classification, and tag locks in correction order before replay', () => {
+  const migration = fs.readFileSync(path.resolve(__dirname, '../../../db/migrations/060_lead_bank_source_assignment.sql'), 'utf8');
+  const correction = fs.readFileSync(path.resolve(__dirname, '../../../backend/db/society-source-correction.js'), 'utf8');
+  const direct = migration.slice(0, migration.indexOf('-- The legacy source-less database entry point'));
+  const recordLock = direct.indexOf('SELECT * INTO bank_record FROM crm.lead_bank_records');
+  const classificationLock = direct.indexOf('FROM crm.lead_bank_source_classifications sc');
+  const tagLock = direct.indexOf('PERFORM 1 FROM crm.society_source_tags st');
+  const replay = direct.indexOf("IF receipt.status='completed' THEN RETURN");
+  assert.ok(recordLock >= 0 && recordLock < classificationLock && classificationLock < tagLock && tagLock < replay);
+  assert.match(direct.slice(recordLock, classificationLock), /FOR UPDATE/);
+  assert.match(direct.slice(classificationLock, tagLock), /FOR SHARE OF sc/);
+  assert.match(direct.slice(tagLock, replay), /FOR SHARE OF st/);
+  const correctionRecord = correction.indexOf('SELECT id FROM crm.lead_bank_records');
+  const correctionClassification = correction.indexOf('SELECT lead_bank_record_id FROM crm.lead_bank_source_classifications');
+  const correctionTags = correction.indexOf('FROM crm.society_source_tags', correctionClassification);
+  assert.ok(correctionRecord >= 0 && correctionRecord < correctionClassification && correctionClassification < correctionTags);
 });

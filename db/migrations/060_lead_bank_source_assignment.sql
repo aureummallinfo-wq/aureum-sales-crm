@@ -26,6 +26,7 @@ DECLARE
   request_payload text;
   status_uuid uuid;
   source_uuid uuid;
+  classification_tag_uuid uuid;
   created_lead_id uuid;
   primary_phone text;
   phones_json jsonb := '[]'::jsonb;
@@ -64,13 +65,24 @@ BEGIN
     RAISE EXCEPTION 'LEAD_BANK_ASSIGN_FORBIDDEN';
   END IF;
 
+  -- Match source correction's lock order: bank record before classification
+  -- and tag. This also applies to replays, before returning a saved receipt.
+  SELECT * INTO bank_record FROM crm.lead_bank_records
+  WHERE id=input_record_id AND workspace_id=input_workspace_id
+  FOR UPDATE;
+  IF bank_record.id IS NULL THEN RAISE EXCEPTION 'LEAD_BANK_RECORD_NOT_FOUND'; END IF;
+
   -- Check and lock the classification even for a replay, so a direct call cannot
   -- assign or replay a record under a different or missing source.
-  PERFORM 1 FROM crm.lead_bank_source_classifications sc
-  JOIN crm.society_source_tags st ON st.workspace_id=sc.workspace_id AND st.id=sc.source_tag_id
+  SELECT sc.source_tag_id INTO classification_tag_uuid
+  FROM crm.lead_bank_source_classifications sc
   WHERE sc.workspace_id=input_workspace_id AND sc.lead_bank_record_id=input_record_id
+  FOR SHARE OF sc;
+  IF NOT FOUND THEN RAISE EXCEPTION 'LEAD_BANK_SOURCE_MISMATCH'; END IF;
+  PERFORM 1 FROM crm.society_source_tags st
+  WHERE st.workspace_id=input_workspace_id AND st.id=classification_tag_uuid
     AND st.tag_key=input_source_tag_key AND st.active
-  FOR SHARE OF sc,st;
+  FOR SHARE OF st;
   IF NOT FOUND THEN RAISE EXCEPTION 'LEAD_BANK_SOURCE_MISMATCH'; END IF;
 
   INSERT INTO crm.lead_bank_claim_receipts(workspace_id,lead_bank_record_id,actor_user_id,idempotency_key,request_hash)
@@ -84,11 +96,6 @@ BEGIN
 
   IF receipt.request_hash IS DISTINCT FROM request_hash_value THEN RAISE EXCEPTION 'LEAD_BANK_IDEMPOTENCY_CONFLICT'; END IF;
   IF receipt.status='completed' THEN RETURN receipt.resulting_lead_id; END IF;
-
-  SELECT * INTO bank_record FROM crm.lead_bank_records
-  WHERE id=input_record_id AND workspace_id=input_workspace_id
-  FOR UPDATE;
-  IF bank_record.id IS NULL THEN RAISE EXCEPTION 'LEAD_BANK_RECORD_NOT_FOUND'; END IF;
 
   IF bank_record.state='claimed' THEN RAISE EXCEPTION 'LEAD_BANK_ALREADY_CLAIMED'; END IF;
 

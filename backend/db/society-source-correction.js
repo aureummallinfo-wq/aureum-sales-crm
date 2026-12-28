@@ -60,6 +60,12 @@ async function readPlan(client, input, actor, lock) {
   // The batch row lock also prevents incoming FK references while rows are read.
   if (lock) {
     await client.query(`SELECT id FROM crm.lead_bank_records WHERE workspace_id=$1 AND import_batch_id=$2 ORDER BY id FOR UPDATE`, [input.workspaceId,input.batchId]);
+    // The reviewed digest includes current owner/team and deletion state. Keep
+    // every linked lead stable through the comparison and correction commit.
+    await client.query(`SELECT l.id FROM crm.leads l
+      WHERE l.workspace_id=$1 AND l.id IN (SELECT r.crm_lead_id FROM crm.lead_bank_records r
+        WHERE r.workspace_id=$1 AND r.import_batch_id=$2 AND r.crm_lead_id IS NOT NULL)
+      ORDER BY l.id FOR SHARE OF l`, [input.workspaceId,input.batchId]);
     await client.query(`SELECT lead_bank_record_id FROM crm.lead_bank_source_classifications WHERE workspace_id=$1 AND import_batch_id=$2 ORDER BY lead_bank_record_id FOR UPDATE`, [input.workspaceId,input.batchId]);
   }
   const tags = await client.query(`SELECT id,tag_key,dataset_key,display_name,active FROM crm.society_source_tags

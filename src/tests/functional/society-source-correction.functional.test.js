@@ -53,8 +53,15 @@ test('reviewed correction atomically changes one batch source and preserves orig
   const plan=await previewSourceCorrection(db,request,token);
   assert.equal(plan.total,4);assert.equal(plan.classified,3);assert.equal(plan.unclassified,1);
   assert.equal((await db.query('SELECT count(*)::int AS n FROM crm.audit_events')).rows[0].n,0);
-  const done=await applySourceCorrection(db,request,token,plan.rowsDigestSha256);
+  const calls=[];
+  const traced={query:(sql,params)=>{calls.push(sql);return db.query(sql,params);}};
+  const done=await applySourceCorrection(traced,request,token,plan.rowsDigestSha256);
   assert.equal(done.classified,3);
+  const memberLock=calls.findIndex(sql=>sql.includes('FROM crm.lead_bank_records WHERE') && sql.includes('ORDER BY id FOR UPDATE'));
+  const leadLock=calls.findIndex(sql=>sql.includes('FROM crm.leads l') && sql.includes('ORDER BY l.id FOR SHARE OF l'));
+  const classificationLock=calls.findIndex(sql=>sql.includes('FROM crm.lead_bank_source_classifications WHERE') && sql.includes('ORDER BY lead_bank_record_id FOR UPDATE'));
+  const planRead=calls.findIndex(sql=>sql.includes('LEFT JOIN crm.leads l ON l.id=r.crm_lead_id'));
+  assert.ok(memberLock>=0 && memberLock<leadLock && leadLock<classificationLock && classificationLock<planRead);
   assert.deepEqual((await db.query('SELECT * FROM crm.lead_bank_records ORDER BY id')).rows,before);
   assert.deepEqual((await db.query('SELECT lead_bank_record_id,source_category,mapping_version,classified_at,classified_by FROM crm.lead_bank_source_classifications ORDER BY lead_bank_record_id')).rows,oldClasses);
   const batch=(await db.query('SELECT * FROM crm.lead_bank_import_batches WHERE id=$1',[b])).rows[0];
@@ -82,6 +89,10 @@ test('authorization, stale plans, conflicting metadata and audit failure leave t
   const first=await previewSourceCorrection(db,request,token);
   await assert.rejects(applySourceCorrection(db,{...request,reasonCode:'documented_other'},token,first.rowsDigestSha256),/PLAN_STALE/);
   await assert.rejects(applySourceCorrection(db,{...request,evidenceSha256:'d'.repeat(64)},token,first.rowsDigestSha256),/PLAN_STALE/);
+  await db.query('UPDATE crm.leads SET assigned_agent_id=NULL WHERE id=$1',[lead]);
+  await assert.rejects(applySourceCorrection(db,request,token,first.rowsDigestSha256),/PLAN_STALE/);
+  assert.equal((await db.query('SELECT source_dataset_key FROM crm.lead_bank_import_batches WHERE id=$1',[b])).rows[0].source_dataset_key,'btl_lahore_register');
+  await db.query('UPDATE crm.leads SET assigned_agent_id=$1 WHERE id=$2',[admin,lead]);
   await db.query('UPDATE crm.lead_bank_records SET version=version+1 WHERE id=$1',[record(1)]);
   await assert.rejects(applySourceCorrection(db,request,token,first.rowsDigestSha256),/PLAN_STALE/);
   assert.equal((await db.query('SELECT source_dataset_key FROM crm.lead_bank_import_batches WHERE id=$1',[b])).rows[0].source_dataset_key,'btl_lahore_register');
