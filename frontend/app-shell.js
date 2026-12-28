@@ -1375,6 +1375,7 @@ async function loadLeads(my = false, force = false, options = {}) {
   const filters = state.leadFilters || {};
   if (filters.q) query.set('q', filters.q);
   if (filters.status) query.set('status', filters.status);
+  if (filters.statusTag) query.set('statusTag', filters.statusTag);
   if (['very_cold', 'cold', 'moderate', 'hot', 'very_hot'].includes(filters.temperature)) query.set('temperature', filters.temperature);
   const recentTask = window.AureumLeadTaskFilters?.selection(filters);
   if (recentTask?.recentTaskType) query.set('recentTaskType', recentTask.recentTaskType);
