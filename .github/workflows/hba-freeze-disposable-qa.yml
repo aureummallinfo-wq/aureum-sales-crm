@@ -1,0 +1,20 @@
+name: Isolated HBA freeze QA
+on:
+  push:
+    branches: [codex/hba-freeze-disposable-qa-20261228]
+permissions:
+  contents: read
+jobs:
+  disposable-postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run controller unit tests
+        run: python3 -m unittest -v scratch/test_hba_freeze_controller.py
+      - name: Build disposable test images
+        run: |
+          docker pull postgres:16-alpine
+          printf 'FROM node:20-alpine\nWORKDIR /app\nRUN npm init -y >/dev/null && npm install --omit=dev pg@8.16.3\n' | docker build -t aureum-hba-ci-app -
+      - name: Exercise isolated PostgreSQL failure and recovery
+        run: sudo bash scratch/test_hba_freeze_postgres.sh "$GITHUB_WORKSPACE/scratch/hba_freeze_controller.py" aureum-hba-ci-app

@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Disposable integration test only. Creates its own PostgreSQL and app probe;
+# it never connects to or modifies the existing CRM or PostgreSQL containers.
+set -Eeuo pipefail
+[[ "${EUID}" == 0 ]] || { echo 'Run the disposable test as root.' >&2; exit 1; }
+command -v docker >/dev/null
+command -v python3 >/dev/null
+[[ $# == 2 && -f "$1" && -n "$2" ]] || { echo 'Usage: test_hba_freeze_postgres.sh CONTROLLER_PY EXISTING_NODE_PG_IMAGE' >&2; exit 1; }
+controller="$(realpath -e -- "$1")"
+app_image="$2"
+docker image inspect "$app_image" >/dev/null
+docker image inspect postgres:16-alpine >/dev/null
+work="$(mktemp -d /tmp/aureum-hba-disposable-XXXXXXXX)"
+suffix="$(basename "$work" | tr '[:upper:]' '[:lower:]')"
+pg="${suffix}-postgres"
+app="${suffix}-app"
+data="$work/data"
+state="$work/state"
+baseline="$work/original-hba"
+mkdir -m 0700 "$data" "$state"
+cleanup() {
+  set +e
+  local cleanup_ok=1
+  if [[ "$app" =~ ^aureum-hba-disposable-[a-z0-9]+-app$ ]] &&
+     [[ "$(docker inspect -f '{{index .Config.Labels "com.aureum.test-id"}}' "$app" 2>/dev/null)" == "$suffix" ]]; then
+    docker rm -f "$app" >/dev/null 2>&1 || cleanup_ok=0
+  elif docker inspect "$app" >/dev/null 2>&1; then
+    cleanup_ok=0
+  fi
+  if [[ "$pg" =~ ^aureum-hba-disposable-[a-z0-9]+-postgres$ ]] &&
+     [[ "$(docker inspect -f '{{index .Config.Labels "com.aureum.test-id"}}' "$pg" 2>/dev/null)" == "$suffix" ]]; then
+    docker rm -f -v "$pg" >/dev/null 2>&1 || cleanup_ok=0
+  elif docker inspect "$pg" >/dev/null 2>&1; then
+    cleanup_ok=0
+  fi
+  # Verify the exact mktemp-created directory before removing only test data.
+  if [[ "$cleanup_ok" == 1 && "$work" =~ ^/tmp/aureum-hba-disposable-[A-Za-z0-9]+$ && "$(realpath -e -- "$work" 2>/dev/null)" == "$work" ]]; then
+    rm -rf -- "$work"
+  else
+    echo 'Disposable test resources need manual cleanup; their directory was preserved.' >&2
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+docker run -d --name "$pg" -p '127.0.0.1::5432' \
+  --label "com.aureum.test-id=${suffix}" \
+  -e POSTGRES_USER=qa_admin -e POSTGRES_PASSWORD=disposable-only-password \
+  -e POSTGRES_DB=qa_crm -e 'POSTGRES_INITDB_ARGS=--auth-local=trust --auth-host=scram-sha-256' \
+  --mount "type=bind,source=${data},target=/var/lib/postgresql/data" postgres:16-alpine >/dev/null
+ready=0
+for _ in {1..60}; do
+  if docker exec "$pg" pg_isready -h 127.0.0.1 -U qa_admin -d qa_crm >/dev/null 2>&1; then ready=1; break; fi
+  sleep 1
+done
+[[ "$ready" == 1 ]] || { echo 'Disposable PostgreSQL did not start.' >&2; exit 1; }
+port_line="$(docker port "$pg" 5432/tcp)"
+[[ "$port_line" =~ ^127\.0\.0\.1:([0-9]+)$ ]] || { echo 'Unexpected disposable database binding.' >&2; exit 1; }
+port="${BASH_REMATCH[1]}"
+docker run -d --name "$app" --network host \
+  --label "com.aureum.test-id=${suffix}" \
+  -e "DATABASE_URL=postgresql://qa_admin:disposable-only-password@127.0.0.1:${port}/qa_crm" \
+  --entrypoint sleep "$app_image" 300 >/dev/null
+cp -- "$data/pg_hba.conf" "$baseline"
+before_stat="$(stat -c '%u:%g:%a' "$data/pg_hba.conf")"
+common=(--container "$pg" --app-container "$app" --data-dir "$data" --state-dir "$state" \
+  --database qa_crm --role qa_admin --scope cluster --approved-databases postgres,qa_crm,template1)
+
+# Inventory mismatch must fail before the HBA file is changed.
+if python3 "$controller" freeze "${common[@]}" --approved-databases postgres,qa_crm,template1,unexpected --session qa_inventory_01 --wait-seconds 0; then
+  echo 'Inventory mismatch was incorrectly accepted.' >&2; exit 1
+fi
+cmp -s "$baseline" "$data/pg_hba.conf"
+
+# Keep one real TCP session open. Without explicit termination the controller
+# must fail closed, restore exact HBA bytes, and leave the connection alone.
+docker exec -d "$app" node -e 'const {Client}=require("pg"); const c=new Client({connectionString:process.env.DATABASE_URL}); c.connect().then(()=>setInterval(()=>{},1000));c.on("error",()=>process.exit(0));' >/dev/null
+hold_ready=0
+for _ in {1..20}; do
+  count="$(docker exec "$pg" psql -XAt -U qa_admin -d qa_crm -c "SELECT count(*) FROM pg_stat_activity WHERE datname='qa_crm' AND client_addr IS NOT NULL")"
+  if [[ "$count" =~ ^[1-9][0-9]*$ ]]; then hold_ready=1; break; fi
+  sleep 0.5
+done
+[[ "$hold_ready" == 1 ]] || { echo 'Disposable test client did not connect.' >&2; exit 1; }
+if python3 "$controller" freeze "${common[@]}" --session qa_busy_01 --wait-seconds 0; then
+  echo 'Busy client was incorrectly accepted.' >&2; exit 1
+fi
+cmp -s "$baseline" "$data/pg_hba.conf"
+[[ "$(stat -c '%u:%g:%a' "$data/pg_hba.conf")" == "$before_stat" ]]
+
+# Explicit termination must drain the test client; only the disposable server
+# receives the command. mark-cutover prevents unacknowledged network reopening.
+python3 "$controller" freeze "${common[@]}" --session qa_success_01 --wait-seconds 0 --terminate-existing
+if cmp -s "$baseline" "$data/pg_hba.conf"; then echo 'Freeze rules were not installed.' >&2; exit 1; fi
+docker exec "$pg" psql -XAt -U qa_admin -d qa_crm -c 'SELECT 1' | grep -qx 1
+python3 "$controller" mark-cutover "${common[@]}" --session qa_success_01
+if python3 "$controller" restore "${common[@]}" --session qa_success_01; then
+  echo 'Post-cutover restoration was incorrectly accepted without acknowledgement.' >&2; exit 1
+fi
+python3 "$controller" restore "${common[@]}" --session qa_success_01 --reviewed-recovery-ack
+cmp -s "$baseline" "$data/pg_hba.conf"
+[[ "$(stat -c '%u:%g:%a' "$data/pg_hba.conf")" == "$before_stat" ]]
+docker exec "$app" node -e 'const {Client}=require("pg");const c=new Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000});c.connect().then(()=>c.end()).catch(()=>process.exitCode=1)'
+echo 'PASS: disposable PostgreSQL HBA freeze, drain, cutover guard, exact restoration and reconnect.'
