@@ -112,11 +112,26 @@ class CandidateTransport {
       payload.Env = old.Config.Env.map(line => line.startsWith('PORT=') ? `PORT=${c.privatePort}` : line);
       payload.HostConfig.NetworkMode = `container:${c.pgId}`;
       payload.HostConfig.RestartPolicy = {Name:'no',MaximumRetryCount:0};
+      // Docker rejects explicitly supplied EXPOSE with shared container
+      // networking. The exact candidate image contributes inherited EXPOSE;
+      // inspect parity below still requires an exact match to the old app.
+      delete payload.ExposedPorts;
     }
     // Copy the reviewed runtime Config directly through the local Docker daemon;
     // env values travel only over stdin and socket, never command line arguments.
-    const response = JSON.parse(this.run('curl',['--silent','--show-error','--fail','--max-time','90','--unix-socket','/var/run/docker.sock',
+    const response = JSON.parse(this.run('curl',['--silent','--show-error','--max-time','90','--noproxy','*','--unix-socket','/var/run/docker.sock',
       '-H','Content-Type: application/json','--data-binary','@-',`http://localhost/containers/create?name=${NAMES[stage]}`], JSON.stringify(payload)));
+    if (typeof response.message === 'string') {
+      // This is a synthetic fixture only, but still redact every environment
+      // value and URL before exposing a daemon diagnostic.
+      let safe = response.message.replace(/\b\w+:\/\/[^\s"']+/g,'[redacted-url]');
+      for (const line of old.Config.Env) {
+        const value = line.slice(line.indexOf('=')+1);
+        if (value.length >= 4) safe = safe.split(value).join('[redacted]');
+      }
+      process.stderr.write(JSON.stringify({stage,syntheticDockerCreateDiagnostic:safe.replace(/[\r\n]/g,' ').slice(0,300)})+'\n');
+      throw new Error('QA_CANDIDATE_DOCKER_API_REJECTED');
+    }
     if (!HEX.test(response.Id || '') || (response.Warnings || []).length) throw new Error('QA_CANDIDATE_CREATE_INVALID');
     const actual = this.stageContainer(stage,old);
     if (actual.Id !== response.Id || actual.State?.Running || actual.State?.Restarting) throw new Error('QA_CANDIDATE_CREATE_INVALID');
