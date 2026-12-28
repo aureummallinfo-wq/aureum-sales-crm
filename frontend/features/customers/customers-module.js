@@ -19,7 +19,7 @@
     };
   }
   const userNames = { usr_001: 'Mian Waqas Ashraf', usr_002: 'Sales Manager', usr_003: 'Ali Raza' };
-  const defaultCustomerFilters = () => ({ search: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', city: '', clientType: '', interestedIn: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' });
+  const defaultCustomerFilters = () => ({ search: '', status: '', quickFilter: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', city: '', clientType: '', interestedIn: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' });
   state.customerModule = state.customerModule || { tab: 'overview', editing: false, filters: defaultCustomerFilters() };
   state.customerModule.filters = { ...defaultCustomerFilters(), ...(state.customerModule.filters || {}) };
   delete state.customerModule.filters.priority; // The stored record field remains; the retired registry filter does not.
@@ -49,6 +49,7 @@
       if (fieldName === 'temperature' && !temperatures.some(([value]) => value === filters.temperature)) continue;
       if (filters[fieldName]) query.set(queryKey, String(filters[fieldName]));
     }
+    if (['needsAction', 'active', 'followUps'].includes(filters.quickFilter)) query.set('quickFilter', filters.quickFilter);
     const task = recentTaskSelection(filters);
     if (task.recentTaskType) query.set('recentTaskType', task.recentTaskType);
     if (task.recentTaskSubtype) query.set('recentTaskSubtype', task.recentTaskSubtype);
@@ -194,7 +195,11 @@
     return (state.customers?.items || []).map(normalizeCustomer);
   }
 
-  function summaryCard(label, value, detail, tone = '') { return `<div class="card customer-summary-card"><div class="kpi-label">${escape(label)}</div><div class="kpi-value">${escape(value)}</div><div class="customer-summary-detail ${tone ? `is-${tone}` : ''}">${escape(detail)}</div></div>`; }
+  function summaryCard(label, value, detail, tone = '', filter = '') {
+    const selected = (state.customerModule.filters.quickFilter || '') === filter;
+    const busy = Boolean(state.customers?.loading || state.customerModule.searchPending);
+    return `<button type="button" class="card customer-summary-card customer-quick-card ${selected ? 'is-selected' : ''}" data-customer-quick-filter="${filter}" aria-pressed="${selected}" ${busy ? 'disabled' : ''}><span class="kpi-label">${escape(label)}</span><span class="kpi-value">${escape(busy ? '—' : value ?? '—')}</span><span class="customer-summary-detail ${tone ? `is-${tone}` : ''}">${escape(detail)}</span></button>`;
+  }
 
   function customerStatusTabs() {
     const active = state.customerModule.filters?.status || '';
@@ -274,6 +279,7 @@
     const add = (name, label, display = filters[name], advanced = false) => {
       if (filters[name]) values.push({ name, label: `${label}: ${display}`, advanced });
     };
+    if (filters.quickFilter) add('quickFilter', 'Quick filter', ({ needsAction: 'New / No Activity', active: 'Active Clients', followUps: 'Scheduled Follow-ups' })[filters.quickFilter]);
     add('search', 'Search');
     add('status', 'Status');
     const temperatureLabel = temperatures.find(([value]) => value === filters.temperature)?.[1];
@@ -421,11 +427,7 @@
     const items = visibleCustomers();
     const matchingTotal = Number(state.customers?.meta?.total ?? items.length);
     const pending = Boolean(state.customers?.loading || state.customerModule.searchPending);
-    const active = items.filter(customer => !['Closed Won', 'Not Interested', 'Invalid'].includes(customerStatus(customer))).length;
-    const hot = items.filter(customer => customerStatus(customer) === 'Hot').length;
-    const due = items.filter(hasScheduledFollowUp).length;
-    const booking = items.filter(customer => customerStatus(customer) === 'Negotiation').length;
-    const closed = items.filter(customer => customerStatus(customer) === 'Closed Won').length;
+    const counts = state.customers?.meta?.quickCounts || {};
     const scopeDetail = state.role === 'SALES_AGENT' ? 'Matching assigned records' : ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role) ? 'Matching team records' : 'Matching company records';
     const cityOptions = [...new Set([...(state.customers?.meta?.filters?.cities || []), ...all.map(customer => customer.city), state.customerModule.filters?.city].filter(Boolean))].sort();
     const clientTypeOptions = `<option value="">All client types</option><option value="local" ${state.customerModule.filters?.clientType === 'local' ? 'selected' : ''}>Local</option><option value="international" ${state.customerModule.filters?.clientType === 'international' ? 'selected' : ''}>International</option><option value="unknown" ${state.customerModule.filters?.clientType === 'unknown' ? 'selected' : ''}>Unknown</option>`;
@@ -445,7 +447,7 @@
     if (!items.length && (pending || fetchError)) {
       return header + `<section class="card table-card customer-registry-card"><div class="customer-registry-head"><h2>Client registry</h2>${scopeBadge}</div>${customerStatusTabs()}${customerFilterPanel(cityOptions, clientTypeOptions, agentFilter, dateFilter)}${pendingStatus}<div id="customer-registry-results" role="tabpanel" aria-label="Matching Clients" aria-busy="${pending}">${pending ? '<div class="customer-loading-grid" aria-hidden="true"><div class="customer-skeleton"></div></div>' : errorStatus}</div></section>`;
     }
-    return header + `<section class="grid grid-4 customer-summary-grid">${summaryCard('Matching Clients', matchingTotal, scopeDetail)}${summaryCard('Active on this page', active, 'Current page', 'green')}${summaryCard('Hot on this page', hot, 'Current page', hot ? 'hot' : '')}${summaryCard('Follow-ups on this page', due, 'Current page', due ? 'warm' : '')}${summaryCard('Negotiation on this page', booking, 'Current page', booking ? 'booking' : '')}${summaryCard('Closed on this page', closed, 'Current page', 'green')}</section><section class="card table-card customer-registry-card"><div class="customer-registry-head"><div><h2>Client registry</h2><p>${items.length} records on this page · ${matchingTotal} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SUPER_ADMIN' ? 'Company scope' : state.role === 'SALES_MANAGER' ? 'Team scope' : 'Assigned only'}</span></div>${customerStatusTabs()}${customerFilterPanel(cityOptions, clientTypeOptions, agentFilter, dateFilter)}${pendingStatus}${errorStatus}<div id="customer-registry-results" class="table-wrap customer-table-wrap" role="tabpanel" aria-label="Matching Clients" aria-busy="${pending}"><table class="customer-data-table"><thead><tr><th>Client name</th><th>Phone / WhatsApp</th><th>Email</th><th>City</th><th>Interested in</th><th>Budget</th><th>Assigned agent</th><th>Status / tags</th><th>Last activity</th><th>Next follow-up</th><th>Actions</th></tr></thead><tbody>${tableRows(items)}</tbody></table></div>${pager}</section>`;
+    return header + `<section class="grid grid-4 customer-summary-grid" aria-label="Quick client filters">${summaryCard('New / No Activity', counts.needsAction, 'Needs first action after assignment', 'warning', 'needsAction')}${summaryCard('Matching Clients', counts.all ?? matchingTotal, scopeDetail, '', '')}${summaryCard('Active Clients', counts.active, 'Open client relationships', 'green', 'active')}${summaryCard('Scheduled Follow-ups', counts.followUps, 'With a pending follow-up', 'warm', 'followUps')}</section><section class="card table-card customer-registry-card"><div class="customer-registry-head"><div><h2>Client registry</h2><p>${items.length} records on this page · ${matchingTotal} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SUPER_ADMIN' ? 'Company scope' : state.role === 'SALES_MANAGER' ? 'Team scope' : 'Assigned only'}</span></div>${customerStatusTabs()}${customerFilterPanel(cityOptions, clientTypeOptions, agentFilter, dateFilter)}${pendingStatus}${errorStatus}<div id="customer-registry-results" class="table-wrap customer-table-wrap" role="tabpanel" aria-label="Matching Clients" aria-busy="${pending}"><table class="customer-data-table"><thead><tr><th>Client name</th><th>Phone / WhatsApp</th><th>Email</th><th>City</th><th>Interested in</th><th>Budget</th><th>Assigned agent</th><th>Status / tags</th><th>Last activity</th><th>Next follow-up</th><th>Actions</th></tr></thead><tbody>${tableRows(items)}</tbody></table></div>${pager}</section>`;
   }
 
   function detailItem(label, value) { const normalized = ['Last contacted', 'Next follow-up', 'Created date'].includes(label) ? formatCustomerAttributionDate(value) : value; return `<div><div class="detail-label">${escape(label)}</div><div class="detail-value">${escape(normalized ?? '-')}</div></div>`; }
@@ -579,6 +581,15 @@
       event.preventDefault();
       const tabs = tabScroll.closest('.customer-status-tabs-wrap')?.querySelector('.customer-status-tabs');
       if (tabs) tabs.scrollBy({ left: (tabScroll.dataset.customerStatusScroll === 'left' ? -1 : 1) * Math.max(120, tabs.clientWidth * .65), behavior: 'smooth' });
+      return;
+    }
+    const quickCard = event.target.closest('[data-customer-quick-filter]');
+    if (quickCard) {
+      event.preventDefault();
+      const value = quickCard.dataset.customerQuickFilter || '';
+      if (!['', 'needsAction', 'active', 'followUps'].includes(value)) return;
+      state.customerModule.filters.quickFilter = value;
+      reloadFilteredCustomerPage(`[data-customer-quick-filter="${value}"]`);
       return;
     }
     const temperatureChip = event.target.closest('[data-customer-module-temperature-chip]');
@@ -759,13 +770,6 @@
       .replace(/<button class="btn btn-secondary btn-sm" data-customer-module-action="follow-up"[^>]*>Schedule follow-up<\/button>/g, '')
       .replace('>Timeline <span>', '>Task History <span>')
       .replace('</aside>', `${taskButtons}</aside>`);
-  };
-  const baseCustomerRegistryRenderer = renderCustomersModule;
-  renderCustomersModule = function renderCustomersWithNeedsActionCard() {
-    const html = baseCustomerRegistryRenderer();
-    const records = typeof visibleCustomers === 'function' ? visibleCustomers() : (state.customers?.items || []);
-    const noActivity = records.filter(customer => Boolean(customer.needs_action)).length;
-    return html.replace('<section class="grid grid-4 customer-summary-grid">', `<section class="grid grid-4 customer-summary-grid">${summaryCard('New / No Activity', noActivity, 'Current page - needs first action', noActivity ? 'warning' : '')}`);
   };
   window.renderCustomers = renderCustomersModule;
   window.renderCustomerDrawer = renderCustomerDrawerModule;

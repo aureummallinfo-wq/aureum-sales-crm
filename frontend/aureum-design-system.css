@@ -3610,3 +3610,14 @@ html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filt
   /* Also supports browsers that do not implement container queries. */
   .app-shell .dashboard-quick-actions { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* Client quick filters */
+.app-shell button.customer-quick-card {
+  display: flex; flex-direction: column; align-items: flex-start; text-align: left;
+  cursor: pointer; width: 100%;
+}
+.app-shell button.customer-quick-card.is-selected {
+  border-color: #a78035; box-shadow: inset 0 0 0 1px #a78035;
+}
+.app-shell button.customer-quick-card:focus-visible { outline: 2px solid #a78035; outline-offset: 3px; }
+.app-shell button.customer-quick-card:disabled { cursor: wait; }
