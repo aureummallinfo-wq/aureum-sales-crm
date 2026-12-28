@@ -78,3 +78,10 @@ test('candidate rejects unexpected runtime change',()=>{
   const f=fixture(),t=f.transport();t.create();f.containers.get(C).Config.Env.push('UNAPPROVED=yes');
   assert.throws(()=>t.privateReady(),/PARITY_ENV/);assert(!f.operations.includes('start:c'));
 });
+test('OOM-killer default null and false are equivalent, true is rejected',()=>{
+  const f=fixture(),t=f.transport();f.old.HostConfig.OomKillDisable=false;t.create();
+  f.containers.get(C).HostConfig.OomKillDisable=null;
+  assert.equal(t.privateReady().ready,true);t.stopPrivate();
+  f.containers.get(C).HostConfig.OomKillDisable=true;
+  assert.throws(()=>t.privateReady(),/PARITY_HOST_CONFIG_OOMKILLDISABLE/);
+});

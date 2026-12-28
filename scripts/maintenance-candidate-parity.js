@@ -49,6 +49,11 @@ function verifyCandidate(oldContainer, candidate, options) {
   }
   const oldHost = { ...oldContainer.HostConfig }, newHost = { ...candidate.HostConfig };
   delete oldHost.NetworkMode; delete newHost.NetworkMode; delete oldHost.RestartPolicy; delete newHost.RestartPolicy;
+  // Docker API may serialize its default pointer as null whereas current CLI
+  // serializes false. Both leave OOM killing enabled; true is never normalized.
+  if ([null,false].includes(oldHost.OomKillDisable) && [null,false].includes(newHost.OomKillDisable)) {
+    oldHost.OomKillDisable = false; newHost.OomKillDisable = false;
+  }
   for (const key of [...new Set([...Object.keys(oldHost), ...Object.keys(newHost)])].sort()) {
     // Field names, not configuration values, are safe to report for failed QA.
     assertSame(newHost[key], oldHost[key], `HOST_CONFIG_${key}`);
