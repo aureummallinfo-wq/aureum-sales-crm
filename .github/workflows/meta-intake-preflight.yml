@@ -1,4 +1,4 @@
-name: CRM release read-only preflight
+name: CRM preserve previous rollback
 on:
   push:
     branches:
@@ -6,12 +6,12 @@ on:
 permissions:
   contents: read
 jobs:
-  inspect:
+  preserve:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: production
     steps:
-      - name: Inspect CRM readiness and rollback container
+      - name: Preserve the verified stopped rollback container
         shell: bash
         env:
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
@@ -26,13 +26,20 @@ jobs:
           chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
           ssh -i "$HOME/.ssh/id_ed25519" -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" '
             set -eu
-            for name in aureum-sales-crm aureum-sales-crm.previous; do
-              if docker inspect "$name" >/dev/null 2>&1; then
-                docker inspect -f "{{.Name}} id={{.Id}} status={{.State.Status}} image={{.Image}}" "$name"
-              else
-                printf "%s absent\n" "$name"
-              fi
-            done
-            if curl -fsS --max-time 5 http://127.0.0.1:4173/api/health/ready >/dev/null; then echo "CRM readiness: healthy"; else echo "CRM readiness: failed"; exit 1; fi
-            df -h /opt/aureum-sales-crm | tail -1
+            current=98b0eabb76ee6d9a12c8c2e7d98bc2ff8fe9751051878e4f3205f87acff70326
+            previous=9b40be84dcfd9ef7d757a653a2749abf61017ddb7647c01ac8e0eebb69e52567
+            archive=aureum-sales-crm.rollback-53a8756-9b40be84dcfd
+            test "$(docker inspect -f "{{.Id}}" aureum-sales-crm)" = "$current"
+            test "$(docker inspect -f "{{.State.Status}}" aureum-sales-crm)" = running
+            test "$(docker inspect -f "{{.Id}}" aureum-sales-crm.previous)" = "$previous"
+            test "$(docker inspect -f "{{.State.Status}}" aureum-sales-crm.previous)" = exited
+            if docker inspect "$archive" >/dev/null 2>&1; then echo "Archive name already exists; stopping"; exit 1; fi
+            if docker ps -a --format "{{.Names}}" | grep -q "^aureum-sales-crm[.]candidate-"; then echo "A candidate container exists; stopping"; exit 1; fi
+            curl -fsS --max-time 5 http://127.0.0.1:4173/api/health/ready >/dev/null
+            docker rename aureum-sales-crm.previous "$archive"
+            test "$(docker inspect -f "{{.Id}}" "$archive")" = "$previous"
+            test "$(docker inspect -f "{{.State.Status}}" "$archive")" = exited
+            test "$(docker inspect -f "{{.Id}}" aureum-sales-crm)" = "$current"
+            curl -fsS --max-time 5 http://127.0.0.1:4173/api/health/ready >/dev/null
+            echo "Prior rollback container preserved under $archive; CRM remains healthy"
           '
