@@ -139,8 +139,8 @@ test('follow-up pages expose stable database totals, complete facets, and comput
   const [truth] = await sql.query(`SELECT
     COUNT(*)::integer AS all_count,
     COUNT(*) FILTER (WHERE status NOT IN ('Completed','Cancelled') AND completed_at IS NULL AND due_at <= now())::integer AS overdue_count,
-    COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date)::integer AS today_count,
-    COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date+1 AND status NOT IN ('Completed','Cancelled'))::integer AS tomorrow_count
+    COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date AND status NOT IN ('Completed','Cancelled') AND completed_at IS NULL AND due_at > now())::integer AS today_count,
+    COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date+1 AND status NOT IN ('Completed','Cancelled') AND completed_at IS NULL)::integer AS tomorrow_count
     FROM crm.follow_ups WHERE workspace_id=$1 AND deleted_at IS NULL`, [workspace.id]);
   const expectedSummary = {
     all: truth.all_count,
@@ -203,4 +203,44 @@ test('follow-up pages expose stable database totals, complete facets, and comput
   assert.ok((await page(1, { taskGroup: 'Call', recentTaskType: 'Call' })).rows.some(row => row.id === 'followup-000'));
   assert.ok((await page(1, { taskGroup: 'Message', recentTaskType: 'Call' })).rows.some(row => row.id === 'followup-000'));
   assert.equal((await page(1, { nextTaskType: 'Message', status: 'Completed' })).meta.total, 0, 'Completed reminders are not pending');
+
+  // A reminder earlier today belongs only to Overdue. Tomorrow's completed
+  // reminder and a completed duplicate must not enter any command bucket.
+  await sql.query(`UPDATE crm.follow_ups SET due_at =
+    date_trunc('day', now() AT TIME ZONE 'Asia/Karachi') AT TIME ZONE 'Asia/Karachi'
+    WHERE workspace_id=$1 AND legacy_id='followup-003'`, [workspace.id]);
+  await sql.query(`UPDATE crm.follow_ups SET due_at = now() +
+    (((date_trunc('day', now() AT TIME ZONE 'Asia/Karachi') + interval '1 day') AT TIME ZONE 'Asia/Karachi') - now()) / 2
+    WHERE workspace_id=$1 AND legacy_id='followup-004'`, [workspace.id]);
+  await sql.query(`UPDATE crm.follow_ups SET status='Completed', completed_at=now()
+    WHERE workspace_id=$1 AND legacy_id='followup-005'`, [workspace.id]);
+  const [todayBucket, tomorrowBucket, overdueBucket] = await Promise.all([
+    page(1, { dateFilter: 'today' }),
+    page(1, { dateFilter: 'tomorrow' }),
+    page(1, { dateFilter: 'overdue' })
+  ]);
+  assert.equal(todayBucket.meta.total, todayBucket.meta.summary.today);
+  assert.equal(tomorrowBucket.meta.total, tomorrowBucket.meta.summary.tomorrow);
+  assert.equal(overdueBucket.meta.total, overdueBucket.meta.summary.overdue);
+  assert.ok(todayBucket.rows.some(row => row.id === 'followup-004'));
+  assert.ok(overdueBucket.rows.some(row => row.id === 'followup-003'));
+  assert.ok(!todayBucket.rows.some(row => ['followup-003', 'followup-001'].includes(row.id)));
+  assert.ok(!tomorrowBucket.rows.some(row => row.id === 'followup-005'));
+  assert.ok(!overdueBucket.rows.some(row => row.id === 'older-duplicate'));
+
+  await db.exec(`CREATE TABLE crm.lead_phone_numbers (
+    lead_id uuid, raw_number text, normalized_e164 text, deleted_at timestamptz
+  )`);
+  await sql.query(`UPDATE crm.follow_ups SET notes='Roof terrace follow-up'
+    WHERE workspace_id=$1 AND legacy_id='followup-006'`, [workspace.id]);
+  await sql.query(`UPDATE crm.customers SET metadata=coalesce(metadata,'{}'::jsonb) ||
+    '{"last_activity_description":"Client requested floor plan","phone_numbers":[{"number":"+92 311 5557788"}]}'::jsonb
+    WHERE workspace_id=$1 AND legacy_id='customer-006'`, [workspace.id]);
+  for (const search of ['  ROOF   terrace ', 'requested floor', '03115557788', '+92 311 5557788']) {
+    const result = await page(1, { search });
+    assert.equal(result.meta.total, 1, search);
+    assert.equal(result.rows[0].id, 'followup-006', search);
+    assert.equal(result.meta.summary.all, 1, search);
+  }
+  assert.equal((await page(1, { search: 'Roof%terrace' })).meta.total, 0, 'search treats wildcard characters literally');
 });

@@ -267,14 +267,24 @@
     render();
   }
 
+  function commandDateBucket(item, now = new Date()) {
+    if (['Completed', 'Cancelled'].includes(status(item)) || item.completed_at) return '';
+    const stored = item.due_at ? Date.parse(item.due_at) : NaN;
+    const instant = Number.isFinite(stored) ? stored : dateUtils.toInstant(item.due_date, item.due_time);
+    if (!Number.isFinite(instant)) return '';
+    if (instant <= now.getTime()) return 'overdue';
+    const today = dateUtils.todayInTimezone(now);
+    const dueDay = dateUtils.todayInTimezone(new Date(instant));
+    if (dueDay === today) return 'today';
+    if (dueDay === addCalendarDays(today, 1)) return 'tomorrow';
+    return '';
+  }
   function followupDateMatches(item, filter, moduleState) {
     const date = item.due_date; const today = currentDate();
     if (filter === 'all') return true;
-    if (filter === 'overdue') return status(item) === 'Overdue';
+    if (['today', 'tomorrow', 'overdue'].includes(filter)) return commandDateBucket(item) === filter;
     if (filter === 'custom') return (!moduleState.customStart || date >= moduleState.customStart) && (!moduleState.customEnd || date <= moduleState.customEnd);
-    if (filter === 'today') return date === today;
     if (filter === 'yesterday') return date === addCalendarDays(today, -1);
-    if (filter === 'tomorrow') return date === addCalendarDays(today, 1);
     if (filter === 'week') return date >= today && date < addCalendarDays(today, 7);
     if (filter === 'month') return date.slice(0, 7) === today.slice(0, 7);
     return true;
@@ -409,14 +419,16 @@
     const moduleState = stateForModule(); const all = items();
     // A newly-selected temperature must never show previous-temperature rows or counts.
     const temperatureMismatch = moduleState.temperature !== (state.followups?.appliedTemperature || '');
-    const visible = temperatureMismatch ? [] : all;
-    const matchingTotal = temperatureMismatch ? 0 : Number(state.followups?.meta?.total ?? visible.length);
+    const searchMismatch = String(moduleState.search || '').trim().replace(/\s+/g, ' ').toLowerCase() !== (state.followups?.appliedSearch || '');
+    const filterMismatch = temperatureMismatch || searchMismatch;
+    const visible = filterMismatch ? [] : all;
+    const matchingTotal = filterMismatch ? 0 : Number(state.followups?.meta?.total ?? visible.length);
     const localSummary = metrics.getFollowUpSummaryStats(visible);
     const serverSummary = state.followups?.meta?.summary;
-    const summary = temperatureMismatch ? { all: '—', overdue: '—', today: '—', tomorrow: '—' }
+    const summary = filterMismatch ? { all: '—', overdue: '—', today: '—', tomorrow: '—' }
       : serverSummary && typeof serverSummary === 'object'
       ? { all: Number(serverSummary.all || 0), overdue: Number(serverSummary.overdue || 0), today: Number(serverSummary.today || 0), tomorrow: Number(serverSummary.tomorrow || 0) }
-      : { all: matchingTotal, overdue: localSummary.overdue, today: localSummary.today, tomorrow: visible.filter(item => item.due_date === addCalendarDays(currentDate(), 1) && !['Completed', 'Cancelled'].includes(status(item))).length };
+      : { all: matchingTotal, overdue: localSummary.overdue, today: visible.filter(item => commandDateBucket(item) === 'today').length, tomorrow: visible.filter(item => commandDateBucket(item) === 'tomorrow').length };
     const facets = state.followups?.meta?.facets || {};
     const facetOptions = (name, fallback = []) => Array.isArray(facets[name]) && facets[name].length
       ? facets[name].map(item => [String(item.value ?? ''), String(item.label ?? item.value ?? '')]).filter(([facetValue]) => facetValue)
@@ -432,7 +444,7 @@
         ? window.AureumPreferences.formatDateTime(new Date(lastSuccessfulAt))
         : new Date(lastSuccessfulAt).toLocaleString('en-US', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short', hour12: true }))
       : 'an earlier refresh';
-    const staleBanner = !temperatureMismatch && state.followups?.error && all.length
+    const staleBanner = !filterMismatch && state.followups?.error && all.length
       ? `<div class="followup-stale-banner" role="alert"><div><strong>Could not refresh Follow-ups.</strong><span>Showing results last updated ${esc(lastUpdated)}.</span><small>${esc(state.followups.error)}</small></div><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
       : '';
     const cityFilter = select('followup_city', [['', 'All cities'], ...cityValues.map(city => [city, city])], moduleState.city).replace('name="followup_city"', 'name="followup_city" aria-label="Filter by city" data-followup-module-city');
@@ -444,13 +456,17 @@
     const temperatureFilter = `<div class="followup-temperature-filter"><span class="lead-workflow-label">Lead temperature</span><div class="followup-choice-chips" role="group" aria-label="Filter by lead temperature">${temperatureChips}</div></div>`;
     const taskTypeSelect = (key, name, label, options) => `<label class="followup-task-type-control"><span>${label}</span>${select(name, [['', 'All task types'], ...options.map(task => [task, task])], moduleState[key]).replace(`name="${name}"`, `name="${name}" data-followup-module-${key === 'recentTaskType' ? 'recent' : 'next'}-task-type`)}</label>`;
     const taskFilter = taskTypeSelect('recentTaskType', 'followup_recent_task_type', 'Recent Task', recentTaskTypes) + taskTypeSelect('nextTaskType', 'followup_next_task_type', 'Next Task', nextTaskTypes);
-    const pager = temperatureMismatch ? '' : window.AureumPagination?.render(state.followups?.meta || { page: moduleState.pagination.page, pageSize: moduleState.pagination.pageSize, total: matchingTotal }, 'followups', { busy: Boolean(state.followups?.loading) }) || '';
+    const pager = filterMismatch ? '' : window.AureumPagination?.render(state.followups?.meta || { page: moduleState.pagination.page, pageSize: moduleState.pagination.pageSize, total: matchingTotal }, 'followups', { busy: Boolean(state.followups?.loading) }) || '';
     const heroDate = ['all', 'overdue', 'today', 'tomorrow'].includes(moduleState.date) && !moduleState.selectedDate ? moduleState.date : '';
     const heroScope = role() === 'SALES_AGENT' ? 'My follow-up report' : role() === 'SALES_MANAGER' ? 'Manager-level report' : 'Admin-level report';
     const heroStat = (key, label, helper, count, tone = '') => `<button type="button" class="followup-summary-stat ${tone} ${heroDate === key ? 'is-active' : ''}" data-followup-module-hero-date="${key}" aria-pressed="${heroDate === key}"><span>${label}</span><small>${helper}</small><strong>${esc(count)}</strong></button>`;
-    const summaryStrip = `<section class="card followup-command-summary" aria-labelledby="followup-command-title"><div class="followup-command-head"><div><h2 id="followup-command-title">Follow-up command center</h2><p>Review overdue and upcoming work by date, task, lead temperature, and city.</p></div><div class="followup-command-actions"><button type="button" class="btn btn-secondary btn-sm followup-command-clear" data-followup-module-clear>Clear filters</button><span class="followup-command-scope">${esc(heroScope)}</span></div></div><div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${heroStat('all', 'All follow-ups', 'Current view', summary.all)}${heroStat('overdue', 'Overdue', 'Needs recovery', summary.overdue, 'is-overdue')}${heroStat('today', 'Today', 'Due today', summary.today)}${heroStat('tomorrow', 'Tomorrow', 'Plan next', summary.tomorrow)}</div></section>`;
+    const summaryStrip = `<section class="card followup-command-summary" aria-labelledby="followup-command-title"><div class="followup-command-head"><div><h2 id="followup-command-title">Follow-up command center</h2><p>Review overdue and upcoming work by date, task, lead temperature, and city.</p></div><div class="followup-command-actions"><button type="button" class="btn btn-secondary btn-sm followup-command-clear" data-followup-module-clear>Clear filters</button><span class="followup-command-scope">${esc(heroScope)}</span></div></div><div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${heroStat('all', 'All follow-ups', 'Current view', summary.all)}${heroStat('overdue', 'Overdue', 'Needs recovery', summary.overdue, 'is-overdue')}${heroStat('today', 'Today', 'Upcoming today', summary.today)}${heroStat('tomorrow', 'Tomorrow', 'Due tomorrow', summary.tomorrow)}</div></section>`;
     const filterMarkup = `<div class="followup-filter-layout"><div class="followup-filter-row followup-filter-row-primary"><div class="search-box">${icons.search}<input data-followup-module-search aria-label="Search follow-ups" value="${esc(moduleState.search)}" placeholder="Search client, phone, or notes..." /></div>${dateFilter}${agentFilter}${taskFilter}</div><div class="followup-filter-row followup-filter-row-secondary">${temperatureFilter}${cityFilter}<button class="btn btn-secondary btn-sm" data-followup-module-clear>Clear</button></div></div>`;
-    const registryContent = temperatureMismatch
+    const registryContent = searchMismatch
+      ? state.followups?.error
+        ? `<div class="empty-state" role="alert"><strong>Unable to search follow-ups.</strong><br/>${esc(state.followups.error)}<br/><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
+        : '<div class="empty-state" role="status">Searching follow-ups.</div>'
+      : temperatureMismatch
       ? state.followups?.error
         ? `<div class="empty-state" role="alert"><strong>Unable to apply the selected lead temperature.</strong><br/>Previous results are hidden because they do not match the selected filter.<br/>${esc(state.followups.error)}<br/><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
         : '<div class="empty-state" role="status">Applying lead temperature filter…</div>'
@@ -1283,13 +1299,12 @@
   });
   document.addEventListener('input', event => {
     if (!event.target.matches('[data-followup-module-search]')) return;
-    const snapshot = searchFocus.capture(event.target);
     const { value } = event.target;
     const moduleState = stateForModule();
     moduleState.search = value;
     moduleState.pagination.page = 1;
-    render();
-    searchFocus.restore('[data-followup-module-search]', snapshot);
+    // Keep the input mounted while typing and invalidate older responses.
+    if (state.followups) state.followups.requestToken = (state.followups.requestToken || 0) + 1;
     if (typeof window.clearTimeout === 'function') window.clearTimeout(window.__aureumFollowupSearchTimer);
     if (typeof window.setTimeout === 'function') window.__aureumFollowupSearchTimer = window.setTimeout(() => refreshList(), 300);
   });

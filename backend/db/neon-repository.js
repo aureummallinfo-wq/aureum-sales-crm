@@ -19,6 +19,7 @@ const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempo
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
 const { createKpiReportRepository } = require('./kpi-report-repository');
+const { normalizeFollowUpSearch, followUpPhoneVariants, followUpSearchSql } = require('../followup-search');
 
 function hashToken(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
@@ -2301,18 +2302,35 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (temperature) { params.push(canonicalTemperature(temperature)); conditions.push(`to_jsonb(l)->>'lead_temperature' = $${params.length}`); }
     if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`(${clientTypeSqlFromPhone("regexp_replace(coalesce(nullif(c.phone,''), nullif(c.whatsapp_number,''), nullif(l.phone,''), nullif(l.whatsapp_number,''), ''), '^=', '')")} = $${params.length})`); }
     if (city) { params.push(String(city).trim().toLowerCase()); conditions.push(`lower(btrim(coalesce(nullif(c.metadata->>'city',''), nullif(l.city,''), ''))) = $${params.length}`); }
-    if (search) { params.push(`%${String(search).toLowerCase()}%`); const p=`$${params.length}`; conditions.push(`(lower(c.full_name) LIKE ${p} OR lower(coalesce(c.phone,'')) LIKE ${p} OR lower(coalesce(c.whatsapp_number,'')) LIKE ${p} OR ${storedPhoneSearchSql('l.id', p)} OR lower(coalesce(f.follow_up_type,'')) LIKE ${p} OR lower(coalesce(f.notes,'')) LIKE ${p} OR lower(coalesce(au.full_name,'')) LIKE ${p})`); }
+    const normalizedSearch = normalizeFollowUpSearch(search);
+    if (normalizedSearch) {
+      params.push(normalizedSearch);
+      const textParameter = `$${params.length}`;
+      const phones = followUpPhoneVariants(search);
+      let phoneParameter = '';
+      if (phones.length) {
+        params.push(phones);
+        phoneParameter = `$${params.length}`;
+      }
+      conditions.push(followUpSearchSql(textParameter, phoneParameter));
+    }
     if (status) { params.push(status); conditions.push(`${followUpComputedStatusSql('f')}=$${params.length}`); }
     const summaryConditions = [...conditions];
     const summaryParams = [...params];
     const localDate = "(f.due_at AT TIME ZONE 'Asia/Karachi')::date"; const today = "(now() AT TIME ZONE 'Asia/Karachi')::date";
+    const summaryUniqueSql = uniqueSqlFor(summaryConditions.join(' AND '));
+    const actionable = "f.status NOT IN ('Completed','Cancelled') AND f.completed_at IS NULL";
+    // Choose the same reminder per customer before applying a command-card bucket.
+    if (!selectedDate && ['today', 'tomorrow', 'overdue'].includes(dateFilter)) {
+      conditions.push(`f.id IN (SELECT id FROM (${summaryUniqueSql}) command_reminders)`);
+    }
     if (selectedDate) { params.push(selectedDate); conditions.push(`${localDate}=$${params.length}::date`); }
-    else if (dateFilter === 'today') conditions.push(`${localDate}=${today}`);
+    else if (dateFilter === 'today') conditions.push(`${localDate}=${today} AND ${actionable} AND f.due_at > now()`);
     else if (dateFilter === 'yesterday') conditions.push(`${localDate}=${today}-1`);
-    else if (dateFilter === 'tomorrow') conditions.push(`${localDate}=${today}+1`);
+    else if (dateFilter === 'tomorrow') conditions.push(`${localDate}=${today}+1 AND ${actionable}`);
     else if (dateFilter === 'week') conditions.push(`${localDate}>=${today} AND ${localDate}<${today}+7`);
     else if (dateFilter === 'month') conditions.push(`date_trunc('month', ${localDate})=date_trunc('month', ${today})`);
-    else if (dateFilter === 'overdue') conditions.push(`f.status NOT IN ('Completed','Cancelled') AND f.completed_at IS NULL AND f.due_at <= now()`);
+    else if (dateFilter === 'overdue') conditions.push(`${actionable} AND f.due_at <= now()`);
     else if (dateFilter === 'custom') {
       if (customStart) { params.push(customStart); conditions.push(`${localDate}>=$${params.length}::date`); }
       if (customEnd) { params.push(customEnd); conditions.push(`${localDate}<=$${params.length}::date`); }
@@ -2331,7 +2349,6 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     const where = conditions.join(' AND ');
     const uniqueSql = uniqueSqlFor(where);
-    const summaryUniqueSql = uniqueSqlFor(summaryConditions.join(' AND '));
     const listTaskTypes = alias => `${sqlRecentType(alias)} AS recorded_task_type, ${sqlNextType(alias)} AS pending_task_type`;
     const listRecord = row => ({ ...followUpRecord(row), recorded_task_type: row.recorded_task_type || '', pending_task_type: row.pending_task_type || '' });
     const computedStatusSql = followUpComputedStatusSql();
@@ -2358,8 +2375,8 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       const summaryRows = await sql.query(`WITH filtered AS (${summaryUniqueSql})
         SELECT COUNT(*)::bigint AS all_count,
           COUNT(*) FILTER (WHERE ${computedStatusSql}='Overdue')::bigint AS overdue_count,
-          COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date)::bigint AS today_count,
-          COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date+1 AND ${computedStatusSql} NOT IN ('Completed','Cancelled'))::bigint AS tomorrow_count
+          COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date AND status NOT IN ('Completed','Cancelled') AND completed_at IS NULL AND due_at > now())::bigint AS today_count,
+          COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date+1 AND status NOT IN ('Completed','Cancelled') AND completed_at IS NULL)::bigint AS tomorrow_count
         FROM filtered`, summaryParams);
       const typeFacet = expression => `(SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT value,COUNT(*)::integer AS count FROM (SELECT ${expression} AS value FROM authorized f) typed WHERE value IS NOT NULL GROUP BY value) counted)`;
       const facetRows = await sql.query(`WITH authorized AS (${authorizedUniqueSql})
