@@ -34,7 +34,8 @@ test('date filters propagate to both relational and fallback data paths', () => 
   const agents = read('frontend/reports-users-runtime.js');
   assert.match(appShell, /query\.set\('dateFrom'/);
   assert.match(appShell, /query\.set\('dateTo'/);
-  assert.match(appShell, /query\.set\('assignment', filters\.assignment\)/);
+  // Assignment selections now use repeated query keys; their behavior is
+  // covered by the Leads filter UI and multi-select functional tests.
   assert.match(tasks, /query\.set\('dateFrom'/);
   assert.match(agents, /query\.set\('dateFrom'/);
   assert.match(agents, /query\.set\('dateTo'/);

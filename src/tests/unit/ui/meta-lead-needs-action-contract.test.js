@@ -14,8 +14,9 @@ test('assigned Meta leads stay prominent until the assigned advisor records work
   assert.match(repository, /assignment_source.*meta_intake/);
   assert.match(repository, /requires_action = true/);
   assert.match(repository, /h\.to_agent_id = \$2[\s\S]*l\.assigned_agent_id = \$2/);
-  assert.match(repository, /assignment === 'needs-action'/);
-  assert.match(leads, />Needs action<\/option>/);
+  // Functional coverage checks the actual needs-action selection, its union
+  // with Assigned, and removal after first action in the relational API.
+  assert.match(leads, /'needs-action':'Needs action'/);
   assert.match(leads, /New — No Activity/);
   assert.match(leads, /Reassigned — Needs Action/);
   assert.match(leads, /class="lead-needs-action-badge"/);

@@ -7,10 +7,7 @@ const ROOT = path.resolve(__dirname, '../../../..');
 const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
 
 test('CRM exposes a stable Meta versus manual lead origin contract', () => {
-  const repository = read('backend/db/neon-repository.js');
   const origin = read('backend/lead-origin.js');
-  const api = read('backend/db/relational-api.js');
-  const shell = read('frontend/app-shell.js');
   const leads = read('frontend/features/leads/leads-module.js');
   const css = read('frontend/aureum-design-system.css');
   const index = read('frontend/index.html');
@@ -18,17 +15,17 @@ test('CRM exposes a stable Meta versus manual lead origin contract', () => {
   assert.match(origin, /lead_origin_label: 'Meta Lead Ads'/);
   assert.match(origin, /lead_origin_label: 'Manual \/ CRM'/);
   assert.match(origin, /lead_origin_label: 'Lead Bank'/);
-  assert.match(repository, /if \(origin === 'meta'\)/);
-  assert.match(repository, /if \(origin === 'manual'\)/);
-  assert.match(api, /origin: url\.searchParams\.get\('origin'\)/);
-  assert.match(shell, /if \(filters\.origin\) query\.set\('origin', filters\.origin\)/);
-  assert.match(leads, /data-leads-origin/);
+  // Filtering semantics are exercised in lead-origin-projection and
+  // lead-multiselect-filter functional tests. Check the visible choices here.
+  assert.match(leads, /\['lead_bank', 'Lead Bank'\]/);
+  assert.match(leads, /\['meta', 'Meta Lead Ads'\]/);
+  assert.match(leads, /\['manual', 'Manual \/ CRM'\]/);
   assert.match(leads, /Meta Lead Ads/);
   assert.match(leads, /lead-origin-badge/);
   // Goal 3 uses the actual lifecycle vocabulary in a primary selector. New
   // remains a status; first-action work is a separate assignment filter.
-  assert.match(leads, /data-leads-status aria-label="Filter by lifecycle status"/);
-  assert.match(leads, /data-leads-assignment aria-label="Filter by lead assignment"/);
+  assert.match(leads, /id: 'status', title: 'Lead status'/);
+  assert.match(leads, /id: 'assignment', title: 'Assignment'/);
   assert.match(css, /\.lead-origin-meta/);
   assert.match(index, /aureum-design-system\.css\?v=20261209-report-figma-complete/);
   assert.match(leads, /item\('Source channel'/);

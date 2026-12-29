@@ -79,6 +79,7 @@ function app(kind, role = 'SALES_MANAGER') {
     panels.set(id, panel);
     const button = control(lead ? '[data-leads-advanced-toggle]' : '[data-customer-module-advanced-toggle]', '', { leadsAdvancedToggle: scope }, { 'aria-controls': id, 'aria-expanded': 'false' });
     dispatch('click', button);
+    if (lead) return { button, panel };
     assert.equal(panel.hidden, false);
     assert.equal(button.getAttribute('aria-expanded'), 'true');
     return { button, panel };
@@ -88,6 +89,7 @@ function app(kind, role = 'SALES_MANAGER') {
     respondWith(handler) { context.apiFetch = (endpoint, options) => { requests.push({ endpoint, options }); return handler(endpoint, options); }; },
     get renders() { return renders; },
     render: () => kind === 'leads' ? window.renderLeads(state.screen === 'my-leads') : window.renderCustomers(),
+    check: (key, value, checked = true) => dispatch('change', Object.assign(control('[data-leads-filter-check]', value, { filterKey: key }), { checked })),
     change: (selector, value) => dispatch('change', control(selector, value)),
     click: (selector, dataset) => dispatch('click', control(selector, '', dataset)),
     query: () => new URLSearchParams(requests.at(-1).endpoint.split('?')[1]),
@@ -95,210 +97,230 @@ function app(kind, role = 'SALES_MANAGER') {
   };
 }
 
-test('All Leads disclosure is UI-only, scoped across users and screens and survives auth state reset', () => {
+test('All Leads checkbox drawer is UI-only; group order is scoped and persists', () => {
   const a = app('leads');
-  assert.match(a.render(), /data-leads-advanced-toggle="leads" aria-expanded="false" aria-controls="leads-advanced-filters"/);
+  assert.match(a.render(), /data-leads-advanced-toggle="leads" aria-expanded="false"/);
   a.state.leadFilters.city = 'Lahore';
-  const { button, panel } = a.toggle();
-  assert.match(a.render(), /aria-expanded="true" aria-controls="leads-advanced-filters"/);
-  assert.match(a.render(), /City: Lahore/);
+  const { button } = a.toggle();
+  let html = a.render();
+  assert.match(html, /aria-expanded="true" aria-controls="leads-advanced-filters"/);
+  assert.match(html, /City: Lahore/);
   assert.equal(a.state.leadModule.pagination.page, 3);
-  assert.equal(a.state.leadFilters.city, 'Lahore');
   assert.equal(a.requests.length, 0);
-  assert.equal(a.renders, 0);
+  const groups = () => [...a.render().matchAll(/data-filter-group="([^"]+)"/g)].map(([,id]) => id);
+  const original = groups();
+  assert.equal(new Set(original).size, original.length);
+  a.click('[data-leads-group-move]', { leadsGroupMove: 'up', groupId: 'city' });
+  assert.equal(groups().indexOf('city'), original.indexOf('city') - 1);
+  delete a.state.leadModule.checkboxOrder;
+  assert.equal(groups().indexOf('city'), original.indexOf('city') - 1);
   a.state.screen = 'my-leads';
-  assert.match(a.render(), /aria-expanded="false" aria-controls="my-leads-advanced-filters"/);
+  assert.match(a.render(), /data-leads-advanced-toggle="my-leads" aria-expanded="false"/);
+  assert.doesNotMatch(a.render(), /aria-controls="my-leads-advanced-filters"/);
   a.state.screen = 'leads';
   a.state.authUser.id = 'person-2';
-  delete a.state.leadModule.advancedFilterPreferences; // clearPortalData replaces this module on sign-in.
-  assert.match(a.render(), /aria-expanded="false" aria-controls="leads-advanced-filters"/);
+  assert.match(a.render(), /data-leads-advanced-toggle="leads" aria-expanded="false"/);
+  assert.doesNotMatch(a.render(), /aria-controls="leads-advanced-filters"/);
   a.state.authUser.id = 'person-1';
   assert.match(a.render(), /aria-expanded="true" aria-controls="leads-advanced-filters"/);
-  a.dispatch('click', button);
-  assert.equal(panel.hidden, true);
+  a.dispatch('keydown', button, { key: 'Escape' });
+  assert.match(a.render(), /data-leads-advanced-toggle="leads" aria-expanded="false"/);
+  assert.doesNotMatch(a.render(), /aria-controls="leads-advanced-filters"/);
   assert.equal(a.requests.length, 0);
-  assert.deepEqual([...a.window.localStorage.values.values()], ['false']);
 });
 
-test('Lead server query handles all filters, canonical temperature, committed dates, chips and pager', async () => {
+test('Lead checkbox selections repeat query keys, preserve chips, reset page and use committed dates', async () => {
   const a = app('leads');
-  const changes = { status: 'Hot', source: 'Website', origin: 'meta', 'client-type': 'international', city: 'Karachi', interest: 'Office', assignment: 'assigned', agent: 'agent-known' };
-  // A restored, deprecated priority value must not silently restrict the registry.
+  a.toggle();
   a.state.leadFilters.priority = 'High';
-  for (const [key, value] of Object.entries(changes)) a.change(`[data-leads-${key}]`, value);
-  a.change('[data-leads-temperature]', 'very_hot');
+  const choices = [['status','New'],['status','Hot'],['source','Website'],['origin','meta'],['clientType','international'],['city','Karachi'],['city','Lahore'],['interest','Office'],['assignment','assigned'],['agentId','agent-known'],['temperature','very_hot']];
+  for (const [key,value] of choices) a.check(key,value);
   await flush();
-  assert.equal(a.requests.length, Object.keys(changes).length + 1);
-  assert.equal(a.state.leadModule.pagination.page, 1);
-  assert.equal(a.state.leadModule.selectedLeadIds.length, 0);
+  assert.equal(a.requests.length, choices.length);
+  assert.deepEqual(a.query().getAll('status'), ['New','Hot']);
+  assert.deepEqual(a.query().getAll('city'), ['Karachi','Lahore']);
   assert.equal(a.query().get('temperature'), 'very_hot');
   assert.equal(a.query().get('agentId'), 'agent-known');
   assert.equal(a.query().get('interest'), 'Office');
   assert.equal(a.query().get('clientType'), 'international');
   assert.equal(a.query().get('origin'), 'meta');
-  assert.match(a.render(), /data-lead-module-row="server-row"/); // Server selected a match; never narrow it again locally.
-  assert.match(a.render(), /data-leads-clear-filter="city"/);
-  a.change('[data-leads-temperature]', 'Warm');
-  assert.equal(a.requests.length, Object.keys(changes).length + 1);
+  assert.equal(a.state.leadModule.pagination.page, 1);
+  assert.equal(a.state.leadModule.selectedLeadIds.length, 0);
+  assert.match(a.render(), /data-lead-module-row="server-row"/);
+  assert.match(a.render(), /data-leads-clear-filter="city" data-filter-value="Karachi"/);
+  a.check('temperature','Warm');
+  assert.equal(a.requests.length, choices.length);
   a.change('[data-date-filter="leads"]', 'custom');
   a.change('[data-date-start="leads"]', '2026-12-21');
   a.click('[data-date-apply="leads"]');
   assert.equal(a.toasts.length, 1);
-  assert.equal(a.requests.length, Object.keys(changes).length + 1);
+  assert.equal(a.requests.length, choices.length);
   a.change('[data-date-end="leads"]', '2026-12-01');
-  assert.equal(a.query().has('dateFrom'), false);
   a.click('[data-date-apply="leads"]');
   await flush();
   assert.equal(a.query().get('dateFrom'), '2026-12-01');
   assert.equal(a.query().get('dateTo'), '2026-12-21');
   a.pagers.get('leads')({ page: 2, pageSize: 50 });
   await flush();
-  assert.deepEqual([a.query().get('page'), a.query().get('pageSize'), a.query().get('temperature')], ['2', '50', 'very_hot']);
-  a.click('[data-leads-clear-filter]', { leadsClearFilter: 'city' });
+  assert.deepEqual([a.query().get('page'), a.query().get('pageSize'), a.query().get('temperature')], ['2','50','very_hot']);
+  a.click('[data-leads-clear-filter]', { leadsClearFilter: 'city', filterValue: 'Karachi' });
   await flush();
-  assert.equal(a.query().has('city'), false);
+  assert.deepEqual(a.query().getAll('city'), ['Lahore']);
   assert.equal(a.query().has('priority'), false);
-  assert.doesNotMatch(a.render(), /data-leads-priority|Clear Priority filter/);
+  a.check('status','New',false);
+  await flush();
+  assert.deepEqual(a.query().getAll('status'), ['Hot']);
+  a.state.leadFilters.q = 'old search';
   a.click('[data-leads-reset]');
   await flush();
   assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '50' });
 });
 
-test('Lead temperature dropdown and recent task filters follow Task Centre choices, independently of status, in both scopes', async () => {
-  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
-    const a = app('leads', role);
-    const html = a.render();
-    const temperatureSelect = html.match(/<select[^>]*data-leads-temperature[^>]*>(.*?)<\/select>/s)?.[1];
-    assert.ok(temperatureSelect);
-    assert.deepEqual([...temperatureSelect.matchAll(/<option value="([^"]*)"/g)].map(([, value]) => value), ['', 'very_hot', 'hot', 'moderate', 'cold', 'very_cold']);
-    assert.match(html, /<option value="New"/);
-    assert.match(html, /<option value="Closed Won"/);
-    assert.match(html, /data-leads-recent-task-subtype[^>]*disabled/);
-    assert.doesNotMatch(html, /data-leads-priority/);
-    a.change('[data-leads-status]', 'Hot');
-    a.change('[data-leads-temperature]', 'very_cold');
+test('Lead recent task checkboxes preserve only subtypes valid for selected main tasks in both scopes', async () => {
+  for (const role of ['SALES_MANAGER','SALES_AGENT']) {
+    const a = app('leads',role);
+    a.toggle();
+    assert.match(a.render(), /data-filter-key="temperature" value="very_cold"/);
+    assert.match(a.render(), /data-filter-key="status" value="New"/);
+    assert.doesNotMatch(a.render(), /data-filter-key="recentTaskSubtype"/);
+    a.check('status','Hot');
+    a.check('temperature','very_cold');
+    a.check('recentTaskType','Call');
+    a.check('recentTaskType','Meeting');
+    a.check('recentTaskSubtype','Answered');
+    a.check('recentTaskSubtype','Outside');
     await flush();
-    assert.equal(a.query().get('status'), 'Hot');
+    assert.deepEqual(a.query().getAll('recentTaskType'), ['Call','Meeting']);
+    assert.deepEqual(a.query().getAll('recentTaskSubtype'), ['Answered','Outside']);
     assert.equal(a.query().get('temperature'), 'very_cold');
-    assert.match(a.render(), /value="very_cold" selected/);
-    assert.equal(a.state.leadModule.pagination.page, 1);
-    assert.equal(a.state.leadModule.selectedLeadIds.length, 0);
-    assert.match(a.requests.at(-1).endpoint, role === 'SALES_AGENT' ? /^\/api\/leads\/my\?/ : /^\/api\/leads\?/);
-    const tasks = [
-      ['Call', ['Answered', 'Not answered']],
-      ['Meeting', ['Company', 'Outside', 'Video Meeting']],
-      ['Message', ['WhatsApp', 'SMS', 'Email', 'Catalogue']],
-      ['Closed Won', []]
-    ];
-    for (const [type, subtypes] of tasks) {
-      a.change('[data-leads-recent-task-type]', type);
-      await flush();
-      assert.equal(a.query().get('recentTaskType'), type);
-      assert.equal(a.query().has('recentTaskSubtype'), false);
-      assert.equal(a.state.leadFilters.recentTaskSubtype, '');
-      const select = a.render().match(/<select[^>]*data-leads-recent-task-subtype[^>]*>(.*?)<\/select>/s)?.[0];
-      assert.ok(select);
-      assert.deepEqual([...select.matchAll(/<option value="([^"]+)"/g)].map(([, subtype]) => subtype), subtypes);
-      assert.equal(/\bdisabled\b/.test(select), subtypes.length === 0);
-      for (const subtype of subtypes) {
-        a.change('[data-leads-recent-task-subtype]', subtype);
-        await flush();
-        assert.equal(a.query().get('recentTaskSubtype'), subtype);
-        assert.equal(a.query().get('temperature'), 'very_cold');
-        assert.equal(a.query().get('status'), 'Hot');
-      }
-      // An impossible subtype should never be allowed to reach the API.
-      const requests = a.requests.length;
-      a.change('[data-leads-recent-task-subtype]', 'Wrong subtype');
-      assert.equal(a.requests.length, requests);
-    }
-    assert.match(a.render(), /data-lead-module-row="server-row"/); // Keep server-selected rows on a paginated result.
-    a.change('[data-leads-recent-task-type]', '');
-    await flush();
-    assert.equal(a.query().has('recentTaskType'), false);
-    assert.equal(a.query().has('recentTaskSubtype'), false);
-    const requestCount = a.requests.length;
-    a.change('[data-leads-temperature]', 'Warm');
-    a.change('[data-leads-recent-task-type]', 'Unknown');
-    assert.equal(a.requests.length, requestCount);
-    a.change('[data-leads-temperature]', '');
-    await flush();
-    assert.equal(a.query().has('temperature'), false);
     assert.equal(a.query().get('status'), 'Hot');
-    assert.match(a.render(), /data-leads-temperature/);
-    a.state.leadFilters = { recentTaskType: 'Call', recentTaskSubtype: 'WhatsApp', priority: 'VIP' };
+    assert.match(a.render(), /data-filter-key="recentTaskSubtype" value="Answered" checked/);
+    assert.match(a.requests.at(-1).endpoint, role === 'SALES_AGENT' ? /^\/api\/leads\/my\?/ : /^\/api\/leads\?/);
+    a.check('recentTaskType','Call',false);
+    await flush();
+    assert.deepEqual(a.query().getAll('recentTaskType'), ['Meeting']);
+    assert.deepEqual(a.query().getAll('recentTaskSubtype'), ['Outside']);
+    a.check('recentTaskType','Closed Won');
+    a.check('recentTaskType','Meeting',false);
+    await flush();
+    assert.deepEqual(a.query().getAll('recentTaskType'), ['Closed Won']);
+    assert.equal(a.query().has('recentTaskSubtype'),false);
+    assert.doesNotMatch(a.render(), /data-filter-key="recentTaskSubtype"/);
+    const count=a.requests.length;
+    a.check('recentTaskSubtype','Wrong subtype');
+    a.check('recentTaskType','Unknown');
+    assert.equal(a.requests.length,count);
+    a.state.leadFilters = { recentTaskType:'Call', recentTaskSubtype:'WhatsApp', priority:'VIP' };
     a.pagers.get('leads')({ page: 2, pageSize: 50 });
     await flush();
-    assert.equal(a.query().get('recentTaskType'), 'Call');
-    assert.equal(a.query().has('recentTaskSubtype'), false);
-    assert.equal(a.query().has('priority'), false);
-    a.change('[data-leads-recent-task-subtype]', 'Answered');
-    await flush();
-    assert.equal(a.query().get('recentTaskSubtype'), 'Answered');
-    a.click('[data-leads-reset]');
-    await flush();
-    assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '50' });
+    assert.equal(a.query().get('recentTaskType'),'Call');
+    assert.equal(a.query().has('recentTaskSubtype'),false);
+    assert.equal(a.query().has('priority'),false);
   }
 });
 
-test('My Leads excludes team agent and assignment scope from UI and request', async () => {
-  const a = app('leads', 'SALES_AGENT');
-  const html = a.render();
-  assert.doesNotMatch(html, /data-leads-agent|value="unassigned"|value="assigned"/);
-  assert.match(html, /value="needs-action"/);
-  a.change('[data-leads-agent]', 'someone-else');
-  a.change('[data-leads-assignment]', 'assigned');
-  assert.equal(a.requests.length, 0);
-  a.state.leadFilters.agentId = 'stale-team-agent';
-  a.change('[data-leads-assignment]', 'reassigned');
+test('My Leads omits team filters and protects agent scope', async () => {
+  const a=app('leads','SALES_AGENT');
+  a.toggle();
+  const html=a.render();
+  assert.doesNotMatch(html,/data-filter-key="agentId"|value="unassigned"|value="assigned"/);
+  assert.match(html,/value="needs-action"/);
+  a.check('agentId','someone-else');
+  a.check('assignment','assigned');
+  assert.equal(a.requests.length,0);
+  a.state.leadFilters.agentId=['stale-team-agent'];
+  a.check('assignment','reassigned');
   await flush();
-  assert.match(a.requests[0].endpoint, /^\/api\/leads\/my\?/);
-  assert.equal(a.query().has('agentId'), false);
-  assert.equal(a.query().get('assignment'), 'reassigned');
+  assert.match(a.requests[0].endpoint,/^\/api\/leads\/my\?/);
+  assert.equal(a.query().has('agentId'),false);
+  assert.equal(a.query().get('assignment'),'reassigned');
 });
 
-test('Empty filtered pages preserve controls on refresh but do not announce stale zero results', async () => {
-  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
-    const a = app('leads', role);
-    a.state.leads.items = [];
-    a.state.leads.meta.total = 0;
-    assert.match(a.render(), /No leads match these filters/);
-    assert.match(a.render(), /lead-summary-grid/);
-    const pending = [];
-    a.respondWith(() => new Promise((resolve, reject) => pending.push({ resolve, reject })));
-    a.change('[data-leads-temperature]', 'hot');
-    assert.equal(a.query().get('temperature'), 'hot');
-    let html = a.render();
-    assert.match(html, /value="hot" selected/);
-    assert.match(html, /data-leads-recent-task-type/);
-    assert.match(html, /data-leads-results-status>Updating results/);
-    assert.doesNotMatch(html, /lead-summary-grid|No leads match these filters|0 matching records/);
-    a.change('[data-leads-recent-task-type]', 'Call');
-    pending[0].resolve({ data: [], meta: { total: 0 } });
+test('Dormant unassigned bulk deletion is guarded and reports protected API failures', async () => {
+  const blocked = [
+    a => { a.state.role = 'SALES_MANAGER'; },
+    a => { a.state.screen = 'my-leads'; },
+    a => { a.state.leads.loading = true; },
+    a => { a.state.leads.error = 'Load failed'; },
+    a => { a.state.leads.meta = null; },
+    a => { a.state.leadFilters.assignment = ['unassigned', 'assigned']; },
+    a => { a.state.leadFilters.assignment = []; },
+    a => { a.state.leadFilters.city = ['Lahore']; },
+    a => { a.state.leadFilters.q = 'search'; },
+    a => { a.state.leadFilters.dateRange = 'today'; },
+    a => { a.state.leadModule.deletingUnassigned = true; }
+  ];
+  for (const setup of blocked) {
+    const a = app('leads', 'SUPER_ADMIN');
+    a.state.leadFilters.assignment = ['unassigned'];
+    let confirmations = 0;
+    a.window.confirm = () => { confirmations++; return true; };
+    setup(a);
+    a.click('[data-delete-unassigned]');
+    await flush();
+    assert.equal(confirmations, 0);
+    assert.equal(a.requests.length, 0);
+  }
+  for (const assignment of ['unassigned', ['unassigned']]) {
+    const a = app('leads', 'SUPER_ADMIN');
+    a.state.leadFilters.assignment = assignment;
+    assert.doesNotMatch(a.render(), /data-delete-unassigned/);
+    let prompt = '';
+    a.window.confirm = message => { prompt = message; return false; };
+    a.click('[data-delete-unassigned]');
+    await flush();
+    assert.match(prompt, /all unassigned leads in this workspace/i);
+    assert.match(prompt, /entire unassigned collection/i);
+    assert.match(prompt, /may reject/i);
+    assert.equal(a.requests.length, 0);
+    a.window.confirm = () => true;
+    a.respondWith(() => Promise.reject(new Error('Protected: request rejected')));
+    a.click('[data-delete-unassigned]');
+    await flush();
+    assert.equal(a.requests.length, 1);
+    assert.equal(a.requests[0].endpoint, '/api/leads/bulk-delete-unassigned');
+    assert.equal(a.requests[0].options.method, 'DELETE');
+    assert.deepEqual(a.toasts, ['Protected: request rejected']);
+    assert.equal(a.state.leadModule.deletingUnassigned, false);
+  }
+});
+
+test('Filtered lead refresh ignores stale responses, retains selections and shows retry on failure', async () => {
+  for (const role of ['SALES_MANAGER','SALES_AGENT']) {
+    const a=app('leads',role);
+    a.toggle();
+    a.state.leads.items=[];
+    a.state.leads.meta.total=0;
+    assert.match(a.render(),/No leads match these filters/);
+    const pending=[];
+    a.respondWith(() => new Promise((resolve,reject) => pending.push({resolve,reject})));
+    a.check('temperature','hot');
+    assert.equal(a.query().get('temperature'),'hot');
+    let html=a.render();
+    assert.match(html,/data-filter-key="temperature" value="hot" checked/);
+    assert.match(html,/data-leads-results-status>Updating results/);
+    assert.doesNotMatch(html,/lead-summary-grid|No leads match these filters|0 matching leads/);
+    a.check('recentTaskType','Call');
+    pending[0].resolve({data:[],meta:{total:0}});
     pending[1].reject(new Error('Temporary error'));
     await flush();
-    html = a.render();
-    assert.match(html, /Could not update results/);
-    assert.match(html, /Temporary error/);
-    assert.match(html, /data-leads-reset/);
-    assert.match(html, /data-leads-reload>Retry/);
-    assert.doesNotMatch(html, /lead-summary-grid|No leads match these filters|0 matching records/);
+    html=a.render();
+    assert.match(html,/Could not update results/);
+    assert.match(html,/Temporary error/);
+    assert.match(html,/data-leads-reload>Retry/);
+    assert.doesNotMatch(html,/lead-summary-grid|No leads match these filters|0 matching leads/);
     a.click('[data-leads-reset]');
-    pending[2].resolve({ data: [], meta: { total: 0 } });
+    pending[2].resolve({data:[],meta:{total:0}});
     await flush();
-    assert.match(a.render(), /No leads match these filters/);
-    assert.match(a.render(), /lead-summary-grid/);
-    assert.match(a.render(), /data-leads-temperature/);
-    assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '25' });
-    a.state.leads = { items: [], loading: true };
-    assert.match(a.render(), /lead-loading-grid/);
-    assert.doesNotMatch(a.render(), /data-leads-temperature|lead-summary-grid/);
-    a.state.leads = { items: [], loading: false, error: 'Initial error' };
-    assert.match(a.render(), /Leads unavailable/);
-    assert.doesNotMatch(a.render(), /data-leads-temperature|lead-summary-grid/);
+    assert.match(a.render(),/No leads match these filters/);
+    assert.match(a.render(),/lead-summary-grid/);
+    assert.deepEqual(Object.fromEntries(a.query()),{page:'1',pageSize:'25'});
+    a.state.leads={items:[],loading:true};
+    assert.match(a.render(),/lead-loading-grid/);
+    a.state.leads={items:[],loading:false,error:'Initial error'};
+    assert.match(a.render(),/Leads unavailable/);
   }
 });
-
 test('Clients disclosure is UI-only; selected values persist with server pages and full export shares filters', async () => {
   const a = app('customers');
   assert.match(a.render(), /data-customer-module-advanced-toggle aria-expanded="false"/);
@@ -580,34 +602,32 @@ test('An old Lead request cannot replace the next signed-in session even if requ
   assert.equal(a.state.leads.items[0].id, 'person-2-visible');
 });
 
-test('Lead filter fields can be selected without leaving hidden filters active', async () => {
+test('Lead filter groups and choices render once and closing the drawer preserves selected filters', async () => {
   for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
     const a = app('leads', role);
-    a.change('[data-leads-status]', 'Closed Won');
-    a.change('[data-leads-status-tag]', 'Qualified');
-    a.change('[data-leads-temperature]', 'hot');
-    a.change('[data-leads-recent-task-type]', 'Call');
-    a.change('[data-leads-recent-task-subtype]', 'Answered');
+    a.toggle();
+    a.check('status', 'Closed Won');
+    a.check('statusTag', 'Qualified');
+    a.check('temperature', 'hot');
+    a.check('recentTaskType', 'Call');
+    a.check('recentTaskSubtype', 'Answered');
     await flush();
     assert.deepEqual(['status', 'statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype'].map(key => a.query().get(key)),
       ['Closed Won', 'Qualified', 'hot', 'Call', 'Answered']);
-    a.click('[data-leads-field-chooser]');
-    assert.match(a.render(), /data-leads-field="tasks" checked/);
-    const field = control('[data-leads-field]', '', { leadsField: 'tasks' });
-    field.checked = false;
-    a.dispatch('change', field);
-    await flush();
-    assert.equal(a.query().has('recentTaskType'), false);
-    assert.equal(a.query().has('recentTaskSubtype'), false);
+    const html = a.render();
+    const groups = [...html.matchAll(/data-filter-group="([^"]+)"/g)].map(([, id]) => id);
+    assert.equal(new Set(groups).size, groups.length);
+    assert.equal(groups.includes('agentId'), role === 'SALES_MANAGER');
+    assert.equal((html.match(/data-filter-key="city" value="Lahore"/g) || []).length, 1);
+    const count = a.requests.length;
+    a.click('[data-leads-filter-close]');
+    assert.doesNotMatch(a.render(), /data-leads-filter-check/);
+    assert.match(a.render(), /Status tag: Qualified/);
+    assert.equal(a.requests.length, count);
+    a.toggle();
+    assert.match(a.render(), /data-filter-key="recentTaskType" value="Call" checked/);
+    a.check('statusTag', 'Unapproved');
+    assert.equal(a.requests.length, count);
     assert.equal(a.query().get('statusTag'), 'Qualified');
-    assert.doesNotMatch(a.render(), /data-leads-recent-task-type/);
-    delete a.state.leadModule.hiddenFilterFields;
-    assert.doesNotMatch(a.render(), /data-leads-recent-task-type/);
-    field.checked = true;
-    a.dispatch('change', field);
-    assert.match(a.render(), /data-leads-recent-task-type/);
-    a.change('[data-leads-status-tag]', 'Unapproved');
-    assert.equal(a.state.leadFilters.statusTag, 'Qualified');
-    assert.equal(/data-leads-field="agentId"/.test(a.render()), role === 'SALES_MANAGER');
   }
 });

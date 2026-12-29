@@ -1196,21 +1196,27 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, temperature, statusTag = '', recentTaskType = '', recentTaskSubtype = '', assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, prioritizeNeedsAction = false, pagination = null }) {
     const scoped = await scope(workspace, user, 'l', { allSalesManagerLeads }); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     const clientTypeExpression = clientTypeSqlExpression('l');
-    if (status) {
-      params.push(status);
+    const values = value => (Array.isArray(value) ? value : [value]).filter(Boolean);
+    const addGroup = (input, render) => {
+      const clauses = values(input).map(render).filter(Boolean);
+      if (clauses.length) conditions.push(`(${clauses.join(' OR ')})`);
+    };
+    const bind = value => { params.push(value); return '$' + params.length; };
+    if (values(status).length) {
       const canonicalStatuses = statusTags.values.map(value => "'" + value.toLowerCase().replaceAll("'", "''") + "'").join(',');
       const normalizedStatus = `lower(btrim(coalesce(ls.name,'')))`;
-      conditions.push(`CASE
+      const statusExpression = `CASE
         WHEN ${normalizedStatus} IN (${canonicalStatuses}) THEN ${normalizedStatus}
         WHEN ${normalizedStatus}='active' THEN 'new'
         WHEN ${normalizedStatus}='interested' THEN 'hot'
         WHEN ${normalizedStatus}='booking interested' THEN 'booking'
         WHEN ${normalizedStatus}='follow-up needed' THEN 'follow-up'
         WHEN ${normalizedStatus}='closed lost' THEN 'not interested'
-        ELSE 'new' END = lower($${params.length})`);
+        ELSE 'new' END`;
+      addGroup(status, value => `${statusExpression} = lower(${bind(value)})`);
     }
-    if (statusTag) { params.push(statusTag); conditions.push(sqlLeadStatusTag('l', '$' + params.length)); }
-    if (source) { params.push(source); conditions.push('src.name = $' + params.length); }
+    addGroup(statusTag, value => sqlLeadStatusTag('l', bind(value)));
+    addGroup(source, value => 'src.name = ' + bind(value));
     // Every predicate must return a boolean: a missing attribution object
     // must not turn NOT(meta evidence) into SQL NULL and hide manual rows.
     const externalOrigin = `lower(btrim(coalesce(nullif(l.external_source,''), l.metadata->>'external_source','')))`;
@@ -1221,31 +1227,29 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     ]).join(' OR ');
     const bankOriginClause = sqlLeadBankSource(externalOrigin);
     const metaOriginClause = sqlMetaOrigin(externalOrigin, 'l.external_lead_id', metaEvidence);
-    if (origin === 'lead_bank') conditions.push(bankOriginClause);
-    if (origin === 'meta') conditions.push(metaOriginClause);
-    if (origin === 'manual') conditions.push(`NOT ${metaOriginClause} AND ${externalOrigin} = ''`);
-    if (origin === 'other') conditions.push(`NOT ${metaOriginClause} AND NOT (${bankOriginClause}) AND ${externalOrigin} <> ''`);
-    if (interest) {
-      const value = String(interest).trim();
-      params.push(value === 'Commercial Shop' ? 'Commercial' : value === 'Corporate Office' ? 'Office' : value);
-      conditions.push(`(CASE btrim(coalesce(l.interested_in,'')) WHEN 'Commercial Shop' THEN 'Commercial' WHEN 'Corporate Office' THEN 'Office' ELSE btrim(coalesce(l.interested_in,'')) END) = $${params.length}`);
+    const origins = { lead_bank: bankOriginClause, meta: metaOriginClause, manual: `NOT ${metaOriginClause} AND ${externalOrigin} = ''`, other: `NOT ${metaOriginClause} AND NOT (${bankOriginClause}) AND ${externalOrigin} <> ''` };
+    addGroup(origin, value => origins[value] ? `(${origins[value]})` : '');
+    addGroup(interest, input => {
+      const value = String(input).trim();
+      return `(CASE btrim(coalesce(l.interested_in,'')) WHEN 'Commercial Shop' THEN 'Commercial' WHEN 'Corporate Office' THEN 'Office' ELSE btrim(coalesce(l.interested_in,'')) END) = ${bind(value === 'Commercial Shop' ? 'Commercial' : value === 'Corporate Office' ? 'Office' : value)}`;
+    });
+    addGroup(priority, value => `l.priority = ${bind(value)}`);
+    addGroup(temperature, value => `to_jsonb(l)->>'lead_temperature' = ${bind(canonicalTemperature(value))}`);
+    const selectedTypes = values(recentTaskType);
+    const selectedSubtypes = values(recentTaskSubtype);
+    if (selectedTypes.length) {
+      const choiceParameter = choices => choices.length > 1 ? `ANY(${bind(choices)}::text[])` : bind(choices[0]);
+      // The helper first selects the latest recorded event, then checks both
+      // fields on that same event. Arrays therefore do not match older tasks.
+      conditions.push(sqlRecentLeadTask('l', choiceParameter(selectedTypes), selectedSubtypes.length ? choiceParameter(selectedSubtypes) : ''));
     }
-    if (priority) { params.push(priority); conditions.push('l.priority = $' + params.length); }
-    if (temperature) { params.push(canonicalTemperature(temperature)); conditions.push(`to_jsonb(l)->>'lead_temperature' = $${params.length}`); }
-    if (recentTaskType) {
-      params.push(recentTaskType);
-      const typeParameter = `$${params.length}`;
-      let subtypeParameter = '';
-      if (recentTaskSubtype) { params.push(recentTaskSubtype); subtypeParameter = `$${params.length}`; }
-      conditions.push(sqlRecentLeadTask('l', typeParameter, subtypeParameter));
-    }
-    if (clientType && ['local', 'international', 'unknown'].includes(String(clientType).toLowerCase())) { params.push(String(clientType).toLowerCase()); conditions.push(`${clientTypeExpression} = $${params.length}`); }
-    if (city) { const filter = leadCityFilter(city); params.push(filter.aliases || filter.raw); conditions.push(sqlLeadCityMatch("coalesce(nullif(l.city,''),l.metadata->>'city')", '$' + params.length, filter)); }
-    if (assignment === 'assigned') conditions.push('l.assigned_agent_id IS NOT NULL');
-    if (assignment === 'unassigned') conditions.push('l.assigned_agent_id IS NULL');
-    if (assignment === 'reassigned') conditions.push("assignment.event_type = 'reassigned' AND assignment.acknowledged_at IS NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id");
-    if (assignment === 'needs-action') conditions.push("assignment.requires_action = true AND assignment.first_action_at IS NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id");
-    if (agentId) { params.push(await resolveUserId(workspace, agentId)); conditions.push('l.assigned_agent_id = $' + params.length); }
+    addGroup(clientType, value => ['local', 'international', 'unknown'].includes(String(value).toLowerCase()) ? `${clientTypeExpression} = ${bind(String(value).toLowerCase())}` : '');
+    addGroup(city, value => { const filter = leadCityFilter(value); return sqlLeadCityMatch("coalesce(nullif(l.city,''),l.metadata->>'city')", bind(filter.aliases || filter.raw), filter); });
+    const assignments = { assigned: 'l.assigned_agent_id IS NOT NULL', unassigned: 'l.assigned_agent_id IS NULL', reassigned: "assignment.event_type = 'reassigned' AND assignment.acknowledged_at IS NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id", 'needs-action': 'assignment.requires_action = true AND assignment.first_action_at IS NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id' };
+    addGroup(assignment, value => assignments[value] ? `(${assignments[value]})` : '');
+    const agentClauses = [];
+    for (const value of values(agentId)) agentClauses.push(`l.assigned_agent_id = ${bind(await resolveUserId(workspace, value))}`);
+    if (agentClauses.length) conditions.push(`(${agentClauses.join(' OR ')})`);
     addDateBounds(conditions, params, "COALESCE(l.received_at AT TIME ZONE 'Asia/Karachi', l.created_at AT TIME ZONE 'Asia/Karachi')::date", dateFrom, dateTo);
     if (search) {
       const normalizedSearch = String(search).normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();

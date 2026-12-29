@@ -16,6 +16,7 @@ const { followUpDateBucket } = require('./followup-date-buckets');
 const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-search');
 const { leadOriginRecord } = require('./lead-origin');
 const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-filter');
+const { readLeadListFilters } = require('./lead-list-filters');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, matchesLeadCity } = require('./lead-city-filter');
 const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
@@ -501,15 +502,14 @@ function memoryLeadInterest(value) {
 
 // Apply every list filter after the ownership scope, before sorting and paging.
 // Keep unpaged callers compatible (e.g. global list badges).
-function memoryLeadList(scoped, searchParams, paging, { my = false, temperature = '', statusTag = '', recentTaskType = '', recentTaskSubtype = '' } = {}) {
+function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = {}) {
   const get = key => searchParams.get(key) || '';
   const normalizeSearch = value => String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
   const compact = value => normalizeSearch(value).replace(/[\s().-]/g, '');
   const q = normalizeSearch(get('q'));
   const tokens = q.split(' ').filter(Boolean);
-  const status = get('status'); const source = get('source'); const origin = get('origin');
-  const interest = get('interest'); const priority = get('priority'); const assignment = get('assignment');
-  const clientType = get('clientType').toLowerCase(); const city = get('city'); const agentId = get('agentId');
+  const { status, statusTag, source, origin, interest, priority, temperature, recentTaskType, recentTaskSubtype, assignment, clientType, city, agentId } = filters;
+  const cityFilters = city.map(leadCityFilter);
   const imported = get('imported');
   let dateFrom = get('dateFrom'); let dateTo = get('dateTo');
   const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -527,24 +527,21 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, temperature 
       const haystack = normalizeSearch([lead.full_name, lead.phone, lead.whatsapp_number, extraPhones, lead.email, lead.city, lead.area, lead.interested_in, lead.property_type, lead.assigned_agent, lead.lead_source, lead.status, lead.external_lead_id, lead.idempotency_key, activities].join(' '));
       if (!tokens.every(token => haystack.includes(token)) && !compact(haystack).includes(compact(q))) return false;
     }
-    if (status && statusTags.normalize(lead.status) !== status) return false;
-    if (!matchesLeadStatusTag(lead, statusTag)) return false;
-    if (source && lead.lead_source !== source) return false;
-    if (['lead_bank', 'meta', 'manual', 'other'].includes(origin) && memoryLeadOrigin(lead).lead_origin !== origin) return false;
-    if (interest && memoryLeadInterest(lead.interested_in) !== memoryLeadInterest(interest)) return false;
-    if (priority && lead.priority !== priority) return false;
-    if (temperature && canonicalTemperature(lead.lead_temperature) !== temperature) return false;
-    if (recentTaskType) {
+    if (status.length && !status.includes(statusTags.normalize(lead.status))) return false;
+    if (statusTag.length && !statusTag.some(tag => matchesLeadStatusTag(lead, tag))) return false;
+    if (source.length && !source.includes(lead.lead_source)) return false;
+    if (origin.length && !origin.includes(memoryLeadOrigin(lead).lead_origin)) return false;
+    if (interest.length && !interest.some(value => memoryLeadInterest(lead.interested_in) === memoryLeadInterest(value))) return false;
+    if (priority.length && !priority.includes(lead.priority)) return false;
+    if (temperature.length && !temperature.includes(canonicalTemperature(lead.lead_temperature))) return false;
+    if (recentTaskType.length) {
       const recorded = recentRecordedLeadTask(leadActivities.get(lead.id) || []);
-      if (recorded.type !== recentTaskType || (recentTaskSubtype && recorded.subtype !== recentTaskSubtype)) return false;
+      if (!recentTaskType.includes(recorded.type) || (recentTaskSubtype.length && !recentTaskSubtype.includes(recorded.subtype))) return false;
     }
-    if (['local', 'international', 'unknown'].includes(clientType) && clientTypeForPhone(lead.phone || lead.whatsapp_number) !== clientType) return false;
-    if (city && !matchesLeadCity(lead.city, leadCityFilter(city))) return false;
-    if (agentId && lead.assigned_agent_id !== agentId) return false;
-    if (assignment === 'assigned' && !lead.assigned_agent_id) return false;
-    if (assignment === 'unassigned' && lead.assigned_agent_id) return false;
-    if (assignment === 'reassigned' && !(lead.assigned_agent_id && (lead.reassignment_pending || (lead.assignment_event_type === 'reassigned' && !lead.assignment_acknowledged_at)))) return false;
-    if (assignment === 'needs-action' && !memoryNeedsAction(lead)) return false;
+    if (clientType.length && !clientType.includes(clientTypeForPhone(lead.phone || lead.whatsapp_number))) return false;
+    if (cityFilters.length && !cityFilters.some(value => matchesLeadCity(lead.city, value))) return false;
+    if (agentId.length && !agentId.includes(lead.assigned_agent_id)) return false;
+    if (assignment.length && !assignment.some(value => value === 'assigned' ? !!lead.assigned_agent_id : value === 'unassigned' ? !lead.assigned_agent_id : value === 'reassigned' ? !!(lead.assigned_agent_id && (lead.reassignment_pending || (lead.assignment_event_type === 'reassigned' && !lead.assignment_acknowledged_at))) : memoryNeedsAction(lead))) return false;
     if (['true', 'imported', 'unassigned', 'webhook'].includes(imported) && !lead.is_imported) return false;
     if (imported === 'unassigned' && lead.assigned_agent_id) return false;
     if (imported === 'webhook' && !lead.webhook_connection_id) return false;
@@ -2689,15 +2686,11 @@ async function handle(req, res) {
         if (error instanceof PaginationValidationError) { json(res, 400, { error: error.message }); return; }
         throw error;
       }
-      const rawTemperature = String(url.searchParams.get('temperature') || '').trim();
-      const temperature = canonicalTemperature(rawTemperature);
-      if (rawTemperature && !temperature) { json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' }); return; }
-      let taskFilters;
-      let statusTag;
-      try { taskFilters = readRecentTaskFilters(url.searchParams); statusTag = readLeadStatusTag(url.searchParams); }
+      let filters;
+      try { filters = readLeadListFilters(url.searchParams); }
       catch (error) { json(res, 400, { error: error.message }); return; }
       const scoped = leads.filter(lead => my ? lead.assigned_agent_id === user.id : canViewLead(user, lead));
-      json(res, 200, { scope: my ? 'my' : 'all', requestedBy: user.role, ...memoryLeadList(scoped, url.searchParams, paging, { my, temperature, statusTag, ...taskFilters }) });
+      json(res, 200, { scope: my ? 'my' : 'all', requestedBy: user.role, ...memoryLeadList(scoped, url.searchParams, paging, { my, filters }) });
     }
     return;
   }
