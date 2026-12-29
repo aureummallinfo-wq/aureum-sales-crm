@@ -1438,7 +1438,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     return true;
   }
 
-  async function markLeadAssignmentActioned(workspace, identifier, actor, trigger = 'activity') {
+  async function markLeadAssignmentActioned(workspace, identifier, actor, trigger = 'activity', { recordedWork = false } = {}) {
     const leadId = await resolveLeadId(workspace, identifier);
     const actorId = await resolveUserId(workspace, actor?.id);
     if (!leadId || !actorId) return false;
@@ -1448,14 +1448,14 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         SELECT h.id FROM crm.lead_assignment_history h
         JOIN crm.leads l ON l.id = h.lead_id
         WHERE h.lead_id = $1
-          AND h.to_agent_id = $2
-          AND l.assigned_agent_id = $2
+          AND h.to_agent_id = l.assigned_agent_id
+          AND ($3::boolean OR l.assigned_agent_id = $2)
           AND h.requires_action = true
           AND h.first_action_at IS NULL
         ORDER BY h.created_at DESC, h.id DESC
         LIMIT 1
       )
-      RETURNING id`, [leadId, actorId]);
+      RETURNING id`, [leadId, actorId, recordedWork]);
     if (rows[0]) await insertAudit(workspace, actor, 'lead_first_action_recorded', 'lead', leadId, { assignment_history_id: rows[0].id, trigger });
     const reassignmentAcknowledged = await acknowledgeLeadReassignment(workspace, identifier, actor);
     return Boolean(rows[0] || reassignmentAcknowledged);
@@ -1558,9 +1558,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (!current || !canViewOwnedRecord(actor, current)) return current;
     const normalizedStatus = statusTags.normalize(current.status);
     const hasNewTag = normalizeTags(current.tags).some(tag => String(tag).toLowerCase() === 'new');
-    const shouldTransition = transitionStatus && normalizedStatus === 'New';
+    const shouldTransition = transitionStatus && normalizedStatus === 'New' && !statusTags.isTerminal(current.status, current.tags);
     const leadId = await resolveLeadId(workspace, current.id);
-    if (!statusTags.isTerminal(current.status, current.tags) && leadId && (shouldTransition || hasNewTag)) {
+    if (leadId && (shouldTransition || hasNewTag)) {
       const tags = shouldTransition
         ? statusTags.withStatus(current.tags, ['Contacted'])
         : normalizeTags(current.tags).filter(tag => String(tag).toLowerCase() !== 'new');
@@ -1576,7 +1576,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         await sql.query("UPDATE crm.customers SET metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),'{tags}',$1::jsonb,true), updated_at=now() WHERE workspace_id=$2 AND lead_id=$3 AND deleted_at IS NULL", [serializedTags, workspace, leadId]);
       }
     }
-    await markLeadAssignmentActioned(workspace, current.id, actor, trigger);
+    await markLeadAssignmentActioned(workspace, current.id, actor, trigger, { recordedWork: true });
     return getLead(workspace, current.id);
   }
 
@@ -1911,7 +1911,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         await transitionOpportunity(workspace,identifier,actor,plan.terminal_status,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'lead');
         const saved = await pipeline.saveNote(workspace,actor,{leadId:id,note:description,plan:{...plan,tag:undefined,tags:[],schedule:null}});
         await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_note_added');
-        if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, 'lead_note_added', { transitionStatus: activityType === 'Note added' }); return saved;
+        if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, 'lead_note_added'); return saved;
       }
       if (!closed && plan.contacted && plan.schedule) await convertLeadToCustomer(workspace,identifier,actor);
       const saved = await pipeline.saveNote(workspace,actor,{leadId:id,note:description,plan});
@@ -1920,7 +1920,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     const activity = await pipeline.recordActivity(workspace,actor,{leadId:id,type:activityType,description,metadata});
     await markLeadAssignmentActioned(workspace, identifier, actor, activityType || 'lead_activity');
-    if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, activityType || 'lead_activity', { transitionStatus: activityType === 'Note added' }); return activity;
+    if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, activityType || 'lead_activity'); return activity;
   }
 
   async function convertLeadToCustomer(workspace, identifier, actor) {
@@ -2306,11 +2306,11 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (terminalStatus) {
       await transitionOpportunity(workspace,item.lead_id,actor,terminalStatus,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'lead');
       await pipeline.saveNote(workspace,actor,{leadId,customerId,followUpId:await resolveFollowUpId(workspace,identifier),note,plan:{...plan,tag:undefined,tags:[],schedule:null}});
-      await markLeadAssignmentActioned(workspace, item.lead_id, actor, 'follow_up_note_added');
+      await markOpportunityWorked(workspace, item.lead_id, actor, 'follow_up_note_added');
       return getFollowUp(workspace,identifier);
     }
     await pipeline.saveNote(workspace,actor,{leadId,customerId,followUpId:await resolveFollowUpId(workspace,identifier),note,plan});
-    await markLeadAssignmentActioned(workspace, item.lead_id, actor, 'follow_up_note_added');
+    await markOpportunityWorked(workspace, item.lead_id, actor, 'follow_up_note_added');
     return getFollowUp(workspace,identifier);
   }
 
@@ -2766,7 +2766,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (existing[0]) {
       await updateFollowUp(workspace,existing[0].legacy_id || existing[0].id,actor,{...input,reopen:true});
       await pipeline.consolidate(workspace,actor,existing[0].id);
-      await markLeadAssignmentActioned(workspace, customer.lead_id, actor, 'follow_up_updated');
+      await markOpportunityWorked(workspace, customer.lead_id, actor, 'follow_up_updated');
       return getFollowUp(workspace,existing[0].legacy_id || existing[0].id);
     }
     // All creation routes use this key, so concurrent saves share the existing unique constraint.
@@ -2792,8 +2792,8 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     await pipeline.refreshNextAction(workspace,leadId,customerId);
     const created = await getFollowUp(workspace,legacyId);
     await createFollowUpNotification(workspace,followUpId,agentId,'follow_up_due',created);
-    await markLeadAssignmentActioned(workspace, customer.lead_id, actor, 'follow_up_scheduled');
-    return created;
+    await markOpportunityWorked(workspace, customer.lead_id, actor, 'follow_up_scheduled');
+    return getFollowUp(workspace, legacyId);
   }
 
   async function updateFollowUp(workspace, identifier, actor, patch) {
@@ -3061,10 +3061,13 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         metadata.contacted_at = contactedAt;
       }
       const summary = { ...activitySummary(recent.task_type, recentNote, actor), ...combinedTaskMetadata };
-      const startsNew = successfulContact && statusTags.normalize(rows[0].lead_status) === 'New';
+      // New means no task has been saved, regardless of the task's outcome.
+      // Successful contact remains separately tracked by contactedAt above.
+      const startsNew = statusTags.normalize(rows[0].lead_status) === 'New';
+      const storedRelationshipTags = normalizeTags(rows[0].relationship_tags);
       const relationshipTags = startsNew
-        ? statusTags.withStatus(current.followup_tags || [], ['Contacted'])
-        : current.followup_tags || [];
+        ? statusTags.withStatus(storedRelationshipTags, ['Contacted'])
+        : storedRelationshipTags;
       const relationshipSummary = {
         ...summary,
         next_follow_up_at: terminal ? null : schedule.due_at,
@@ -3128,14 +3131,15 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       }
 
       if (terminal) {
-        await tx.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)', [workspace, relationshipLeadId, actorId, terminalStatus, recentNote || terminalStatus, JSON.stringify({ ...combinedTaskMetadata, ...(terminalDispositionMetadata ? { terminal_disposition: terminalDispositionMetadata } : {}), notes: recentNote }), 'lead']);
+        const terminalTags = statusTags.withStatus(storedRelationshipTags, [terminalStatus]);
+        await tx.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)', [workspace, relationshipLeadId, actorId, terminalStatus, recentNote || terminalStatus, JSON.stringify({ ...combinedTaskMetadata, ...(terminalDispositionMetadata ? { terminal_disposition: terminalDispositionMetadata } : {}), tags: terminalTags, notes: recentNote }), 'lead']);
         if (terminalStatus === 'Closed Won') {
           await tx.query(`UPDATE crm.leads SET metadata=metadata || jsonb_build_object(
-              'tags',jsonb_build_array('Closed Won'),'terminal_status','Closed Won'),next_follow_up_at=NULL,updated_at=now()
-            WHERE id=$1`, [relationshipLeadId]);
+              'tags',$2::jsonb,'terminal_status','Closed Won'),next_follow_up_at=NULL,updated_at=now()
+            WHERE id=$1`, [relationshipLeadId, JSON.stringify(terminalTags)]);
           await tx.query(`UPDATE crm.customers SET metadata=metadata || jsonb_build_object(
-              'tags',jsonb_build_array('Closed Won'),'terminal_status','Closed Won','next_follow_up_at',NULL),updated_at=now()
-            WHERE workspace_id=$1 AND lead_id=$2 AND deleted_at IS NULL`, [workspace, relationshipLeadId]);
+              'tags',$3::jsonb,'terminal_status','Closed Won','next_follow_up_at',NULL),updated_at=now()
+            WHERE workspace_id=$1 AND lead_id=$2 AND deleted_at IS NULL`, [workspace, relationshipLeadId, JSON.stringify(terminalTags)]);
           await tx.query(`WITH closing AS (
               SELECT id,status FROM crm.follow_ups WHERE workspace_id=$1 AND deleted_at IS NULL
                 AND (lead_id=$2 OR customer_id IN (SELECT id FROM crm.customers WHERE workspace_id=$1 AND lead_id=$2 AND deleted_at IS NULL))
@@ -3150,12 +3154,12 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         }
       } else {
         if (startsNew) {
-          await tx.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)', [workspace, relationshipLeadId, actorId, 'Contacted', recentNote || 'Customer contacted', JSON.stringify({ tags: relationshipTags, next_follow_up_at: schedule.due_at }), 'lead']);
+          await tx.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5,$6::jsonb,$7)', [workspace, relationshipLeadId, actorId, 'Contacted', recentNote || 'First task recorded', JSON.stringify({ tags: relationshipTags, next_follow_up_at: schedule.due_at }), 'lead']);
         }
         await tx.query("UPDATE crm.notifications SET is_read=true,read_at=coalesce(read_at,now()) WHERE related_entity_type='follow_up' AND related_entity_id=$1 AND event_key IN ('follow_up_due','follow_up_overdue')", [id]);
       }
       if (initial) {
-        if (!terminal && !successfulContact && initialLeadTags.some(tag => String(tag).toLowerCase() === 'new')) {
+        if (!terminal && !startsNew && initialLeadTags.some(tag => String(tag).toLowerCase() === 'new')) {
           const tags = JSON.stringify(initialLeadTags.filter(tag => String(tag).toLowerCase() !== 'new'));
           await tx.query(`UPDATE crm.leads SET metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),
             '{tags}',$1::jsonb,true),updated_at=now() WHERE id=$2`, [tags, relationshipLeadId]);
@@ -3166,10 +3170,10 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
           SET first_action_at=now()
           WHERE id=(SELECT h.id FROM crm.lead_assignment_history h
             JOIN crm.leads l ON l.id=h.lead_id
-            WHERE h.lead_id=$1 AND h.to_agent_id=$2 AND l.assigned_agent_id=$2
+            WHERE h.lead_id=$1 AND h.to_agent_id=l.assigned_agent_id
               AND h.requires_action=true AND h.first_action_at IS NULL
             ORDER BY h.created_at DESC,h.id DESC LIMIT 1)
-          RETURNING id`, [relationshipLeadId, actorId]);
+          RETURNING id`, [relationshipLeadId]);
         if (firstAction[0]) {
           await tx.query(`INSERT INTO crm.audit_events
             (workspace_id,actor_user_id,action,entity_type,entity_id,after_data)
@@ -3423,6 +3427,10 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         }
       }
     }
+    const relatedLeadId = input.lead_id
+      || (customerId ? (await getCustomer(workspace, input.customer_id))?.lead_id : null)
+      || (followUpId ? (await getFollowUp(workspace, input.follow_up_id))?.lead_id : null);
+    if (relatedLeadId) await markOpportunityWorked(workspace, relatedLeadId, actor, 'task_created');
     return getTask(workspace, actor, legacyId) || getTask(workspace, { ...actor, role: 'super_admin' }, legacyId);
   }
 

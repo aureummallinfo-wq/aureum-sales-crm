@@ -452,8 +452,6 @@ function markMemoryOpportunityWorked(user, lead, customer = null, { transitionSt
   if (!lead) return;
   const now = new Date().toISOString();
   const normalizedStatus = statusTags.normalize(lead.status);
-  const hasNewTag = Array.isArray(lead.tags) && lead.tags.some(tag => String(tag).toLowerCase() === 'new');
-  const wasNew = normalizedStatus === 'New' || hasNewTag;
   if (!statusTags.isTerminal(lead.status, lead.tags) && transitionStatus && normalizedStatus === 'New') {
     lead.status = 'Contacted';
     lead.tags = statusTags.withStatus(lead.tags, ['Contacted']);
@@ -462,7 +460,11 @@ function markMemoryOpportunityWorked(user, lead, customer = null, { transitionSt
       customer.tags = statusTags.withStatus(customer.tags, ['Contacted']);
     }
   }
-  if (!transitionStatus && hasNewTag && normalizedStatus !== 'New') lead.tags = lead.tags.filter(tag => String(tag).toLowerCase() !== 'new');
+  if (normalizedStatus !== 'New') {
+    for (const record of [lead, customer].filter(Boolean)) {
+      if (Array.isArray(record.tags)) record.tags = record.tags.filter(tag => String(tag).toLowerCase() !== 'new');
+    }
+  }
   lead.needs_action = false;
   lead.first_action_at = lead.first_action_at || now;
   lead.assignment_first_action_at = lead.assignment_first_action_at || now;
@@ -475,7 +477,7 @@ function markMemoryOpportunityWorked(user, lead, customer = null, { transitionSt
 }
 function leadView(lead) {
   lead.status = statusTags.normalize(lead.status);
-  lead.tags = statusTags.withStatus([], lead.tags);
+  lead.tags = statusTags.withStatus(lead.tags, lead.tags);
   lead.needs_action = memoryNeedsAction(lead);
   const customerId = NEON_SQL ? lead.customer_id : customers.find(item => item.lead_id === lead.id && item.assigned_agent_id === lead.assigned_agent_id && item.assigned_team_id === lead.assigned_team_id)?.id;
   const city = leadCityDisplay(lead.city);
@@ -602,7 +604,7 @@ function addLeadActivity(leadId, userId, activityType, description, metadata = {
   const lead = leads.find(item => item.id === leadId);
   const customer = customers.find(item => item.lead_id === leadId) || null;
   const user = users.find(item => item.id === userId);
-  if (lead && user && memoryWorkActivity(activityType)) markMemoryOpportunityWorked(user, lead, customer, { transitionStatus: activityType === 'Note added' });
+  if (lead && user && memoryWorkActivity(activityType)) markMemoryOpportunityWorked(user, lead, customer);
   memoryFollowUpWorkflow().touch(leadId,null,userId,activityType,description);
 }
 
@@ -711,7 +713,7 @@ function canViewCustomer(user, customer) { return canViewOwnedRecord(reportingSc
 
 function customerView(customer) {
   customer.customer_status = statusTags.normalize(customer.customer_status);
-  customer.tags = statusTags.withStatus([], customer.tags);
+  customer.tags = statusTags.withStatus(customer.tags, customer.tags);
   Object.assign(customer, memoryContactView(customer));
   const linkedLead = findLead(customer.lead_id);
   customer.needs_action = memoryNeedsAction(customer) || memoryNeedsAction(linkedLead);
@@ -1074,7 +1076,9 @@ function saveMemoryFirstTaskCentre(user, lead, linkedCustomer, input = {}, comma
     }
     if (terminalStatus === 'Not Interested') addOpportunityNotInterestedNotification(lead, user);
   }
-  markMemoryOpportunityWorked(user, lead, customer, { transitionStatus: successfulContact });
+  // A saved attempt is work even when no conversation took place. Contact
+  // timestamps above still depend on the actual task outcome.
+  markMemoryOpportunityWorked(user, lead, customer);
   Object.assign(item, activitySummary(recent.task_type, recentNote, user), { lead_status: lead.status });
   item.metadata = { ...item.metadata, ...activitySummary(recent.task_type, recentNote, user) };
   memoryFollowUpWorkflow().refresh(lead.id, customer.id);
@@ -2471,7 +2475,16 @@ async function handle(req, res) {
     const user = requireAuth(req, res); if (!user) return;
     const repository = createMemoryTaskRepository({ tasks, users,
       records: key => key === 'lead_id' ? leads : key === 'customer_id' ? customers : followUps,
-      onChange: (task, actor, action) => { addActivityLog(actor.id, 'task', task.id, action, task.title); persistState(); },
+      onChange: (task, actor, action) => {
+        addActivityLog(actor.id, 'task', task.id, action, task.title);
+        if (action === 'task_created') {
+          const followUp = task.follow_up_id ? findFollowUp(task.follow_up_id) : null;
+          const customer = customers.find(item => item.id === (task.customer_id || followUp?.customer_id));
+          const leadId = task.lead_id || customer?.lead_id || followUp?.lead_id;
+          if (leadId) addLeadActivity(leadId, actor.id, 'Task created', task.title, { task_id: task.id });
+        }
+        persistState();
+      },
       notify: (userId, task, actor) => {
         const list = notifications.get(userId) || [];
         const notification = { id: crypto.randomUUID(), event_type: 'task_assigned', title: 'New task assigned', message: `${actor.full_name} assigned you: ${task.title}`, related_entity_type: 'task', related_entity_id: task.id, is_read: false, created_at: new Date().toISOString() };

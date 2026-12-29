@@ -71,9 +71,9 @@ async function sideEffectCounts(sql, workspaceId, followUpId) {
   const [counts] = await sql.query(`SELECT
     (SELECT count(*)::integer FROM crm.follow_up_activities WHERE follow_up_id=$2) AS follow_up_activities,
     (SELECT count(*)::integer FROM crm.lead_activities
-      WHERE lead_id=(SELECT lead_id FROM crm.follow_ups WHERE id=$2)) AS lead_activities,
+      WHERE lead_id=(SELECT lead_id FROM crm.follow_ups WHERE id=$2) AND activity_type<>'Status changed') AS lead_activities,
     (SELECT count(*)::integer FROM crm.customer_activities
-      WHERE customer_id=(SELECT customer_id FROM crm.follow_ups WHERE id=$2)) AS customer_activities,
+      WHERE customer_id=(SELECT customer_id FROM crm.follow_ups WHERE id=$2) AND activity_type<>'Status changed') AS customer_activities,
     (SELECT count(*)::integer FROM crm.audit_events WHERE workspace_id=$1 AND entity_type='follow_up' AND entity_id=$2 AND action='follow_up_task_centre_saved') AS audits,
     (SELECT count(*)::integer FROM crm.outbox_events WHERE workspace_id=$1 AND aggregate_type='follow_up' AND aggregate_id=$2 AND event_type='follow_up_task_centre_saved') AS outbox,
     (SELECT count(*)::integer FROM crm.notifications WHERE related_entity_type='follow_up' AND related_entity_id=$2 AND event_key='follow_up_due') AS notifications`,
