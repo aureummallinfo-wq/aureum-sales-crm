@@ -115,5 +115,61 @@ class CompletedSourceLabels(unittest.TestCase):
         self.assertIn('test "$from_container" = "$from_image" || die "Unsupported runtime override',script)
 
 
+class CompletedArchivePairs(unittest.TestCase):
+    def setUp(self):
+        self.source_release='1'*40
+        self.session='release-123-'+self.source_release[:12]
+        self.next_release='2'*40
+        self.prefix=lock.POST_SOURCE_ARCHIVE_PREFIX+self.next_release
+        self.intent_name=self.prefix+'.intent.json'
+        self.evidence_name=self.prefix+'.evidence.json'
+        self.intent={'containerId':'3'*64,'imageId':'sha256:'+'4'*64,'revision':'5'*40,
+                     'liveId':'6'*64,'liveImageId':'sha256:'+'7'*64,'liveRevision':self.source_release,
+                     'sourceSession':self.session,'from':'aureum-sales-crm.previous',
+                     'to':'aureum-sales-crm.previous.archive-'+'3'*12,
+                     'nextRelease':self.next_release,'phase':'ARCHIVE_INTENT'}
+        self.evidence={**self.intent,'phase':'ARCHIVED'}
+        self.files={self.intent_name:self.intent,self.evidence_name:self.evidence}
+
+    def check(self,names=None):
+        lock.check_archive_pairs(self.files if names is None else names,self.session,self.source_release,self.files.__getitem__)
+
+    def test_empty_or_exact_complete_pair_is_valid(self):
+        self.check([])
+        self.check(['coordinator.json','manifest.json',self.intent_name,self.evidence_name])
+
+    def test_unmatched_or_malformed_archive_evidence_fails_closed(self):
+        for names in ([self.intent_name],[self.evidence_name],
+                      [self.intent_name,self.evidence_name,self.intent_name],
+                      [self.intent_name,self.evidence_name,lock.POST_SOURCE_ARCHIVE_PREFIX+'bad.json'],
+                      [self.prefix+'.INTENT.json',self.evidence_name]):
+            with self.subTest(names=names), self.assertRaises(ValueError):
+                self.check(names)
+
+    def test_mismatched_phase_value_or_schema_fails_closed(self):
+        for field in self.evidence.keys():
+            with self.subTest(field=field):
+                old=self.evidence[field]
+                self.evidence[field]='wrong'
+                with self.assertRaises(ValueError):self.check()
+                self.evidence[field]=old
+        self.evidence['unexpected']='value'
+        with self.assertRaises(ValueError):self.check()
+
+    def test_matched_but_invalid_archive_provenance_fails_closed(self):
+        for field,value in (('containerId','bad'),('liveId',self.intent['containerId']),('imageId','bad'),
+                            ('liveImageId',self.intent['imageId']),('revision',self.source_release),
+                            ('liveRevision','9'*40),('sourceSession','wrong'),('from','wrong'),
+                            ('to','wrong'),('nextRelease','9'*40)):
+            with self.subTest(field=field):
+                old=self.intent[field]
+                self.intent[field]=self.evidence[field]=value
+                with self.assertRaises(ValueError):self.check()
+                self.intent[field]=self.evidence[field]=old
+
+    def test_duplicate_json_keys_are_refused(self):
+        with self.assertRaises(ValueError):lock.strict_json(b'{"phase":"ARCHIVE_INTENT","phase":"ARCHIVED"}')
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

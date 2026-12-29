@@ -22,6 +22,10 @@ SOURCE_SESSION_LABEL = 'org.aureum.freeze.session'
 SOURCE_STAGE = 'org.aureum.freeze.stage'
 SOURCE_MARKERS = {SOURCE_PRODUCTION, SOURCE_SESSION_LABEL, SOURCE_STAGE}
 REVISION = 'org.opencontainers.image.revision'
+POST_SOURCE_ARCHIVE_PREFIX = 'post-source-previous-archive-'
+POST_SOURCE_ARCHIVE_FILE = re.compile(r'post-source-previous-archive-([a-f0-9]{40})\.(intent|evidence)\.json\Z')
+POST_SOURCE_ARCHIVE_FIELDS = {'containerId', 'imageId', 'revision', 'liveId', 'liveImageId', 'liveRevision',
+                              'sourceSession', 'from', 'to', 'nextRelease', 'phase'}
 
 
 def require_directory(path, create=False):
@@ -46,6 +50,7 @@ def verify_file(fd):
 
 
 def guard_journals(fd):
+    completed_source = {}
     for name in os.listdir(fd):
         if not SESSION.fullmatch(name):
             continue
@@ -56,8 +61,13 @@ def guard_journals(fd):
             item = json.loads(raw)
             if len(raw)>4096 or not isinstance(item,dict) or item.get('version')!=1 or item.get('session')+'.json' != name or not HEX40.fullmatch(item.get('release','')) or not HEX64.fullmatch(item.get('plan','')) or item.get('phase')!='COMPLETED':
                 raise ValueError('Unfinished maintenance session; verified operator recovery required before any deploy')
+            if SOURCE_SESSION.fullmatch(item['session']):
+                if not item['session'].endswith('-' + item['release'][:12]):
+                    raise ValueError('Completed source journal session/release mismatch')
+                completed_source[item['session']] = item
         finally:
             os.close(j)
+    return completed_source
 
 
 def guard_freeze_states(state_fd,journal_fd):
@@ -67,17 +77,84 @@ def guard_freeze_states(state_fd,journal_fd):
             raise ValueError('Orphaned HBA maintenance state; reviewed recovery required before any deploy')
 
 
+def strict_json(data):
+    def unique_pairs(pairs):
+        out = {}
+        for key, value in pairs:
+            if key in out:
+                raise ValueError('Duplicate JSON evidence key')
+            out[key] = value
+        return out
+    return json.loads(data, object_pairs_hook=unique_pairs)
+
+
 def read_protected_json(directory_fd, name, max_bytes):
-    file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory_fd)
+    file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
     try:
-        verify_file(file_fd)
+        metadata = verify_file(file_fd)
+        if not 0 < metadata.st_size <= max_bytes:
+            raise ValueError('Invalid source maintenance evidence size')
         with os.fdopen(os.dup(file_fd), 'rb') as source:
             data = source.read(max_bytes + 1)
-        if len(data) > max_bytes:
-            raise ValueError('Oversized source maintenance evidence')
-        return json.loads(data)
+        if len(data) != metadata.st_size:
+            raise ValueError('Source maintenance evidence changed during read')
+        return strict_json(data)
     finally:
         os.close(file_fd)
+
+
+def validate_archive_pair(session, source_revision, next_release, intent, evidence):
+    if (not isinstance(intent, dict) or not isinstance(evidence, dict)
+            or set(intent) != POST_SOURCE_ARCHIVE_FIELDS or set(evidence) != POST_SOURCE_ARCHIVE_FIELDS
+            or not all(isinstance(value, str) for value in intent.values())
+            or not all(isinstance(value, str) for value in evidence.values())
+            or intent.get('phase') != 'ARCHIVE_INTENT' or evidence.get('phase') != 'ARCHIVED'
+            or {key: value for key, value in intent.items() if key != 'phase'} !=
+               {key: value for key, value in evidence.items() if key != 'phase'}):
+        raise ValueError('Unmatched post-source predecessor archive intent/evidence')
+    if (not HEX64.fullmatch(intent['containerId']) or not HEX64.fullmatch(intent['liveId'])
+            or intent['containerId'] == intent['liveId']
+            or not IMAGE_ID.fullmatch(intent['imageId']) or not IMAGE_ID.fullmatch(intent['liveImageId'])
+            or intent['imageId'] == intent['liveImageId']
+            or not HEX40.fullmatch(intent['revision']) or intent['revision'] == source_revision
+            or intent['liveRevision'] != source_revision or intent['sourceSession'] != session
+            or intent['from'] != 'aureum-sales-crm.previous'
+            or intent['to'] != 'aureum-sales-crm.previous.archive-' + intent['containerId'][:12]
+            or intent['nextRelease'] != next_release or next_release in (source_revision, intent['revision'])):
+        raise ValueError('Invalid post-source predecessor archive identity')
+
+
+def check_archive_pairs(names, session, source_revision, read_evidence):
+    pairs = {}
+    for name in names:
+        if not name.startswith(POST_SOURCE_ARCHIVE_PREFIX):
+            continue
+        match = POST_SOURCE_ARCHIVE_FILE.fullmatch(name)
+        if not match:
+            raise ValueError('Malformed post-source predecessor archive filename')
+        release, kind = match.groups()
+        pair = pairs.setdefault(release, {})
+        if kind in pair:
+            raise ValueError('Duplicate post-source predecessor archive evidence')
+        pair[kind] = name
+    for release, pair in pairs.items():
+        if set(pair) != {'intent', 'evidence'}:
+            raise ValueError('Incomplete post-source predecessor archive; verified operator recovery required')
+        validate_archive_pair(session, source_revision, release,
+                              read_evidence(pair['intent']), read_evidence(pair['evidence']))
+
+
+def guard_archive_pairs(root_fd, completed_source):
+    for session, journal in completed_source.items():
+        session_fd = os.open(session, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+        try:
+            metadata = os.fstat(session_fd)
+            if metadata.st_uid != 0 or stat.S_IMODE(metadata.st_mode) != 0o700:
+                raise ValueError('Unsafe completed source maintenance session directory')
+            check_archive_pairs(os.listdir(session_fd), session, journal['release'],
+                                lambda name: read_protected_json(session_fd, name, 8192))
+        finally:
+            os.close(session_fd)
 
 
 def validate_completed_source_labels(container, image_id, labels, image_labels, evidence):
@@ -152,7 +229,7 @@ def main():
             if (current.st_dev,current.st_ino)!=(actual.st_dev,actual.st_ino):
                 raise ValueError('Incorrect inherited deployment lock')
             fcntl.flock(FD,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            guard_journals(j)
+            guard_archive_pairs(r, guard_journals(j))
             guard_freeze_states(state,j)
             if check_labels:
                 check_completed_source_labels(j, sys.argv[2], sys.argv[3])
@@ -162,7 +239,7 @@ def main():
         lock=os.open('host-deploy.lock',os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600,dir_fd=r)
         verify_file(lock)
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        guard_journals(j)
+        guard_archive_pairs(r, guard_journals(j))
         guard_freeze_states(state,j)
         if lock!=FD:
             os.dup2(lock,FD,inheritable=True)
