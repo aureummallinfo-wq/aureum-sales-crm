@@ -301,9 +301,9 @@ test('Leads summary, quick controls and tag strip share server-backed filter sta
   delete a.state.leads.meta.assignedCount;
   delete a.state.leads.meta.statusTagCounts;
   html = a.render();
-  assert.match(html, /New leads<\/div><div class="kpi-value">-<\/div>/);
-  assert.match(html, /Assigned leads<\/div><div class="kpi-value">-<\/div>/);
-  assert.match(html, /data-leads-status-facet="New" aria-pressed="false">New <span>-<\/span>/);
+  assert.match(html, /New leads<\/div><div class="kpi-value">—<\/div>/);
+  assert.match(html, /Assigned leads<\/div><div class="kpi-value">—<\/div>/);
+  assert.match(html, /data-leads-status-facet="New" aria-pressed="false">New <span>—<\/span>/);
   const agent = app('leads', 'SALES_AGENT');
   assert.doesNotMatch(agent.render(), /data-leads-quick-assignment/);
   assert.match(agent.render(), /data-leads-quick-temperature/);
