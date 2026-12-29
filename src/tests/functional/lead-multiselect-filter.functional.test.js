@@ -237,7 +237,7 @@ test('relational API uses repeated filters before scoped counts and pagination',
   // Use the classification relations' deployed read shape in the isolated
   // fixture so the actual repository joins and role predicates execute on SQL.
   await db.exec(`CREATE TABLE crm.society_source_tags (
-      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, tag_key text NOT NULL, display_name text NOT NULL
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, tag_key text NOT NULL, display_name text NOT NULL, active boolean NOT NULL DEFAULT true
     );
     CREATE TABLE crm.lead_bank_records (
       id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, crm_lead_id uuid
@@ -254,6 +254,7 @@ test('relational API uses repeated filters before scoped counts and pagination',
   const unclaimedTag = await tag('unclaimed_society', 'Unclaimed society');
   const nonBankTag = await tag('non_bank_society', 'Non-bank record');
   const anotherWorkspaceTag = await tag('another_workspace_society', 'Other workspace society', otherWs.id);
+  await tag('bahria_town_lahore', 'Other workspace Bahria label', otherWs.id);
   async function classify(lead, sourceTag, workspace = ws.id, externalSource = 'lead-bank') {
     if (lead && externalSource) await sql.query('UPDATE crm.leads SET external_source=$2 WHERE id=$1', [lead.dbId, externalSource]);
     const [record] = await sql.query('INSERT INTO crm.lead_bank_records(workspace_id,crm_lead_id) VALUES($1,$2) RETURNING id', [workspace, lead?.dbId || null]);
@@ -263,7 +264,6 @@ test('relational API uses repeated filters before scoped counts and pagination',
   const suiGas = await makeLead(31, 'Call', 'Answered', 'cold');
   const otherAgentBank = await makeLead(32, 'Call', 'Answered', 'hot', other);
   const otherWorkspaceBank = await makeLead(33, 'Call', 'Answered', 'hot', owner, otherWs.id);
-  await classify(bahria, bahriaTag);
   await classify(suiGas, suiGasTag);
   await classify(otherAgentBank, otherAgentTag);
   await classify(otherWorkspaceBank, anotherWorkspaceTag, otherWs.id);
@@ -274,6 +274,28 @@ test('relational API uses repeated filters before scoped counts and pagination',
     { key: 'bahria_town_lahore', label: 'Bahria Town Lahore' },
     { key: 'sui_gas_housing_society', label: 'Sui Gas Housing Society' }
   ];
+  // Production can have a classified, available society without any CRM
+  // assignments yet. Keep that approved choice visible but do not expose its
+  // inventory, other-agent data, arbitrary tags, or another workspace label.
+  await classify(null, bahriaTag);
+  const beforeBahriaAssignment = await get('/api/leads/my?origin=lead_bank&page=1&pageSize=10');
+  assert.equal(beforeBahriaAssignment.meta.total, 1);
+  assert.deepEqual(beforeBahriaAssignment.data.map(row => row.id), [suiGas.id]);
+  assert.deepEqual(beforeBahriaAssignment.meta.filters.societySources, ownSocieties);
+  const noBahriaMatches = await get('/api/leads/my?origin=lead_bank&societySource=bahria_town_lahore&page=1&pageSize=10');
+  assert.equal(noBahriaMatches.meta.total, 0);
+  assert.deepEqual(noBahriaMatches.data, []);
+  assert.deepEqual(noBahriaMatches.meta.filters.societySources, ownSocieties);
+  const noAssignedBankLeads = await send('/api/leads/my?origin=lead_bank&page=1&pageSize=10', { ...actor, id: 'no-leads' });
+  assert.equal(noAssignedBankLeads.status, 200);
+  assert.deepEqual(noAssignedBankLeads.body.data, []);
+  assert.deepEqual(noAssignedBankLeads.body.meta.filters.societySources, ownSocieties);
+
+  await sql.query('UPDATE crm.society_source_tags SET active=false WHERE id=$1', [bahriaTag.id]);
+  const inactiveUnassigned = await get('/api/leads/my?origin=lead_bank&page=1&pageSize=10');
+  assert.deepEqual(inactiveUnassigned.meta.filters.societySources, [ownSocieties[1]], 'inactive catalog entries without scoped history are not offered');
+  await sql.query('UPDATE crm.society_source_tags SET active=true WHERE id=$1', [bahriaTag.id]);
+  await classify(bahria, bahriaTag);
   const ownBankPage = await get('/api/leads/my?origin=lead_bank&page=1&pageSize=10');
   assert.equal(ownBankPage.meta.total, 2);
   assert.deepEqual(new Set(ownBankPage.data.map(row => row.id)), new Set([bahria.id, suiGas.id]));
@@ -282,6 +304,11 @@ test('relational API uses repeated filters before scoped counts and pagination',
   assert.deepEqual(matchingBahria.data.map(row => row.id), [bahria.id]);
   assert.equal(matchingBahria.meta.total, 1);
   assert.deepEqual(matchingBahria.meta.filters.societySources, ownSocieties, 'facet is independent of selection and page');
+  const otherAgentBahria = await send('/api/leads/my?origin=lead_bank&societySource=bahria_town_lahore&page=1&pageSize=10', { ...actor, id: 'other' });
+  assert.equal(otherAgentBahria.status, 200);
+  assert.equal(otherAgentBahria.body.meta.total, 0, 'catalog vocabulary cannot widen agent lead scope');
+  assert.deepEqual(otherAgentBahria.body.data, []);
+  assert.ok(otherAgentBahria.body.meta.filters.societySources.some(source => source.key === 'bahria_town_lahore'));
   const repeatedSocieties = await get('/api/leads/my?origin=lead_bank&societySource=bahria_town_lahore&societySource=sui_gas_housing_society&page=1&pageSize=10');
   assert.deepEqual(new Set(repeatedSocieties.data.map(row => row.id)), new Set([bahria.id, suiGas.id]));
   const bankAndTemperature = await get('/api/leads/my?origin=lead_bank&societySource=bahria_town_lahore&temperature=Cold&page=1&pageSize=10');

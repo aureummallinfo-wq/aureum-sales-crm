@@ -1346,21 +1346,27 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         LEFT JOIN crm.lead_sources src ON src.id=l.source_id
         WHERE ${scoped.conditions.join(' AND ')}`, scoped.params);
       const scopeStatuses = new Set((facetRows[0]?.statuses || []).map(value => statusTags.normalize(value)));
-      // Offer only classifications linked to permitted CRM leads, not the
-      // entire imported Lead Bank, and do not reduce choices on pagination or
-      // when the user selects another filter.
+      // The two approved active society names are workspace-wide filter
+      // vocabulary, even before their first Lead Bank record is assigned.
+      // Other historical classifications remain visible only through a
+      // permitted CRM lead. Neither query exposes unassigned inventory or
+      // changes the scoped row predicate used when a society is selected.
       let societySources = [];
-      if (facetRows[0]?.has_bank_leads) {
-        societySchemaAvailable = societySchemaAvailable ?? await hasLeadSocietySourceSchema();
-        if (societySchemaAvailable) {
-          const societyRows = await sql.query(`SELECT DISTINCT st.tag_key AS key, st.display_name AS label
+      societySchemaAvailable = societySchemaAvailable ?? await hasLeadSocietySourceSchema();
+      if (societySchemaAvailable) {
+        const catalogRows = await sql.query(`SELECT tag_key AS key, display_name AS label
+          FROM crm.society_source_tags
+          WHERE workspace_id=$1 AND active=true
+            AND tag_key IN ('bahria_town_lahore','sui_gas_housing_society')`, [workspace]);
+        const societyRows = facetRows[0]?.has_bank_leads
+          ? await sql.query(`SELECT DISTINCT st.tag_key AS key, st.display_name AS label
             FROM crm.leads l
             JOIN crm.lead_bank_records br ON br.workspace_id=l.workspace_id AND br.crm_lead_id=l.id
             JOIN crm.lead_bank_source_classifications sc ON sc.workspace_id=br.workspace_id AND sc.lead_bank_record_id=br.id
             JOIN crm.society_source_tags st ON st.workspace_id=sc.workspace_id AND st.id=sc.source_tag_id
-            WHERE ${scoped.conditions.join(' AND ')} AND ${bankOriginClause}`, scoped.params);
-          societySources = leadSocietySourceOptions(societyRows);
-        }
+            WHERE ${scoped.conditions.join(' AND ')} AND ${bankOriginClause}`, scoped.params)
+          : [];
+        societySources = leadSocietySourceOptions([...societyRows, ...catalogRows]);
       }
       meta.filters = { cities: leadCityOptions(facetRows[0]?.cities || []), statuses: statusTags.values.filter(value => scopeStatuses.has(value)), sources: leadSourceOptions(facetRows[0]?.sources || []), societySources, clientTypes: ['local', 'international', 'unknown'] };
       const limit = params.length + 1; const offset = params.length + 2;
