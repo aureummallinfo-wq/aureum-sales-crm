@@ -11,7 +11,7 @@ const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
 const { analyzePhone, clientTypeForPhone, normalizePhoneEntries, sameSupportingIdentity } = require('../phone-quality');
 const { maskPhone } = require('../lead-bank-domain');
-const { metaAttributionRecord, leadOriginRecord, sqlLeadBankSource, sqlMetaOrigin } = require('../lead-origin');
+const { metaAttributionRecord, leadOriginRecord, isLeadBankSource, sqlLeadBankSource, sqlMetaOrigin } = require('../lead-origin');
 const { transitionCoachingAction } = require('../manager-coaching');
 const { canonicalTaskType, canonicalTemperature, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
 const { NEXT_TYPES, sqlRecentType, sqlRecentLeadTask, sqlRecentCustomerTask, sqlNextType, sqlLegacyGroup } = require('../followup-filter-types');
@@ -19,7 +19,7 @@ const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempo
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
 const { sqlLeadStatusTag } = require('../lead-status-tag-filter');
-const { leadSourceOptions } = require('../lead-list-filters');
+const { leadSourceOptions, leadSocietySourceOptions } = require('../lead-list-filters');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, sqlLeadCityMatch } = require('../lead-city-filter');
 const { createKpiReportRepository } = require('./kpi-report-repository');
 const { normalizeFollowUpSearch, followUpPhoneVariants, followUpSearchSql } = require('../followup-search');
@@ -997,7 +997,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const assignmentEventType = row.assignment_event_type || metadata.assignment_event_type || null;
     const reassignmentPending = assignmentEventType === 'reassigned' && !row.assignment_acknowledged_at && Boolean(assignedAgentId);
     const needsAction = Boolean(row.assignment_requires_action) && !row.assignment_first_action_at && Boolean(assignedAgentId) && Boolean(row.assignment_matches_owner);
-    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, client_type: clientTypeForPhone(row.phone || row.whatsapp_number), city: normalizedCity.canonical, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, society_source_tag: row.society_source_tag || null, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, assigned_team_name: row.assigned_team_name || metadata.assigned_team_name || '', created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, assignment_event_type: assignmentEventType, reassignment_pending: reassignmentPending, assignment_acknowledged_at: row.assignment_acknowledged_at || null, needs_action: needsAction, needs_action_since: needsAction ? (row.last_assignment_at || null) : null, first_action_at: row.assignment_first_action_at || null, assignment_source: row.assignment_source || null, last_assignment_at: row.last_assignment_at || null, previous_assigned_agent_id: row.previous_assigned_agent_id || null, previous_assigned_agent: row.previous_assigned_agent || null, assignment_changed_by_id: row.assignment_changed_by_id || null, assignment_changed_by: row.assignment_changed_by || null, reassignment_reason: row.reassignment_reason || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, ...leadOrigin, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, client_type: clientTypeForPhone(row.phone || row.whatsapp_number), city: normalizedCity.canonical, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, society_source_tag: row.society_source_tag || null, society_source_tag_key: row.society_source_tag_key || null, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, assigned_team_name: row.assigned_team_name || metadata.assigned_team_name || '', created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, assignment_event_type: assignmentEventType, reassignment_pending: reassignmentPending, assignment_acknowledged_at: row.assignment_acknowledged_at || null, needs_action: needsAction, needs_action_since: needsAction ? (row.last_assignment_at || null) : null, first_action_at: row.assignment_first_action_at || null, assignment_source: row.assignment_source || null, last_assignment_at: row.last_assignment_at || null, previous_assigned_agent_id: row.previous_assigned_agent_id || null, previous_assigned_agent: row.previous_assigned_agent || null, assignment_changed_by_id: row.assignment_changed_by_id || null, assignment_changed_by: row.assignment_changed_by || null, reassignment_reason: row.reassignment_reason || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function customerRecord(row) {
@@ -1181,20 +1181,24 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     )`;
   }
 
-  async function enrichLeadSocietySources(workspace, rows) {
-    const ids = rows.filter(row => row.external_source === 'lead-bank').map(row => row.id);
-    if (!ids.length) return rows.map(leadRecord);
+  async function hasLeadSocietySourceSchema() {
     const availability = await sql.query("SELECT to_regclass('crm.lead_bank_source_classifications') AS classifications, to_regclass('crm.lead_bank_records') AS bank, to_regclass('crm.society_source_tags') AS tags");
-    if (!availability[0]?.classifications || !availability[0]?.bank || !availability[0]?.tags) return rows.map(leadRecord);
-    const found = await sql.query(`SELECT br.crm_lead_id,st.display_name FROM crm.lead_bank_records br
+    return Boolean(availability[0]?.classifications && availability[0]?.bank && availability[0]?.tags);
+  }
+
+  async function enrichLeadSocietySources(workspace, rows, schemaAvailable) {
+    const ids = rows.filter(row => isLeadBankSource(row.external_source || valueObject(row.metadata).external_source)).map(row => row.id);
+    if (!ids.length) return rows.map(leadRecord);
+    if (!(schemaAvailable ?? await hasLeadSocietySourceSchema())) return rows.map(leadRecord);
+    const found = await sql.query(`SELECT br.crm_lead_id,st.tag_key,st.display_name FROM crm.lead_bank_records br
       JOIN crm.lead_bank_source_classifications sc ON sc.workspace_id=br.workspace_id AND sc.lead_bank_record_id=br.id
       JOIN crm.society_source_tags st ON st.workspace_id=sc.workspace_id AND st.id=sc.source_tag_id
       WHERE br.workspace_id=$1 AND br.crm_lead_id=ANY($2::uuid[])`, [workspace,ids]);
-    const byLead = new Map(found.map(row => [row.crm_lead_id,row.display_name]));
-    return rows.map(row => leadRecord({ ...row, society_source_tag: byLead.get(row.id) || null }));
+    const byLead = new Map(found.map(row => [row.crm_lead_id,row]));
+    return rows.map(row => leadRecord({ ...row, society_source_tag: byLead.get(row.id)?.display_name || null, society_source_tag_key: byLead.get(row.id)?.tag_key || null }));
   }
 
-  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, interest, priority, temperature, statusTag = '', recentTaskType = '', recentTaskSubtype = '', assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, prioritizeNeedsAction = false, pagination = null }) {
+  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, societySource = '', interest, priority, temperature, statusTag = '', recentTaskType = '', recentTaskSubtype = '', assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, prioritizeNeedsAction = false, pagination = null }) {
     const scoped = await scope(workspace, user, 'l', { allSalesManagerLeads }); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     const clientTypeExpression = clientTypeSqlExpression('l');
     const values = value => (Array.isArray(value) ? value : [value]).filter(Boolean);
@@ -1228,7 +1232,23 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const bankOriginClause = sqlLeadBankSource(externalOrigin);
     const metaOriginClause = sqlMetaOrigin(externalOrigin, 'l.external_lead_id', metaEvidence);
     const origins = { lead_bank: bankOriginClause, meta: metaOriginClause, manual: `NOT ${metaOriginClause} AND ${externalOrigin} = ''`, other: `NOT ${metaOriginClause} AND NOT (${bankOriginClause}) AND ${externalOrigin} <> ''` };
-    addGroup(origin, value => origins[value] ? `(${origins[value]})` : '');
+    const selectedSocieties = values(societySource);
+    const selectedOrigins = values(origin).length ? values(origin) : selectedSocieties.length ? ['lead_bank'] : [];
+    let societySchemaAvailable;
+    // The society choices refine only the Lead Bank branch. When other
+    // origins are selected, keep their OR semantics. A database missing the
+    // optional Lead Bank classification schema cannot satisfy this branch.
+    if (selectedSocieties.length && selectedOrigins.includes('lead_bank')) {
+      societySchemaAvailable = await hasLeadSocietySourceSchema();
+      const societyPredicate = societySchemaAvailable ? `EXISTS (
+        SELECT 1 FROM crm.lead_bank_records br
+        JOIN crm.lead_bank_source_classifications sc ON sc.workspace_id=br.workspace_id AND sc.lead_bank_record_id=br.id
+        JOIN crm.society_source_tags st ON st.workspace_id=sc.workspace_id AND st.id=sc.source_tag_id
+        WHERE br.workspace_id=l.workspace_id AND br.crm_lead_id=l.id AND st.tag_key=ANY(${bind(selectedSocieties)}::text[])
+      )` : 'FALSE';
+      origins.lead_bank = `(${bankOriginClause} AND ${societyPredicate})`;
+    }
+    addGroup(selectedOrigins, value => origins[value] ? `(${origins[value]})` : '');
     addGroup(interest, input => {
       const value = String(input).trim();
       return `(CASE btrim(coalesce(l.interested_in,'')) WHEN 'Commercial Shop' THEN 'Commercial' WHEN 'Corporate Office' THEN 'Office' ELSE btrim(coalesce(l.interested_in,'')) END) = ${bind(value === 'Commercial Shop' ? 'Commercial' : value === 'Corporate Office' ? 'Office' : value)}`;
@@ -1319,18 +1339,35 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       // Scope facets are independent of the selected filters and pagination.
       // Aggregate these dimensions in one pass over the authorized lead scope.
       const facetRows = await sql.query(`SELECT array_agg(DISTINCT NULLIF(BTRIM(coalesce(nullif(l.city,''),l.metadata->>'city')),'')) AS cities,
-        array_agg(DISTINCT ls.name) AS statuses, array_agg(DISTINCT src.name) AS sources FROM crm.leads l
+        array_agg(DISTINCT ls.name) AS statuses, array_agg(DISTINCT src.name) AS sources,
+        bool_or(${bankOriginClause}) AS has_bank_leads FROM crm.leads l
         LEFT JOIN crm.lead_statuses ls ON ls.id=l.status_id
         LEFT JOIN crm.lead_sources src ON src.id=l.source_id
         WHERE ${scoped.conditions.join(' AND ')}`, scoped.params);
       const scopeStatuses = new Set((facetRows[0]?.statuses || []).map(value => statusTags.normalize(value)));
-      meta.filters = { cities: leadCityOptions(facetRows[0]?.cities || []), statuses: statusTags.values.filter(value => scopeStatuses.has(value)), sources: leadSourceOptions(facetRows[0]?.sources || []), clientTypes: ['local', 'international', 'unknown'] };
+      // Offer only classifications linked to permitted CRM leads, not the
+      // entire imported Lead Bank, and do not reduce choices on pagination or
+      // when the user selects another filter.
+      let societySources = [];
+      if (facetRows[0]?.has_bank_leads) {
+        societySchemaAvailable = societySchemaAvailable ?? await hasLeadSocietySourceSchema();
+        if (societySchemaAvailable) {
+          const societyRows = await sql.query(`SELECT DISTINCT st.tag_key AS key, st.display_name AS label
+            FROM crm.leads l
+            JOIN crm.lead_bank_records br ON br.workspace_id=l.workspace_id AND br.crm_lead_id=l.id
+            JOIN crm.lead_bank_source_classifications sc ON sc.workspace_id=br.workspace_id AND sc.lead_bank_record_id=br.id
+            JOIN crm.society_source_tags st ON st.workspace_id=sc.workspace_id AND st.id=sc.source_tag_id
+            WHERE ${scoped.conditions.join(' AND ')} AND ${bankOriginClause}`, scoped.params);
+          societySources = leadSocietySourceOptions(societyRows);
+        }
+      }
+      meta.filters = { cities: leadCityOptions(facetRows[0]?.cities || []), statuses: statusTags.values.filter(value => scopeStatuses.has(value)), sources: leadSourceOptions(facetRows[0]?.sources || []), societySources, clientTypes: ['local', 'international', 'unknown'] };
       const limit = params.length + 1; const offset = params.length + 2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
       const rows = await sql.query(`${leadSelect} WHERE ${where} ORDER BY ${leadOrder} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params, pagination.pageSize, pagination.offset]);
-      return { rows: await enrichLeadSocietySources(workspace, rows), meta };
+      return { rows: await enrichLeadSocietySources(workspace, rows, societySchemaAvailable), meta };
     }
-    const rows = await sql.query(`${leadSelect} WHERE ${where} ORDER BY ${leadOrder}`, params); return enrichLeadSocietySources(workspace, rows);
+    const rows = await sql.query(`${leadSelect} WHERE ${where} ORDER BY ${leadOrder}`, params); return enrichLeadSocietySources(workspace, rows, societySchemaAvailable);
   }
 
   async function findLeadDuplicate(workspace, { phone = '', email = '', externalLeadId = '' } = {}) {
@@ -4507,6 +4544,7 @@ async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query =
 function userRecord(row) { const inviteStatus = row.invite_status ? `${String(row.invite_status).slice(0, 1).toUpperCase()}${String(row.invite_status).slice(1)}` : null; return { id: row.legacy_id || row.id, db_id: row.id, workspace_id: row.workspace_id, email: row.email, full_name: row.full_name, phone: row.phone, password_hash: row.password_hash, role: row.role, team_id: row.team_id || null, team_name: row.team_name || null, status: row.status, screen_access: jsonArray(row.screen_access), presence_status: row.presence_status || null, presence_mode: row.presence_mode || null, must_change_password: Boolean(row.must_change_password), invite_status: inviteStatus, has_temporary_password: Boolean(row.must_change_password && ['pending', 'sent'].includes(row.invite_status) && row.temporary_password_expires_at), temporary_password_expires_at: row.must_change_password && ['pending', 'sent'].includes(row.invite_status) ? row.temporary_password_expires_at || null : null, access_email_sent_at: row.invite_status === 'pending' ? null : row.access_email_sent_at || null, last_login_at: row.last_login_at, last_activity_at: row.last_activity_at, created_at: row.created_at, updated_at: row.updated_at }; }
 
 module.exports = { createNeonRepository, hashToken };
+
 
 
 
