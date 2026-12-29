@@ -187,19 +187,15 @@
     return hrNavigationOpen === null ? HR_SCREENS.includes(state.screen) : Boolean(hrNavigationOpen);
   }
   function toggleHrNavigation() {
-    const fromRail = Boolean(window.isDesktopSidebarCollapsed?.());
-    hrNavigationOpen = fromRail || !isHrNavigationExpanded();
-    if (fromRail) {
-      state.mobileSidebarOpen = true;
-      window.syncSidebarCollapsedDom?.();
-      if (typeof syncMobileSidebarBodyScroll9 === 'function') syncMobileSidebarBodyScroll9();
+    if (window.isDesktopSidebarCollapsed?.() && typeof window.setSidebarCollapsed === 'function') {
+      isHrNavigationExpanded();
+      hrNavigationOpen = true;
+      window.setSidebarCollapsed(false);
+    } else {
+      hrNavigationOpen = !isHrNavigationExpanded();
+      renderHrPortal();
     }
-    const toggle = document.querySelector('[data-hr-nav-toggle]');
-    toggle?.setAttribute('aria-expanded', String(hrNavigationOpen));
-    toggle?.closest('.nav-report-group')?.classList.toggle('expanded', hrNavigationOpen);
-    const children = document.getElementById('hr-subnav');
-    if (children) children.hidden = !hrNavigationOpen;
-    toggle?.focus?.();
+    document.querySelector('[data-hr-nav-toggle]')?.focus?.();
   }
   const _origRenderSidebarNavigation = window.renderSidebarNavigation;
   window.renderSidebarNavigation = function () {
@@ -209,7 +205,7 @@
     if (!permittedItems.length) return main;
     const ico = id => window.AureumUI?.icon ? AureumUI.icon(id) : '';
     const active = HR_SCREENS.includes(state.screen);
-    const expanded = isHrNavigationExpanded();
+    const expanded = isHrNavigationExpanded() && !window.isDesktopSidebarCollapsed?.();
     const children = permittedItems.map(([id, label, iconKey]) => {
       const childActive = state.screen === id;
       return `<button type="button" class="nav-report-subitem ${childActive ? 'active' : ''}" data-screen="${id}" ${childActive ? 'aria-current="page"' : ''} title="${e(label)}"><span class="nav-report-dot" aria-hidden="true"></span><span>${e(label)}</span></button>`;
