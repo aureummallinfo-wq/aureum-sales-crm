@@ -59,7 +59,7 @@ function layout9(content) {
   const notifications = [...new Map((state.notificationsData || []).map(item => [item.dedupe_key || `${item.event_type}|${item.related_entity_type}|${item.related_entity_id}|${item.title}|${item.message}`, item])).values()]; const unread = notifications.filter(item => !item.is_read).length;
   const filteredNotifications = notifications.filter(item => state.notificationFilter === 'follow-ups' ? ['follow_up_due', 'follow_up_overdue', 'follow_up_completed'].includes(item.event_type) : state.notificationFilter === 'unread' ? !item.is_read : true).slice(0, 8);
   const notificationPanel = state.notificationOpen ? `<div class="notification-panel"><div class="notification-head"><div><b>Notifications</b><small>${unread ? `${unread} unread` : 'All caught up'}</small></div><div class="header-actions"><button class="table-action" data-notification-read-all>Mark all read</button>${window.AureumWebPush?.canPrompt?.() ? '<button class="table-action" data-enable-web-push>Enable desktop alerts</button>' : ''}</div></div><div class="notification-filter"><label for="notification-filter-select">Show</label><select id="notification-filter-select" aria-label="Notification filter" data-notification-filter><option value="all" ${state.notificationFilter === 'all' ? 'selected' : ''}>All notifications</option><option value="follow-ups" ${state.notificationFilter === 'follow-ups' ? 'selected' : ''}>Follow-ups</option><option value="unread" ${state.notificationFilter === 'unread' ? 'selected' : ''}>Unread</option></select></div>${filteredNotifications.map(item => `<button class="notification-item ${item.is_read ? '' : 'unread'}" data-notification-read="${item.id}" data-notification-screen="${notificationScreen9(item)}"><span class="notification-dot"></span><span><b>${AureumUI.escape(item.title)}</b><small>${AureumUI.escape(item.message)}</small><time>${AureumUI.escape(window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(item.created_at) : new Date(item.created_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', hour12: true }))}</time></span></button>`).join('') || '<div class="empty-state">No notifications match this filter.</div>'}</div>` : '';
-  return `<div class="app-shell aureum-navigation-shell">${renderNavigationDrawer(nav)}<div class="main"><header class="topbar">${renderNavigationToggle()}<div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="notification-wrap"><button class="icon-btn notification-button" aria-label="Notifications" data-notification-toggle>${icons.bell}${unread ? `<span class="notification-count">${unread}</span>` : ''}</button>${notificationPanel}</div><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast">${AureumUI.escape(state.toast)}</div>` : ''}</div>`;
+  return `<div class="app-shell"><aside class="sidebar ${state.mobileSidebarOpen ? 'mobile-sidebar-open' : ''}"><button class="mobile-sidebar-close" type="button" aria-label="Close navigation" data-mobile-sidebar-close>×</button><div class="brand"><div class="brand-mark">A</div><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside>${state.mobileSidebarOpen ? '<div class="mobile-sidebar-backdrop" data-mobile-sidebar-close></div>' : ''}<div class="main"><header class="topbar"><button class="mobile-menu-toggle" type="button" aria-label="Open navigation" aria-expanded="${state.mobileSidebarOpen}" data-mobile-sidebar-toggle>☰</button><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="notification-wrap"><button class="icon-btn notification-button" aria-label="Notifications" data-notification-toggle>${icons.bell}${unread ? `<span class="notification-count">${unread}</span>` : ''}</button>${notificationPanel}</div><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast">${AureumUI.escape(state.toast)}</div>` : ''}</div>`;
 }
 
 function notificationScreen9(item) {
@@ -148,8 +148,7 @@ function closeMobileSidebar9(event) {
   }
   state.mobileSidebarOpen = false;
   state.chatRightInfoOpen = false;
-  syncSidebarCollapsedDom();
-  syncMobileSidebarBodyScroll9();
+  render();
   focusMobileSidebarControl9('[data-mobile-sidebar-toggle]');
 }
 
@@ -173,15 +172,8 @@ function focusMobileSidebarControl9(selector) {
 }
 
 function handleMobileSidebarKeydown9(event) {
-  if (!state.mobileSidebarOpen) return;
-  if (event.key === 'Escape') { closeMobileSidebar9(event); return; }
-  if (event.key !== 'Tab') return;
-  const drawer = document.getElementById('aureum-navigation-drawer');
-  const controls = Array.from(drawer?.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]') || []).filter(control => control.getClientRects().length > 0);
-  const first = controls[0], last = controls[controls.length - 1];
-  if (!first) return;
-  if (event.shiftKey && (document.activeElement === first || !drawer.contains(document.activeElement))) { event.preventDefault(); last.focus(); }
-  else if (!event.shiftKey && (document.activeElement === last || !drawer.contains(document.activeElement))) { event.preventDefault(); first.focus(); }
+  if (event.key !== 'Escape' || !state.mobileSidebarOpen) return;
+  closeMobileSidebar9(event);
 }
 
 function bindMobileSidebarControls9() {
@@ -198,7 +190,6 @@ function bindMobileSidebar9() {
   state.mobileSidebarEventsBound = true;
   document.addEventListener('click', handleMobileSidebarClick9, true);
   document.addEventListener('keydown', handleMobileSidebarKeydown9);
-  window.matchMedia?.('(min-width: 851px)').addEventListener?.('change', () => syncSidebarCollapsedDom());
 }
 
 function handleMobileSidebarClick9(event) {
@@ -208,10 +199,9 @@ function handleMobileSidebarClick9(event) {
 
   // A navigation click must collapse the global mobile drawer before the route
   // renders. Let the existing data-screen handler continue the navigation.
-  const navigationTarget = closest('.sidebar [data-screen], .sidebar [data-report-nav-section]');
+  const navigationTarget = closest('.sidebar [data-screen]');
   if (navigationTarget) {
     state.mobileSidebarOpen = false;
-    state.navigationFocusPending = true;
     syncMobileSidebarBodyScroll9();
     return;
   }
@@ -223,15 +213,10 @@ function handleMobileSidebarClick9(event) {
   event.stopPropagation();
 
   const opening = !state.mobileSidebarOpen;
-  // Do not open a second modal over an in-progress task or detail drawer.
-  if (opening && (state.drawer || Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some(dialog => dialog.id !== 'aureum-navigation-drawer' && !dialog.hidden && dialog.getClientRects().length))) return;
-  state.mobileSidebarOpen = opening;
+  state.mobileSidebarOpen = !state.mobileSidebarOpen;
 
-  // Toggle the shell only; preserve unsaved forms and current table/filter DOM.
-  syncSidebarCollapsedDom();
-  syncMobileSidebarBodyScroll9();
+  render();
   if (opening) focusMobileSidebarControl9('[data-mobile-sidebar-close]');
-  else focusMobileSidebarControl9('[data-mobile-sidebar-toggle]');
 }
 
 // Register before the first asynchronous boot/render so the close control works on every screen.
