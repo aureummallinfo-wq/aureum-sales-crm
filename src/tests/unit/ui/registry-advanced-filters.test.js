@@ -129,6 +129,92 @@ test('All Leads checkbox drawer is UI-only; group order is scoped and persists',
   assert.equal(a.requests.length, 0);
 });
 
+test('Source starts collapsed, keeps selected count, expands and Clear advanced preserves search', async () => {
+  const a = app('leads');
+  a.toggle();
+  a.state.leadFilters.q = 'Ahmed';
+  a.state.leadFilters.source = ['Website'];
+  let html = a.render();
+  assert.match(html, /Personalize your view/);
+  assert.match(html, /<h2>Advanced filters<\/h2>/);
+  assert.match(html, /data-leads-group-toggle="source" aria-expanded="false">Source <span class="lead-check-count">1<\/span>/);
+  assert.match(html, /data-filter-group="source"[\s\S]*?class="lead-check-group-body" hidden/);
+  const body = { hidden: true };
+  const toggle = control('[data-leads-group-toggle]', '', { leadsGroupToggle: 'source' }, { 'aria-expanded': 'false' });
+  const originalClosest = toggle.closest.bind(toggle);
+  toggle.closest = selector => selector === '[data-filter-group]' ? { querySelector: () => body } : originalClosest(selector);
+  a.dispatch('click', toggle);
+  assert.equal(body.hidden, false);
+  assert.match(a.render(), /data-leads-group-toggle="source" aria-expanded="true"/);
+  a.click('[data-leads-clear-advanced]');
+  await flush();
+  assert.equal(a.query().get('q'), 'Ahmed');
+  assert.equal(a.query().has('source'), false);
+  assert.equal(a.state.leadFilters.q, 'Ahmed');
+  assert.match(a.render(), /data-leads-filter-close>View results/);
+});
+
+test('Lead status choices follow the complete authorized facet and retain canonical selected values', () => {
+  const a = app('leads');
+  a.toggle();
+  a.state.leads.meta.filters.statuses = ['New', 'Closed Lost', 'Contacted'];
+  a.state.leadFilters.status = ['Closed Lost', 'Hot'];
+  let html = a.render();
+  const values = [...html.matchAll(/data-filter-key="status" value="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(values, ['New', 'Not Interested', 'Contacted', 'Hot']);
+  assert.match(html, /data-filter-key="status" value="Not Interested" checked/);
+  assert.match(html, /data-filter-key="status" value="Hot" checked/);
+  assert.equal(a.state.leadFilters.status.includes('Closed Lost'), false);
+  a.state.leadFilters.status = [];
+  a.state.leads.meta.filters.statuses = [];
+  html = a.render();
+  assert.doesNotMatch(html, /data-filter-key="status" value=/);
+  delete a.state.leads.meta.filters.statuses;
+  assert.match(a.render(), /data-filter-key="status" value="New"/);
+});
+
+test('Leads summary, quick controls and tag strip share server-backed filter state', async () => {
+  const a = app('leads');
+  Object.assign(a.state.leads.meta, { total: 75, newCount: 12, assignedCount: 41, statusTagCounts: { New: 8, Contacted: 4 } });
+  let html = a.render();
+  assert.equal((html.match(/class="kpi-label"/g) || []).length, 3);
+  assert.match(html, /Matching leads[\s\S]*?75/);
+  assert.match(html, /New leads[\s\S]*?12/);
+  assert.match(html, /Assigned leads[\s\S]*?41/);
+  assert.match(html, /data-leads-status-facet="New" aria-pressed="false">New <span>8<\/span>/);
+  for (const heading of ['Lead', 'Phone', 'Interested in', 'City', 'Source / origin', 'Owner', 'Status / tags', 'Temperature', 'Actions']) assert.ok(html.includes(`<th>${heading}</th>`), heading);
+  a.click('[data-leads-status-facet]', { leadsStatusFacet: 'New' });
+  await flush();
+  assert.deepEqual(a.query().getAll('statusTag'), ['New']);
+  assert.match(a.render(), /data-leads-status-facet="New" aria-pressed="true"/);
+  a.toggle();
+  assert.match(a.render(), /data-filter-key="statusTag" value="New" checked/);
+  a.change('[data-leads-quick-assignment]', 'unassigned');
+  a.change('[data-leads-quick-temperature]', 'hot');
+  await flush();
+  assert.equal(a.query().get('assignment'), 'unassigned');
+  assert.equal(a.query().get('temperature'), 'hot');
+  assert.equal(a.query().get('statusTag'), 'New');
+  assert.match(a.render(), /data-filter-key="temperature" value="hot" checked/);
+  a.check('temperature', 'cold');
+  await flush();
+  assert.deepEqual(a.query().getAll('temperature'), ['hot', 'cold']);
+  assert.match(a.render(), /<option value="__multiple__" selected disabled>Multiple selected<\/option>/);
+  a.click('[data-leads-status-facet]', { leadsStatusFacet: '' });
+  await flush();
+  assert.equal(a.query().has('statusTag'), false);
+  delete a.state.leads.meta.newCount;
+  delete a.state.leads.meta.assignedCount;
+  delete a.state.leads.meta.statusTagCounts;
+  html = a.render();
+  assert.match(html, /New leads<\/div><div class="kpi-value">—<\/div>/);
+  assert.match(html, /Assigned leads<\/div><div class="kpi-value">—<\/div>/);
+  assert.match(html, /data-leads-status-facet="New" aria-pressed="false">New <span>—<\/span>/);
+  const agent = app('leads', 'SALES_AGENT');
+  assert.doesNotMatch(agent.render(), /data-leads-quick-assignment/);
+  assert.match(agent.render(), /data-leads-quick-temperature/);
+});
+
 test('Lead checkbox selections repeat query keys, preserve chips, reset page and use committed dates', async () => {
   const a = app('leads');
   a.toggle();

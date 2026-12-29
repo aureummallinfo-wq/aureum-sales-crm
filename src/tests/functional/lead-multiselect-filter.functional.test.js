@@ -27,9 +27,35 @@ async function verifyFilters(get, route, ids) {
   const nextPage = await get(`${route}?${filters}&page=2&pageSize=10`);
   assert.equal(page.meta.total, ids.all.length);
   assert.equal(nextPage.meta.total, ids.all.length);
+  assert.equal(page.meta.assignedCount, ids.all.length);
+  assert.equal(page.meta.newCount, ids.newCount);
+  assert.equal(page.meta.statusTagCounts.Qualified, 1);
+  assert.equal(page.meta.statusTagCounts.Cold, 1);
+  assert.equal(nextPage.meta.statusTagCounts.Qualified, 1);
   assert.equal(page.data.length, 10);
   assert.equal(nextPage.data.length, ids.all.length - 10);
   assert.deepEqual(new Set([...page.data, ...nextPage.data].map(item => item.id)), new Set(ids.all));
+  const tagged = await get(`${route}?${filters}&statusTag=Qualified&page=1&pageSize=10`);
+  assert.equal(tagged.meta.total, 1);
+  assert.equal(tagged.meta.assignedCount, 1);
+  assert.equal(tagged.meta.statusTagCounts.Qualified, 1);
+  assert.equal(tagged.meta.statusTagCounts.Cold, 1, 'facet must ignore its own selected tag');
+  const twoTags = await get(`${route}?${filters}&statusTag=Qualified&statusTag=Cold&page=1&pageSize=10`);
+  assert.equal(twoTags.meta.total, 2);
+  assert.equal(twoTags.meta.statusTagCounts.Qualified, 1);
+  assert.equal(twoTags.meta.statusTagCounts.Cold, 1);
+  const cityFacet = await get(`${route}?${filters}&city=Islamabad&statusTag=Cold&page=1&pageSize=10`);
+  assert.equal(cityFacet.meta.total, 0);
+  assert.equal(cityFacet.meta.newCount, 0);
+  assert.equal(cityFacet.meta.assignedCount, 0);
+  assert.equal(cityFacet.meta.statusTagCounts.Qualified, 1, 'other filters constrain tag facets');
+  assert.equal(cityFacet.meta.statusTagCounts.Cold, 0);
+  const empty = await get(`${route}?${filters}&city=Unknown+City&page=1&pageSize=10`);
+  assert.equal(empty.meta.total, 0);
+  assert.equal(empty.meta.newCount, 0);
+  assert.equal(empty.meta.assignedCount, 0);
+  assert.ok(Object.values(empty.meta.statusTagCounts).every(value => value === 0));
+  assert.deepEqual(empty.meta.filters.statuses, page.meta.filters.statuses, 'scope status facet must not depend on selected filters');
 }
 
 test('memory API combines repeated lead filters across all permitted results', async t => {
@@ -53,7 +79,7 @@ test('memory API combines repeated lead filters across all permitted results', a
       temperature
     }, `checkbox-filter-${id}`);
     assert.ok([200, 201].includes(result.response.status), result.text);
-    if (index === 1 || index === 2) {
+    if (index === 1 || index === 2 || index === 6) {
       const tagged = await request(`/api/leads/${id}`, cookie, 'PATCH', { tags: [index === 1 ? 'Qualified' : 'Cold'] });
       assert.equal(tagged.response.status, 200, tagged.text);
     }
@@ -75,7 +101,7 @@ test('memory API combines repeated lead filters across all permitted results', a
     moreAnswered.push((await create(index, { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, 'hot')).id);
   }
   const otherLead = await create(6, { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, 'hot', other);
-  await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id });
+  await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id, newCount: 0 });
   assert.ok(unanswered.id);
   const invalid = await request('/api/leads/my?recentTaskType=Call&recentTaskSubtype=Company');
   assert.equal(invalid.response.status, 400);
@@ -104,7 +130,7 @@ test('relational API uses repeated filters before scoped counts and pagination',
   const other = await makeUser('other');
   async function makeLead(index, type, subtype, temperature, user = owner, workspace = ws.id) {
     const legacyId = `checkbox-qa-${index}`;
-    const [lead] = await sql.query("INSERT INTO crm.leads(workspace_id,legacy_id,full_name,phone,assigned_agent_id,assigned_team_id,city,lead_temperature,metadata,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'2025-01-02T00:00:00Z') RETURNING id", [workspace, legacyId, `Checkbox Filter QA ${index}`, `+92309542${String(index).padStart(4, '0')}`, workspace === ws.id ? user.id : null, workspace === ws.id ? team.id : null, index === 1 ? 'Islamabad' : 'Lahore', temperature, JSON.stringify({ tags: index === 1 ? ['Qualified'] : index === 2 ? ['Cold'] : [] })]);
+    const [lead] = await sql.query("INSERT INTO crm.leads(workspace_id,legacy_id,full_name,phone,assigned_agent_id,assigned_team_id,city,lead_temperature,metadata,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'2025-01-02T00:00:00Z') RETURNING id", [workspace, legacyId, `Checkbox Filter QA ${index}`, `+92309542${String(index).padStart(4, '0')}`, workspace === ws.id ? user.id : null, workspace === ws.id ? team.id : null, index === 1 ? 'Islamabad' : 'Lahore', temperature, JSON.stringify({ tags: index === 1 ? ['Qualified'] : index === 2 || index === 6 ? ['Cold'] : [] })]);
     if (workspace === ws.id) await sql.query('UPDATE crm.leads SET source_id=$2 WHERE id=$1', [lead.id, index === 1 ? website.id : manual.id]);
     await sql.query("INSERT INTO crm.lead_activities(lead_id,actor_user_id,activity_type,description,metadata,created_at) VALUES($1,$2,$3,'QA activity',$4::jsonb,'2025-01-02T09:00:00Z')", [lead.id, owner.id, type, JSON.stringify({ task_subtype: subtype })]);
     return { id: legacyId, dbId: lead.id };
@@ -121,11 +147,30 @@ test('relational API uses repeated filters before scoped counts and pagination',
   }
   const otherLead = await makeLead(6, 'Call', 'Answered', 'hot', other);
   await makeLead(7, 'Call', 'Answered', 'hot', owner, otherWs.id);
+  const [negotiation] = await sql.query("INSERT INTO crm.lead_statuses(workspace_id,name,slug) VALUES($1,'Negotiation','negotiation') RETURNING id", [ws.id]);
+  await sql.query('UPDATE crm.leads SET status_id=$2 WHERE id=$1', [otherLead.dbId, negotiation.id]);
   const actor = { id: 'owner', role: 'sales_agent', team_id: 'team', workspace_id: ws.id };
   const api = createRelationalApi({ repository, workspaceId: ws.id, json: (res, status, body) => { res.status = status; res.body = body; return true; }, leadView: row => row });
   async function send(route, user = actor) { const res = {}; await api.handle({ method: 'GET' }, res, new URL(route, 'http://crm.test'), user); return res; }
   const get = async route => { const res = await send(route); assert.equal(res.status, 200, JSON.stringify(res.body)); return res.body; };
-  await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id });
+  await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id, newCount: 12 });
+  const scopedFacet = await get(`/api/leads/my?${filters}&page=1&pageSize=10`);
+  assert.deepEqual(scopedFacet.meta.filters.statuses, ['New'], 'another agent status is not exposed');
+  const [legacyStatus] = await sql.query("INSERT INTO crm.lead_statuses(workspace_id,name,slug,is_active) VALUES($1,'Closed Lost','closed-lost',false) RETURNING id", [ws.id]);
+  await sql.query('UPDATE crm.leads SET status_id=$2 WHERE id=$1', [cold.dbId, legacyStatus.id]);
+  await sql.query("UPDATE crm.leads SET metadata=$2::jsonb WHERE id=$1", [cold.dbId, JSON.stringify({ tags: ['Active', 'New', 'closed_lost', 'Follow-up Needed'] })]);
+  const legacy = await get(`/api/leads/my?${filters}&statusTag=New&page=1&pageSize=10`);
+  assert.equal(legacy.meta.total, 1);
+  assert.equal(legacy.meta.newCount, 0);
+  assert.ok(legacy.meta.filters.statuses.includes('Not Interested'), 'legacy status is shown canonically');
+  assert.ok(!legacy.meta.filters.statuses.includes('Closed Lost'));
+  assert.equal(legacy.meta.statusTagCounts.New, 1, 'duplicate and legacy aliases count once per lead');
+  assert.equal(legacy.meta.statusTagCounts['Not Interested'], 1);
+  assert.equal(legacy.meta.statusTagCounts['Follow-up'], 1);
+  const legacyFilter = await get(`/api/leads/my?${filters}&statusTag=Follow-up&page=1&pageSize=10`);
+  assert.equal(legacyFilter.meta.total, 1, 'legacy aliases must match the corresponding filter');
+  const adminFacet = await send(`/api/leads?${filters}&page=1&pageSize=10`, { ...actor, role: 'super_admin' });
+  assert.ok(adminFacet.body.meta.filters.statuses.includes('Negotiation'), 'admin facet includes another agent in the workspace');
   assert.equal((await send('/api/leads/my?recentTaskType=Call&recentTaskSubtype=Company')).status, 400);
   await sql.query("INSERT INTO crm.lead_assignment_history(lead_id,to_agent_id,event_type,requires_action,assignment_source) VALUES($1,$2,'initial_assignment',true,'meta_intake')", [meeting.dbId, owner.id]);
   const needsAction = await get(`/api/leads/my?${filters}&assignment=needs-action`);
