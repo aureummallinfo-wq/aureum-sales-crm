@@ -14,7 +14,7 @@ const { maskPhone } = require('../lead-bank-domain');
 const { metaAttributionRecord, leadOriginRecord, isLeadBankSource, sqlLeadBankSource, sqlMetaOrigin } = require('../lead-origin');
 const { transitionCoachingAction } = require('../manager-coaching');
 const { canonicalTaskType, canonicalTemperature, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
-const { NEXT_TYPES, sqlRecentType, sqlRecentLeadTask, sqlRecentCustomerTask, sqlNextType, sqlLegacyGroup } = require('../followup-filter-types');
+const { NEXT_TYPES, sqlRecentType, sqlRecentLeadTask, sqlRecentCustomerTask, sqlNextType, sqlWorkflowStatus, sqlWorkflowStatusLabel, sqlLegacyGroup } = require('../followup-filter-types');
 const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempotencyKey, createFollowUpDomainError } = require('../followup-command-reliability');
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
@@ -2359,7 +2359,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       ELSE coalesce(${column('status')},'Pending') END`;
   }
 
-  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, activeList = false, customerId, leadId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', taskGroup = '', recentTaskType = '', nextTaskType = '', overdueTask = '', leadStatus = '', priority = '', temperature = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
+  async function listFollowUps({ workspaceId: workspace, user, includeCompleted = true, activeList = false, customerId, leadId, includeHistory = false, notify = true, search = '', status = '', dateFilter = '', customStart = '', customEnd = '', selectedDate = '', agentId = '', type = '', taskType = '', taskGroup = '', recentTaskType = '', nextTaskType = '', workflowStatus = '', overdueTask = '', leadStatus = '', priority = '', temperature = '', clientType = '', city = '', sortKey = 'dueDate', sortDirection = 'asc', pagination = null }) {
     if (customStart && customEnd && customEnd < customStart) [customStart, customEnd] = [customEnd, customStart];
     if (!user || (user.workspace_id && user.workspace_id !== workspace)) return pagination ? { rows: [], meta: paginationMeta(pagination, 0) } : [];
     const normalizedSortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(sortKey) ? sortKey : 'dueDate';
@@ -2398,7 +2398,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const authorizedUniqueSql = uniqueSqlFor(authorizedConditions.join(' AND '));
     // Match task filters only against the authorized canonical reminder, not
     // against a duplicate/older reminder that happens to have the selected type.
-    if (NEXT_TYPES.includes(taskGroup) || recentTaskType || nextTaskType) {
+    if (NEXT_TYPES.includes(taskGroup) || recentTaskType || nextTaskType || workflowStatus) {
       conditions.push(`f.id IN (SELECT id FROM (${authorizedUniqueSql}) scoped_task_reminders)`);
     }
     if (agentId) { params.push(await resolveUserId(workspace, agentId)); conditions.push(`f.assigned_agent_id=$${params.length}`); }
@@ -2417,6 +2417,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     if (recentTaskType) { params.push(recentTaskType); conditions.push(`${sqlRecentType('f')}=$${params.length}`); }
     if (nextTaskType) { params.push(nextTaskType); conditions.push(`(${sqlNextType('f')})=$${params.length}`); }
+    if (workflowStatus) { params.push(workflowStatus); conditions.push(`(${sqlWorkflowStatus('f')})=$${params.length}`); }
     if (leadStatus) { params.push(leadStatus); conditions.push(`ls.name=$${params.length}`); }
     if (priority) { params.push(priority); conditions.push(`f.priority=$${params.length}`); }
     // The linked lead is the same authority used by Task Centre, Leads and Clients.
@@ -2470,8 +2471,8 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     const where = conditions.join(' AND ');
     const uniqueSql = uniqueSqlFor(where);
-    const listTaskTypes = alias => `${sqlRecentType(alias)} AS recorded_task_type, ${sqlNextType(alias)} AS pending_task_type`;
-    const listRecord = row => ({ ...followUpRecord(row), recorded_task_type: row.recorded_task_type || '', pending_task_type: row.pending_task_type || '' });
+    const listTaskTypes = alias => `${sqlRecentType(alias)} AS recorded_task_type, ${sqlNextType(alias)} AS pending_task_type, ${sqlWorkflowStatus(alias)} AS workflow_status`;
+    const listRecord = row => ({ ...followUpRecord(row), recorded_task_type: row.recorded_task_type || '', pending_task_type: row.pending_task_type || '', workflow_status: row.workflow_status || '' });
     const computedStatusSql = followUpComputedStatusSql('', activeList);
     const statusSortSql = `CASE
       WHEN ${computedStatusSql}='Overdue' THEN 0
@@ -2499,7 +2500,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
           COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date AND status NOT IN ('Completed','Cancelled') AND completed_at IS NULL AND due_at > now())::bigint AS today_count,
           COUNT(*) FILTER (WHERE (due_at AT TIME ZONE 'Asia/Karachi')::date=(now() AT TIME ZONE 'Asia/Karachi')::date+1 AND status NOT IN ('Completed','Cancelled') AND completed_at IS NULL)::bigint AS tomorrow_count
         FROM filtered`, summaryParams);
-      const typeFacet = expression => `(SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT value,COUNT(*)::integer AS count FROM (SELECT ${expression} AS value FROM authorized f) typed WHERE value IS NOT NULL GROUP BY value) counted)`;
+      const typeFacet = (expression, label = 'value') => `(SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',${label},'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT value,COUNT(*)::integer AS count FROM (SELECT ${expression} AS value FROM authorized f) typed WHERE value IS NOT NULL GROUP BY value) counted)`;
       const facetRows = await sql.query(`WITH authorized AS (${authorizedUniqueSql})
         SELECT
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',label,'count',count) ORDER BY label),'[]'::jsonb) FROM (SELECT assigned_agent_id_legacy AS value,coalesce(assigned_agent,'Unassigned') AS label,COUNT(*)::integer AS count FROM authorized WHERE assigned_agent_id_legacy IS NOT NULL GROUP BY assigned_agent_id_legacy,assigned_agent) f) AS agents,
@@ -2511,13 +2512,14 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT ${computedStatusSql} AS value,COUNT(*)::integer AS count FROM authorized GROUP BY ${computedStatusSql}) f) AS statuses,
           (SELECT coalesce(jsonb_agg(jsonb_build_object('value',value,'label',value,'count',count) ORDER BY value),'[]'::jsonb) FROM (SELECT legacy_values.value,COUNT(*)::integer AS count FROM authorized f CROSS JOIN (VALUES ('Call'),('Meeting'),('Message')) legacy_values(value) WHERE ${sqlLegacyGroup('f', 'legacy_values.value')} GROUP BY legacy_values.value) counted) AS task_groups,
           ${typeFacet(sqlRecentType('f'))} AS recent_task_types,
-          ${typeFacet(sqlNextType('f'))} AS next_task_types`, authorizedParams);
+          ${typeFacet(sqlNextType('f'))} AS next_task_types,
+          ${typeFacet(sqlWorkflowStatus('f'), sqlWorkflowStatusLabel('value'))} AS workflow_statuses`, authorizedParams);
       const summary = summaryRows[0] || {};
       const facets = facetRows[0] || {};
       meta.summary = { all: Number(summary.all_count || 0), overdue: Number(summary.overdue_count || 0), today: Number(summary.today_count || 0), tomorrow: Number(summary.tomorrow_count || 0) };
       meta.facets = {
         agents: jsonArray(facets.agents) || [], cities: jsonArray(facets.cities) || [], clientTypes: jsonArray(facets.client_types) || [],
-        priorities: jsonArray(facets.priorities) || [], temperatures: jsonArray(facets.temperatures) || [], leadStatuses: jsonArray(facets.lead_statuses) || [], statuses: jsonArray(facets.statuses) || [], taskGroups: jsonArray(facets.task_groups) || [], recentTaskTypes: jsonArray(facets.recent_task_types) || [], nextTaskTypes: jsonArray(facets.next_task_types) || []
+        priorities: jsonArray(facets.priorities) || [], temperatures: jsonArray(facets.temperatures) || [], leadStatuses: jsonArray(facets.lead_statuses) || [], statuses: jsonArray(facets.statuses) || [], taskGroups: jsonArray(facets.task_groups) || [], recentTaskTypes: jsonArray(facets.recent_task_types) || [], nextTaskTypes: jsonArray(facets.next_task_types) || [], workflowStatuses: jsonArray(facets.workflow_statuses) || []
       };
       meta.filters = { cities: meta.facets.cities.map(item => item.value), clientTypes: meta.facets.clientTypes.map(item => item.value) };
       const limit=params.length+1; const offset=params.length+2;

@@ -332,7 +332,7 @@ function clearPortalData() {
     leadFilters: { q: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', societySource: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
     customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', city: '', clientType: '', interestedIn: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
-    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
+    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', workflowStatus: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
     tasks: { ...collection(), users: [], leads: [], customers: [], followUps: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 }, formOpen: false, editing: null },
     users: { ...collection(), teams: [], detail: null, filters: { search: '', role: 'All', status: 'All', inviteStatus: 'All', teamId: 'All', activityStatus: 'All' }, drawer: '' },
     account: { loading: false, error: '', data: null },
@@ -1202,8 +1202,7 @@ async function loadFollowups(force = false) {
     if (moduleState.type) query.set('type', moduleState.type);
     if (moduleState.taskType) query.set('taskType', moduleState.taskType);
     if (moduleState.taskGroup) query.set('taskGroup', moduleState.taskGroup);
-    if (moduleState.recentTaskType) query.set('recentTaskType', moduleState.recentTaskType);
-    if (moduleState.nextTaskType) query.set('nextTaskType', moduleState.nextTaskType);
+    if (moduleState.workflowStatus) query.set('workflowStatus', moduleState.workflowStatus);
     if (moduleState.overdueType) query.set('overdueTask', moduleState.overdueType);
     if (moduleState.city) query.set('city', moduleState.city);
     if (moduleState.sortKey) query.set('sortKey', moduleState.sortKey);
@@ -1213,7 +1212,7 @@ async function loadFollowups(force = false) {
     const result = await apiFetch(endpoint, { cacheTtl: 15 * 1000, force });
     if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return;
     const terminal = item => window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags) || item.cancelled_by_closure;
-    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null, appliedTemperature: query.get('temperature') || '', appliedSearch: (query.get('q') || '').toLowerCase(), lastSuccessfulAt: Date.now() };
+    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null, appliedTemperature: query.get('temperature') || '', appliedSearch: (query.get('q') || '').toLowerCase(), appliedWorkflowStatus: query.get('workflowStatus') || '', lastSuccessfulAt: Date.now() };
   } catch (error) { if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return; state.followups = { ...state.followups, requestToken, loading: false, error: error.message, items: state.followups.items || [] }; }
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-followup-module-search], [data-followup-search]'); else render();
 }
