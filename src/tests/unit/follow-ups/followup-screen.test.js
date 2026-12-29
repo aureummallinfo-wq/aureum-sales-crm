@@ -773,6 +773,8 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.equal((hero.match(/data-followup-module-hero-date=/g) || []).length, 4);
   for (const removed of ['followup-summary-stat-needs-action', 'New / No Activity', 'Needs first action']) assert.ok(!hero.includes(removed));
   for (const date of ['all', 'overdue', 'today', 'tomorrow']) assert.match(hero, new RegExp(`data-followup-module-hero-date="${date}"`));
+  assert.doesNotMatch(html, /name="followup_date_filter"|data-followup-module-date(?:\s|=|>)/, 'the separate Date Filter dropdown is removed');
+  assert.doesNotMatch(html, /<span>Date filter<\/span>/i);
   assert.match(hero, /data-followup-module-clear/);
   assert.ok(html.indexOf('followup-command-summary') < html.indexOf('followup-registry-card'));
   for (const label of ['All follow-ups', 'Overdue', 'Today', 'Tomorrow']) assert.match(html, new RegExp(`>${label}<`));
