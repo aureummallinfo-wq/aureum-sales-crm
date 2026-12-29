@@ -10,6 +10,18 @@ const {
   operationalScreensForPath
 } = require('../../../../backend/security-utils');
 
+test('every sales agent has personal Reports access without company-data elevation', () => {
+  for (const screen_access of [undefined, null, [], ['my-leads'], ['reports', 'company-data'], '[]']) {
+    const user = { id:'agent-a', role:'sales_agent', screen_access };
+    assert.equal(canAccessScreen(user, 'reports'), true);
+    assert.equal(canAccessOperationalRequest(user, '/api/reports/sales-activity', 'GET'), true);
+    assert.equal(canAccessOperationalRequest(user, '/api/reports/kpi/export', 'POST'), true);
+    assert.equal(hasCompanyDataAccess(user), false);
+    assert.equal(canAccessScreen(user, 'settings'), false);
+  }
+  assert.equal(canAccessScreen({role:'sales_manager',screen_access:[]},'reports'),false);
+});
+
 test('a Super Admin can grant an HR user operational screens without granting administration or company-wide data', () => {
   const hr = {
     id: 'usr_hr',

@@ -11,12 +11,12 @@ test('E2E access control blocks direct API bypasses for each final CRM role', as
   const protectedWithoutSession = await api.request('/api/dashboard/summary');
   assert.equal(protectedWithoutSession.response.status, 401);
 
-  for (const route of ['/api/dashboard/summary', '/api/leads/my', '/api/customers/my', '/api/follow-ups/my', '/api/account/me']) {
+  for (const route of ['/api/dashboard/summary', '/api/leads/my', '/api/customers/my', '/api/follow-ups/my', '/api/account/me', '/api/reports/summary']) {
     const result = await api.request(route, { headers: { cookie: agent } });
     assert.equal(result.response.status, 200, `Sales Agent should access ${route}`);
   }
 
-  for (const route of ['/api/leads', '/api/reports/summary', '/api/users', '/api/settings', '/api/settings/webhooks']) {
+  for (const route of ['/api/leads', '/api/users', '/api/settings', '/api/settings/webhooks']) {
     const result = await api.request(route, { headers: { cookie: agent } });
     assert.equal(result.response.status, 403, `Sales Agent must be blocked from ${route}`);
   }

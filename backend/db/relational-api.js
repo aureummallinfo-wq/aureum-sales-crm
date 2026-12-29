@@ -141,7 +141,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
   }
   function companyScopeUser(user) { return hasCompanyDataAccess(user) ? { ...user, role: 'super_admin' } : user; }
   function hasCompanyReportScope(user) { return ['super_admin', 'hr'].includes(user?.role); }
-  function reportAggregateScopeUser(user) { return user?.role === 'hr' ? { ...user, role: 'super_admin' } : companyScopeUser(user); }
+  function reportAggregateScopeUser(user) { if (user?.role === 'sales_agent') return user; return user?.role === 'hr' ? { ...user, role: 'super_admin' } : companyScopeUser(user); }
   function canManageOperationalData(user) { return Boolean(user && (isSalesManagerScopeRole(user.role) || user.role === 'super_admin' || hasCompanyDataAccess(user))); }
   function dateInRange(value, dateFrom, dateTo) {
     const raw = String(value || '');
@@ -273,7 +273,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const bounds = dateBounds(params); const leadStatus = params.leadStatus && params.leadStatus !== 'all' ? params.leadStatus : ''; const leadSource = params.leadSource && params.leadSource !== 'all' ? params.leadSource : ''; const followUpStatus = params.followUpStatus && params.followUpStatus !== 'all' ? params.followUpStatus : ''; const requestedAgent = params.agentId && params.agentId !== 'all' ? params.agentId : ''; const requestedTeam = params.teamId && params.teamId !== 'all' ? params.teamId : '';
     const reportUser = reportAggregateScopeUser(user);
     const [users, rawLeads, rawCustomers, rawFollowUps] = await Promise.all([repository.listUsers(workspaceId, reportUser), repository.listLeads({ workspaceId, user: reportUser, status: leadStatus, source: leadSource, agentId: requestedAgent }), repository.listCustomers({ workspaceId, user: reportUser }), repository.listFollowUps({ workspaceId, user: reportUser })]);
-    const scopedUsers = users.filter(item => ['sales_agent', 'sales_manager'].includes(item.role) && (!requestedAgent || item.id === requestedAgent) && (!requestedTeam || item.team_id === requestedTeam)); const visibleAgentIds = new Set(scopedUsers.map(item => item.id)); const teamLabels = Object.fromEntries([...new Set(scopedUsers.map(item => item.team_id).filter(Boolean))].map(teamId => [teamId, scopedUsers.find(item => item.team_id === teamId)?.team_name || teamId]));
+    const scopedUsers = users.filter(item => (user.role !== 'sales_agent' || String(item.id) === String(user.id)) && ['sales_agent', 'sales_manager'].includes(item.role) && (!requestedAgent || item.id === requestedAgent) && (!requestedTeam || item.team_id === requestedTeam)); const visibleAgentIds = new Set(scopedUsers.map(item => item.id)); const teamLabels = Object.fromEntries([...new Set(scopedUsers.map(item => item.team_id).filter(Boolean))].map(teamId => [teamId, scopedUsers.find(item => item.team_id === teamId)?.team_name || teamId]));
     const hourlyActivityRows = typeof repository.reportActivityByHour === 'function'
       ? await repository.reportActivityByHour(workspaceId, { startDate: bounds.start, endDate: bounds.end, timezone: crmTimezone, agentIds: scopedUsers.map(item => item.id) })
       : [];
@@ -326,7 +326,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       repository.listCustomers({ workspaceId, user: reportUser }),
       repository.listFollowUps({ workspaceId, user: reportUser })
     ]);
-    const scopedAgents = users.filter(agent => ['sales_agent', 'sales_manager'].includes(agent.role)
+    const scopedAgents = users.filter(agent => (user.role !== 'sales_agent' || String(agent.id) === String(user.id)) && ['sales_agent', 'sales_manager'].includes(agent.role)
       && (!requestedAgent || String(agent.id) === requestedAgent)
       && (!requestedTeam || String(agent.team_id || '') === requestedTeam));
     const agentIds = new Set(scopedAgents.map(agent => String(agent.id)));
@@ -439,7 +439,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       timezone: crmTimezone,
       filters: { ...filters, startDate: bounds.startDate, endDate: bounds.endDate, teams: teamIds, teamLabels, agents: scopedAgents.map(agent => ({ id: agent.id, name: agent.full_name, teamId: agent.team_id })), cities: [...new Set(leads.map(lead => lead.city).filter(Boolean))].sort() },
       normalizedBounds: { startUtc: bounds.startUtc, endUtcExclusive: bounds.endUtcExclusive },
-      scope: { role: user.role, scopeType: hasCompanyReportScope(user) ? 'company' : user.role === 'sales_manager' ? 'team' : 'assigned', teamIds, agentIds: scopedAgents.map(agent => agent.id), label: hasCompanyReportScope(user) ? 'Company report' : user.team_name || user.team_id || 'Assigned report' },
+      scope: { role: user.role, scopeType: hasCompanyReportScope(user) ? 'company' : user.role === 'sales_manager' ? 'team' : 'assigned', teamIds, agentIds: scopedAgents.map(agent => agent.id), label: hasCompanyReportScope(user) ? 'Company report' : user.role === 'sales_agent' ? 'My report' : user.team_name || user.team_id || 'Assigned report' },
       summary,
       agents,
       activity: {
@@ -470,7 +470,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
   }
 
   async function reportAgentDetail(user, identifier, params = {}) {
-    const target = await repository.findUser(workspaceId, identifier); if (!target) return null; if (user.role === 'sales_manager' && target.team_id !== user.team_id) return null;
+    const target = await repository.findUser(workspaceId, identifier); if (!target) return null; if (user.role === 'sales_agent' && String(target.id) !== String(user.id)) return null; if (user.role === 'sales_manager' && target.team_id !== user.team_id) return null;
     const report = await salesActivityReport(user, { ...params, agentId: target.id });
     const row = report.agents.find(item => String(item.agentId) === String(target.id));
     if (!row) return null;
@@ -1689,7 +1689,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         throw error;
       }
     }
-     if (req.method === 'GET' && /^\/api\/reports\/export\/(pdf|excel)$/.test(pathname)) { if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res)) return true; const report=await reportData(user); const csv=['Agent,Role,Assigned Leads,Follow-ups Completed,Overdue Follow-ups,Closed Deals,Conversion Rate',...report.agentReports.map(row=>[row.agentName,row.agentRole,row.assignedLeads,row.followUpsCompleted,row.overdueFollowUps,row.closedDeals,`${row.conversionRate}%`].join(','))].join('\n');res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="aureum-agent-report.csv"'});res.end(csv);return true; }
+     if (req.method === 'GET' && /^\/api\/reports\/export\/(pdf|excel)$/.test(pathname)) { if (!role(user, ['super_admin', 'sales_manager', 'hr', 'project_manager'], res, 'reports')) return true; const report=await reportData(user); const csv=['Agent,Role,Assigned Leads,Follow-ups Completed,Overdue Follow-ups,Closed Deals,Conversion Rate',...report.agentReports.map(row=>[row.agentName,row.agentRole,row.assignedLeads,row.followUpsCompleted,row.overdueFollowUps,row.closedDeals,`${row.conversionRate}%`].join(','))].join('\n');res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="aureum-agent-report.csv"'});res.end(csv);return true; }
 
     if (pathname === '/api/settings/customer-statuses' && req.method === 'GET') { if (!user) return unauthenticated(res); return json(res, 200, { data: await repository.listLeadConfiguration(workspaceId, 'customer-statuses') }); }
 

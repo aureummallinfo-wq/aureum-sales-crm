@@ -41,7 +41,7 @@ function nextMetadata(metadata) {
     .filter(key => metadata['next_task_' + key])
     .map(key => ['task_' + key, metadata['next_task_' + key]]));
 }
-const leadScope = 'l.workspace_id=$1 AND l.deleted_at IS NULL AND l.created_at<$2::timestamptz AND ($3::uuid IS NULL OR l.assigned_team_id=$3::uuid)';
+const teamLeadScope = 'l.workspace_id=$1 AND l.deleted_at IS NULL AND l.created_at<$2::timestamptz AND ($3::uuid IS NULL OR l.assigned_team_id=$3::uuid)';
 const hasTerminalTag = alias => "(CASE WHEN jsonb_typeof(" + alias +
   ".metadata->'tags')='array' THEN (" + alias +
   ".metadata->'tags') ?| ARRAY['Closed Won','Closed Lost','Not Interested','Invalid'] ELSE false END)";
@@ -132,6 +132,7 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
           throw error(403, 'KPI report access is not permitted.');
         }
         const teamScoped = isSalesManagerScopeRole(actor.role);
+        const agentScoped = actor.role === 'sales_agent';
         const aggregateOnly = actor.role === 'hr';
         const teamId = teamScoped ? actor.team_id : null;
         if (teamScoped && !teamId) throw error(403, 'A sales team is required for this KPI report.');
@@ -139,17 +140,20 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
         // Team-scoped records follow existing lead visibility (assigned team),
         // not a requested actor filter. Global/latest state is resolved within
         // this authorized pool before the domain projects individual agents.
-        const base = [workspaceId, cutoff, teamId];
+        const scopeId = agentScoped ? actor.id : teamId;
+        const leadScope = agentScoped ? teamLeadScope.replace('l.assigned_team_id', 'l.assigned_agent_id') : teamLeadScope;
+        const agentScopeColumn = agentScoped ? 'u.id' : 'u.team_id';
+        const base = [workspaceId, cutoff, scopeId];
         const agentRows = await bounded(query,
           "SELECT u.id,coalesce(u.legacy_id,u.id::text) AS agent_id,u.full_name," +
           "coalesce(t.legacy_id,t.id::text) AS team_id " +
           "FROM crm.users u LEFT JOIN crm.teams t ON t.id=u.team_id AND t.workspace_id=u.workspace_id " +
           "WHERE u.workspace_id=$1 AND u.deleted_at IS NULL AND u.status='active' AND u.role_key='sales_agent' " +
-          "AND ($2::uuid IS NULL OR u.team_id=$2::uuid) ORDER BY u.id LIMIT $3",
-          [workspaceId, teamId], LIMITS.agents);
+          "AND ($2::uuid IS NULL OR " + agentScopeColumn + "=$2::uuid) ORDER BY u.id LIMIT $3",
+          [workspaceId, scopeId], LIMITS.agents);
         const agents = agentRows.map(row => ({ id: text(row.agent_id), name: row.full_name, teamId: text(row.team_id) }));
         const agentMap = new Map(agentRows.map(row => [text(row.id), text(row.agent_id)]));
-        const allowedAgentIds = aggregateOnly ? [] : [...agents.map(row => row.id), 'unassigned'];
+        const allowedAgentIds = aggregateOnly ? [] : [...agents.map(row => row.id), ...(!agentScoped ? ['unassigned'] : [])];
         const actorId = id => agentMap.get(text(id)) || null;
         // Preserve assignment truth without exposing an out-of-scope person's
         // identifier or falsely classifying them as unassigned.
@@ -187,7 +191,7 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
           "WHERE " + leadScope + " AND h.created_at<$2::timestamptz " +
           "ORDER BY h.lead_id,h.created_at,h.id LIMIT $4", base, LIMITS.history);
         const transitions = [];
-        let transitionPartial = teamScoped;
+        let transitionPartial = teamScoped || agentScoped;
         const assignmentIndex = new Map();
         for (const row of statusRows) {
           const lead = leadMap.get(text(row.lead_id));
@@ -209,7 +213,7 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
             // Company totals can count an explicit status change even when its
             // historical owner is unknown. Distinguish unknown from unassigned.
             transitionPartial = true;
-            if (!teamScoped) transitions.push({ id: text(row.id), leadId: lead.id, at, status });
+            if (!teamScoped && !agentScoped) transitions.push({ id: text(row.id), leadId: lead.id, at, status });
           } else {
             transitions.push({ id: text(row.id), leadId: lead.id, at, status, ownerId: assignment.ownerId });
           }
@@ -228,13 +232,14 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
         const events = [];
         const plans = [];
         const observedCommands = new Set();
-        const eventsPartial = teamScoped;
+        const eventsPartial = teamScoped || agentScoped;
         for (const row of eventRows) {
           const metadata = safeMetadata(row.task_metadata);
           const id = text(row.id);
           const leadId = text(row.lead_id);
           const at = iso(row.created_at);
           const attributedActor = actorId(row.actor_user_id);
+          if (agentScoped && attributedActor === null) continue;
           // Canonical lead rows are never unioned with mirrored activities.
           // A verified command receipt additionally protects task-centre
           // replay duplicates, without guessing from text/time similarity.
@@ -262,6 +267,7 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
           "LEFT JOIN crm.lead_statuses s ON s.id=l.status_id AND s.workspace_id=l.workspace_id " +
           "WHERE f.workspace_id=$1 AND " + leadScope + " " +
           "AND f.deleted_at IS NULL AND f.created_at<$2::timestamptz " +
+          (agentScoped ? "AND f.assigned_agent_id=$3::uuid " : "") +
           "AND f.status IN ('Pending','Overdue','Missed','Rescheduled') AND f.completed_at IS NULL " +
           "AND NOT f.cancelled_by_closure AND coalesce(f.metadata->>'consolidated_into','')='' " +
           "AND (f.customer_id IS NULL OR (c.id IS NOT NULL AND c.deleted_at IS NULL AND c.lead_id=l.id)) " +
@@ -336,7 +342,7 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
             // includes every canonical activity of each currently permitted
             // lead, even from another team or an unknown performer. Work and
             // ART use that lead-owned history, not performer attribution.
-            workEvents: consistentSnapshot ? true : 'partial',
+            workEvents: consistentSnapshot && !agentScoped ? true : 'partial',
             // Old schedule actions were not all captured in immutable task
             // metadata. Count recorded plans only, never infer from due date.
             plans: 'partial', transitions: transitionPartial ? 'partial' : true,

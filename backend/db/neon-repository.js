@@ -424,6 +424,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   async function listUsers(workspace, actor) {
     const params = [workspace]; const conditions = ['u.workspace_id = $1', 'u.deleted_at IS NULL'];
     if (isSalesManagerScopeRole(actor?.role)) { params.push(await resolveTeamId(workspace, actor.team_id)); conditions.push(`t.id = $${params.length}`); }
+    if (actor?.role === 'sales_agent') { params.push(await resolveUserId(workspace, actor.id)); conditions.push(`u.id = $${params.length}`); }
     const rows = await sql.query(`SELECT u.id, u.legacy_id, u.email, u.full_name, u.phone, u.role_key AS role, u.status, u.screen_access,
       u.must_change_password, u.last_login_at, u.last_activity_at, presence.preference_value->>'status' AS presence_status, presence.preference_value->>'mode' AS presence_mode, u.created_at, u.updated_at, coalesce(nullif(t.legacy_id,''),t.id::text) AS team_id, t.name AS team_name,
       invite.status AS invite_status, invite.expires_at AS temporary_password_expires_at,

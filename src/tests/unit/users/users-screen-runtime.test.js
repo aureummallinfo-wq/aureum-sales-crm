@@ -38,7 +38,9 @@ test('Project Manager uses the Sales Manager team scope without changing its ses
 });
 
 test('HR can load the Reports workspace promised by its navigation', () => {
-  assert.match(source, /\['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'\]\.includes\(state\.role\)/);
+  const { canAccessScreen } = require('../../../../backend/security-utils');
+  assert.equal(canAccessScreen({ role: 'hr' }, 'reports'), true);
+  assert.match(source, /async function loadReports\(force = false\) \{\s*if \(!state\.authUser \|\| !canAccess\('reports'\)\) return;/);
 });
 
 test('new user accounts default to active access while preserving a pending option', () => {

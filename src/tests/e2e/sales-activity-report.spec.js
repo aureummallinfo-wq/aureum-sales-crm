@@ -34,7 +34,7 @@ test('goal-based Sales Activity Report returns a scoped coherent snapshot and ma
   assert.ok(csv.response.headers.get('x-report-snapshot-id'));
 });
 
-test('Sales Activity Report rejects invalid filters and keeps existing report permissions', async t => {
+test('Sales Activity Report rejects invalid filters and keeps personal report scope', async t => {
   const api = await startApiServer(t);
   const manager = await api.login('dua@aureum.com');
   const agent = await api.login('adan@aureum.com');
@@ -43,8 +43,9 @@ test('Sales Activity Report rejects invalid filters and keeps existing report pe
   assert.equal(invalid.body.error.code, 'REPORT_FILTER_INVALID');
   assert.equal(invalid.body.error.field, 'dateRange');
 
-  const forbidden = await api.request('/api/reports/sales-activity?dateRange=all', { headers: { cookie: agent } });
-  assert.equal(forbidden.response.status, 403);
+  const personal = await api.request('/api/reports/sales-activity?dateRange=all', { headers: { cookie: agent } });
+  assert.equal(personal.response.status, 200);
+  assert.deepEqual(personal.body.data.agents.map(row => row.agentId), ['usr_003']);
 });
 
 test('Sales Activity Report counts work performed in range on a lead received before the range', async t => {

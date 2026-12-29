@@ -60,7 +60,7 @@ const routePermissions = {
   'hr-payroll': ['HR'],
   'hr-reports': ['HR'],
   'hr-devices': ['HR'],
-  reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'HR', 'PROJECT_MANAGER'],
+  reports: ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'HR', 'PROJECT_MANAGER'],
   'meta-inbox': ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
   agents: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
   users: ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'],
@@ -437,7 +437,7 @@ const isSalesManagerRole = role => ['SALES_MANAGER', 'PROJECT_MANAGER'].includes
 const navByRole = {
   SUPER_ADMIN: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['access-control', 'Access Control', 'settings'], ['my-account', 'My Account', 'users'], ['settings', 'Settings', 'settings']],
   SALES_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']],
-  SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['my-leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['add-lead', 'Add New Lead', 'plus'], ['tasks', 'Tasks', 'calendar'], ['my-account', 'My Account', 'users']],
+  SALES_AGENT: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['my-leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['add-lead', 'Add New Lead', 'plus'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']],
   HR: [['dashboard', 'Dashboard', 'dashboard'], ['follow-ups', 'Follow-up', 'followups'], ['tasks', 'Tasks', 'calendar'], ['reports', 'Reports', 'reports'], ['my-account', 'My Account', 'users']],
   PROJECT_MANAGER: [['dashboard', 'Dashboard', 'dashboard'], ['customers', 'Clients', 'customers'], ['leads', 'Leads', 'leads'], ['lead-bank', 'Lead Bank', 'leads'], ['follow-ups', 'Follow-up', 'followups'], ['meta-inbox', 'Meta Intake', 'leads'], ['add-lead', 'Add New Lead', 'plus'], ['reports', 'Reports', 'reports'], ['agents', 'Users', 'agents'], ['my-account', 'My Account', 'users']]
 };
@@ -483,6 +483,8 @@ function canAccess(screen) {
   if ((retiredScreensByRole[state.role] || []).includes(String(screen || '').toLowerCase())) return false;
   const configured = state.authUser?.screenAccess ?? state.authUser?.screen_access;
   const requested = String(screen || '').toLowerCase();
+  // Self-scoped reports are part of every authenticated Sales Agent portal.
+  if (requested === 'reports' && state.role === 'SALES_AGENT') return Boolean(state.authUser);
   // Backend returns the effective HR default template for a null saved list.
   // Never infer access from role alone before that authenticated list arrives.
   if (HR_SCREEN_IDS.includes(requested)) return state.role === 'HR' && Boolean(state.authUser) && Array.isArray(configured) && configured.map(item => String(item || '').toLowerCase()).includes(requested);

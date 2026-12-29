@@ -1680,7 +1680,7 @@ function ingestWebhookLead(connection, payload, options = {}) {
 const demoWebhookSecretHash = webhookHash('aureum-demo-webhook-secret');
 webhookConnections.push({ id: 'wh_demo_meta', connection_name: 'Meta Lead Ads · Demo intake', source_type: 'meta_lead_ads', source_platform: 'meta', webhook_url: '/api/webhooks/leads/wh_demo_meta', secret_hash: demoWebhookSecretHash, secret_token_masked: '••••••••', status: 'Inactive', default_lead_source: 'Meta Lead Ads', default_lead_status: 'New', default_tags: ['Meta Lead', 'Imported Lead'], default_assigned_team: null, default_assigned_agent: null, auto_assign_lead: false, duplicate_check_rule: 'externalLeadId', field_mappings: {}, failed_attempts: 0, unauthorized_attempts: 0, created_by: 'usr_001', created_at: '2026-10-08T08:00:00.000Z', updated_at: '2026-10-08T08:00:00.000Z' });
 
-function reportUsersFor(user) { const companyScope = ['super_admin', 'hr'].includes(user.role); return users.filter(item => ['sales_agent', 'sales_manager'].includes(item.role) && (companyScope || item.team_id === user.team_id)); }
+function reportUsersFor(user) { const companyScope = ['super_admin', 'hr'].includes(user.role); return users.filter(item => ['sales_agent', 'sales_manager'].includes(item.role) && (user.role === 'sales_agent' ? String(item.id) === String(user.id) : companyScope || item.team_id === user.team_id)); }
 function reportRowsFor(user) {
   return reportUsersFor(user).map(agent => {
     const agentLeads = leads.filter(lead => lead.assigned_agent_id === agent.id);
@@ -1861,7 +1861,7 @@ function salesActivityResponseFor(user, searchParams = new URLSearchParams()) {
     timezone: REPORT_TIMEZONE,
     filters: { ...filters, startDate: bounds.startDate, endDate: bounds.endDate, teams: teamIds, teamLabels: Object.fromEntries(teamIds.map(teamId => [teamId, teamId === 'team_a' || teamId === 'team_b' ? 'Sales Team A' : teamId])), agents: scopedAgents.map(agent => ({ id: agent.id, name: agent.full_name, teamId: agent.team_id })), cities: [...new Set(visibleLeads.map(lead => lead.city).filter(Boolean))].sort() },
     normalizedBounds: { startUtc: bounds.startUtc, endUtcExclusive: bounds.endUtcExclusive },
-    scope: { role: user.role, scopeType: hasCompanyReportScope(user) ? 'company' : 'team', teamIds, agentIds: scopedAgents.map(agent => agent.id), label: hasCompanyReportScope(user) ? 'Company report' : 'Sales team report' },
+    scope: { role: user.role, scopeType: hasCompanyReportScope(user) ? 'company' : user.role === 'sales_agent' ? 'assigned' : 'team', teamIds, agentIds: scopedAgents.map(agent => agent.id), label: hasCompanyReportScope(user) ? 'Company report' : user.role === 'sales_agent' ? 'My report' : 'Sales team report' },
     summary: { assignedLeads: visibleLeads.length, contactedLeads: cohortMetrics.contactedLeads, contactCoveragePercent: cohortMetrics.contactCoveragePercent, responseSlaRatePercent: cohortMetrics.responseSlaRatePercent, averageResponseSeconds: cohortMetrics.averageResponseSeconds, responseSlaSeconds: cohortMetrics.responseSlaSeconds, overdueFollowUps: followUpHealth.Overdue, closedWonCount: visibleLeads.filter(lead => lead.status === 'Closed Won').length, notInterestedCount: visibleLeads.filter(lead => lead.status === 'Not Interested').length, totalActivities: periodMetrics.total, completedFollowUps: followUpHealth.Completed, missedFollowUps: followUpHealth.Missed, rescheduledFollowUps: followUpHealth.Rescheduled },
     agents,
     activity: {
@@ -3188,7 +3188,7 @@ async function handle(req, res) {
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/reports/sales-activity') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']);
+    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']);
     if (user) {
       try {
         const data = salesActivityResponseFor(user, url.searchParams);
@@ -3201,15 +3201,15 @@ async function handle(req, res) {
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/reports/summary') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']); if (user) { const report = reportResponseFor(user, url.searchParams); json(res, 200, { scope: report.scope, data: report.summary, meta: report.meta }); } return;
+    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']); if (user) { const report = reportResponseFor(user, url.searchParams); json(res, 200, { scope: report.scope, data: report.summary, meta: report.meta }); } return;
   }
-  if (req.method === 'GET' && url.pathname === '/api/reports/agents') { const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']); if (user) { const report = reportResponseFor(user, url.searchParams); json(res, 200, { data: report.agentReports, meta: report.meta }); } return; }
+  if (req.method === 'GET' && url.pathname === '/api/reports/agents') { const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']); if (user) { const report = reportResponseFor(user, url.searchParams); json(res, 200, { data: report.agentReports, meta: report.meta }); } return; }
   const reportAgentDetailMatch = url.pathname.match(/^\/api\/reports\/agents\/([^/]+)$/);
-  if (reportAgentDetailMatch && req.method === 'GET') { const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']); if (user) { const detail = reportAgentDetailFor(user, reportAgentDetailMatch[1], url.searchParams); if (!detail) { json(res, 404, { error: 'Agent report not found in your permitted scope' }); return; } json(res, 200, { data: detail }); } return; }
+  if (reportAgentDetailMatch && req.method === 'GET') { const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']); if (user) { const detail = reportAgentDetailFor(user, reportAgentDetailMatch[1], url.searchParams); if (!detail) { json(res, 404, { error: 'Agent report not found in your permitted scope' }); return; } json(res, 200, { data: detail }); } return; }
   const reportAgentMatch = url.pathname.match(/^\/api\/reports\/agents\/([^/]+)(?:\/(leads|follow-ups|customers|activity))?$/);
-  if (reportAgentMatch && req.method === 'GET') { const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']); const target = users.find(item => item.id === reportAgentMatch[1]); if (!target) { json(res, 404, { error: 'Agent not found' }); return; } if (!agentInScope(user, target)) { json(res, 403, { error: 'Access denied - agent is outside your reporting scope' }); return; } const tab = reportAgentMatch[2]; if (user.role === 'hr' && ['leads', 'customers', 'follow-ups', 'activity'].includes(tab)) { json(res, 403, { error: 'HR reports provide aggregate activity only.' }); return; } if (tab === 'leads') { json(res, 200, { data: leads.filter(item => item.assigned_agent_id === target.id).map(leadView) }); return; } if (tab === 'follow-ups') { json(res, 200, { data: followUps.filter(item => item.assigned_agent_id === target.id).map(followUpView) }); return; } if (tab === 'customers') { json(res, 200, { data: customers.filter(item => item.assigned_agent_id === target.id).map(customerView) }); return; } if (tab === 'activity') { json(res, 200, { data: userActivities.get(target.id) || [] }); return; } json(res, 200, { data: agentView(user, target) }); return; }
+  if (reportAgentMatch && req.method === 'GET') { const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']); const target = users.find(item => item.id === reportAgentMatch[1]); if (!target) { json(res, 404, { error: 'Agent not found' }); return; } if (!user) return; if (user.role === 'sales_agent' ? String(target.id) !== String(user.id) : !agentInScope(user, target)) { json(res, 403, { error: 'Access denied - agent is outside your reporting scope' }); return; } const tab = reportAgentMatch[2]; if (user.role === 'hr' && ['leads', 'customers', 'follow-ups', 'activity'].includes(tab)) { json(res, 403, { error: 'HR reports provide aggregate activity only.' }); return; } if (tab === 'leads') { json(res, 200, { data: leads.filter(item => item.assigned_agent_id === target.id).map(leadView) }); return; } if (tab === 'follow-ups') { json(res, 200, { data: followUps.filter(item => item.assigned_agent_id === target.id).map(followUpView) }); return; } if (tab === 'customers') { json(res, 200, { data: customers.filter(item => item.assigned_agent_id === target.id).map(customerView) }); return; } if (tab === 'activity') { json(res, 200, { data: userActivities.get(target.id) || [] }); return; } json(res, 200, { data: agentView(user, target) }); return; }
   if (req.method === 'POST' && url.pathname === '/api/reports/export') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']);
+    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']);
     if (user) {
       const body = await readBody(req);
       if ([body?.reportSection, ...url.searchParams.getAll('reportSection')].some(section => typeof section === 'string' && section.trim().toLowerCase() === 'kpi')) {
@@ -3236,7 +3236,7 @@ async function handle(req, res) {
     }
     return;
   }
-  if (req.method === 'GET' && url.pathname.match(/^\/api\/reports\/export\/(pdf|excel)$/)) { const user = requireRole(req, res, ['super_admin', 'sales_manager', 'project_manager']); if (user) { const rows = reportRowsFor(user); const csv = ['Agent,Role,Assigned Leads,Follow-ups Completed,Overdue Follow-ups,Closed Deals,Conversion Rate', ...rows.map(row => [row.name, row.role, row.assignedLeads, row.followUpsCompleted, row.overdueFollowUps, row.closedDeals, row.conversionRate].join(','))].join('\n'); res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="aureum-agent-report.csv"' }); res.end(csv); } return; }
+  if (req.method === 'GET' && url.pathname.match(/^\/api\/reports\/export\/(pdf|excel)$/)) { const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'project_manager']); if (user) { const rows = reportRowsFor(user); const csv = ['Agent,Role,Assigned Leads,Follow-ups Completed,Overdue Follow-ups,Closed Deals,Conversion Rate', ...rows.map(row => [row.name, row.role, row.assignedLeads, row.followUpsCompleted, row.overdueFollowUps, row.closedDeals, row.conversionRate].join(','))].join('\n'); res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="aureum-agent-report.csv"' }); res.end(csv); } return; }
 
   if (req.method === 'GET' && url.pathname === '/api/agents') { const user = requireRole(req, res, ['super_admin', 'sales_manager']); if (user) { const dateFrom = url.searchParams.get('dateFrom') || ''; const dateTo = url.searchParams.get('dateTo') || ''; const scoped = reportUsersFor(user).filter(target => filterDateInRange(target.created_at, dateFrom, dateTo)); json(res, 200, { data: scoped.map(target => agentView(user, target)), timezone: CRM_TIMEZONE }); } return; }
   if (req.method === 'POST' && url.pathname === '/api/agents') { const actor = requireRole(req, res, ['super_admin', 'sales_manager']); if (actor) { const body = await readBody(req);
@@ -3828,24 +3828,24 @@ async function handle(req, res) {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/reports') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']);
+    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']);
     if (user) json(res, 200, { requestedBy: user.role, data: reportResponseFor(user, url.searchParams) });
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/reports/leads') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']); if (user) json(res, 200, { data: reportResponseFor(user, url.searchParams).leadReport });
+    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']); if (user) json(res, 200, { data: reportResponseFor(user, url.searchParams).leadReport });
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/reports/customers') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']); if (user) json(res, 200, { data: reportResponseFor(user, url.searchParams).customerReport });
+    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']); if (user) json(res, 200, { data: reportResponseFor(user, url.searchParams).customerReport });
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/reports/follow-ups') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']); if (user) json(res, 200, { data: reportResponseFor(user, url.searchParams).followUpReport });
+    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']); if (user) json(res, 200, { data: reportResponseFor(user, url.searchParams).followUpReport });
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/reports/conversion-overview') {
-    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'hr', 'project_manager']); if (user) json(res, 200, { data: reportResponseFor(user, url.searchParams).charts.conversionOverview });
+    const user = requireRole(req, res, ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager']); if (user) json(res, 200, { data: reportResponseFor(user, url.searchParams).charts.conversionOverview });
     return;
   }
   if (req.method === 'GET' && url.pathname === '/api/settings') {

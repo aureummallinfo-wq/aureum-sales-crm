@@ -89,8 +89,8 @@ test('sidebar groups the primary sales screens as Clients, Leads, then Follow-up
   assert.match(navigation, /data-screen="follow-ups"[^>]*aria-label="Follow-up"/);
 });
 
-test('report leadership roles see one three-item report accordion and Sales Agents do not', () => {
-  for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER', 'HR']) {
+test('report roles including Sales Agents see one three-item report accordion', () => {
+  for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT', 'PROJECT_MANAGER', 'HR']) {
     const app = portal(role);
     app.state.screen = 'reports';
     app.state.reportMenuOpen = true;
@@ -103,7 +103,12 @@ test('report leadership roles see one three-item report accordion and Sales Agen
   }
 
   const agent = portal('SALES_AGENT');
-  assert.doesNotMatch(agent.context.renderSidebarNavigation(), /data-report-nav-toggle|data-report-nav-section/);
+  agent.state.authUser.screenAccess = ['dashboard', 'my-leads'];
+  assert.match(agent.context.renderSidebarNavigation(), /data-report-nav-toggle/);
+  assert.equal((agent.context.renderSidebarNavigation().match(/data-report-nav-section=/g) || []).length, 3);
+  assert.equal(agent.context.canAccess('reports'), true);
+  assert.equal(agent.context.canAccess('leads'), false);
+  assert.equal(agent.context.canAccess('settings'), false);
 
   const restrictedManager = portal('SALES_MANAGER');
   restrictedManager.state.authUser.screenAccess = ['dashboard', 'follow-ups'];
