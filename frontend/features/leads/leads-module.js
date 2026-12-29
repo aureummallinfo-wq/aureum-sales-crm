@@ -511,15 +511,9 @@
   const clearDateDraft = my => { if (currentDateDraft(my)) state.leadModule.dateFilterDraft = null; };
 
   const filterValues = value => [...new Set((Array.isArray(value) ? value : value ? [value] : []).map(item => String(item).trim()).filter(Boolean))];
-  const checkboxFilterKeys = ['status', 'statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype', 'assignment', 'agentId', 'origin', 'source', 'clientType', 'city', 'interest'];
+  const checkboxFilterKeys = ['statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype', 'assignment', 'agentId', 'origin', 'source', 'clientType', 'city', 'interest'];
   function leadFilterGroups(my) {
     const f = state.leadFilters || {};
-    const canonicalStatus = value => window.AureumCRMStatusTags?.normalize(value, '') || (value === 'Closed Lost' ? 'Not Interested' : value);
-    const selectedStatuses = filterValues(f.status).map(canonicalStatus);
-    // Migrate only the in-memory selection; no stored CRM record is changed.
-    if (filterValues(f.status).some((value, index) => value !== selectedStatuses[index])) f.status = Array.isArray(f.status) ? [...new Set(selectedStatuses)] : selectedStatuses[0] || '';
-    const scopedStatuses = state.leads?.meta?.filters?.statuses;
-    const statusOptions = [...new Set([...(Array.isArray(scopedStatuses) ? scopedStatuses : allStatuses), ...selectedStatuses].filter(value => typeof value === 'string' && value.trim()).map(canonicalStatus))];
     const agents = (state.leadModule.agents || []).filter(agent => !agent.status || ['active', 'Active'].includes(agent.status));
     const agentOptions = agents.map(agent => [String(agent.id), agent.full_name || agent.fullName || agent.name || String(agent.id)]);
     filterValues(f.agentId).forEach(id => { if (!agentOptions.some(option => option[0] === id)) agentOptions.push([id, 'Selected agent']); });
@@ -531,8 +525,6 @@
     const types = filterValues(f.recentTaskType);
     const subtypes = [...new Set(recentTaskGroups.filter(group => types.includes(group.type)).flatMap(group => group.subtypes))];
     const groups = [
-      { id: 'status', title: 'Lead status', help: 'Current lifecycle stage', fields: [['status', statusOptions.map(value => [value, value])]] },
-      { id: 'statusTag', title: 'Status tag', help: 'Tags recorded on a lead', fields: [['statusTag', (window.AureumCRMStatusTags?.tagValues || tags).map(value => [value, value])]] },
       { id: 'temperature', title: 'Temperature', help: 'Interest level', fields: [['temperature', temperatures]] },
       { id: 'tasks', title: 'Recent task', help: 'Most recent recorded task and its outcome', fields: [['recentTaskType', recentTaskGroups.map(group => [group.type, group.label])], ['recentTaskSubtype', subtypes.map(value => [value, value])]] },
       ...(permittedAssignments(my).length ? [{ id: 'assignment', title: 'Assignment', fields: [['assignment', permittedAssignments(my).map(value => [value, ({'needs-action':'Needs action', assigned:'Assigned', reassigned:'Reassigned', unassigned:'Unassigned'})[value]])]] }] : []),
@@ -578,7 +570,12 @@
     const groups = orderedFilterGroups(my);
     const openGroups = state.leadModule.checkboxOpenGroups || (state.leadModule.checkboxOpenGroups = {});
     const opened = openGroups[scope] || (openGroups[scope] = {});
-    const values = groups.flatMap(group => group.fields.flatMap(([key, options]) => filterValues(f[key]).map(value => ({ key, value, label: options.find(option => String(option[0]) === value)?.[1] || value, group: group.title }))));
+    // The quick status-tag strip owns these selections. Keep its existing
+    // removable active-filter chips without adding a duplicate drawer group.
+    const values = [
+      ...filterValues(f.statusTag).map(value => ({ key: 'statusTag', value, label: value, group: 'Status tag' })),
+      ...groups.flatMap(group => group.fields.flatMap(([key, options]) => filterValues(f[key]).map(value => ({ key, value, label: options.find(option => String(option[0]) === value)?.[1] || value, group: group.title }))))
+    ];
     if (f.dateRange && f.dateRange !== 'all') values.push({ key: 'dateRange', value: f.dateRange, label: f.dateRange === 'custom' ? `${f.startDate} - ${f.endDate}` : (window.AureumDateFilter?.options || []).find(option => option[0] === f.dateRange)?.[1] || f.dateRange, group: 'Date' });
     const chips = values.map(item => `<button type="button" class="registry-filter-chip" data-leads-clear-filter="${escape(item.key)}" data-filter-value="${escape(item.value)}" aria-label="Remove ${escape(item.group)}: ${escape(item.label)}"><span>${escape(item.group)}: ${escape(item.label)}</span><span aria-hidden="true"> ×</span></button>`).join('');
     const draft = currentDateDraft(my);
@@ -1022,7 +1019,7 @@
       reloadFilteredLeadPage('[data-leads-recent-task-subtype]');
       return;
     }
-    const listFilterKeys = { status: 'status', source: 'source', origin: 'origin', 'client-type': 'clientType', city: 'city', assignment: 'assignment', agent: 'agentId' };
+    const listFilterKeys = { source: 'source', origin: 'origin', 'client-type': 'clientType', city: 'city', assignment: 'assignment', agent: 'agentId' };
     for (const [attribute, key] of Object.entries(listFilterKeys)) {
       if (!input.matches(`[data-leads-${attribute}]`)) continue;
       state.leadFilters[key] = input.value;
