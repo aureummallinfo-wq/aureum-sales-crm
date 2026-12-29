@@ -1,0 +1,142 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { PGlite } = require('@electric-sql/pglite');
+const { createNeonRepository } = require('../../../backend/db/neon-repository');
+const { createRelationalApi } = require('../../../backend/db/relational-api');
+const { startApiServer } = require('../helpers/api-test-server');
+
+const filters = 'q=Checkbox+Filter+QA&recentTaskType=Call&recentTaskType=Meeting&recentTaskSubtype=Answered&recentTaskSubtype=Company&temperature=Hot&temperature=Cold';
+const hotFilters = 'q=Checkbox+Filter+QA&recentTaskType=Call&recentTaskType=Meeting&recentTaskSubtype=Answered&recentTaskSubtype=Company&temperature=Hot';
+
+async function verifyFilters(get, route, ids) {
+  const rows = async filter => (await get(`${route}?${filter}`)).data.map(item => item.id);
+  assert.deepEqual(new Set(await rows(filters)), new Set(ids.all));
+  assert.deepEqual(new Set(await rows(hotFilters)), new Set(ids.hot));
+  assert.deepEqual(new Set(await rows(`${filters}&city=Islamabad&city=Lahore`)), new Set(ids.all));
+  assert.deepEqual(new Set(await rows(`${filters}&city=Lahore`)), new Set(ids.all.filter(id => id !== ids.islamabad)));
+  assert.deepEqual(new Set(await rows(`${filters}&source=Website&source=Manual+Entry`)), new Set(ids.all));
+  assert.deepEqual(await rows(`${filters}&source=Website`), [ids.islamabad]);
+  assert.deepEqual(new Set(await rows(`${filters}&origin=meta&origin=manual`)), new Set(ids.all));
+  assert.deepEqual(new Set(await rows(`${filters}&assignment=unassigned&assignment=assigned`)), new Set(ids.all));
+  assert.deepEqual(new Set(await rows(`${filters}&statusTag=Qualified&statusTag=Cold`)), new Set([ids.islamabad, ids.meetings[0]]));
+  assert.deepEqual(new Set(await rows('q=Checkbox+Filter+QA&recentTaskType=Call&recentTaskSubtype=Answered')), new Set(ids.answered));
+  assert.deepEqual(new Set(await rows('q=Checkbox+Filter+QA&recentTaskType=Meeting&recentTaskSubtype=Company')), new Set(ids.meetings));
+  const page = await get(`${route}?${filters}&page=1&pageSize=10`);
+  const nextPage = await get(`${route}?${filters}&page=2&pageSize=10`);
+  assert.equal(page.meta.total, ids.all.length);
+  assert.equal(nextPage.meta.total, ids.all.length);
+  assert.equal(page.data.length, 10);
+  assert.equal(nextPage.data.length, ids.all.length - 10);
+  assert.deepEqual(new Set([...page.data, ...nextPage.data].map(item => item.id)), new Set(ids.all));
+}
+
+test('memory API combines repeated lead filters across all permitted results', async t => {
+  const api = await startApiServer(t, { env: { DATABASE_URL_UNPOOLED: '', EXPO_PUSH_ENABLED: 'false', CRM_READINESS: '0' } });
+  const user = await api.login('adan@aureum.com');
+  const other = await api.login('saqib@aureum.com');
+  const admin = await api.login('waqas@aureum.com');
+  const request = (route, cookie = user, method = 'GET', body, key) => api.request(route, {
+    method,
+    headers: { cookie, 'content-type': 'application/json', ...(key ? { 'idempotency-key': key } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+  const get = async route => { const reply = await request(route); assert.equal(reply.response.status, 200, reply.text); return reply.body; };
+  async function create(index, task, temperature, cookie = user) {
+    const created = await request('/api/leads', cookie, 'POST', { full_name: `Checkbox Filter QA ${index}`, phone: `+92309541${String(index).padStart(4, '0')}`, city: index === 1 ? 'Islamabad' : 'Lahore', lead_source: index === 1 ? 'Website' : 'Manual Entry', interested_in: 'Apartment', tags: index === 1 ? ['Qualified'] : index === 2 ? ['Cold'] : [] });
+    assert.equal(created.response.status, 201, created.text);
+    const id = created.body.data.id;
+    const result = await request(`/api/leads/${id}/task-centre`, cookie, 'POST', {
+      recent: { ...task, notes: 'QA task.' },
+      next: { task_type: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Sent', notes: 'Future reminder.', due_date: '2099-12-30', due_time: '14:30' },
+      temperature
+    }, `checkbox-filter-${id}`);
+    assert.ok([200, 201].includes(result.response.status), result.text);
+    if (index === 1 || index === 2) {
+      const tagged = await request(`/api/leads/${id}`, cookie, 'PATCH', { tags: [index === 1 ? 'Qualified' : 'Cold'] });
+      assert.equal(tagged.response.status, 200, tagged.text);
+    }
+    return { id, reminder: result.body.data?.id };
+  }
+  const answered = await create(1, { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, 'hot');
+  const meeting = await create(2, { task_type: 'Meeting', task_subtype: 'Company', task_outcome: 'Done' }, 'hot');
+  const cold = await create(3, { task_type: 'Meeting', task_subtype: 'Company', task_outcome: 'Done' }, 'cold');
+  const unanswered = await create(4, { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy' }, 'hot');
+  const switched = await create(5, { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, 'hot');
+  const change = await request(`/api/follow-ups/${switched.reminder}/task-centre`, user, 'PATCH', {
+    recent: { task_type: 'Message', task_subtype: 'WhatsApp', task_channel: 'WhatsApp', task_outcome: 'Customer replied', notes: 'Latest recorded task.' },
+    next: { task_type: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Sent', notes: 'Future reminder.', due_date: '2099-12-30', due_time: '14:30' },
+    temperature: 'hot'
+  });
+  assert.equal(change.response.status, 200, change.text);
+  const moreAnswered = [];
+  for (let index = 10; index < 19; index++) {
+    moreAnswered.push((await create(index, { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, 'hot')).id);
+  }
+  const otherLead = await create(6, { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, 'hot', other);
+  await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id });
+  assert.ok(unanswered.id);
+  const invalid = await request('/api/leads/my?recentTaskType=Call&recentTaskSubtype=Company');
+  assert.equal(invalid.response.status, 400);
+  const unassign = await request('/api/leads/bulk-assign', admin, 'PATCH', { lead_ids: [answered.id], clear_agent: true });
+  assert.equal(unassign.response.status, 200, unassign.text);
+  const assignmentUnion = await request(`/api/leads?${filters}&assignment=unassigned&assignment=assigned`, admin);
+  assert.equal(assignmentUnion.response.status, 200, assignmentUnion.text);
+  assert.deepEqual(new Set(assignmentUnion.body.data.map(item => item.id)), new Set([answered.id, meeting.id, cold.id, ...moreAnswered, otherLead.id]));
+});
+
+test('relational API uses repeated filters before scoped counts and pagination', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  for (const migration of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '012_opportunity_closure.sql', '014_edit_saved_notes.sql', '036_lead_reassignment_acknowledgement.sql', '037_meta_assignment_needs_action.sql', '043_followup_task_centre_v2.sql', '045_lead_multi_phone_storage.sql']) {
+    await db.exec(fs.readFileSync(path.join(__dirname, '../../../db/migrations', migration), 'utf8').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', ''));
+  }
+  const sql = { query: async (statement, params) => (await db.query(statement, params)).rows };
+  const repository = createNeonRepository(sql);
+  const [ws] = await sql.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Checkbox Filter QA','checkbox-qa') RETURNING id");
+  const [otherWs] = await sql.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Other Workspace','checkbox-other') RETURNING id");
+  const [team] = await sql.query("INSERT INTO crm.teams(workspace_id,legacy_id,name) VALUES($1,'team','Sales') RETURNING id", [ws.id]);
+  const [website] = await sql.query("INSERT INTO crm.lead_sources(workspace_id,name,slug) VALUES($1,'Website','website') RETURNING id", [ws.id]);
+  const [manual] = await sql.query("INSERT INTO crm.lead_sources(workspace_id,name,slug) VALUES($1,'Manual Entry','manual-entry') RETURNING id", [ws.id]);
+  const makeUser = async name => (await sql.query("INSERT INTO crm.users(workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES($1,$2,$3,$2,'test','sales_agent',$4) RETURNING id", [ws.id, name, `${name}@example.test`, team.id]))[0];
+  const owner = await makeUser('owner');
+  const other = await makeUser('other');
+  async function makeLead(index, type, subtype, temperature, user = owner, workspace = ws.id) {
+    const legacyId = `checkbox-qa-${index}`;
+    const [lead] = await sql.query("INSERT INTO crm.leads(workspace_id,legacy_id,full_name,phone,assigned_agent_id,assigned_team_id,city,lead_temperature,metadata,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'2025-01-02T00:00:00Z') RETURNING id", [workspace, legacyId, `Checkbox Filter QA ${index}`, `+92309542${String(index).padStart(4, '0')}`, workspace === ws.id ? user.id : null, workspace === ws.id ? team.id : null, index === 1 ? 'Islamabad' : 'Lahore', temperature, JSON.stringify({ tags: index === 1 ? ['Qualified'] : index === 2 ? ['Cold'] : [] })]);
+    if (workspace === ws.id) await sql.query('UPDATE crm.leads SET source_id=$2 WHERE id=$1', [lead.id, index === 1 ? website.id : manual.id]);
+    await sql.query("INSERT INTO crm.lead_activities(lead_id,actor_user_id,activity_type,description,metadata,created_at) VALUES($1,$2,$3,'QA activity',$4::jsonb,'2025-01-02T09:00:00Z')", [lead.id, owner.id, type, JSON.stringify({ task_subtype: subtype })]);
+    return { id: legacyId, dbId: lead.id };
+  }
+  const answered = await makeLead(1, 'Call', 'Answered', 'hot');
+  const meeting = await makeLead(2, 'Meeting', 'Company', 'hot');
+  const cold = await makeLead(3, 'Meeting', 'Company', 'cold');
+  await makeLead(4, 'Call', 'Busy', 'hot');
+  const switched = await makeLead(5, 'Call', 'Answered', 'hot');
+  await sql.query("INSERT INTO crm.lead_activities(lead_id,actor_user_id,activity_type,description,metadata,created_at) VALUES($1,$2,'WhatsApp','Latest task','{}'::jsonb,'2025-01-03T09:00:00Z')", [switched.dbId, owner.id]);
+  const moreAnswered = [];
+  for (let index = 10; index < 19; index++) {
+    moreAnswered.push((await makeLead(index, 'Call', 'Answered', 'hot')).id);
+  }
+  const otherLead = await makeLead(6, 'Call', 'Answered', 'hot', other);
+  await makeLead(7, 'Call', 'Answered', 'hot', owner, otherWs.id);
+  const actor = { id: 'owner', role: 'sales_agent', team_id: 'team', workspace_id: ws.id };
+  const api = createRelationalApi({ repository, workspaceId: ws.id, json: (res, status, body) => { res.status = status; res.body = body; return true; }, leadView: row => row });
+  async function send(route, user = actor) { const res = {}; await api.handle({ method: 'GET' }, res, new URL(route, 'http://crm.test'), user); return res; }
+  const get = async route => { const res = await send(route); assert.equal(res.status, 200, JSON.stringify(res.body)); return res.body; };
+  await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id });
+  assert.equal((await send('/api/leads/my?recentTaskType=Call&recentTaskSubtype=Company')).status, 400);
+  await sql.query("INSERT INTO crm.lead_assignment_history(lead_id,to_agent_id,event_type,requires_action,assignment_source) VALUES($1,$2,'initial_assignment',true,'meta_intake')", [meeting.dbId, owner.id]);
+  const needsAction = await get(`/api/leads/my?${filters}&assignment=needs-action`);
+  assert.deepEqual(needsAction.data.map(item => item.id), [meeting.id]);
+  const assignmentOverlap = await get(`/api/leads/my?${filters}&assignment=needs-action&assignment=assigned`);
+  assert.deepEqual(new Set(assignmentOverlap.data.map(item => item.id)), new Set([answered.id, meeting.id, cold.id, ...moreAnswered]));
+  await sql.query('UPDATE crm.lead_assignment_history SET first_action_at=now() WHERE lead_id=$1', [meeting.dbId]);
+  assert.deepEqual((await get(`/api/leads/my?${filters}&assignment=needs-action`)).data, []);
+  await sql.query("UPDATE crm.leads SET assigned_agent_id=NULL, external_source='meta' WHERE id=$1", [answered.dbId]);
+  const admin = { ...actor, role: 'super_admin' };
+  const union = await send(`/api/leads?${filters}&origin=meta&origin=manual&assignment=unassigned&assignment=assigned`, admin);
+  assert.equal(union.status, 200, JSON.stringify(union.body));
+  assert.deepEqual(new Set(union.body.data.map(item => item.id)), new Set([answered.id, meeting.id, cold.id, ...moreAnswered, otherLead.id]));
+});

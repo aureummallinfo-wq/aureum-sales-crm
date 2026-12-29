@@ -1132,7 +1132,6 @@ function render() {
   app.innerHTML = layout(content);
   syncSidebarCollapsedDom();
   bind();
-  window.AureumLeadFilterEnhancer?.();
   window.AureumCustomerFilterEnhancer?.();
 }
 
@@ -1356,9 +1355,15 @@ async function loadLeads(my = false, force = false, options = {}) {
   const searchFocus = options.searchFocus || null;
   const badgeScope = my ? 'my-leads' : 'leads';
   const renderWithFilterFocus = () => {
-    const restoreFocus = options.filterFocus && document.activeElement?.matches(options.filterFocus);
+    const active = document.activeElement;
+    const checkbox = active?.matches?.('[data-leads-filter-check]') ? { key: active.dataset.filterKey, value: active.value } : null;
+    const restoreFocus = options.filterFocus && active?.matches?.(options.filterFocus);
+    const scroll = document.querySelector('[data-leads-filter-scroll]')?.scrollTop;
     render();
-    if (restoreFocus && state.screen === badgeScope) document.querySelector(options.filterFocus)?.focus({ preventScroll: true });
+    const pane = document.querySelector('[data-leads-filter-scroll]');
+    if (pane && scroll != null) pane.scrollTop = scroll;
+    if (state.screen === badgeScope && checkbox) [...document.querySelectorAll('[data-leads-filter-check]')].find(input => input.dataset.filterKey === checkbox.key && input.value === checkbox.value)?.focus({ preventScroll: true });
+    else if (restoreFocus && state.screen === badgeScope) document.querySelector(options.filterFocus)?.focus({ preventScroll: true });
   };
   if (state.screen === badgeScope) {
     window.AureumSidebarBadges?.markLeadsSeen(sidebarLeadSnapshots[badgeScope] || state.leads.items || []);
@@ -1374,23 +1379,22 @@ async function loadLeads(my = false, force = false, options = {}) {
   const query = new URLSearchParams({ page: String(paging.page), pageSize: String(paging.pageSize) });
   const filters = state.leadFilters || {};
   if (filters.q) query.set('q', filters.q);
-  if (filters.status) query.set('status', filters.status);
-  if (filters.statusTag) query.set('statusTag', filters.statusTag);
-  if (['very_cold', 'cold', 'moderate', 'hot', 'very_hot'].includes(filters.temperature)) query.set('temperature', filters.temperature);
-  const recentTask = window.AureumLeadTaskFilters?.selection(filters);
-  if (recentTask?.recentTaskType) query.set('recentTaskType', recentTask.recentTaskType);
-  if (recentTask?.recentTaskSubtype) query.set('recentTaskSubtype', recentTask.recentTaskSubtype);
-  if (filters.source) query.set('source', filters.source);
-  if (filters.origin) query.set('origin', filters.origin);
-  if (filters.interest || filters.propertyType) query.set('interest', filters.interest || filters.propertyType);
-  if (filters.clientType) query.set('clientType', filters.clientType);
-  if (filters.city) query.set('city', filters.city);
+  const values = value => Array.isArray(value) ? value : value ? [value] : [];
+  const appendValues = (key, value, allowed = null) => {
+    [...new Set(values(value).map(item => String(item).trim()).filter(Boolean))].filter(item => !allowed || allowed.includes(item)).forEach(item => query.append(key, item));
+  };
+  ['status', 'statusTag', 'source', 'origin', 'clientType', 'city'].forEach(key => appendValues(key, filters[key]));
+  appendValues('temperature', filters.temperature, ['very_cold', 'cold', 'moderate', 'hot', 'very_hot']);
+  const recentTasks = window.AureumLeadTaskFilters?.selections?.(filters) || { recentTaskType: [], recentTaskSubtype: [] };
+  appendValues('recentTaskType', recentTasks.recentTaskType);
+  appendValues('recentTaskSubtype', recentTasks.recentTaskSubtype);
+  appendValues('interest', filters.interest && values(filters.interest).length ? filters.interest : filters.propertyType);
   const leadDate = window.AureumDateFilter?.query(filters.dateRange || 'all', filters.startDate || '', filters.endDate || '');
   if (leadDate) { query.set('dateFrom', leadDate.start); query.set('dateTo', leadDate.end); }
   const canFilterAgent = !my && ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role);
   const allowedAssignments = my ? ['needs-action', 'reassigned'] : canFilterAgent ? ['needs-action', 'assigned', 'reassigned', 'unassigned'] : [];
-  if (allowedAssignments.includes(filters.assignment)) query.set('assignment', filters.assignment);
-  if (canFilterAgent && filters.agentId) query.set('agentId', filters.agentId);
+  appendValues('assignment', filters.assignment, allowedAssignments);
+  if (canFilterAgent) appendValues('agentId', filters.agentId);
   const endpoint = `${my ? '/api/leads/my' : '/api/leads'}?${query}`;
   try {
     const result = await apiFetch(endpoint, { cacheTtl: 30 * 1000, force });
