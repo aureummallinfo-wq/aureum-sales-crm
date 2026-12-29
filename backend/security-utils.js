@@ -24,7 +24,7 @@ const RETIRED_SCREENS_BY_ROLE = Object.freeze({
 const DEFAULT_SCREEN_ACCESS = Object.freeze({
   super_admin: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'goals', 'my-account', COMPANY_DATA_ACCESS],
   sales_manager: ['dashboard', 'leads', 'lead-bank', 'meta-inbox', 'add-lead', 'customers', 'follow-ups', 'reports', 'my-account'],
-  sales_agent: ['dashboard', 'my-leads', 'lead-bank', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account'],
+  sales_agent: ['dashboard', 'my-leads', 'lead-bank', 'add-lead', 'customers', 'follow-ups', 'tasks', 'reports', 'my-account'],
   hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', ...HR_ACCESS_CONTROLLED_SCREENS],
   // Project Managers operate the same sales workspace as Sales Managers.
   // Keep this role distinct for reporting/identity, but give it the same
@@ -41,7 +41,7 @@ const ROUTE_PERMISSIONS = Object.freeze({
   customers: ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'],
   'follow-ups': ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'],
   tasks: ['sales_agent', 'hr'],
-  reports: ['super_admin', 'sales_manager', 'hr', 'project_manager'],
+  reports: ['super_admin', 'sales_manager', 'sales_agent', 'hr', 'project_manager'],
   users: ['super_admin', 'sales_manager', 'project_manager'],
   settings: ['super_admin'],
   'my-account': CRM_ROLES,
@@ -84,7 +84,10 @@ function effectiveScreenAccess(user) {
   const custom = normalizeScreenAccessForRole(user?.screen_access ?? user?.screenAccess, role);
   const retired = new Set(RETIRED_SCREENS_BY_ROLE[role] || []);
   const selected = custom === null ? defaultScreenAccess(role) : custom;
-  return selected.filter(screen => screen !== COMPANY_DATA_ACCESS && !retired.has(screen));
+  // Personal reports are intrinsic to the sales-agent portal, including
+  // existing accounts whose saved screen list predates report access.
+  const screens = role === 'sales_agent' ? [...new Set([...selected, 'reports'])] : selected;
+  return screens.filter(screen => screen !== COMPANY_DATA_ACCESS && !retired.has(screen));
 }
 function hasCustomScreenAccess(user) { return normalizeScreenAccessForRole(user?.screen_access ?? user?.screenAccess, user?.role) !== null; }
 function canAccessScreen(user, screen) {

@@ -28,6 +28,7 @@ function fixture({enableVerifiedFinancialCandidates=false}={}) {
     reads++; loads.push(includeVerifiedFinancialCandidates); if(deny) throw Object.assign(new Error("revoked"),{status:403});
     assert.equal(workspaceId,workspace);
     if (user.role==='sales_manager') return {...structuredClone(nextFacts),agents:nextFacts.agents.filter(x=>x.teamId===user.team_id),allowedAgentIds:nextFacts.agents.filter(x=>x.teamId===user.team_id).map(x=>x.id)};
+    if (user.role==='sales_agent') return {...structuredClone(nextFacts),agents:nextFacts.agents.filter(x=>x.id===user.id),allowedAgentIds:[user.id],leads:nextFacts.leads.filter(x=>x.ownerId===user.id),events:nextFacts.events.filter(x=>x.actorId===user.id)};
     if (user.role==='hr') return {...structuredClone(nextFacts),aggregateOnly:true,allowedAgentIds:[]};
     return structuredClone(nextFacts);
   }};
@@ -41,6 +42,25 @@ function fixture({enableVerifiedFinancialCandidates=false}={}) {
   return {request,change:fn=>fn(nextFacts),reads:()=>reads,loads,setDenied:value=>{deny=value;}};
 }
 const path='/api/reports/kpi?startDate=2026-12-01&endDate=2026-12-21';
+
+test('sales-agent KPI summary, all drill-down and export stay personal with legacy access and hostile filters',async()=>{
+  const f=fixture(),user={...agent,screen_access:['company-data']};
+  const r=await f.request(path,{user});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  assert.deepEqual(r.body.data.agents.map(a=>a.id),['agent-a']);
+  assert.deepEqual(r.body.data.rows.map(a=>a.agentId),['agent-a']);
+  for(const agentIds of ['agent-b','unassigned','agent-a,agent-b']) assert.equal((await f.request(path+'&agentIds='+agentIds,{user})).status,403);
+  const snapshotId=r.body.data.snapshotId;
+  const drill='/api/reports/kpi/drill-down?snapshotId='+snapshotId+'&metric=total&agentId=';
+  const all=await f.request(drill+'all',{user});
+  assert.equal(all.status,200,JSON.stringify(all.body));
+  assert.ok(all.body.data.records.every(record=>record.leadId==='lead-a'));
+  assert.equal((await f.request(drill+'agent-b',{user})).status,403);
+  assert.equal((await f.request(drill+'all',{user:{...agent,id:'agent-b'}})).status,403);
+  const csv=await f.request('/api/reports/kpi/export',{user,method:'POST',body:{snapshotId}});
+  assert.equal(csv.status,200);assert.ok(!csv.csv.includes('Agent B'));
+  assert.equal((await f.request('/api/reports/kpi/export',{user,method:'POST',body:{snapshotId,agentIds:['agent-b']}})).status,409);
+});
 test('KPI summary exposes only metric values and authorized options; financial fields unavailable',async()=>{
   const {request}=fixture(),r=await request(path);
   assert.equal(r.status,200,JSON.stringify(r.body));
@@ -53,9 +73,9 @@ test('KPI summary exposes only metric values and authorized options; financial f
   assert.deepEqual(KPI_GROUPS.flatMap(g=>g.metrics),approved.keys);
   assert.deepEqual(Object.keys(r.body.data.totals).sort(),[...approved.keys,...approved.hidden].sort());
 });
-test('KPI refuses anonymous, agent, foreign workspace and revoked screen access',async()=>{
+test('KPI refuses anonymous, foreign workspace and revoked screen access',async()=>{
   const f=fixture();
-  for(const u of [null,agent,{...admin,workspace_id:'other'},{...manager,screen_access:[]}]) {
+  for(const u of [null,{...admin,workspace_id:'other'},{...manager,screen_access:[]}]) {
     const r=await f.request(path,{user:u});assert.ok([401,403].includes(r.status),JSON.stringify(r));
   }
   assert.equal(f.reads(),0);
@@ -188,7 +208,7 @@ test('financial candidate opt-in is trusted-constructor boolean only; all other 
     assert.equal(f.reads(),1);
   }
   const f=fixture({enableVerifiedFinancialCandidates:true});f.change(approvedFinance);
-  for (const user of [manager,projectManager,hr,{...admin,workspace_id:undefined}]) {
+  for (const user of [manager,projectManager,agent,hr,{...admin,workspace_id:undefined}]) {
     const r=await f.request(path,{user});assert.equal(r.status,200,JSON.stringify(r.body));
     const report=r.body.data;expectUnavailable(report,financialKeys);
     assert.equal(report.totals.calling.value,1);assert.equal(report.availability.sales,false);
@@ -202,7 +222,6 @@ test('financial candidate opt-in is trusted-constructor boolean only; all other 
     }
   }
   assert.ok(f.loads.every(value=>value===false));
-  assert.equal((await f.request(path,{user:agent})).status,403);
   assert.equal((await f.request(path,{user:{...admin,workspace_id:'other'}})).status,403);
 });
 

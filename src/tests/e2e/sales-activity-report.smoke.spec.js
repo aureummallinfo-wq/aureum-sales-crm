@@ -43,10 +43,12 @@ test('Sales Activity Report smoke: manager snapshot, filter, drill-down, CSV exp
   const companyReport = await api.request('/api/reports/sales-activity?dateRange=all', { headers: { cookie: admin } });
   assert.equal(companyReport.response.status, 200, companyReport.text);
   assert.equal(companyReport.body.data.scope.scopeType, 'company');
-  const deniedAgentReport = await api.request('/api/reports/sales-activity?dateRange=all', { headers: { cookie: agent } });
-  assert.equal(deniedAgentReport.response.status, 403);
-  const deniedAgentExport = await api.request('/api/reports/export', { method: 'POST', headers: { cookie: agent, 'content-type': 'application/json' }, body: JSON.stringify({ dateRange: 'all' }) });
-  assert.equal(deniedAgentExport.response.status, 403);
+  const personalAgentReport = await api.request('/api/reports/sales-activity?dateRange=all', { headers: { cookie: agent } });
+  assert.equal(personalAgentReport.response.status, 200);
+  assert.deepEqual(personalAgentReport.body.data.agents.map(row => row.agentId), ['usr_003']);
+  const personalAgentExport = await api.request('/api/reports/export', { method: 'POST', headers: { cookie: agent, 'content-type': 'application/json' }, body: JSON.stringify({ dateRange: 'all' }) });
+  assert.equal(personalAgentExport.response.status, 200);
+  assert.equal(personalAgentExport.text.trim().split('\n').length, 2);
 });
 
 test('Sales Activity Report smoke: invalid range fails closed with a field-specific error', async t => {

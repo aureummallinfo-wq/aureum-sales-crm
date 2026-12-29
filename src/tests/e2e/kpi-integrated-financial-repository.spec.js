@@ -46,10 +46,9 @@ test('local financial opt-in reads sales, targets and operational facts in one r
     await noFinancialReads(disabled,args());
     await noFinancialReads(repo,args(admin,false));
 
-    for(const [key,role] of [['manager','sales_manager'],['project','project_manager'],['hr','hr']]){
+    for(const [key,role] of [['manager','sales_manager'],['project','project_manager'],['a','sales_agent'],['hr','hr']]){
       await noFinancialReads(repo,args(who(key,role)));
     }
-    await assert.rejects(()=>repo.loadFacts(args(who('a','sales_agent'))),e=>e.status===403);
     await assert.rejects(()=>repo.loadFacts(args(admin,true,'w2')),e=>e.status===403);
     const passwordChangeMark=statements.length;
     await assert.rejects(()=>repo.loadFacts(args({...admin,must_change_password:true})),e=>e.status===403);

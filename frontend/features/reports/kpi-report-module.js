@@ -260,7 +260,7 @@
     const owner=initialize(next);
     if(!keepCharts)owner.charts={};
     clearRefreshTimer();owner.autoRefreshing=false;owner.filters=rollingFilters(owner.filters);
-    if(next.role==='HR')owner.filters.agentIds=[];
+    if(['HR','SALES_AGENT'].includes(next.role))owner.filters.agentIds=[];
     owner.draft=cloneFilters(owner.filters);
     const request=++owner.request;
     owner.loading=true;owner.report=null;owner.error='';owner.drawer=null;owner.picker=false;owner.exporting=false;owner.trendIndex=null;
@@ -282,7 +282,7 @@
   }
   function filtersMarkup(state,role){
     const f=state.draft,max=pktToday(),ids=new Set(f.agentIds||[]),all=f.agentIds!==null&&ids.size===0,disabled=state.loading?'disabled':'',invalid=!validFilterDates(f)||f.agentIds===null,changed=draftChanged(state);
-    return `<section class="akpi-filter" aria-label="KPI filters" ${state.loading?'aria-busy="true"':''}>${role==='HR'?'':`<div class="akpi-agent-field"><label id="akpi-agent-label">Sales agents</label><button type="button" class="akpi-agent-toggle" data-kpi-picker aria-expanded="${state.picker}" aria-labelledby="akpi-agent-label akpi-agent-summary" aria-controls="akpi-agent-pop" ${state.agents.length&&!state.loading?'':'disabled'}><span id="akpi-agent-summary">${esc(filteredAgentText(state,f))}</span><span aria-hidden="true">&#8964;</span></button><div id="akpi-agent-pop" class="akpi-agent-pop" ${state.picker?'':'hidden'}><label><input type="checkbox" data-kpi-all ${all?'checked':''}> All permitted agents</label>${state.agents.map(agent=>`<label><input type="checkbox" data-kpi-agent-option="${esc(agent.id)}" ${all||ids.has(String(agent.id))?'checked':''}> ${esc(agent.name)}</label>`).join('')}</div></div>`}<label>Period<select data-kpi-period ${disabled}>${PERIODS.map(([id,label])=>`<option value="${id}" ${f.period===id?'selected':''}>${label}</option>`).join('')}</select></label><label>From<input type="date" max="${max}" value="${esc(f.startDate)}" data-kpi-start ${disabled}></label><label>To<input type="date" max="${max}" value="${esc(f.endDate)}" data-kpi-end ${disabled}></label><div class="akpi-actions"><button class="akpi-btn akpi-primary" data-kpi-apply ${state.loading||invalid||!changed?'disabled':''}>Apply</button><button class="akpi-btn" data-kpi-reset ${disabled}>Reset</button></div>${invalid?`<p class="akpi-filter-status" role="status">${f.agentIds===null?'Select at least one permitted agent.':'Choose a valid date range of up to 366 days ending no later than today (Pakistan time).'}</p>`:changed?'<p class="akpi-filter-status" role="status">Filters changed. Apply to update the report.</p>':''}</section>`;
+    return `<section class="akpi-filter" aria-label="KPI filters" ${state.loading?'aria-busy="true"':''}>${['HR','SALES_AGENT'].includes(role)?'':`<div class="akpi-agent-field"><label id="akpi-agent-label">Sales agents</label><button type="button" class="akpi-agent-toggle" data-kpi-picker aria-expanded="${state.picker}" aria-labelledby="akpi-agent-label akpi-agent-summary" aria-controls="akpi-agent-pop" ${state.agents.length&&!state.loading?'':'disabled'}><span id="akpi-agent-summary">${esc(filteredAgentText(state,f))}</span><span aria-hidden="true">&#8964;</span></button><div id="akpi-agent-pop" class="akpi-agent-pop" ${state.picker?'':'hidden'}><label><input type="checkbox" data-kpi-all ${all?'checked':''}> All permitted agents</label>${state.agents.map(agent=>`<label><input type="checkbox" data-kpi-agent-option="${esc(agent.id)}" ${all||ids.has(String(agent.id))?'checked':''}> ${esc(agent.name)}</label>`).join('')}</div></div>`}<label>Period<select data-kpi-period ${disabled}>${PERIODS.map(([id,label])=>`<option value="${id}" ${f.period===id?'selected':''}>${label}</option>`).join('')}</select></label><label>From<input type="date" max="${max}" value="${esc(f.startDate)}" data-kpi-start ${disabled}></label><label>To<input type="date" max="${max}" value="${esc(f.endDate)}" data-kpi-end ${disabled}></label><div class="akpi-actions"><button class="akpi-btn akpi-primary" data-kpi-apply ${state.loading||invalid||!changed?'disabled':''}>Apply</button><button class="akpi-btn" data-kpi-reset ${disabled}>Reset</button></div>${invalid?`<p class="akpi-filter-status" role="status">${f.agentIds===null?'Select at least one permitted agent.':'Choose a valid date range of up to 366 days ending no later than today (Pakistan time).'}</p>`:changed?'<p class="akpi-filter-status" role="status">Filters changed. Apply to update the report.</p>':''}</section>`;
   }
   function chartScale(max){
     if(max<4)return{step:1,max:4};
@@ -306,14 +306,14 @@
   const CHARTS=['coverage','comparison','meetings'];
   function chartFilters(state,id,role){
     const chart=state.charts[id];if(!chart)return '';
-    return `<div class="akpi-actions" aria-label="${esc(id)} chart filters"><label>Period<select data-kpi-chart-period="${id}">${PERIODS.filter(([key])=>key!=='custom'||chart.period==='custom').map(([key,label])=>`<option value="${key}" ${chart.period===key?'selected':''}>${label}</option>`).join('')}</select></label>${role==='HR'?'':`<label>Sales agent<select data-kpi-chart-agent="${id}"><option value="">All sales agents</option>${state.agents.filter(agent=>agent.id!=='unassigned').map(agent=>`<option value="${esc(agent.id)}" ${chart.agent===String(agent.id)?'selected':''}>${esc(agent.name)}</option>`).join('')}</select></label>`}</div>`;
+    return `<div class="akpi-actions" aria-label="${esc(id)} chart filters"><label>Period<select data-kpi-chart-period="${id}">${PERIODS.filter(([key])=>key!=='custom'||chart.period==='custom').map(([key,label])=>`<option value="${key}" ${chart.period===key?'selected':''}>${label}</option>`).join('')}</select></label>${['HR','SALES_AGENT'].includes(role)?'':`<label>Sales agent<select data-kpi-chart-agent="${id}"><option value="">All sales agents</option>${state.agents.filter(agent=>agent.id!=='unassigned').map(agent=>`<option value="${esc(agent.id)}" ${chart.agent===String(agent.id)?'selected':''}>${esc(agent.name)}</option>`).join('')}</select></label>`}</div>`;
   }
   async function loadChart(state,id){
     const chart=state.charts[id],next=host;if(!chart||!next)return;
     const request=++chart.request;chart.loading=true;chart.error=false;chart.report=null;
     const [startDate,endDate]=chart.period==='custom'?[chart.startDate,chart.endDate]:periodDates(chart.period);
     try{
-      const result=await next.read('/api/reports/kpi?'+queryFor({startDate,endDate,agentIds:chart.agent?[chart.agent]:[]}),{cacheTtl:0,force:true});
+      const result=await next.read('/api/reports/kpi?'+queryFor({startDate,endDate,agentIds:next.role==='SALES_AGENT'?[]:chart.agent?[chart.agent]:[]}),{cacheTtl:0,force:true});
       if(ui!==state||host!==next||chart.request!==request||!next.active())return;
       chart.report=validatedReport(result);
     }catch(error){if(ui!==state||host!==next||chart.request!==request)return;chart.error=true;}
@@ -506,7 +506,7 @@
   function render(next){
     const state=initialize(next),report=state.report,ready=Boolean(report&&!state.loading&&!state.error),role=next.role==='HR'||report?.aggregateOnly?'HR':next.role;
     if(ready)root.requestAnimationFrame?.(()=>{if(ui===state&&host.active())drawTrend();});
-    const applied=ready?`<div class="akpi-snapshot" aria-live="polite"><span>${esc(dateLabel(report.range.startDate))} - ${esc(dateLabel(report.range.endDate))} &#183; Pakistan time</span><span>${esc(role==='HR'?'Aggregate only':filteredAgentText(state))}${report.range.asOf?' &#183; As of '+evidenceTime({at:report.range.asOf}):''} &#183; ${refreshEligible(state)?refreshBlocked(state)?'Auto refresh paused':'Auto refresh about every 2 min':'Historical snapshot: manual refresh'}</span></div>`:'';
+    const applied=ready?`<div class="akpi-snapshot" aria-live="polite"><span>${esc(dateLabel(report.range.startDate))} - ${esc(dateLabel(report.range.endDate))} &#183; Pakistan time</span><span>${esc(role==='HR'?'Aggregate only':role==='SALES_AGENT'?'My report · Own data only':filteredAgentText(state))}${report.range.asOf?' &#183; As of '+evidenceTime({at:report.range.asOf}):''} &#183; ${refreshEligible(state)?refreshBlocked(state)?'Auto refresh paused':'Auto refresh about every 2 min':'Historical snapshot: manual refresh'}</span></div>`:'';
     const drawer=ready?evidenceMarkup(state.drawer,report,role):'';
     return `<section id="report-panel-kpi" class="aureum-kpi" aria-label="KPI report"><div class="akpi-workspace" ${drawer?'inert':''}><header class="akpi-title"><div><div class="akpi-eyebrow">Reports / KPI</div><h2>KPI Report</h2><p>Track agent performance, work coverage, task outcomes and sales.</p></div><div class="akpi-actions"><button class="akpi-btn" data-kpi-reload ${state.loading?'disabled':''}>Refresh</button><button class="akpi-btn akpi-primary" data-kpi-export ${ready&&report.snapshotId&&!state.exporting&&!draftChanged(state)?'':'disabled'}>${state.exporting?'Exporting...':'Download CSV'}</button></div></header>${state.loading?'<div class="akpi-panel akpi-empty" role="status">Loading permission-scoped KPI report.</div>':state.error?`<div class="akpi-panel akpi-empty" role="alert"><strong>Unable to load KPI report</strong><p>${esc(state.error)}</p><button class="akpi-btn" data-kpi-reload>Retry</button></div>`:ready?`${applied}<div class="akpi-charts ${role==='HR'?'akpi-aggregate':''}">${chartSection(state,'coverage',role)}${chartSection(state,'comparison',role)}${chartSection(state,'meetings',role)}</div>${filtersMarkup(state,role)}${tableMarkup(report,state,role)}${definitionsMarkup()}`:'<div class="akpi-panel akpi-empty">Refresh to load the KPI report.</div>'}</div>${drawer}</section>`;
   }
@@ -648,7 +648,7 @@
         const period=el.matches('[data-kpi-chart-period]'),id=period?el.dataset.kpiChartPeriod:el.dataset.kpiChartAgent;
         if(!CHARTS.includes(id)||!ui.charts[id])return;
         if(period){if(!PERIODS.some(([key])=>key===el.value&&key!=='custom'))return;ui.charts[id].period=el.value;}
-        else{if(el.value&&!ui.agents.some(agent=>String(agent.id)===el.value))return;ui.charts[id].agent=el.value;}
+        else{if(host.role==='SALES_AGENT')return;if(el.value&&!ui.agents.some(agent=>String(agent.id)===el.value))return;ui.charts[id].agent=el.value;}
         void loadChart(ui,id);repaint(`[data-kpi-chart-${period?'period':'agent'}="${id}"]`);
       }else if(el.matches('[data-kpi-period]')){
         ui.draft.period=el.value;
@@ -666,6 +666,7 @@
       }else if(el.matches('[data-kpi-trend]')&&TREND[el.value]){
         ui.trend=el.value;ui.trendIndex=null;repaint('[data-kpi-trend]');
       }else if(el.matches('[data-kpi-all],[data-kpi-agent-option]')){
+        if(host.role==='SALES_AGENT')return;
         const all=el.matches('[data-kpi-all]');
         const ids=[...root.document.querySelectorAll('[data-kpi-agent-option]')].filter(item=>item.checked).map(item=>item.dataset.kpiAgentOption);
         ui.draft.agentIds=all?(el.checked?[]:null):ids.length===0?null:ids.length===ui.agents.length?[]:ids;

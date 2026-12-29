@@ -6,7 +6,7 @@ const { parseExactPkr } = require('./verified-sales-ledger-domain');
 const { parseTargetQuantity, parseTargetPkr } = require('./verified-sales-target-domain');
 
 const ROUTES = new Set(['/api/reports/kpi', '/api/reports/kpi/drill-down', '/api/reports/kpi/export']);
-const ROLES = new Set(['super_admin', 'sales_manager', 'project_manager', 'hr']);
+const ROLES = new Set(['super_admin', 'sales_manager', 'sales_agent', 'project_manager', 'hr']);
 const MAX_AGENT_IDS = 100;
 const MAX_PAGE = 50;
 const MAX_SNAPSHOTS = 8;
@@ -238,7 +238,17 @@ function createKpiReportApi({ repository, workspaceId, json, readBodyLimited, no
   async function load(user, range) {
     if (typeof repository.loadKpiFacts !== 'function') fail(503, 'KPI_SOURCE_UNAVAILABLE', 'The relational KPI source is not available.');
     // Internal constructor-only opt-in; request body/query/headers never supply it.
-    return repository.loadKpiFacts({ workspaceId, user, range, includeVerifiedFinancialCandidates:financialRequested(user) });
+    const facts = await repository.loadKpiFacts({ workspaceId, user, range, includeVerifiedFinancialCandidates:financialRequested(user) });
+    // Fail closed if a repository ever returns a wider scope for an agent.
+    // Request filters and saved company-data flags cannot widen this boundary.
+    if (user.role === 'sales_agent') {
+      const self = new Set([user.id, user.db_id].filter(Boolean).map(String));
+      if (!Array.isArray(facts?.allowedAgentIds) || !Array.isArray(facts?.agents) || facts.aggregateOnly ||
+          facts.allowedAgentIds.some(id => !self.has(String(id))) || facts.agents.some(agent => !self.has(String(agent.id)))) {
+        fail(403, 'KPI_SCOPE_DENIED', 'Only your own report is available.');
+      }
+    }
+    return facts;
   }
   function requireFacts(facts) {
     if (!facts || !Array.isArray(facts.allowedAgentIds) || !Array.isArray(facts.agents)) fail(503,'KPI_SOURCE_UNAVAILABLE','KPI source scope is unavailable.');

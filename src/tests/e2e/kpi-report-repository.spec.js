@@ -110,7 +110,13 @@ test('KPI factual projection on PostgreSQL schema is scoped, stable, canonical a
     assert.equal(hr.aggregateOnly,true);
     assert.deepEqual(hr.allowedAgentIds,[]);
     assert.equal(hr.leads.length,6);
-    await assert.rejects(()=>read(who('a','sales_agent')),e=>e.status===403);
+    const personal = await read({...who('a','sales_agent'), screen_access:['company-data']});
+    assert.deepEqual(personal.allowedAgentIds,['a']);
+    assert.deepEqual(personal.agents.map(x=>x.id),['a']);
+    assert.deepEqual(new Set(personal.leads.map(x=>x.id)),new Set([id.l1,id.l6]));
+    assert.ok(personal.events.every(x=>x.actorId==='a'));
+    for (const foreign of [id.l2,id.l3,id.l4,id.l5,id.l7,id.actPriorTeam,id.actNowOutside,id.b]) assert.ok(!JSON.stringify(personal).includes(foreign),foreign);
+    assert.deepEqual(personal.currentPlans.map(x=>x.id),[id.f1]);
     await assert.rejects(()=>read({...who('manager','sales_manager'),workspace_id:id.w2}),e=>e.status===403);
     // Exercise the public route contract against the same real schema and
     // projection (no stubbed summary totals/evidence/export contents).
@@ -132,6 +138,23 @@ test('KPI factual projection on PostgreSQL schema is scoped, stable, canonical a
     const managerUser=who('manager','sales_manager');
     const adminUser=who('admin','super_admin');
     const summaryRoute='/api/reports/kpi?startDate=2026-12-01&endDate=2026-12-21&dateRange=custom';
+    const agentUser={...who('a','sales_agent'),screen_access:[]};
+    const personalSummary=await request(agentUser,summaryRoute);
+    assert.equal(personalSummary.status,200,JSON.stringify(personalSummary.body));
+    assert.deepEqual(personalSummary.body.data.agents.map(a=>a.id),['a']);
+    const personalSnapshot=personalSummary.body.data.snapshotId;
+    for(const requested of ['b','unassigned','a,b']) {
+      assert.equal((await request(agentUser,summaryRoute+'&agentIds='+requested)).status,403);
+    }
+    const personalEvidence='/api/reports/kpi/drill-down?snapshotId='+personalSnapshot+'&metric=total&agentId=';
+    const personalAll=await request(agentUser,personalEvidence+'all');
+    assert.equal(personalAll.status,200,JSON.stringify(personalAll.body));
+    for(const deniedId of [id.l2,id.l3,id.l5,id.actPriorTeam,id.actNowOutside]) assert.ok(!JSON.stringify(personalAll.body).includes(deniedId));
+    assert.equal((await request(agentUser,personalEvidence+'b')).status,403);
+    const personalCsv=await request(agentUser,'/api/reports/kpi/export','POST',{snapshotId:personalSnapshot});
+    assert.equal(personalCsv.status,200);
+    assert.equal(personalCsv.body.split('\r\n').length,3,'header, self and own-only total');
+    assert.equal((await request(who('b','sales_agent'),'/api/reports/kpi/export','POST',{snapshotId:personalSnapshot})).status,403);
     const summary=await request(managerUser,summaryRoute);
     assert.equal(summary.status,200,JSON.stringify(summary.body));
     const selected=summary.body.data;

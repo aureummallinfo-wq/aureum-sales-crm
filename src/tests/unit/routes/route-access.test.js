@@ -6,7 +6,7 @@ test('final route matrix matches the approved five-position access model', () =>
   const matrix = {
     super_admin: ['dashboard', 'all-leads', 'add-lead', 'customers', 'follow-ups', 'reports', 'users', 'settings', 'my-account', 'change-password', 'access-denied'],
     sales_manager: ['dashboard', 'all-leads', 'add-lead', 'customers', 'follow-ups', 'reports', 'users', 'my-account', 'change-password', 'access-denied'],
-    sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'my-account', 'change-password', 'access-denied'],
+    sales_agent: ['dashboard', 'my-leads', 'add-lead', 'customers', 'follow-ups', 'tasks', 'reports', 'my-account', 'change-password', 'access-denied'],
     hr: ['dashboard', 'follow-ups', 'tasks', 'reports', 'my-account', 'change-password', 'access-denied'],
     project_manager: ['dashboard', 'all-leads', 'add-lead', 'customers', 'follow-ups', 'reports', 'users', 'my-account', 'change-password', 'access-denied']
   };

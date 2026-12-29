@@ -349,6 +349,23 @@ function interactiveFixture({url='https://example.test/reports/kpi',role='SALES_
     setHidden(value){document.hidden=value;document.visibilityState=value?'hidden':'visible';fire('visibilitychange',{});}};
 }
 const flushInteractions=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('Sales Agent KPI clears foreign deep links and keeps chart and table filters self scoped',async()=>{
+  const b=interactiveFixture({role:'SALES_AGENT',url:'https://example.test/reports/kpi?report_agentIds=agent-other&report_agentId=agent-other'});
+  await b.module.load(b.host);
+  assert.equal(b.requests[0].query.has('agentIds'),false);
+  assert.doesNotMatch(b.window.location.href,/agent-other/);
+  assert.match(b.markup,/My report · Own data only/);
+  assert.doesNotMatch(b.markup,/data-kpi-picker|data-kpi-agent-option|data-kpi-chart-agent/);
+  assert.match(b.markup,/data-kpi-chart-period="comparison"/);
+  b.change(b.el('data-kpi-chart-period',{kpiChartPeriod:'comparison'},{value:'last_month'}));
+  await flushInteractions();
+  assert.equal(b.requests.at(-1).query.has('agentIds'),false);
+  const count=b.requests.length;
+  b.change(b.el('data-kpi-chart-agent',{kpiChartAgent:'comparison'},{value:'agent1'}));
+  await flushInteractions();
+  assert.equal(b.requests.length,count);
+});
 const delayed=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};};
 const groupExpansion=markup=>Object.fromEntries([...markup.matchAll(/data-kpi-group="([a-z]+)"\s+aria-expanded="(true|false)"/g)].map(match=>[match[1],match[2]==='true']));
 function scopedFixture(snapshot,total=18){const result=fixture();result.snapshotId=snapshot;result.totals.total=metric(total);result.rows[0].metrics.total=metric(total);return result;}

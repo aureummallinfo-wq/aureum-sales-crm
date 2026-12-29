@@ -41,7 +41,8 @@ test('KPI requests cannot bypass the dedicated snapshot endpoint through the leg
     assert.ok(!result.response.headers.get('content-type')?.includes('text/csv'));
   }
   const denied = await post('/api/reports/export',{reportSection:'kpi'},agent);
-  assert.equal(denied.response.status,403,denied.text);
+  assert.equal(denied.response.status,400,denied.text);
+  assert.equal(denied.body.error.code,'KPI_SNAPSHOT_REQUIRED');
   const activity = await post('/api/reports/export',{reportSection:'activity',dateRange:'all'},manager);
   assert.equal(activity.response.status,200,activity.text);
   assert.match(activity.text,/^Hour,Calls,Meetings,Messages,Visits,Follow-ups,Total/);

@@ -113,6 +113,7 @@ test('goal-based Follow-up task remains coherent in filters, history, and Sales 
   assert.equal(reportTask.dueTime, dueTime);
   assert.ok(drilldown.body.data.activity.some(item => item.activityType === 'Message' && item.description === taskNote), 'agent activity drill-down must include the task');
 
-  const deniedReport = await api.request('/api/reports/sales-activity?dateRange=all', { headers: { cookie: agent } });
-  assert.equal(deniedReport.response.status, 403);
+  const personalReport = await api.request('/api/reports/sales-activity?dateRange=all', { headers: { cookie: agent } });
+  assert.equal(personalReport.response.status, 200);
+  assert.deepEqual(personalReport.body.data.agents.map(row => row.agentId), ['usr_003']);
 });
