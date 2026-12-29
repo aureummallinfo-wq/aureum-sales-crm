@@ -221,6 +221,15 @@ assert_supported_container_config() {
   [[ "$new_oom" = null || "$new_oom" = false ]] || die 'Unexpected candidate OOM-killer setting.'
   current_host_config="${current_host_config/\"OomKillDisable\":null/\"OomKillDisable\":false}"
   candidate_host_config="${candidate_host_config/\"OomKillDisable\":null/\"OomKillDisable\":false}"
+  # Docker can serialize the default (no custom DNS servers) as null or [].
+  # Reject explicit DNS overrides; only normalize the two empty defaults.
+  local old_dns='' new_dns=''
+  old_dns="$(docker inspect -f '{{json .HostConfig.Dns}}' "$container_name")"
+  new_dns="$(docker inspect -f '{{json .HostConfig.Dns}}' "$candidate_name")"
+  [[ "$old_dns" = null || "$old_dns" = '[]' ]] || die 'Unexpected live custom DNS setting.'
+  [[ "$new_dns" = null || "$new_dns" = '[]' ]] || die 'Unexpected candidate custom DNS setting.'
+  current_host_config="${current_host_config/\"Dns\":null/\"Dns\":[]}"
+  candidate_host_config="${candidate_host_config/\"Dns\":null/\"Dns\":[]}"
   test "$current_host_config" = "$candidate_host_config" || die 'Current HostConfig contains an unsupported security, resource, log, restart, mount, network, or runtime setting; candidate parity failed closed.'
   for field in Env Tty OpenStdin StdinOnce AttachStdin AttachStdout AttachStderr; do
     current_value="$(container_config_value "$container_name" "$field")"
