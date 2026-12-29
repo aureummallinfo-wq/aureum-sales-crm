@@ -173,6 +173,26 @@ test('Lead status choices follow the complete authorized facet and retain canoni
   assert.match(a.render(), /data-filter-key="status" value="New"/);
 });
 
+test('Source choices use scoped server values, preserve selections, and fall back only if the facet is absent', async () => {
+  const a = app('leads');
+  a.toggle();
+  const values = () => [...a.render().matchAll(/data-filter-key="source" value="([^"]+)"/g)].map(match => match[1]);
+  a.state.leads.meta.filters.sources = ['meta_lead_ads', 'Society Import'];
+  a.state.leadFilters.source = ['Website'];
+  assert.deepEqual(values(), ['meta_lead_ads', 'Society Import', 'Website']);
+  assert.match(a.render(), /data-filter-key="source" value="meta_lead_ads"[^>]*><span>Meta Lead Ads<\/span>/);
+  assert.match(a.render(), /data-filter-key="source" value="Website" checked/);
+  a.check('source', 'meta_lead_ads');
+  await flush();
+  assert.deepEqual(a.query().getAll('source'), ['Website', 'meta_lead_ads']);
+  a.state.leadFilters.source = [];
+  a.state.leads.meta.filters.sources = [];
+  assert.deepEqual(values(), []);
+  delete a.state.leads.meta.filters.sources;
+  assert.ok(values().includes('Website'));
+  assert.ok(values().includes('Facebook'));
+});
+
 test('Leads summary, quick controls and tag strip share server-backed filter state', async () => {
   const a = app('leads');
   Object.assign(a.state.leads.meta, { total: 75, newCount: 12, assignedCount: 41, statusTagCounts: { New: 8, Contacted: 4 } });

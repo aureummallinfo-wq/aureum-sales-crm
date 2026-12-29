@@ -524,10 +524,10 @@
     const agentOptions = agents.map(agent => [String(agent.id), agent.full_name || agent.fullName || agent.name || String(agent.id)]);
     filterValues(f.agentId).forEach(id => { if (!agentOptions.some(option => option[0] === id)) agentOptions.push([id, 'Selected agent']); });
     const cities = [...new Set([...(state.leads?.meta?.filters?.cities || []), ...filterValues(f.city)])].filter(value => typeof value === 'string' && value.trim()).sort((a, b) => a.localeCompare(b));
-    // Source facets are optional in older API responses. Keep every legacy
-    // choice and any already-selected value until a scoped facet is available.
-    const sourceFacet = Array.isArray(state.leads?.meta?.filters?.sources) ? state.leads.meta.filters.sources : [];
-    const sourceOptions = [...new Set([...sources, ...sourceFacet, ...filterValues(f.source)])].filter(value => typeof value === 'string' && value.trim());
+    // A present facet (including an empty one) describes the whole permitted
+    // scope. Fall back only for an older response that does not supply it.
+    const sourceFacet = state.leads?.meta?.filters?.sources;
+    const sourceOptions = [...new Set([...(Array.isArray(sourceFacet) ? sourceFacet : sources), ...filterValues(f.source)])].filter(value => typeof value === 'string' && value.trim());
     const types = filterValues(f.recentTaskType);
     const subtypes = [...new Set(recentTaskGroups.filter(group => types.includes(group.type)).flatMap(group => group.subtypes))];
     const groups = [
@@ -538,7 +538,7 @@
       ...(permittedAssignments(my).length ? [{ id: 'assignment', title: 'Assignment', fields: [['assignment', permittedAssignments(my).map(value => [value, ({'needs-action':'Needs action', assigned:'Assigned', reassigned:'Reassigned', unassigned:'Unassigned'})[value]])]] }] : []),
       ...(canFilterAgent(my) ? [{ id: 'agentId', title: 'Assigned agent', fields: [['agentId', agentOptions]] }] : []),
       { id: 'origin', title: 'Lead origin', fields: [['origin', leadOrigins]] },
-      { id: 'source', title: 'Source', fields: [['source', sourceOptions.map(value => [value, value])]] },
+      { id: 'source', title: 'Source', fields: [['source', sourceOptions.map(value => [value, value === 'meta_lead_ads' ? 'Meta Lead Ads' : value])]] },
       { id: 'clientType', title: 'Client type', fields: [['clientType', clientTypes]] },
       { id: 'city', title: 'City', fields: [['city', cities.map(value => [value, value])]] },
       { id: 'interest', title: 'Interested in', fields: [['interest', propertyTypes.map(value => [value, value])]] },

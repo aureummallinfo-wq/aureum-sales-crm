@@ -56,6 +56,10 @@ async function verifyFilters(get, route, ids) {
   assert.equal(empty.meta.assignedCount, 0);
   assert.ok(Object.values(empty.meta.statusTagCounts).every(value => value === 0));
   assert.deepEqual(empty.meta.filters.statuses, page.meta.filters.statuses, 'scope status facet must not depend on selected filters');
+  assert.deepEqual(empty.meta.filters.sources, page.meta.filters.sources, 'source facet must not depend on selected filters');
+  assert.ok(page.meta.filters.sources.includes('Website'));
+  assert.ok(page.meta.filters.sources.includes('Manual Entry'));
+  assert.ok(!page.meta.filters.sources.includes('Partner Portal'), 'another agent source must not leak');
 }
 
 test('memory API combines repeated lead filters across all permitted results', async t => {
@@ -69,8 +73,12 @@ test('memory API combines repeated lead filters across all permitted results', a
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   const get = async route => { const reply = await request(route); assert.equal(reply.response.status, 200, reply.text); return reply.body; };
+  const addedSource = await request('/api/settings/lead-sources', admin, 'POST', { name: 'Partner Portal' });
+  assert.equal(addedSource.response.status, 201, addedSource.text);
+  const addedMetaSource = await request('/api/settings/lead-sources', admin, 'POST', { name: 'meta_lead_ads' });
+  assert.ok([201, 409].includes(addedMetaSource.response.status), addedMetaSource.text);
   async function create(index, task, temperature, cookie = user) {
-    const created = await request('/api/leads', cookie, 'POST', { full_name: `Checkbox Filter QA ${index}`, phone: `+92309541${String(index).padStart(4, '0')}`, city: index === 1 ? 'Islamabad' : 'Lahore', lead_source: index === 1 ? 'Website' : 'Manual Entry', interested_in: 'Apartment', tags: index === 1 ? ['Qualified'] : index === 2 ? ['Cold'] : [] });
+    const created = await request('/api/leads', cookie, 'POST', { full_name: `Checkbox Filter QA ${index}`, phone: `+92309541${String(index).padStart(4, '0')}`, city: index === 1 ? 'Islamabad' : 'Lahore', lead_source: index === 1 ? 'Website' : index === 6 || index === 19 ? 'Partner Portal' : index === 20 ? 'meta_lead_ads' : 'Manual Entry', interested_in: 'Apartment', tags: index === 1 ? ['Qualified'] : index === 2 ? ['Cold'] : [] });
     assert.equal(created.response.status, 201, created.text);
     const id = created.body.data.id;
     const result = await request(`/api/leads/${id}/task-centre`, cookie, 'POST', {
@@ -102,6 +110,14 @@ test('memory API combines repeated lead filters across all permitted results', a
   }
   const otherLead = await create(6, { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, 'hot', other);
   await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id, newCount: 0 });
+  const customLead = await create(19, { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, 'hot');
+  const customFacet = await get('/api/leads/my?q=Checkbox+Filter+QA&source=Partner+Portal&page=1&pageSize=10');
+  assert.ok(customFacet.meta.filters.sources.includes('Partner Portal'));
+  assert.deepEqual(customFacet.data.map(row => row.id), [customLead.id]);
+  const metaLead = await create(20, { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, 'hot');
+  const metaFacet = await get('/api/leads/my?q=Checkbox+Filter+QA&source=meta_lead_ads&page=1&pageSize=10');
+  assert.ok(metaFacet.meta.filters.sources.includes('meta_lead_ads'));
+  assert.deepEqual(metaFacet.data.map(row => row.id), [metaLead.id]);
   assert.ok(unanswered.id);
   const invalid = await request('/api/leads/my?recentTaskType=Call&recentTaskSubtype=Company');
   assert.equal(invalid.response.status, 400);
@@ -109,7 +125,7 @@ test('memory API combines repeated lead filters across all permitted results', a
   assert.equal(unassign.response.status, 200, unassign.text);
   const assignmentUnion = await request(`/api/leads?${filters}&assignment=unassigned&assignment=assigned`, admin);
   assert.equal(assignmentUnion.response.status, 200, assignmentUnion.text);
-  assert.deepEqual(new Set(assignmentUnion.body.data.map(item => item.id)), new Set([answered.id, meeting.id, cold.id, ...moreAnswered, otherLead.id]));
+  assert.deepEqual(new Set(assignmentUnion.body.data.map(item => item.id)), new Set([answered.id, meeting.id, cold.id, ...moreAnswered, otherLead.id, customLead.id, metaLead.id]));
 });
 
 test('relational API uses repeated filters before scoped counts and pagination', async t => {
@@ -125,13 +141,15 @@ test('relational API uses repeated filters before scoped counts and pagination',
   const [team] = await sql.query("INSERT INTO crm.teams(workspace_id,legacy_id,name) VALUES($1,'team','Sales') RETURNING id", [ws.id]);
   const [website] = await sql.query("INSERT INTO crm.lead_sources(workspace_id,name,slug) VALUES($1,'Website','website') RETURNING id", [ws.id]);
   const [manual] = await sql.query("INSERT INTO crm.lead_sources(workspace_id,name,slug) VALUES($1,'Manual Entry','manual-entry') RETURNING id", [ws.id]);
+  const [custom] = await sql.query("INSERT INTO crm.lead_sources(workspace_id,name,slug) VALUES($1,'Partner Portal','partner-portal') RETURNING id", [ws.id]);
+  const [metaSource] = await sql.query("INSERT INTO crm.lead_sources(workspace_id,name,slug) VALUES($1,'meta_lead_ads','meta-lead-ads') RETURNING id", [ws.id]);
   const makeUser = async name => (await sql.query("INSERT INTO crm.users(workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES($1,$2,$3,$2,'test','sales_agent',$4) RETURNING id", [ws.id, name, `${name}@example.test`, team.id]))[0];
   const owner = await makeUser('owner');
   const other = await makeUser('other');
   async function makeLead(index, type, subtype, temperature, user = owner, workspace = ws.id) {
     const legacyId = `checkbox-qa-${index}`;
     const [lead] = await sql.query("INSERT INTO crm.leads(workspace_id,legacy_id,full_name,phone,assigned_agent_id,assigned_team_id,city,lead_temperature,metadata,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,'2025-01-02T00:00:00Z') RETURNING id", [workspace, legacyId, `Checkbox Filter QA ${index}`, `+92309542${String(index).padStart(4, '0')}`, workspace === ws.id ? user.id : null, workspace === ws.id ? team.id : null, index === 1 ? 'Islamabad' : 'Lahore', temperature, JSON.stringify({ tags: index === 1 ? ['Qualified'] : index === 2 || index === 6 ? ['Cold'] : [] })]);
-    if (workspace === ws.id) await sql.query('UPDATE crm.leads SET source_id=$2 WHERE id=$1', [lead.id, index === 1 ? website.id : manual.id]);
+    if (workspace === ws.id) await sql.query('UPDATE crm.leads SET source_id=$2 WHERE id=$1', [lead.id, index === 1 ? website.id : index === 6 ? custom.id : manual.id]);
     await sql.query("INSERT INTO crm.lead_activities(lead_id,actor_user_id,activity_type,description,metadata,created_at) VALUES($1,$2,$3,'QA activity',$4::jsonb,'2025-01-02T09:00:00Z')", [lead.id, owner.id, type, JSON.stringify({ task_subtype: subtype })]);
     return { id: legacyId, dbId: lead.id };
   }
@@ -156,6 +174,18 @@ test('relational API uses repeated filters before scoped counts and pagination',
   await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id, newCount: 12 });
   const scopedFacet = await get(`/api/leads/my?${filters}&page=1&pageSize=10`);
   assert.deepEqual(scopedFacet.meta.filters.statuses, ['New'], 'another agent status is not exposed');
+  const emptyOwner = await makeUser('no-leads');
+  assert.ok(emptyOwner.id);
+  const noLeads = await send('/api/leads/my?page=1&pageSize=10', { ...actor, id: 'no-leads' });
+  assert.deepEqual(noLeads.body.meta.filters.sources, []);
+  await sql.query('UPDATE crm.leads SET source_id=$2 WHERE id=$1', [cold.dbId, custom.id]);
+  const ownCustom = await get(`/api/leads/my?${filters}&source=Partner+Portal&page=1&pageSize=10`);
+  assert.ok(ownCustom.meta.filters.sources.includes('Partner Portal'));
+  assert.deepEqual(ownCustom.data.map(row => row.id), [cold.id]);
+  await sql.query('UPDATE crm.leads SET source_id=$2 WHERE id=$1', [meeting.dbId, metaSource.id]);
+  const ownMeta = await get(`/api/leads/my?${filters}&source=meta_lead_ads&page=1&pageSize=10`);
+  assert.ok(ownMeta.meta.filters.sources.includes('meta_lead_ads'));
+  assert.deepEqual(ownMeta.data.map(row => row.id), [meeting.id]);
   const [legacyStatus] = await sql.query("INSERT INTO crm.lead_statuses(workspace_id,name,slug,is_active) VALUES($1,'Closed Lost','closed-lost',false) RETURNING id", [ws.id]);
   await sql.query('UPDATE crm.leads SET status_id=$2 WHERE id=$1', [cold.dbId, legacyStatus.id]);
   await sql.query("UPDATE crm.leads SET metadata=$2::jsonb WHERE id=$1", [cold.dbId, JSON.stringify({ tags: ['Active', 'New', 'closed_lost', 'Follow-up Needed'] })]);

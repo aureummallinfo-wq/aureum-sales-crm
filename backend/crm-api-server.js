@@ -16,7 +16,7 @@ const { followUpDateBucket } = require('./followup-date-buckets');
 const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-search');
 const { leadOriginRecord } = require('./lead-origin');
 const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-filter');
-const { readLeadListFilters } = require('./lead-list-filters');
+const { readLeadListFilters, leadSourceOptions } = require('./lead-list-filters');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, matchesLeadCity } = require('./lead-city-filter');
 const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
@@ -573,6 +573,7 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
   meta.filters = {
     cities: leadCityOptions(scoped.map(lead => lead.city)),
     statuses: statusTags.values.filter(status => scopeStatuses.has(status)),
+    sources: leadSourceOptions(scoped.map(lead => lead.lead_source)),
     clientTypes: ['local', 'international', 'unknown']
   };
   data = data.slice(paging.offset, paging.offset + paging.pageSize);

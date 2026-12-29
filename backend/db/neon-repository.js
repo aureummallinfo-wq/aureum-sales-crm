@@ -19,6 +19,7 @@ const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempo
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
 const { sqlLeadStatusTag } = require('../lead-status-tag-filter');
+const { leadSourceOptions } = require('../lead-list-filters');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, sqlLeadCityMatch } = require('../lead-city-filter');
 const { createKpiReportRepository } = require('./kpi-report-repository');
 const { normalizeFollowUpSearch, followUpPhoneVariants, followUpSearchSql } = require('../followup-search');
@@ -1316,13 +1317,14 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         if (tag) meta.statusTagCounts[tag] = Number(row.count || 0);
       }
       // Scope facets are independent of the selected filters and pagination.
-      // Aggregate both dimensions in one pass over the authorized lead scope.
+      // Aggregate these dimensions in one pass over the authorized lead scope.
       const facetRows = await sql.query(`SELECT array_agg(DISTINCT NULLIF(BTRIM(coalesce(nullif(l.city,''),l.metadata->>'city')),'')) AS cities,
-        array_agg(DISTINCT ls.name) AS statuses FROM crm.leads l
+        array_agg(DISTINCT ls.name) AS statuses, array_agg(DISTINCT src.name) AS sources FROM crm.leads l
         LEFT JOIN crm.lead_statuses ls ON ls.id=l.status_id
+        LEFT JOIN crm.lead_sources src ON src.id=l.source_id
         WHERE ${scoped.conditions.join(' AND ')}`, scoped.params);
       const scopeStatuses = new Set((facetRows[0]?.statuses || []).map(value => statusTags.normalize(value)));
-      meta.filters = { cities: leadCityOptions(facetRows[0]?.cities || []), statuses: statusTags.values.filter(value => scopeStatuses.has(value)), clientTypes: ['local', 'international', 'unknown'] };
+      meta.filters = { cities: leadCityOptions(facetRows[0]?.cities || []), statuses: statusTags.values.filter(value => scopeStatuses.has(value)), sources: leadSourceOptions(facetRows[0]?.sources || []), clientTypes: ['local', 'international', 'unknown'] };
       const limit = params.length + 1; const offset = params.length + 2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
       const rows = await sql.query(`${leadSelect} WHERE ${where} ORDER BY ${leadOrder} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params, pagination.pageSize, pagination.offset]);
