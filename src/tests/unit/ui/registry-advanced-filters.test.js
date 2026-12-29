@@ -243,6 +243,29 @@ test('Lead Source consolidates all origins, reveals scoped society options only 
   }
 });
 
+test('both registered society choices stay selectable when the selected society has no CRM leads', async () => {
+  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('leads', role);
+    const catalog = a.state.leads.meta.filters.societySources;
+    a.respondWith(async endpoint => {
+      const params = new URLSearchParams(endpoint.split('?')[1]);
+      assert.ok(params.has('origin'));
+      return { data: [], meta: { page: 1, pageSize: 25, total: 0, filters: { societySources: catalog } } };
+    });
+    a.toggle();
+    a.check('origin', 'lead_bank');
+    await flush();
+    const societyChoices = () => [...a.render().matchAll(/data-filter-key="societySource" value="([^"]+)"/g)].map(match => match[1]);
+    assert.deepEqual(societyChoices(), ['bahria_town_lahore', 'sui_gas_housing_society']);
+    a.check('societySource', 'bahria_town_lahore');
+    await flush();
+    assert.deepEqual(a.query().getAll('societySource'), ['bahria_town_lahore']);
+    assert.deepEqual(societyChoices(), ['bahria_town_lahore', 'sui_gas_housing_society']);
+    assert.match(a.render(), /0 matching leads/);
+    assert.doesNotMatch(a.render(), /Server selected match/);
+  }
+});
+
 test('Leads summary, quick controls and tag strip share server-backed filter state', async () => {
   const a = app('leads');
   Object.assign(a.state.leads.meta, { total: 75, newCount: 12, assignedCount: 41, statusTagCounts: { New: 8, Contacted: 4 } });
@@ -278,9 +301,9 @@ test('Leads summary, quick controls and tag strip share server-backed filter sta
   delete a.state.leads.meta.assignedCount;
   delete a.state.leads.meta.statusTagCounts;
   html = a.render();
-  assert.match(html, /New leads<\/div><div class="kpi-value">—<\/div>/);
-  assert.match(html, /Assigned leads<\/div><div class="kpi-value">—<\/div>/);
-  assert.match(html, /data-leads-status-facet="New" aria-pressed="false">New <span>—<\/span>/);
+  assert.match(html, /New leads<\/div><div class="kpi-value">-<\/div>/);
+  assert.match(html, /Assigned leads<\/div><div class="kpi-value">-<\/div>/);
+  assert.match(html, /data-leads-status-facet="New" aria-pressed="false">New <span>-<\/span>/);
   const agent = app('leads', 'SALES_AGENT');
   assert.doesNotMatch(agent.render(), /data-leads-quick-assignment/);
   assert.match(agent.render(), /data-leads-quick-temperature/);
