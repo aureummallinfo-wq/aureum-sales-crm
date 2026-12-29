@@ -16,7 +16,7 @@ async function fixture(t) {
   t.after(() => db.close());
   const migration = name => fs.readFileSync(path.join(__dirname, '../../../db/migrations', name), 'utf8')
     .replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;', '');
-  for (const name of ['002_production_crm_schema.sql', '003_workspace_settings.sql',
+  for (const name of ['002_production_crm_schema.sql', '003_workspace_settings.sql', '005_tasks.sql',
     '012_opportunity_closure.sql', '014_edit_saved_notes.sql',
     '016_closed_won_followup_lifecycle.sql', '036_lead_reassignment_acknowledgement.sql',
     '037_meta_assignment_needs_action.sql', '040_merge_closed_lost_into_not_interested.sql',
@@ -113,14 +113,14 @@ test('relational first Call records one attempt and future task, then replays wi
   assert.ok(stored.customer_id, 'a previously untagged lead acquires its customer relationship atomically');
   const [counts] = await sql.query(`SELECT
     (SELECT count(*)::integer FROM crm.follow_up_activities WHERE follow_up_id=$1) AS follow_up_activities,
-    (SELECT count(*)::integer FROM crm.lead_activities WHERE lead_id=$2) AS lead_activities,
-    (SELECT count(*)::integer FROM crm.customer_activities WHERE customer_id=$3) AS customer_activities,
+    (SELECT count(*)::integer FROM crm.lead_activities WHERE lead_id=$2 AND activity_type='Call') AS lead_activities,
+    (SELECT count(*)::integer FROM crm.customer_activities WHERE customer_id=$3 AND activity_type='Call') AS customer_activities,
     (SELECT count(*)::integer FROM crm.follow_up_command_receipts WHERE follow_up_id=$1) AS receipts,
     (SELECT count(*)::integer FROM crm.outbox_events WHERE aggregate_id=$1 AND event_type='follow_up_task_centre_created') AS outbox`,
   [stored.id, lead.id, stored.customer_id]);
   assert.deepEqual(counts, { follow_up_activities: 1, lead_activities: 1, customer_activities: 1, receipts: 1, outbox: 1 });
   const after = await repository.getLead(workspaceId, 'new-prospect');
-  assert.equal(after.status, 'New', 'an unanswered call is an attempt, not successful contact');
+  assert.equal(after.status, 'Contacted', 'a saved task removes New even when the call is unanswered');
   assert.equal(after.last_contacted_at, null);
   assert.equal(after.lead_temperature, 'hot');
   assert.equal((await sql.query('SELECT id FROM crm.lead_temperature_history WHERE lead_id=$1', [lead.id])).length, 1);
@@ -145,7 +145,7 @@ test('relational first Call records one attempt and future task, then replays wi
   const clientLeadIds = async (recentTaskType, recentTaskSubtype, temperature) => (await repository.listCustomers({
     workspaceId, user: actor, recentTaskType, recentTaskSubtype, temperature
   })).map(row => row.lead_id);
-  const [firstActivity] = await sql.query('SELECT activity_type,metadata FROM crm.lead_activities WHERE lead_id=$1', [lead.id]);
+  const [firstActivity] = await sql.query("SELECT activity_type,metadata FROM crm.lead_activities WHERE lead_id=$1 AND activity_type='Call'", [lead.id]);
   assert.equal(firstActivity.activity_type, 'Call');
   assert.equal(firstActivity.metadata.task_subtype, 'Not answered');
   assert.deepEqual(await filteredIds('Call', 'Not answered'), ['new-prospect']);
@@ -204,6 +204,174 @@ test('relational first terminal decision is history only, idempotent, and leaves
   assert.equal(replay.body.meta.idempotentReplay, true);
   assert.equal((await sql.query('SELECT id FROM crm.follow_ups WHERE lead_id=$1', [lead.id])).length, 1);
   assert.equal((await sql.query('SELECT id FROM crm.follow_up_activities WHERE follow_up_id=$1', [history.id])).length, activities.length);
+});
+
+test('Meta and Lead Bank first tasks remove New and preserve source and actual contact results', { timeout: 60_000 }, async t => {
+  const { sql, repository, workspaceId, createLead, request } = await fixture(t);
+  const sources = [
+    { external: 'meta', origin: 'meta', label: 'Meta Lead Ads', channel: 'Facebook', assignment: 'meta_intake' },
+    { external: 'lead-bank', origin: 'lead_bank', label: 'Lead Bank', channel: 'Lead Bank', assignment: 'lead_bank_admin_assignment' }
+  ];
+  const cases = [
+    { key: 'busy', recent: { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy' }, contact: false },
+    { key: 'no-answer', recent: { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'No answer' }, contact: false },
+    { key: 'message', recent: { task_type: 'Message', task_subtype: 'SMS', task_channel: 'SMS', task_outcome: 'Sent' }, contact: false },
+    { key: 'meeting-attempt', recent: { task_type: 'Meeting', task_action: 'Meeting', task_subtype: 'Company', task_outcome: 'Attempt' }, contact: false },
+    { key: 'connected', recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected' }, contact: true },
+    { key: 'not-interested', recent: { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Not Interested' }, terminal: 'Not Interested' },
+    { key: 'won', recent: { task_type: 'Closed Won', task_outcome: 'Won' }, terminal: 'Closed Won', contact: false }
+  ];
+  for (const source of sources) {
+    const [channel] = await sql.query('INSERT INTO crm.lead_sources(workspace_id,name,slug) VALUES($1,$2,$3) RETURNING id',
+      [workspaceId, source.channel, source.external]);
+    for (const scenario of cases) await t.test(`${source.label}: ${scenario.key}`, async () => {
+      const id = `${source.external}-${scenario.key}`;
+      const lead = await createLead(id);
+      const provenance = { tags: ['New', source.label, 'Bahria Town'], import_reference: `source-${id}` };
+      await sql.query('UPDATE crm.leads SET source_id=$2,external_source=$3,external_lead_id=$4,metadata=$5::jsonb WHERE id=$1',
+        [lead.id, channel.id, source.external, `external-${id}`, JSON.stringify(provenance)]);
+      await sql.query(`INSERT INTO crm.lead_assignment_history(lead_id,to_agent_id,requires_action,assignment_source)
+        SELECT id,assigned_agent_id,true,$2 FROM crm.leads WHERE id=$1`, [lead.id, source.assignment]);
+      const before = await repository.getLead(workspaceId, id);
+      assert.equal(before.status, 'New');
+      assert.equal(before.needs_action, true);
+      assert.equal(before.lead_origin, source.origin);
+      const payload = { recent: { ...scenario.recent, notes: `Recorded ${scenario.key}.` }, next: scenario.terminal ? null : NEXT };
+      const route = `/api/leads/${id}/task-centre`;
+      if (scenario.key === 'busy') {
+        const invalid = await request(route, { ...payload, next: { ...NEXT, due_date: '2000-01-01' } }, `invalid-${id}`);
+        assert.equal(invalid.status, 422);
+        const unchanged = await repository.getLead(workspaceId, id);
+        assert.equal(unchanged.status, 'New');
+        assert.equal(unchanged.needs_action, true);
+        assert.equal(unchanged.first_action_at, null);
+        assert.deepEqual(unchanged.tags, before.tags);
+      }
+      const saved = await request(route, payload, `save-${id}`);
+      assert.equal(saved.status, scenario.terminal ? 200 : 201, JSON.stringify(saved.body));
+      const after = await repository.getLead(workspaceId, id);
+      assert.equal(after.status, scenario.terminal || 'Contacted');
+      assert.equal(after.needs_action, false);
+      assert.ok(after.first_action_at);
+      assert.equal(after.tags.includes('New'), false);
+      assert.ok(after.tags.includes(source.label));
+      assert.ok(after.tags.includes('Bahria Town'));
+      assert.equal(after.external_source, before.external_source);
+      assert.equal(after.external_lead_id, before.external_lead_id);
+      assert.equal(after.lead_origin, before.lead_origin);
+      assert.equal(after.lead_source, before.lead_source);
+      assert.equal(after.import_reference, provenance.import_reference);
+      if (scenario.contact === false) assert.equal(after.last_contacted_at, null);
+      if (scenario.contact === true) assert.ok(after.last_contacted_at);
+      const [customer] = await sql.query('SELECT customer_status,metadata FROM crm.customers WHERE lead_id=$1', [lead.id]);
+      assert.equal(customer.customer_status, after.status);
+      assert.deepEqual(customer.metadata.tags, after.tags);
+      const [activity] = await sql.query('SELECT metadata FROM crm.lead_activities WHERE lead_id=$1 AND activity_type=$2', [lead.id, scenario.recent.task_type]);
+      assert.equal(activity.metadata.task_outcome, scenario.recent.task_outcome);
+      const replay = await request(route, payload, `save-${id}`);
+      assert.equal(replay.body.meta.idempotentReplay, true);
+      const replayed = await repository.getLead(workspaceId, id);
+      assert.equal(new Date(replayed.first_action_at).getTime(), new Date(after.first_action_at).getTime());
+      assert.deepEqual(replayed.tags, after.tags);
+      const [counts] = await sql.query('SELECT count(*)::integer AS tasks FROM crm.lead_activities WHERE lead_id=$1 AND activity_type=$2', [lead.id, scenario.recent.task_type]);
+      assert.equal(counts.tasks, 1);
+    });
+  }
+});
+
+test('a failed first-task transaction keeps the New status, tag and assignment marker', { timeout: 60_000 }, async t => {
+  const { sql, repository, workspaceId, actor, createLead } = await fixture(t);
+  const lead = await createLead('failed-first-task');
+  await sql.query(`UPDATE crm.leads SET metadata='{"tags":["New","Lead Bank"]}'::jsonb WHERE id=$1`, [lead.id]);
+  await sql.query(`INSERT INTO crm.lead_assignment_history(lead_id,to_agent_id,requires_action,assignment_source)
+    SELECT id,assigned_agent_id,true,'lead_bank_self_claim' FROM crm.leads WHERE id=$1`, [lead.id]);
+  const connect = sql.pool.connect;
+  sql.pool.connect = async () => {
+    const client = await connect();
+    const query = client.query;
+    client.query = async (text, params) => {
+      if (text.includes('INSERT INTO crm.outbox_events') && params?.includes('follow_up_task_centre_created')) {
+        throw new Error('Simulated task event write failure');
+      }
+      return query(text, params);
+    };
+    return client;
+  };
+  await assert.rejects(repository.saveFirstTaskCentre(workspaceId, 'lead', 'failed-first-task', actor, {
+    recent: { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy', notes: 'Line busy.' }, next: NEXT
+  }, { idempotencyKey: 'failed-first-task' }), /Simulated task event write failure/);
+  const after = await repository.getLead(workspaceId, 'failed-first-task');
+  assert.equal(after.status, 'New');
+  assert.deepEqual(after.tags, ['New', 'Lead Bank']);
+  assert.equal(after.needs_action, true);
+  assert.equal(after.first_action_at, null);
+  assert.equal((await sql.query('SELECT id FROM crm.follow_ups WHERE lead_id=$1', [lead.id])).length, 0);
+  assert.equal((await sql.query('SELECT id FROM crm.lead_activities WHERE lead_id=$1', [lead.id])).length, 0);
+});
+
+test('other saved task and follow-up entry points also remove New without recording successful contact', { timeout: 60_000 }, async t => {
+  const { sql, repository, workspaceId, actor, createLead } = await fixture(t);
+  for (const entry of ['activity', 'follow-up', 'follow-up-note', 'lead-task', 'customer-task', 'follow-up-task']) {
+    const lead = await createLead(entry);
+    await sql.query(`UPDATE crm.leads SET external_source='lead-bank',metadata='{"tags":["New","Lead Bank"]}'::jsonb WHERE id=$1`, [lead.id]);
+    await sql.query(`INSERT INTO crm.lead_assignment_history(lead_id,to_agent_id,requires_action,assignment_source)
+      SELECT id,assigned_agent_id,true,'lead_bank_admin_assignment' FROM crm.leads WHERE id=$1`, [lead.id]);
+    if (['customer-task','follow-up-task','follow-up-note'].includes(entry)) {
+      await sql.query(`INSERT INTO crm.customers(workspace_id,legacy_id,lead_id,full_name,assigned_agent_id,assigned_team_id,customer_status,metadata)
+        SELECT workspace_id,$2,id,full_name,assigned_agent_id,assigned_team_id,'New',metadata FROM crm.leads WHERE id=$1`, [lead.id, `customer-${entry}`]);
+    }
+    if (['follow-up-task','follow-up-note'].includes(entry)) {
+      await sql.query(`INSERT INTO crm.follow_ups(workspace_id,legacy_id,lead_id,customer_id,assigned_agent_id,assigned_team_id,follow_up_type,due_at)
+        SELECT l.workspace_id,$2,l.id,c.id,l.assigned_agent_id,l.assigned_team_id,'Call',now()+interval '1 day'
+        FROM crm.leads l JOIN crm.customers c ON c.lead_id=l.id WHERE l.id=$1`, [lead.id, `followup-${entry}`]);
+    }
+    if (entry === 'activity') await repository.addLeadActivity(workspaceId, entry, actor, 'Call', 'Line was busy.', { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy' });
+    else if (entry === 'follow-up') {
+      const response = await repository.createFollowUp(workspaceId, actor, { lead_id: entry, follow_up_type: 'Call', due_date: NEXT.due_date, due_time: NEXT.due_time, notes: 'Call the lead.' });
+      assert.equal(response.lead_status, 'Contacted');
+      assert.equal(response.followup_tags.includes('New'), false);
+    }
+    else if (entry === 'follow-up-note') await repository.addFollowUpNote(workspaceId, `followup-${entry}`, actor, 'Line was busy.', { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy', next_followup_days: 'none' });
+    else {
+      const relation = entry === 'lead-task' ? { lead_id: entry }
+        : entry === 'customer-task' ? { customer_id: `customer-${entry}` } : { follow_up_id: `followup-${entry}` };
+      assert.ok(await repository.createTask(workspaceId, actor, { title: 'Follow up with this lead', ...relation }));
+    }
+    const after = await repository.getLead(workspaceId, entry);
+    assert.equal(after.status, 'Contacted', entry);
+    assert.deepEqual(after.tags, ['Lead Bank', 'Contacted'], entry);
+    assert.equal(after.needs_action, false, entry);
+    assert.equal(after.external_source, 'lead-bank', entry);
+    assert.equal(after.last_contacted_at, null, entry);
+  }
+});
+
+test('an authorized manager task clears New while reassignment acknowledgement remains owner-only', { timeout: 60_000 }, async t => {
+  const { sql, repository, workspaceId, createLead, request } = await fixture(t);
+  await sql.query(`INSERT INTO crm.users(workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id)
+    SELECT $1,'manager','manager@example.test','Manager','test','sales_manager',id FROM crm.teams WHERE legacy_id='team'`, [workspaceId]);
+  const manager = { id: 'manager', role: 'sales_manager', team_id: 'team', full_name: 'Manager', screen_access: ['leads','follow-ups','customers'] };
+  for (const entry of ['initial', 'activity']) {
+    const id = `manager-${entry}`;
+    const lead = await createLead(id);
+    await sql.query(`UPDATE crm.leads SET metadata='{"tags":["New","Meta Lead Ads"]}'::jsonb WHERE id=$1`, [lead.id]);
+    await sql.query(`INSERT INTO crm.lead_assignment_history(lead_id,to_agent_id,requires_action,assignment_source,event_type)
+      SELECT id,assigned_agent_id,true,'meta_intake','reassigned' FROM crm.leads WHERE id=$1`, [lead.id]);
+    if (entry === 'initial') {
+      const result = await request(`/api/leads/${id}/task-centre`, {
+        recent: { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy', notes: 'Manager attempted the call.' }, next: NEXT
+      }, id, manager);
+      assert.equal(result.status, 201, JSON.stringify(result.body));
+    } else await repository.addLeadActivity(workspaceId, id, manager, 'Call', 'Manager attempted the call.', { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy' });
+    const after = await repository.getLead(workspaceId, id);
+    assert.equal(after.status, 'Contacted');
+    assert.equal(after.needs_action, false);
+    assert.ok(after.first_action_at);
+    assert.equal(after.reassignment_pending, true);
+    assert.equal(after.assignment_acknowledged_at, null);
+    assert.equal(after.last_contacted_at, null);
+    assert.deepEqual(after.tags, ['Meta Lead Ads','Contacted']);
+  }
 });
 
 test('relational first customer Task Centre attaches staged evidence and rolls back invalid save', { timeout: 60_000 }, async t => {

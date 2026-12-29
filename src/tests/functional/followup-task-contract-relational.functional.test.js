@@ -351,7 +351,7 @@ test('relational follow-up paths persist canonical task data and return activity
     FROM crm.customer_status_history WHERE customer_id=(
       SELECT id FROM crm.customers WHERE workspace_id=$1 AND legacy_id='won-customer'
     ) ORDER BY created_at DESC LIMIT 1`, [workspace.id]);
-  assert.deepEqual(wonCustomerHistory, { from_status: 'Active', to_status: 'Closed Won' });
+  assert.deepEqual(wonCustomerHistory, { from_status: 'Contacted', to_status: 'Closed Won' });
   const [wonAudit] = await sql.query(`SELECT action,after_data FROM crm.audit_events
     WHERE entity_type='lead' AND entity_id=$1 AND action='opportunity_closed_won'
     ORDER BY created_at DESC LIMIT 1`, [wonLeadRow.id]);

@@ -86,7 +86,8 @@ test('terminal first Task Centre action leaves history without an active reminde
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   const created = await request('/api/leads', { method: 'POST', body: {
-    full_name: 'Terminal first task prospect', phone: '+923001231233', interested_in: 'Office'
+    full_name: 'Terminal first task prospect', phone: '+923001231233', interested_in: 'Office',
+    lead_source: 'Facebook', tags: ['New', 'Meta Lead']
   } });
   const leadId = created.body.data.id;
   const endpoint = `/api/leads/${leadId}/task-centre`;
@@ -98,6 +99,10 @@ test('terminal first Task Centre action leaves history without an active reminde
   assert.equal(first.body.meta.terminalStatus, 'Not Interested');
   const lead = await request(`/api/leads/${leadId}`);
   assert.equal(lead.body.data.status, 'Not Interested');
+  assert.ok(!lead.body.data.tags.includes('New'));
+  assert.ok(lead.body.data.tags.includes('Meta Lead'));
+  assert.equal(lead.body.data.lead_source, 'Facebook');
+  assert.equal(lead.body.data.needs_action, false);
   assert.equal(lead.body.data.lead_temperature, 'cold');
   assert.ok(lead.body.data.customer_id);
   const history = await request(`/api/leads/${leadId}/follow-ups`);
@@ -116,28 +121,146 @@ test('terminal first Task Centre action leaves history without an active reminde
   assert.equal((await request(`/api/leads/${leadId}/follow-ups`)).body.data.length, 1);
 });
 
-test('unanswered first Call clears the assignment badge while keeping the lead New', async t => {
+test('unanswered first Call removes New while preserving source labels and successful-contact facts', async t => {
+  const api = await startApiServer(t);
+  const cookie = await api.login('adan@aureum.com');
+  const admin = await api.login('waqas@aureum.com');
+  const request = (route, method = 'GET', body, key) => api.request(route, {
+    method, headers: { cookie, 'content-type': 'application/json', ...(key ? { 'idempotency-key': key } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+  const source = await api.request('/api/settings/lead-sources', {
+    method: 'POST', headers: { cookie: admin, 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Lead Bank' })
+  });
+  assert.equal(source.response.status, 201, source.text);
+  for (const [index, leadSource, sourceTag] of [[0, 'Facebook', 'Meta Lead'], [1, 'Lead Bank', 'Lead Bank']]) {
+    const created = await request('/api/leads', 'POST', {
+      full_name: `Unanswered first call ${index}`, phone: `+92300123123${7 + index}`,
+      interested_in: 'Apartment', lead_source: leadSource, tags: ['New', sourceTag]
+    });
+    assert.equal(created.response.status, 201, created.text);
+    const before = created.body.data;
+    assert.equal(before.status, 'New');
+    assert.equal(before.needs_action, true);
+    assert.ok(before.tags.includes('New'));
+    const endpoint = `/api/leads/${before.id}/task-centre`;
+    const payload = {
+      recent: { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy', notes: 'Line was busy.' },
+      next: nextTask()
+    };
+    const invalid = await request(endpoint, 'POST', { ...payload, next: nextTask('2000-01-01') }, `invalid-attempt-${index}`);
+    assert.equal(invalid.response.status, 422, invalid.text);
+    const unchanged = (await request(`/api/leads/${before.id}`)).body.data;
+    assert.equal(unchanged.status, 'New');
+    assert.equal(unchanged.needs_action, true);
+    assert.ok(unchanged.tags.includes('New'));
+    assert.equal(unchanged.first_action_at, before.first_action_at);
+
+    const key = `unanswered-first-call-${index}`;
+    const saved = await request(endpoint, 'POST', payload, key);
+    assert.equal(saved.response.status, 201, saved.text);
+    const lead = (await request(`/api/leads/${before.id}`)).body.data;
+    assert.equal(lead.status, 'Contacted');
+    assert.equal(lead.last_contacted_at, 'Not contacted');
+    assert.equal(lead.needs_action, false);
+    assert.ok(lead.first_action_at);
+    assert.ok(!lead.tags.includes('New'));
+    assert.ok(lead.tags.includes(sourceTag));
+    assert.equal(lead.lead_source, before.lead_source);
+    assert.equal(lead.lead_origin, before.lead_origin);
+    assert.equal(saved.body.data.lead_status, 'Contacted');
+    assert.equal(saved.body.data.task_subtype, 'Not answered');
+    assert.equal(saved.body.data.task_outcome, 'Busy');
+    const customer = (await request(`/api/customers/${lead.customer_id}`)).body.data;
+    assert.equal(customer.customer_status, 'Contacted');
+    assert.ok(!customer.tags.includes('New'));
+    const replay = await request(endpoint, 'POST', payload, key);
+    assert.equal(replay.response.status, 201, replay.text);
+    assert.equal(replay.body.meta.idempotentReplay, true);
+    const afterReplay = (await request(`/api/leads/${before.id}`)).body.data;
+    assert.equal(afterReplay.status, 'Contacted');
+    assert.equal(afterReplay.first_action_at, lead.first_action_at);
+    assert.equal(afterReplay.last_contacted_at, 'Not contacted');
+    assert.equal((await request(`/api/follow-ups/${saved.body.data.id}`)).body.activity.length, 1);
+  }
+});
+
+test('legacy unanswered call activity removes New only after a valid save', async t => {
+  const api = await startApiServer(t);
+  const cookie = await api.login('adan@aureum.com');
+  const request = (route, method = 'GET', body) => api.request(route, {
+    method, headers: { cookie, 'content-type': 'application/json' },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  });
+  const created = await request('/api/leads', 'POST', {
+    full_name: 'Saved unanswered call', phone: '+923001231250', interested_in: 'Office',
+    lead_source: 'Facebook', tags: ['New', 'Meta Lead']
+  });
+  assert.equal(created.response.status, 201, created.text);
+  const before = created.body.data;
+  assert.equal(before.status, 'New');
+  assert.equal(before.needs_action, true);
+  const route = `/api/leads/${before.id}/notes`;
+  const invalid = await request(route, 'POST', { note: '' });
+  assert.equal(invalid.response.status, 400, invalid.text);
+  const unchanged = (await request(`/api/leads/${before.id}`)).body.data;
+  assert.equal(unchanged.status, 'New');
+  assert.equal(unchanged.needs_action, true);
+  assert.ok(unchanged.tags.includes('New'));
+  const saved = await request(route, 'POST', {
+    note: 'Attempted the call; the line was busy.', task_type: 'Call', task_subtype: 'Not answered',
+    task_outcome: 'Busy', customer_contacted: false, next_followup_days: 'none'
+  });
+  assert.equal(saved.response.status, 201, saved.text);
+  const lead = (await request(`/api/leads/${before.id}`)).body.data;
+  assert.equal(lead.status, 'Contacted');
+  assert.equal(lead.needs_action, false);
+  assert.ok(!lead.tags.includes('New'));
+  assert.ok(lead.tags.includes('Meta Lead'));
+  assert.equal(lead.lead_source, before.lead_source);
+  assert.equal(lead.last_contacted_at, 'Not contacted');
+  const customer = (await request(`/api/customers/${lead.customer_id}`)).body.data;
+  assert.equal(customer.customer_status, 'Contacted');
+  assert.ok(!customer.tags.includes('New'));
+});
+
+test('first tasks remove stale New tags without replacing advanced or terminal statuses', async t => {
   const api = await startApiServer(t);
   const cookie = await api.login('adan@aureum.com');
   const request = (route, method = 'GET', body, key) => api.request(route, {
     method, headers: { cookie, 'content-type': 'application/json', ...(key ? { 'idempotency-key': key } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
-  const created = await request('/api/leads', 'POST', {
-    full_name: 'Unanswered first call', phone: '+923001231237', interested_in: 'Apartment'
-  });
-  assert.equal(created.response.status, 201, created.text);
-  const id = created.body.data.id;
-  const saved = await request(`/api/leads/${id}/task-centre`, 'POST', {
-    recent: { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy', notes: 'Line was busy.' },
-    next: nextTask()
-  }, 'unanswered-first-call');
-  assert.equal(saved.response.status, 201, saved.text);
-  const lead = (await request(`/api/leads/${id}`)).body.data;
-  assert.equal(lead.status, 'New');
-  assert.equal(lead.last_contacted_at, 'Not contacted');
-  assert.equal(lead.needs_action, false);
-  assert.ok(lead.first_action_at);
+  for (const [index, initialStatus, finalStatus, recent, next] of [
+    [0, 'Qualified', 'Qualified', { task_type: 'Call', task_subtype: 'Not answered', task_outcome: 'Busy', notes: 'Tried the qualified client again.' }, nextTask()],
+    [1, 'New', 'Closed Won', { task_type: 'Closed Won', task_outcome: 'Won', notes: 'Client completed the sale.' }, null]
+  ]) {
+    const created = await request('/api/leads', 'POST', {
+      full_name: `Status preservation ${index}`, phone: `+92300123124${index}`,
+      interested_in: 'Office', lead_source: 'Facebook', status: initialStatus, tags: ['New', 'Meta Lead']
+    });
+    assert.equal(created.response.status, 201, created.text);
+    const before = created.body.data;
+    const saved = await request(`/api/leads/${before.id}/task-centre`, 'POST', { recent, next }, `preserve-status-${index}`);
+    assert.equal(saved.response.status, finalStatus === 'Closed Won' ? 200 : 201, saved.text);
+    const lead = (await request(`/api/leads/${before.id}`)).body.data;
+    assert.equal(lead.status, finalStatus);
+    assert.equal(lead.needs_action, false);
+    assert.ok(!lead.tags.includes('New'));
+    assert.ok(lead.tags.includes('Meta Lead'));
+    assert.equal(lead.lead_source, before.lead_source);
+    assert.equal(lead.lead_origin, before.lead_origin);
+    const customer = (await request(`/api/customers/${lead.customer_id}`)).body.data;
+    assert.equal(customer.customer_status, finalStatus);
+    assert.ok(!customer.tags.includes('New'));
+    assert.ok(customer.tags.includes('Meta Lead'));
+    if (finalStatus === 'Closed Won') {
+      assert.equal(saved.body.meta.terminalStatus, 'Closed Won');
+      assert.equal(saved.body.data, null);
+      assert.ok((await request('/api/follow-ups/my')).body.data.every(item => item.lead_id !== before.id));
+    }
+  }
 });
 
 test('lead scoped meeting evidence stages before the first task and attaches to its history', async t => {
