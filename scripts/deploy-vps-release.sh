@@ -41,6 +41,9 @@ candidate_created=0
 cutover_armed=0
 current_stopped=0
 source_change_attempted=0
+archive_source_rollback=0
+archive_source_live_id=''
+archive_source_previous_id=''
 
 for command_name in awk cat chmod cmp curl df docker find mktemp sha256sum sort xargs; do
   command -v "$command_name" >/dev/null 2>&1 || die "Required command is unavailable: ${command_name}"
@@ -182,6 +185,14 @@ assert_image_defaults() {
   for field in Entrypoint Healthcheck Labels StopSignal User WorkingDir ExposedPorts Volumes Shell; do
     from_container="$(container_config_value "$name" "$field")"
     from_image="$(image_config_value "$image_id" "$field")"
+    # The completed source-maintenance final container intentionally has three
+    # provenance labels. Only the live app in a migration-free ordinary release
+    # may differ this way; the locked verifier binds the exact image, revision,
+    # labels and completed protected session. Candidate labels remain strict.
+    if [[ "$field" = Labels && "$name" = "$container_name" && "$name" = aureum-sales-crm && "$migration_mode" = require-current && "$source_backfill_mode" = off && "$from_container" != "$from_image" ]]; then
+      printf '%s\n%s\n' "$from_container" "$from_image" | python3 "$lock_helper" --check-source-labels "$name" "$image_id" || die 'Unverified completed source-maintenance labels on the running app.'
+      continue
+    fi
     test "$from_container" = "$from_image" || die "Unsupported runtime override in Config.${field}; deployment cannot reproduce it safely."
   done
 }
@@ -285,10 +296,20 @@ preflight_disk_space 'before the image build'
 docker inspect "$container_name" >/dev/null 2>&1 || die "Existing container not found: ${container_name}"
 test "$(docker inspect -f '{{.State.Running}}' "$container_name")" = true || die 'Existing CRM container must be running before deployment.'
 ! docker inspect "$candidate_name" >/dev/null 2>&1 || die "Candidate container already exists: ${candidate_name}"
-# Source staging may archive a *verified stopped* previous image by exact ID
-# under this same lock. It never deletes it. Normal deploys retain the original
-# rollback-slot refusal until an operator separately reviews that container.
-if [[ "$source_backfill_mode" != apply ]]; then require_free_rollback_slot; fi
+# Normal deploys continue to refuse any occupied rollback slot except the
+# proven stopped predecessor of the active completed source-tag maintenance.
+# This early exception is read-only; preflight never renames a container.
+# Source staging retains its independently reviewed archive path.
+if [[ "$source_backfill_mode" != apply ]]; then
+  if [[ "$source_backfill_mode" = off && "$migration_mode" = require-current && "$container_name" = aureum-sales-crm ]] && docker inspect "$backup_name" >/dev/null 2>&1; then
+    archive_source_live_id="$(docker inspect -f '{{.Id}}' "$container_name")"
+    archive_source_previous_id="$(docker inspect -f '{{.Id}}' "$backup_name")"
+    python3 "$release_dir/scripts/archive-completed-source-rollback.py" --check "$release_sha" "$archive_source_live_id" "$archive_source_previous_id" || die 'Occupied rollback slot is not the verified completed-source predecessor; preserve it for manual review.'
+    archive_source_rollback=1
+  else
+    require_free_rollback_slot
+  fi
+fi
 current_image_id="$(docker inspect -f '{{.Image}}' "$container_name")"
 docker image inspect "$current_image_id" >/dev/null 2>&1 || die 'Existing container image is unavailable for configuration verification.'
 write_runtime_env_files
@@ -457,6 +478,13 @@ case "$migration_mode" in
 esac
 run_gate --require-current || die 'Schema verification failed; the candidate was not promoted.'
 
+# Candidate parity, both read-only schema gates and all preflight checks passed.
+# Rename only the exact verified stopped predecessor, by full ID, immediately
+# before cutover; retain its image/container and private intent/evidence.
+if (( archive_source_rollback == 1 )); then
+  python3 "$release_dir/scripts/archive-completed-source-rollback.py" --archive "$release_sha" "$archive_source_live_id" "$archive_source_previous_id" || die 'Could not safely preserve completed-source predecessor; live CRM was not stopped.'
+fi
+if [[ "$migration_mode" = require-current ]]; then require_free_rollback_slot; fi
 stop_current_for_change
 docker rename "$container_name" "$backup_name"
 docker rename "$candidate_name" "$container_name"
