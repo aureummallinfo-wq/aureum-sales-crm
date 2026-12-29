@@ -40,13 +40,22 @@ test('Sales Manager can request source allocation, while API denies other roles 
 test('Sales Manager sees allocation and scoped counts without import or publication controls',async()=>{
   const source=fs.readFileSync(path.resolve(__dirname,'../../../frontend/features/lead-bank/lead-bank-module.js'),'utf8');
   const state={role:'SALES_MANAGER',screen:'lead-bank'}; const endpoints=[];
-  const summary={scope:'team_and_bank',tags:[{display_name:'Sui Gas Housing Society',total:3,claimed:1,assigned:1,owner_issues:0,available:1,under_review:1}],coverage:{eligible:3,unclassified:0}};
+  const summary={scope:'team_and_bank',tags:[{display_name:'Sui Gas Housing Society',total:9,claimed:1,assigned:1,owner_issues:0,available:1,under_review:7}],coverage:{eligible:9,unclassified:0}};
   const context={state,window:{},sessionStorage:{getItem:()=>null,removeItem(){},setItem(){}},document:{addEventListener(){}},pageHeader:()=>'',render(){},URLSearchParams,
     apiFetch:async url=>{endpoints.push(url);if(url==='/api/agents')return {data:[{id:'agent-a',role:'sales_agent',status:'active',teamId:'team-a',name:'Agent A'}]};if(url.endsWith('/summary'))return {data:summary};throw new Error(`unexpected ${url}`);}};
   vm.runInNewContext(source,context);await context.window.loadLeadBank();const html=context.window.renderLeadBank();
   assert.match(html,/data-lead-bank-assign-count/);assert.match(html,/Lead source/);assert.match(html,/Agent A/);assert.match(html,/Visible total/);assert.match(html,/workspace-wide/);
+  const assertSourceTable=(markup,totalLabel)=>{
+    const table=markup.match(/<div class="lead-bank-source-table-wrap">(<table>[\s\S]*?<\/table>)<\/div>/)?.[1] || '';
+    assert.deepEqual([...table.matchAll(/<th scope="col">([^<]*)<\/th>/g)].map(m=>m[1]),['Source tag',totalLabel,'Claimed','Assigned now','Owner issues','Available']);
+    assert.deepEqual([...table.matchAll(/<td>([^<]*)<\/td>/g)].map(m=>m[1]),['9','1','1','0','1']);
+    assert.match(markup,/Totals include under-review records, which cannot be assigned\./);
+    assert.equal(state.leadBank.sourceSummary.tags[0].under_review,7);
+  };
+  assertSourceTable(html,'Visible total');
   assert.doesNotMatch(html,/data-lead-bank-import-source|data-lead-bank-file|data-lead-bank-preview|Import batches/);
   assert.ok(endpoints.includes('/api/agents'));assert.ok(endpoints.includes('/api/lead-bank/source-tags/summary'));assert.ok(!endpoints.includes('/api/lead-bank/import-batches'));
+  state.role='SUPER_ADMIN';summary.scope='workspace';assertSourceTable(context.window.renderLeadBank(),'Total');
   state.role='SALES_AGENT';assert.doesNotMatch(context.window.renderLeadBank(),/data-lead-bank-assign-count|Society source counts/);
 });
 
