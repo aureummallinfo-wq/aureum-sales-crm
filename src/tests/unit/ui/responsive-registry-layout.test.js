@@ -54,7 +54,7 @@ test('every stacked registry record keeps a visible label for every source field
   ].forEach(label => assert.ok(leads.includes(`data-label="${label}"`), `missing Lead label: ${label}`));
 
   [
-    'Name', 'Number', 'Recent Task', 'Last Activity Date', 'Status', 'Last Activity',
+    'Name', 'Number', 'Recent Task', 'Last Activity Date', 'Schedule Status', 'Last Activity',
     'Assigned Agent', 'Add New Task'
   ].forEach(label => assert.ok(followups.includes(`data-label="${label}"`), `missing Follow-up label: ${label}`));
 

@@ -5,6 +5,17 @@ const NEXT_TYPES = Object.freeze(['Call', 'Meeting', 'Message']);
 const TERMINAL_NEXT = ['not interested', 'not interested client', 'closed lost', 'closed won', 'won'];
 const normalized = value => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const filterType = (value, allowed) => allowed.includes(canonicalTaskType(value)) ? canonicalTaskType(value) : '';
+const WORKFLOW_STATUS_LABELS = Object.freeze({
+  arrange_meeting: 'Arrange Meeting',
+  meet_client: 'Meet Client',
+  follow_up: 'Follow-up'
+});
+const WORKFLOW_STATUS_ALIASES = Object.freeze({
+  arrange_meeting: Object.freeze(['arrange meeting', 'meeting scheduled', 'booking follow-up']),
+  meet_client: Object.freeze(['meet client', 'client meeting', 'site visit', 'site visit reminder', 'outdoor visit', 'company/site visit']),
+  follow_up: Object.freeze(['followup', 'follow up', 'follow-up', 'follow-ups', 'general follow-up', 'general follow up', 'payment plan follow-up'])
+});
+const TERMINAL_WORKFLOW = Object.freeze([...TERMINAL_NEXT, 'closed lost / not interested client']);
 
 // The dependent registry filter is the Recent Task Centre choice, not its
 // free-text remarks, result, temperature or next scheduled reminder.
@@ -89,6 +100,15 @@ function readTaskTypeFilters(params) {
   return result;
 }
 
+function readWorkflowStatusFilter(params) {
+  const raw = params.get('workflowStatus') || '';
+  const workflowStatus = normalized(raw);
+  if (raw && !Object.prototype.hasOwnProperty.call(WORKFLOW_STATUS_LABELS, workflowStatus)) {
+    throw new Error('Choose a valid follow-up workflow status.');
+  }
+  return workflowStatus;
+}
+
 // Scheduled/updated reminder metadata can contain task_type, so it cannot
 // establish that a recent task actually occurred. Use recorded task events.
 function recentRecordedType(activities = []) {
@@ -105,6 +125,24 @@ function nextPendingType(item = {}) {
     [item.next_task_subtype, item.next_task_outcome, metadata.next_task_subtype, metadata.next_task_outcome]
       .some(value => TERMINAL_NEXT.includes(normalized(value)))) return '';
   return filterType(item.next_task_type || metadata.next_task_type || item.follow_up_type, NEXT_TYPES);
+}
+
+// The status describes the current pending meeting workflow only, never the
+// recorded activity or the generic task_action (which may be Arrange Meeting
+// for all three next meeting choices). Explicit pending subtype wins; known
+// legacy reminder aliases are used only when the pending subtype is absent.
+function workflowStatusForFollowUp(item = {}) {
+  const metadata = item.metadata || {};
+  if ([item.cancelled_by_closure, metadata.cancelled_by_closure].some(value => normalized(value) === 'true') || item.completed_at ||
+    ['completed', 'cancelled'].includes(normalized(item.lifecycle_status || item.status)) ||
+    [item.next_task_subtype, item.next_task_outcome, metadata.next_task_subtype, metadata.next_task_outcome]
+      .some(value => TERMINAL_WORKFLOW.includes(normalized(value)))) return '';
+  const type = normalized(item.next_task_type) || normalized(metadata.next_task_type) || normalized(item.follow_up_type);
+  if (filterType(type, NEXT_TYPES) !== 'Meeting' && !subtypeFromAliases(WORKFLOW_STATUS_ALIASES, type)) return '';
+  const subtype = normalized(item.next_task_subtype) || normalized(metadata.next_task_subtype);
+  if (subtype) return subtypeFromAliases(WORKFLOW_STATUS_ALIASES, subtype);
+  return subtypeFromAliases(WORKFLOW_STATUS_ALIASES, type)
+    || subtypeFromAliases(WORKFLOW_STATUS_ALIASES, item.follow_up_type);
 }
 
 function legacyTaskGroups(item = {}) {
@@ -174,8 +212,25 @@ function sqlNextType(alias) {
     OR ${sqlNormalized(`${alias}.metadata->>'next_task_outcome'`)} IN (${terminal})
     THEN NULL ELSE ${sqlType(`coalesce(nullif(${alias}.metadata->>'next_task_type',''),${alias}.follow_up_type)`, NEXT_TYPES)} END`;
 }
+function sqlWorkflowStatus(alias) {
+  const terminal = TERMINAL_WORKFLOW.map(sqlLiteral).join(',');
+  const nextSubtype = sqlNormalized(`${alias}.metadata->>'next_task_subtype'`);
+  const nextType = `coalesce(nullif(${sqlNormalized(`${alias}.metadata->>'next_task_type'`)},''),${sqlNormalized(`${alias}.follow_up_type`)})`;
+  const typeStatus = sqlAliases(nextType, WORKFLOW_STATUS_ALIASES);
+  const subtypeStatus = sqlAliases(nextSubtype, WORKFLOW_STATUS_ALIASES);
+  const legacyStatus = sqlAliases(sqlNormalized(`${alias}.follow_up_type`), WORKFLOW_STATUS_ALIASES);
+  return `CASE WHEN ${alias}.cancelled_by_closure OR ${alias}.completed_at IS NOT NULL OR ${sqlNormalized(`${alias}.status`)} IN ('completed','cancelled')
+    OR ${sqlNormalized(`${alias}.metadata->>'cancelled_by_closure'`)}='true'
+    OR ${nextSubtype} IN (${terminal}) OR ${sqlNormalized(`${alias}.metadata->>'next_task_outcome'`)} IN (${terminal}) THEN NULL
+    WHEN (${sqlType(nextType, NEXT_TYPES)})='Meeting' OR (${typeStatus}) IS NOT NULL THEN
+      CASE WHEN ${nextSubtype}<>'' THEN ${subtypeStatus} ELSE coalesce(${typeStatus},${legacyStatus}) END
+    ELSE NULL END`;
+}
+function sqlWorkflowStatusLabel(expression) {
+  return `CASE ${Object.entries(WORKFLOW_STATUS_LABELS).map(([value, label]) => `WHEN ${expression}=${sqlLiteral(value)} THEN ${sqlLiteral(label)}`).join(' ')} ELSE NULL END`;
+}
 function sqlLegacyGroup(alias, value) {
   return `(${sqlType(`${alias}.metadata->>'task_type'`, NEXT_TYPES)} = ${value} OR ${sqlType(`${alias}.follow_up_type`, NEXT_TYPES)} = ${value})`;
 }
 
-module.exports = { RECENT_TYPES, NEXT_TYPES, RECENT_SUBTYPES, readRecentTaskFilters, recentRecordedLeadTask, sqlRecentLeadTask, sqlRecentCustomerTask, readTaskTypeFilters, recentRecordedType, nextPendingType, legacyTaskGroups, sqlRecentType, sqlNextType, sqlLegacyGroup };
+module.exports = { RECENT_TYPES, NEXT_TYPES, RECENT_SUBTYPES, WORKFLOW_STATUS_LABELS, readRecentTaskFilters, recentRecordedLeadTask, sqlRecentLeadTask, sqlRecentCustomerTask, readTaskTypeFilters, readWorkflowStatusFilter, recentRecordedType, nextPendingType, workflowStatusForFollowUp, legacyTaskGroups, sqlRecentType, sqlNextType, sqlWorkflowStatus, sqlWorkflowStatusLabel, sqlLegacyGroup };

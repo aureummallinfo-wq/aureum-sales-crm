@@ -8,7 +8,7 @@ const { parsePagination, PaginationValidationError } = require('../pagination');
 const { canonicalTemperature } = require('../followup-task-contract');
 const { readLeadStatusTag } = require('../lead-status-tag-filter');
 const { readLeadListFilters } = require('../lead-list-filters');
-const { readTaskTypeFilters, readRecentTaskFilters } = require('../followup-filter-types');
+const { readTaskTypeFilters, readWorkflowStatusFilter, readRecentTaskFilters } = require('../followup-filter-types');
 const { CoachingInputError, normalizeCoachingAction, transitionCoachingAction } = require('../manager-coaching');
 const { classifyFollowUpError, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('../followup-command-reliability');
 const { normalizePhoneEntries } = require('../phone-quality');
@@ -1120,7 +1120,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const temperature = canonicalTemperature(rawTemperature);
       if (rawTemperature && !temperature) return json(res, 400, { error: 'Choose Very Cold, Cold, Moderate, Hot, or Very Hot.' });
       let taskTypeFilters;
-      try { taskTypeFilters = readTaskTypeFilters(url.searchParams); }
+      try { taskTypeFilters = { ...readTaskTypeFilters(url.searchParams), workflowStatus: readWorkflowStatusFilter(url.searchParams) }; }
       catch (error) { return json(res, 422, { error: error.message }); }
       const requestedSortKey = url.searchParams.get('sortKey') || 'dueDate';
       const sortKey = ['dueDate', 'lastActivityDate', 'status', 'assignedAgent', 'name'].includes(requestedSortKey) ? requestedSortKey : 'dueDate';

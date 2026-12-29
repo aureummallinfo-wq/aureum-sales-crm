@@ -61,20 +61,23 @@
     }
     return '';
   };
+  const workflowStatuses = [['arrange_meeting', 'Arrange Meeting'], ['meet_client', 'Meet Client'], ['follow_up', 'Follow-up']];
+  const workflowStatusLabel = value => workflowStatuses.find(([token]) => token === value)?.[1] || '';
   const temperatures = (constants.temperatures || ['Very Hot', 'Hot', 'Moderate', 'Cold', 'Very Cold']).map(label => [label.toLowerCase().replace(/\s+/g, '_'), label]);
   const stateForModule = () => {
     state.followupModule = state.followupModule || {};
-    const defaults = { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', recentTaskType: '', nextTaskType: '', overdueType: '', city: '', historyTask: 'All', sortKey: 'dueDate', sortDirection: 'asc', drawerView: 'task', drawerFocus: '', taskAnchor: '', taskCommandKey: '', taskCommandFingerprint: '', taskEvidenceFingerprint: '', taskEvidenceIds: [], calendarMonth: currentDate().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } };
+    const defaults = { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', workflowStatus: '', overdueType: '', city: '', historyTask: 'All', sortKey: 'dueDate', sortDirection: 'asc', drawerView: 'task', drawerFocus: '', taskAnchor: '', taskCommandKey: '', taskCommandFingerprint: '', taskEvidenceFingerprint: '', taskEvidenceIds: [], calendarMonth: currentDate().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } };
     for (const [key, initial] of Object.entries(defaults)) if (state.followupModule[key] === undefined) state.followupModule[key] = initial;
     // Retired list filters must not keep limiting the schedule after a client upgrade.
     delete state.followupModule.status;
     delete state.followupModule.priority;
+    delete state.followupModule.recentTaskType;
+    delete state.followupModule.nextTaskType;
+    if (!workflowStatusLabel(state.followupModule.workflowStatus)) state.followupModule.workflowStatus = '';
     if (!temperatures.some(([value]) => value === state.followupModule.temperature)) state.followupModule.temperature = '';
     state.followupModule.pagination = { page: 1, pageSize: 25, ...(state.followupModule.pagination || {}) };
     return state.followupModule;
   };
-  const nextTaskTypes = ['Call', 'Meeting', 'Message'];
-  const recentTaskTypes = [...nextTaskTypes, 'Closed Won'];
   function setDateFilter(moduleState, date) {
     if (!constants.dateFilters.some(([key]) => key === date)) return false;
     moduleState.date = date;
@@ -87,10 +90,10 @@
     moduleState.pagination.page = 1;
     return true;
   }
-  function setTaskTypeFilter(moduleState, key, value) {
-    const allowed = key === 'recentTaskType' ? recentTaskTypes : nextTaskTypes;
-    if (value !== '' && !allowed.includes(value)) return false;
-    Object.assign(moduleState, { [key]: value, taskGroup: '', type: '', taskType: '', overdueType: '' });
+  function setWorkflowStatusFilter(moduleState, value) {
+    if (value !== '' && !workflowStatusLabel(value)) return false;
+    if (moduleState.workflowStatus === value) return false;
+    Object.assign(moduleState, { workflowStatus: value, taskGroup: '', type: '', taskType: '', overdueType: '' });
     moduleState.pagination.page = 1;
     return true;
   }
@@ -393,7 +396,7 @@
     if (moduleState.date === 'yesterday') return '<div class="empty-state followup-context-empty"><strong>No follow-ups for yesterday.</strong><br/>Choose another date to review the schedule.</div>';
     if (moduleState.date === 'today') return '<div class="empty-state followup-context-empty"><strong>No follow-ups due today.</strong><br/>The current filters have no scheduled work.</div>';
     if (moduleState.date === 'tomorrow') return '<div class="empty-state followup-context-empty"><strong>No follow-ups for tomorrow.</strong><br/>Choose another date to review the schedule.</div>';
-    if (moduleState.recentTaskType || moduleState.nextTaskType) return '<div class="empty-state followup-context-empty"><strong>No follow-ups match the selected task types.</strong><br/>Clear a filter or select another task type.</div>';
+    if (moduleState.workflowStatus) return '<div class="empty-state followup-context-empty"><strong>No follow-ups match the selected workflow status.</strong><br/>Clear a filter or select another status.</div>';
     if (moduleState.taskGroup || moduleState.taskType) return `<div class="empty-state followup-context-empty"><strong>No ${esc((moduleState.taskGroup || moduleState.taskType).toLowerCase())} tasks match this view.</strong><br/>Clear a filter or select another task type.</div>`;
     if (moduleState.search) return '<div class="empty-state followup-context-empty"><strong>No clients match your search.</strong><br/>Check the name, number, task, or agent and try again.</div>';
     if (moduleState.temperature) return '<div class="empty-state followup-context-empty"><strong>No follow-ups match the selected lead temperature.</strong><br/>Choose another temperature or clear the filters.</div>';
@@ -402,11 +405,11 @@
 
   function table(itemsToRender) {
     if (!itemsToRender.length) return emptyState();
-    return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table" aria-label="Follow-up schedule"><thead><tr><th scope="col">Name</th><th scope="col">Number</th><th scope="col">Recent Task</th><th scope="col">Last Activity Date</th><th scope="col">Status</th><th scope="col">Last Activity</th><th scope="col">Assigned Agent</th><th scope="col">Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const legacyRecentTask = canonicalTaskType(item); const recentTask = item.recorded_task_type === undefined ? legacyRecentTask : item.recorded_task_type || 'Not recorded'; const recentSubtype = recentTask === legacyRecentTask ? visibleTaskSubtype(taskSubtype(item)) : ''; const activity = window.AureumFollowUpNoteUI.activityDetails(item).description; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
+    return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table" aria-label="Follow-up schedule"><thead><tr><th scope="col">Name</th><th scope="col">Number</th><th scope="col">Recent Task</th><th scope="col">Last Activity Date</th><th scope="col">Schedule Status</th><th scope="col">Last Activity</th><th scope="col">Assigned Agent</th><th scope="col">Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const workflowStatus = workflowStatusLabel(item.workflow_status); const recentTask = item.recorded_task_type || 'Not recorded'; const activity = window.AureumFollowUpNoteUI.activityDetails(item).description; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
       <td data-label="Name"><button class="followup-customer-button" data-followup-module-open="${esc(item.id)}"><b>${esc(item.customer)}</b></button>${customerTagChips(item)}</td>
       <td class="crm-contact-cell" data-label="Number" data-followup-phone>${followupContactMarkup(item)}</td>
-      <td data-label="Recent Task"><div class="followup-task-cell"><strong>${esc(recentTask)}</strong><span>${esc(recentSubtype)}</span></div></td>
-      <td data-label="Last Activity Date">${window.AureumFollowUpNoteUI.activity(item, { dateTimeOnly: true })}</td><td data-label="Status">${statusBadge(item)}</td><td data-label="Last Activity"><span class="followup-last-activity" title="${esc(activity)}">${esc(activity)}</span></td><td data-label="Assigned Agent">${esc(item.agent)}</td>
+      <td data-label="Recent Task"><div class="followup-task-cell"><strong title="Current workflow status">${esc(workflowStatus || 'No workflow status')}</strong><span>Last recorded: ${esc(recentTask)}</span></div></td>
+      <td data-label="Last Activity Date">${window.AureumFollowUpNoteUI.activity(item, { dateTimeOnly: true })}</td><td data-label="Schedule Status">${statusBadge(item)}</td><td data-label="Last Activity"><span class="followup-last-activity" title="${esc(activity)}">${esc(activity)}</span></td><td data-label="Assigned Agent">${esc(item.agent)}</td>
       <td class="followup-task-action-cell" data-label="Add New Task"><button type="button" class="btn btn-secondary btn-sm followup-add-task" data-followup-module-add-task="${esc(item.id)}" data-followup-id="${esc(item.id)}" aria-label="Open task actions for ${esc(item.customer)}" title="Add Task or view Task History"><span aria-hidden="true">+</span></button></td></tr>`; }).join('')}</tbody></table></div>`;
   }
 
@@ -417,10 +420,11 @@
 
   function renderFollowupsModule() {
     const moduleState = stateForModule(); const all = items();
-    // A newly-selected temperature must never show previous-temperature rows or counts.
+    // Never show rows or counts from a previous filter or a committed task's old status.
     const temperatureMismatch = moduleState.temperature !== (state.followups?.appliedTemperature || '');
     const searchMismatch = String(moduleState.search || '').trim().replace(/\s+/g, ' ').toLowerCase() !== (state.followups?.appliedSearch || '');
-    const filterMismatch = temperatureMismatch || searchMismatch;
+    const workflowStatusMismatch = state.followups?.appliedWorkflowStatus === null || moduleState.workflowStatus !== (state.followups?.appliedWorkflowStatus || '');
+    const filterMismatch = temperatureMismatch || searchMismatch || workflowStatusMismatch;
     const visible = filterMismatch ? [] : all;
     const matchingTotal = filterMismatch ? 0 : Number(state.followups?.meta?.total ?? visible.length);
     const localSummary = metrics.getFollowUpSummaryStats(visible);
@@ -453,14 +457,13 @@
       `<button type="button" class="followup-choice-chip${value ? ` temperature-${value.replace(/_/g, '-')}` : ''}${moduleState.temperature === value ? ' is-selected' : ''}" data-followup-module-temperature-chip="${value}" aria-pressed="${moduleState.temperature === value}">${label}</button>`
     ).join('');
     const temperatureFilter = `<div class="followup-temperature-filter"><span class="lead-workflow-label">Lead temperature</span><div class="followup-choice-chips" role="group" aria-label="Filter by lead temperature">${temperatureChips}</div></div>`;
-    const taskTypeSelect = (key, name, label, options) => `<label class="followup-task-type-control"><span>${label}</span>${select(name, [['', 'All task types'], ...options.map(task => [task, task])], moduleState[key]).replace(`name="${name}"`, `name="${name}" data-followup-module-${key === 'recentTaskType' ? 'recent' : 'next'}-task-type`)}</label>`;
-    const taskFilter = taskTypeSelect('recentTaskType', 'followup_recent_task_type', 'Recent Task', recentTaskTypes) + taskTypeSelect('nextTaskType', 'followup_next_task_type', 'Next Task', nextTaskTypes);
+    const workflowFilter = `<div class="followup-workflow-status-control"><div class="followup-workflow-status-heading"><label for="followup-workflow-status">Status</label><details class="followup-workflow-status-help" data-followup-workflow-status-help><summary aria-label="About workflow status" title="About workflow status">?</summary><div class="followup-workflow-status-explanation" id="followup-workflow-status-explanation">Status shows the current saved next action. Last recorded shows actual task history. Use the + button on a client row to add a task or view that client's Task History.</div></details></div>${select('followup_workflow_status', [['', 'All statuses'], ...workflowStatuses], moduleState.workflowStatus).replace('name="followup_workflow_status"', 'name="followup_workflow_status" id="followup-workflow-status" data-followup-module-workflow-status aria-label="Filter by workflow status" aria-describedby="followup-workflow-status-explanation"')}</div>`;
     const pager = filterMismatch ? '' : window.AureumPagination?.render(state.followups?.meta || { page: moduleState.pagination.page, pageSize: moduleState.pagination.pageSize, total: matchingTotal }, 'followups', { busy: Boolean(state.followups?.loading) }) || '';
     const heroDate = ['all', 'overdue', 'today', 'tomorrow'].includes(moduleState.date) && !moduleState.selectedDate ? moduleState.date : '';
     const heroScope = role() === 'SALES_AGENT' ? 'My follow-up report' : role() === 'SALES_MANAGER' ? 'Manager-level report' : 'Admin-level report';
     const heroStat = (key, label, helper, count, tone = '') => `<button type="button" class="followup-summary-stat ${tone} ${heroDate === key ? 'is-active' : ''}" data-followup-module-hero-date="${key}" aria-pressed="${heroDate === key}"><span>${label}</span><small>${helper}</small><strong>${esc(count)}</strong></button>`;
     const summaryStrip = `<section class="card followup-command-summary" aria-labelledby="followup-command-title"><div class="followup-command-head"><div><h2 id="followup-command-title">Follow-up command center</h2><p>Review overdue and upcoming work by date, task, lead temperature, and city.</p></div><div class="followup-command-actions"><button type="button" class="btn btn-secondary btn-sm followup-command-clear" data-followup-module-clear>Clear filters</button><span class="followup-command-scope">${esc(heroScope)}</span></div></div><div class="followup-summary-strip" role="group" aria-label="Follow-up date buckets">${heroStat('all', 'All follow-ups', 'Current view', summary.all)}${heroStat('overdue', 'Overdue', 'Needs recovery', summary.overdue, 'is-overdue')}${heroStat('today', 'Today', 'Upcoming today', summary.today)}${heroStat('tomorrow', 'Tomorrow', 'Due tomorrow', summary.tomorrow)}</div></section>`;
-    const filterMarkup = `<div class="followup-filter-layout"><div class="followup-filter-row followup-filter-row-primary"><div class="search-box">${icons.search}<input data-followup-module-search aria-label="Search follow-ups" value="${esc(moduleState.search)}" placeholder="Search client, phone, or notes..." /></div>${agentFilter}${taskFilter}</div><div class="followup-filter-row followup-filter-row-secondary">${temperatureFilter}${cityFilter}<button class="btn btn-secondary btn-sm" data-followup-module-clear>Clear</button></div></div>`;
+    const filterMarkup = `<div class="followup-filter-layout"><div class="followup-filter-row followup-filter-row-primary"><div class="search-box">${icons.search}<input data-followup-module-search aria-label="Search follow-ups" value="${esc(moduleState.search)}" placeholder="Search client, phone, or notes..." /></div>${agentFilter}${workflowFilter}</div><div class="followup-filter-row followup-filter-row-secondary">${temperatureFilter}${cityFilter}<button class="btn btn-secondary btn-sm" data-followup-module-clear>Clear</button></div></div>`;
     const registryContent = searchMismatch
       ? state.followups?.error
         ? `<div class="empty-state" role="alert"><strong>Unable to search follow-ups.</strong><br/>${esc(state.followups.error)}<br/><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
@@ -469,6 +472,10 @@
       ? state.followups?.error
         ? `<div class="empty-state" role="alert"><strong>Unable to apply the selected lead temperature.</strong><br/>Previous results are hidden because they do not match the selected filter.<br/>${esc(state.followups.error)}<br/><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
         : '<div class="empty-state" role="status">Applying lead temperature filter…</div>'
+      : workflowStatusMismatch
+      ? state.followups?.error
+        ? `<div class="empty-state" role="alert"><strong>Unable to refresh workflow status.</strong><br/>Previous results are hidden because they may no longer be current.<br/>${esc(state.followups.error)}<br/><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
+        : '<div class="empty-state" role="status">Refreshing workflow status.</div>'
       : state.followups?.loading && !all.length ? '<div class="empty-state" role="status">Refreshing the permitted follow-up schedule.</div>' : error && !all.length ? error : table(visible);
     return pageHeader('Daily rhythm', 'Follow-ups', role() === 'SALES_AGENT' ? 'Work the next conversation assigned to your advisor account.' : role() === 'SALES_MANAGER' ? "Coordinate the team's next conversations and recover overdue commitments." : 'Protect every customer conversation with a clear owner, due time, temperature, and outcome.', `<button class="btn btn-secondary" data-followup-module-reload>Refresh</button><button class="btn btn-gold" data-followup-module-create>+ New Client Follow-up</button>`) + summaryStrip + staleBanner + `<section class="card table-card followup-registry-card" aria-busy="${Boolean(state.followups?.loading)}">${filterMarkup}${moduleState.date === 'custom' ? `<div class="followup-custom-date-bar"><label>Start date<input type="date" data-followup-module-custom-start value="${esc(moduleState.customStart)}" /></label><label>End date<input type="date" data-followup-module-custom-end value="${esc(moduleState.customEnd)}" /></label><button class="btn btn-gold btn-sm" data-followup-module-apply-custom>Apply range</button></div>` : ''}${registryContent}${pager}</section>`;
   }
@@ -832,8 +839,9 @@
     }
     const originalScreen = state.screen;
     const originalTemperature = state.followupModule?.temperature;
+    const originalWorkflowStatus = state.followupModule?.workflowStatus;
     const restoreFilterFocus = () => {
-      if (!focusSelector || state.screen !== originalScreen || state.drawer || state.followupModule?.temperature !== originalTemperature) return;
+      if (!focusSelector || state.screen !== originalScreen || state.drawer || state.followupModule?.temperature !== originalTemperature || state.followupModule?.workflowStatus !== originalWorkflowStatus) return;
       const active = document.activeElement;
       if (!active || active === document.body || active.matches?.(focusSelector)) document.querySelector?.(focusSelector)?.focus?.({ preventScroll: true });
     };
@@ -841,6 +849,15 @@
     restoreFilterFocus();
     await pending;
     restoreFilterFocus();
+  }
+  function refreshCommittedTaskList() {
+    if (state.screen === 'follow-ups' && state.followups) {
+      const moduleState = stateForModule();
+      // A saved task can leave the selected workflow view, including its last page.
+      if (moduleState.workflowStatus) moduleState.pagination.page = 1;
+      state.followups.appliedWorkflowStatus = null;
+    }
+    void refreshList().catch(() => {});
   }
   function refreshLeadRegistryAfterTaskSave() {
     if (['leads', 'my-leads'].includes(state.screen) && typeof loadLeads === 'function') {
@@ -851,6 +868,7 @@
   function canAutoRefreshFollowups() {
     if (!state.ready || state.screen !== 'follow-ups' || document.hidden || state.drawer) return false;
     if (window.__aureumFollowupSaveInProgress) return false;
+    if (document.querySelector?.('[data-followup-workflow-status-help][open]')) return false;
     // Protect a form that is still in the DOM even if another asynchronous
     // state update temporarily changed state.drawer.
     if (document.querySelector?.(followupEditorSelector)) return false;
@@ -910,7 +928,7 @@
       if (closeDrawer) restoreFollowupDrawerOpener(drawerOpener);
       // The note is already committed at this point. Do not make the user wait
       // for a second full registry request before confirming the save.
-      void refreshList().catch(() => {});
+      refreshCommittedTaskList();
       if (state.screen === 'customers' && typeof loadCustomers === 'function') void loadCustomers(true).catch(() => {});
       refreshLeadRegistryAfterTaskSave();
       if (!closeDrawer && state.drawer) render();
@@ -1104,7 +1122,7 @@
       if (state.leads) state.leads.loaded = false;
       showToast('Task Centre saved');
       restoreFollowupDrawerOpener(drawerOpener);
-      void refreshList().catch(() => {});
+      refreshCommittedTaskList();
       if (state.screen === 'customers' && typeof loadCustomers === 'function') void loadCustomers(true).catch(() => {});
       refreshLeadRegistryAfterTaskSave();
       render();
@@ -1256,7 +1274,7 @@
     if (month) { changeCalendarMonth(month.dataset.followupModuleMonth); return; }
     if (target.closest('[data-followup-module-reload]')) refreshList();
     if (target.closest('[data-followup-module-clear]')) {
-      Object.assign(moduleState, { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', recentTaskType: '', nextTaskType: '', overdueType: '', city: '' });
+      Object.assign(moduleState, { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', workflowStatus: '', overdueType: '', city: '' });
       moduleState.pagination.page = 1;
       window.clearTimeout?.(window.__aureumFollowupSearchTimer);
       const focusSelector = target.closest('.followup-command-summary') ? '.followup-command-summary [data-followup-module-clear]' : '.followup-filter-layout [data-followup-module-clear]';
@@ -1313,12 +1331,11 @@
       if (setDateFilter(moduleState, target.value)) refreshList();
       return;
     }
-    if (target.matches('[data-followup-module-recent-task-type]')) {
-      if (setTaskTypeFilter(moduleState, 'recentTaskType', target.value)) refreshList();
-      return;
-    }
-    if (target.matches('[data-followup-module-next-task-type]')) {
-      if (setTaskTypeFilter(moduleState, 'nextTaskType', target.value)) refreshList();
+    if (target.matches('[data-followup-module-workflow-status]')) {
+      if (setWorkflowStatusFilter(moduleState, target.value)) {
+        window.clearTimeout?.(window.__aureumFollowupSearchTimer);
+        void refreshList('[data-followup-module-workflow-status]');
+      }
       return;
     }
     const filters = { agent: 'agentId', city: 'city' };

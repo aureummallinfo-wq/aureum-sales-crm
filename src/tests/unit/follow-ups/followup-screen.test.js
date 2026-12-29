@@ -169,6 +169,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       && taskMatches(item, moduleState.taskGroup)
       && (!moduleState.recentTaskType || item.recorded_task_type === moduleState.recentTaskType)
       && (!moduleState.nextTaskType || item.pending_task_type === moduleState.nextTaskType)
+      && (!moduleState.workflowStatus || item.workflow_status === moduleState.workflowStatus)
       && (!moduleState.overdueType || (item.status === 'Overdue' && taskMatches(item, moduleState.overdueType)))
       && (!moduleState.temperature || String(item.lead_temperature || '').trim().toLowerCase().replace(/[\s-]+/g, '_') === moduleState.temperature)
       && (!moduleState.city || String(item.city || '').trim().toLowerCase() === String(moduleState.city).trim().toLowerCase())
@@ -211,6 +212,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       loading: false,
       error: '',
       appliedTemperature: moduleState.temperature || '',
+      appliedWorkflowStatus: moduleState.workflowStatus || '',
       appliedSearch: query,
       items: sorted.slice((page - 1) * pageSize, page * pageSize),
       meta: {
@@ -303,6 +305,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
     state, requests, leadRefreshes, opened, copied, toasts, window, document, statusRegion,
     setLeadTasks(rows, error = null) { leadTaskRows = rows; leadTaskError = error; },
     setCustomerTasks(rows, error = null) { customerTaskRows = rows; customerTaskError = error; },
+    setFollowupServerRows(rows) { authorizedItems.splice(0, authorizedItems.length, ...rows); },
     get renderCount() { return renderCount; },
     render: window.AureumFollowUpRuntime.render,
     load: mockLoadFollowups,
@@ -325,8 +328,8 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       const select = { value: key, matches: selector => selector === '[data-followup-module-sort]' };
       for (const listener of listeners.change) listener({ target: select });
     },
-    changeTaskFilter(kind, value) {
-      const select = { value, matches: selector => selector === `[data-followup-module-${kind}-task-type]` };
+    changeWorkflowStatus(value) {
+      const select = { value, matches: selector => selector === '[data-followup-module-workflow-status]' };
       for (const listener of listeners.change) listener({ target: select });
     },
     clickTemperature(value) {
@@ -555,7 +558,7 @@ test('approved follow-up table exposes the final columns, masked number actions 
   let html = app.render();
   const headings = [...html.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/g)]
     .map(match => match[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim());
-  assert.deepEqual(headings, ['Name', 'Number', 'Recent Task', 'Last Activity Date', 'Status', 'Last Activity', 'Assigned Agent', 'Add New Task']);
+  assert.deepEqual(headings, ['Name', 'Number', 'Recent Task', 'Last Activity Date', 'Schedule Status', 'Last Activity', 'Assigned Agent', 'Add New Task']);
   assert.match(html, /<table class="followup-approved-table" aria-label="Follow-up schedule">/);
   assert.equal((html.match(/<th scope="col">/g) || []).length, 8);
   assert.match(html, /data-followup-module-search aria-label="Search follow-ups"/);
@@ -754,7 +757,7 @@ test('date filters use the final labels and canonical task taxonomy without the 
   const html = app.render();
   assert.doesNotMatch(html, /data-followup-module-overdue-type/);
   assert.doesNotMatch(html, />All overdue</);
-  for (const label of ['Call', 'Meeting', 'Message']) assert.match(html, new RegExp(`>${label}<`));
+  for (const label of ['All statuses', 'Arrange Meeting', 'Meet Client', 'Follow-up']) assert.match(html, new RegExp(`>${label}<`));
   assert.doesNotMatch(html, /data-followup-module-task-type/);
   assert.doesNotMatch(html, /followup-filter-more/);
 });
@@ -778,18 +781,17 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
   assert.match(hero, /data-followup-module-clear/);
   assert.ok(html.indexOf('followup-command-summary') < html.indexOf('followup-registry-card'));
   for (const label of ['All follow-ups', 'Overdue', 'Today', 'Tomorrow']) assert.match(html, new RegExp(`>${label}<`));
-  const recentFilter = html.match(/<select[^>]*data-followup-module-recent-task-type[^>]*>[\s\S]*?<\/select>/)?.[0];
-  const nextFilter = html.match(/<select[^>]*data-followup-module-next-task-type[^>]*>[\s\S]*?<\/select>/)?.[0];
-  assert.ok(recentFilter);
-  assert.ok(nextFilter);
-  for (const task of ['Call', 'Meeting', 'Message']) {
-    assert.match(recentFilter, new RegExp(`value="${task}"`));
-    assert.match(nextFilter, new RegExp(`value="${task}"`));
-  }
-  assert.match(recentFilter, /value="Closed Won"/);
-  assert.doesNotMatch(nextFilter, /Closed Won|Not Interested/);
+  const statusFilter = html.match(/<select[^>]*data-followup-module-workflow-status[^>]*>[\s\S]*?<\/select>/)?.[0];
+  assert.ok(statusFilter, 'one unified workflow status select is shown');
+  assert.equal((html.match(/data-followup-module-workflow-status/g) || []).length, 1);
+  assert.deepEqual(Array.from(statusFilter.matchAll(/<option value="([^"]*)"[^>]*>([^<]+)<\/option>/g), match => match.slice(1)), [
+    ['', 'All statuses'], ['arrange_meeting', 'Arrange Meeting'], ['meet_client', 'Meet Client'], ['follow_up', 'Follow-up']
+  ]);
+  assert.doesNotMatch(statusFilter, /Closed Won|Not Interested/);
+  assert.doesNotMatch(html, /data-followup-module-recent-task-type|data-followup-module-next-task-type/);
+  assert.match(html, /<details[^>]*data-followup-workflow-status-help[^>]*>[\s\S]*?<summary[^>]*aria-label="About workflow status"[^>]*>\?<\/summary>/);
   assert.doesNotMatch(html, /data-followup-module-task-group/);
-  assert.doesNotMatch(html, /data-followup-module-status-filter|>All statuses</);
+  assert.doesNotMatch(html, /data-followup-module-status-filter/);
   assert.match(html, /role="group" aria-label="Filter by lead temperature"/);
   assert.deepEqual(Array.from(html.matchAll(/data-followup-module-temperature-chip="([^"]*)" aria-pressed="([^"]+)">([^<]+)<\/button>/g), match => match.slice(1)), [
     ['', 'true', 'All temperatures'], ['very_hot', 'false', 'Very Hot'], ['hot', 'false', 'Hot'],
@@ -837,40 +839,38 @@ test('Follow-ups command center has one accessible title and preserves scoped da
   }
 });
 
-test('Recent and Next Task list selects keep independent query state and reset the page', () => {
+test('unified Status filters current workflow stage without conflating recorded activity, and reset the page', () => {
   const app = screen(undefined, [
-    { ...reminder('Recorded call', '2026-10-20'), recorded_task_type: 'Call', pending_task_type: 'Message' },
-    { ...reminder('Recorded meeting', '2026-10-20'), recorded_task_type: 'Meeting', pending_task_type: 'Call' },
-    { ...reminder('Planned message only', '2026-10-20'), recorded_task_type: '', pending_task_type: 'Message' }
+    { ...reminder('Recorded call', '2026-10-20'), workflow_status: 'arrange_meeting', recorded_task_type: 'Call', pending_task_type: 'Meeting' },
+    { ...reminder('Recorded meeting', '2026-10-20'), workflow_status: 'meet_client', recorded_task_type: 'Meeting', pending_task_type: 'Meeting' },
+    { ...reminder('Planned follow-up', '2026-10-20'), workflow_status: 'follow_up', recorded_task_type: 'Call', pending_task_type: 'Meeting' },
+    { ...reminder('Planned message only', '2026-10-20'), workflow_status: '', recorded_task_type: '', pending_task_type: 'Message' }
   ]);
   const filters = app.state.followupModule;
   assert.match(app.render(), /Not recorded/);
-  filters.pagination.page = 2;
-  app.changeTaskFilter('recent', 'Call');
-  assert.equal(filters.recentTaskType, 'Call');
-  assert.equal(filters.pagination.page, 1);
-  assert.equal(app.state.followups.meta.total, 1);
-  app.changeTaskFilter('next', 'Message');
-  assert.equal(filters.recentTaskType, 'Call');
-  assert.equal(filters.nextTaskType, 'Message');
-  assert.equal(app.state.followups.meta.total, 1);
-  app.changeTaskFilter('recent', '');
-  assert.equal(filters.recentTaskType, '');
-  assert.equal(filters.nextTaskType, 'Message');
-  assert.equal(app.state.followups.meta.total, 2);
-  app.changeTaskFilter('next', 'Closed Won');
-  assert.equal(filters.nextTaskType, 'Message', 'terminal next type must not be accepted');
+  assert.match(app.render(), /Arrange Meeting/);
+  assert.match(app.render(), /Last recorded: Call/);
+  for (const stage of ['arrange_meeting', 'meet_client', 'follow_up']) {
+    filters.pagination.page = 2;
+    app.changeWorkflowStatus(stage);
+    assert.equal(filters.workflowStatus, stage);
+    assert.equal(filters.pagination.page, 1);
+    assert.equal(app.state.followups.meta.total, 1);
+    assert.equal(app.state.followups.items[0].workflow_status, stage);
+  }
+  app.changeWorkflowStatus('closed_won');
+  assert.equal(filters.workflowStatus, 'follow_up', 'terminal workflow stage must not be accepted');
+  assert.equal(app.requests.length, 0, 'filter selections do not invoke task mutations');
   app.clearFollowupFilters();
-  assert.equal(filters.recentTaskType, '');
-  assert.equal(filters.nextTaskType, '');
-  assert.equal(app.state.followups.meta.total, 3);
+  assert.equal(filters.workflowStatus, '');
+  assert.equal(app.state.followups.meta.total, 4);
 });
 
 test('Follow-up temperature chips use saved lead temperature independently from priority and status', () => {
   const app = screen(undefined, [
     { ...reminder('Very Hot prospect', '2026-10-20'), lead_temperature: 'very_hot', priority: 'Low', recorded_task_type: 'Call', pending_task_type: 'Message' },
     { ...reminder('Hot prospect', '2026-10-20'), lead_temperature: 'hot', priority: 'Low', recorded_task_type: 'Call', pending_task_type: 'Call' },
-    { ...reminder('Moderate prospect', '2026-10-20'), lead_temperature: 'moderate', priority: 'High', recorded_task_type: 'Meeting', pending_task_type: 'Message' },
+    { ...reminder('Moderate prospect', '2026-10-20'), lead_temperature: 'moderate', priority: 'High', recorded_task_type: 'Meeting', pending_task_type: 'Meeting', workflow_status: 'meet_client' },
     { ...reminder('Cold prospect', '2026-10-20'), lead_temperature: 'cold', priority: 'High', recorded_task_type: 'Call', pending_task_type: 'Message' },
     { ...reminder('Very Cold prospect', '2026-10-20'), lead_temperature: 'very_cold', priority: 'High', recorded_task_type: 'Call', pending_task_type: 'Message' },
     { ...reminder('Legacy priority only', '2026-10-20'), priority: 'High', lead_status: 'Hot', recorded_task_type: 'Call', pending_task_type: 'Message' }
@@ -888,21 +888,21 @@ test('Follow-up temperature chips use saved lead temperature independently from 
     const html = app.render();
     assert.match(html, new RegExp(`data-followup-module-temperature-chip="${temperature}" aria-pressed="true"`));
     assert.equal(Array.from(html.matchAll(/data-followup-module-temperature-chip="[^"]*" aria-pressed="true"/g)).length, 1);
-    assert.match(html, /<th scope="col">Status<\/th>/, 'table keeps its lifecycle status column');
+    assert.match(html, /<th scope="col">Schedule Status<\/th>/, 'table keeps its distinct lifecycle status column');
   }
   app.clickTemperature('high');
   assert.equal(filters.temperature, 'very_cold', 'invalid legacy priority is not a chip option');
-  app.changeTaskFilter('recent', 'Meeting');
+  app.changeWorkflowStatus('meet_client');
   assert.equal(app.state.followups.meta.total, 0);
   app.clickTemperature('moderate');
-  assert.equal(filters.recentTaskType, 'Meeting');
+  assert.equal(filters.workflowStatus, 'meet_client');
   assert.equal(app.state.followups.meta.total, 1);
   app.clickTemperature('');
-  assert.equal(filters.recentTaskType, 'Meeting');
+  assert.equal(filters.workflowStatus, 'meet_client');
   assert.equal(app.state.followups.meta.total, 1);
   app.clickTemperature('moderate');
   app.clearFollowupFilters();
-  assert.equal(filters.recentTaskType, '');
+  assert.equal(filters.workflowStatus, '');
   assert.equal(filters.temperature, '');
   assert.equal(app.state.followups.meta.total, 6);
   assert.match(app.render(), /data-followup-module-temperature-chip="" aria-pressed="true"/);
@@ -934,6 +934,52 @@ test('temperature changes never show mismatched rows or counts during refresh or
   assert.match(html, /data-followup-module-temperature-chip="hot" aria-pressed="true"/);
   app.load();
   assert.match(app.render(), /Open tasks for Previous prospect/);
+});
+
+test('workflow status changes hide stale rows/counts during refresh and failure, and recover with the current result', () => {
+  const app = screen(undefined, [{ ...reminder('Old stage prospect', '2026-10-20'), workflow_status: 'arrange_meeting', recorded_task_type: 'Call' }]);
+  app.state.followupModule.workflowStatus = 'meet_client';
+  app.state.followups.loading = true;
+  let html = app.render();
+  assert.match(html, /Refreshing workflow status/);
+  assert.doesNotMatch(html, /Open tasks for Old stage prospect/);
+  assert.match(html, /data-followup-module-hero-date="all"[^>]*><span>All follow-ups<\/span><small>Current view<\/small><strong>[-\u2014]<\/strong>/);
+  app.state.followups.loading = false;
+  app.state.followups.error = 'Status request failed';
+  html = app.render();
+  assert.match(html, /Unable to refresh workflow status/);
+  assert.match(html, /data-followup-module-reload>Retry/);
+  assert.doesNotMatch(html, /Open tasks for Old stage prospect/);
+  app.load();
+  assert.equal(app.state.followups.meta.total, 0);
+  assert.match(app.render(), /No follow-ups match the selected workflow status/);
+  app.changeWorkflowStatus('arrange_meeting');
+  assert.match(app.render(), /Open tasks for Old stage prospect/);
+});
+
+test('successful Task Centre save refreshes the selected workflow status view and resets an obsolete page', async () => {
+  const row = { ...reminder('status-save', '2026-10-20'), customer_id: 'customer', workflow_status: 'arrange_meeting', recorded_task_type: 'Call' };
+  const app = screen(undefined, [row]);
+  app.state.screen = 'follow-ups';
+  app.changeWorkflowStatus('arrange_meeting');
+  assert.equal(app.state.followups.meta.total, 1);
+  app.state.followupModule.pagination.page = 2;
+  app.state.followupDetail = { data: row, notes: [], activity: [], followUps: [] };
+  app.state.drawer = 'followup';
+  app.configureTaskCentre(
+    { task_type: 'Call', task_action: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', note: 'Recorded another actual call.' },
+    { task_type: 'Meeting', task_action: 'Arrange Meeting', task_subtype: 'Meet Client', task_outcome: '', note: 'Meeting with the client was arranged.', next_due_date: '2026-10-21', next_due_time: '11:00', temperature: 'Hot' }
+  );
+  app.setFollowupServerRows([{ ...row, workflow_status: 'meet_client', recorded_task_type: 'Call' }]);
+  app.clickTaskCentreSave();
+  await app.flushTaskCentreSave();
+  assert.equal(app.requests.filter(request => request.endpoint.endsWith('/task-centre')).length, 1);
+  assert.equal(app.state.followupModule.workflowStatus, 'arrange_meeting');
+  assert.equal(app.state.followupModule.pagination.page, 1);
+  assert.equal(app.state.followups.meta.total, 0, 'the committed stage no longer matches the old selected filter');
+  app.changeWorkflowStatus('meet_client');
+  assert.equal(app.state.followups.meta.total, 1);
+  assert.match(app.render(), /Last recorded: Call/);
 });
 
 test('retired client type, lead status, follow-up status and priority filters never exclude eligible follow-ups', () => {
@@ -1414,12 +1460,13 @@ test('unified History ignores pending-task copies and preserves separately recor
   assert.equal((html.match(/<strong>Message · SMS · Sent<\/strong>/g) || []).length, 2);
 });
 
-test('table shows only Recent Task while the drawer keeps Next Task independent', () => {
+test('table shows workflow stage and truthful Recent Task while the drawer keeps Next Task independent', () => {
   const app = screen();
   const item = {
     ...reminder('independent-task-sources', '2026-10-20'),
     customer_id: 'customer',
     task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested',
+    recorded_task_type: 'Call', workflow_status: 'meet_client',
     next_task_type: 'Meet client', follow_up_type: 'Site Visit Reminder',
     notes: 'Customer answered the recent call.'
   };
@@ -1427,8 +1474,9 @@ test('table shows only Recent Task while the drawer keeps Next Task independent'
   app.state.followupDetail = { data: item, notes: [], activity: [], followUps: [] };
   app.state.drawer = 'followup';
   const table = app.render();
-  const recentCell = table.match(/<div class="followup-task-cell"><strong>[\s\S]*?<\/div>/)?.[0] || '';
-  assert.match(recentCell, /<strong>Call<\/strong>/);
+  const recentCell = table.match(/<div class="followup-task-cell"><strong[^>]*>[\s\S]*?<\/div>/)?.[0] || '';
+  assert.match(recentCell, /<strong[^>]*>Meet Client<\/strong>/);
+  assert.match(recentCell, /Last recorded: Call/);
   assert.doesNotMatch(table, /followup-task-cell is-next/);
 
   const html = app.drawer();

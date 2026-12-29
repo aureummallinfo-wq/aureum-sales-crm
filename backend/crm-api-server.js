@@ -18,7 +18,7 @@ const { leadOriginRecord } = require('./lead-origin');
 const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-filter');
 const { readLeadListFilters, leadSourceOptions, validSocietySourceKey, leadSocietySourceOptions } = require('./lead-list-filters');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, matchesLeadCity } = require('./lead-city-filter');
-const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
+const { readTaskTypeFilters, readWorkflowStatusFilter, WORKFLOW_STATUS_LABELS, workflowStatusForFollowUp, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
 const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, canonicalTemperature, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
@@ -3484,8 +3484,11 @@ async function handle(req, res) {
       const type = url.searchParams.get('type');
       const taskType = canonicalTaskType(url.searchParams.get('taskType') || '');
       const taskGroup = String(url.searchParams.get('taskGroup') || '');
-      let recentTaskType, nextTaskType;
-      try { ({ recentTaskType, nextTaskType } = readTaskTypeFilters(url.searchParams)); }
+      let recentTaskType, nextTaskType, workflowStatus;
+      try {
+        ({ recentTaskType, nextTaskType } = readTaskTypeFilters(url.searchParams));
+        workflowStatus = readWorkflowStatusFilter(url.searchParams);
+      }
       catch (error) { json(res, 422, { error: error.message }); return; }
       const recordedType = item => recentRecordedType(followUpActivities.get(item.id));
       const overdueTask = canonicalTaskType(url.searchParams.get('overdueTask') || '');
@@ -3510,6 +3513,7 @@ async function handle(req, res) {
       if (['Call', 'Meeting', 'Message'].includes(taskGroup)) data = data.filter(item => legacyTaskGroups(item).includes(taskGroup));
       if (recentTaskType) data = data.filter(item => recordedType(item) === recentTaskType);
       if (nextTaskType) data = data.filter(item => nextPendingType(item) === nextTaskType);
+      if (workflowStatus) data = data.filter(item => workflowStatusForFollowUp(item) === workflowStatus);
       if (date === 'overdue' && overdueTask) data = data.filter(item => {
         const canonical = canonicalTaskType(item.task_type || item.follow_up_type, 'Follow-ups');
         return canonical === overdueTask;
@@ -3580,7 +3584,8 @@ async function handle(req, res) {
         statuses: facetList(counts(listStatus)),
         taskGroups: facetList(counts(legacyTaskGroups)),
         recentTaskTypes: facetList(counts(recordedType)),
-        nextTaskTypes: facetList(counts(nextPendingType))
+        nextTaskTypes: facetList(counts(nextPendingType)),
+        workflowStatuses: facetList(counts(workflowStatusForFollowUp), value => WORKFLOW_STATUS_LABELS[value])
       };
       const total = data.length;
       const effectivePaging = paging || { page: 1, pageSize: total || 25, offset: 0 };
@@ -3589,7 +3594,7 @@ async function handle(req, res) {
       meta.summary = summary;
       meta.facets = facets;
       meta.filters = { cities: facets.cities.map(item => item.value), clientTypes: facets.clientTypes.map(item => item.value) };
-      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: pageRows.map(item => ({ ...followUpView(item), ...(activeList ? { status: activeFollowUpStatus(item) } : {}), recorded_task_type: recordedType(item), pending_task_type: nextPendingType(item) })), meta });
+      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: pageRows.map(item => ({ ...followUpView(item), ...(activeList ? { status: activeFollowUpStatus(item) } : {}), recorded_task_type: recordedType(item), pending_task_type: nextPendingType(item), workflow_status: workflowStatusForFollowUp(item) })), meta });
     }
     return;
   }

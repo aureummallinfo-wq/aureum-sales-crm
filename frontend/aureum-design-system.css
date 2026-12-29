@@ -3507,13 +3507,20 @@ html[data-theme] .app-shell .customer-summary-detail.is-green {
 .followup-filter-row-secondary > button { min-height: 37px; }
 .followup-filter-row-primary .search-box { flex: 1 1 180px; min-width: 145px; }
 .followup-filter-row-primary > select { flex: 0 1 150px; min-width: 125px; }
-.followup-filter-row-primary > .date-filter-control,
-.followup-filter-row-primary > .followup-task-type-control { display: grid; align-content: start; gap: 4px; min-width: 130px; flex: 0 1 145px; }
+.followup-filter-row-primary > .date-filter-control { display: grid; align-content: start; gap: 4px; min-width: 130px; flex: 0 1 145px; }
+.followup-filter-row-primary > .followup-workflow-status-control { display: grid; align-content: start; gap: 4px; min-width: 150px; flex: 0 1 180px; }
 .followup-filter-row-primary > label > span { font-size: 11px; font-weight: 600; }
-.followup-filter-row-primary > label > select { width: 100%; min-height: 36px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
-/* Keep the three labeled registry selects and their native menus legible in dark mode. */
-html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filter-control, .followup-task-type-control) > select,
-html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filter-control, .followup-task-type-control) > select option { color: var(--ink); background: var(--white); color-scheme: dark; }
+.followup-filter-row-primary > label > select, .followup-workflow-status-control > select { width: 100%; min-height: 36px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+.followup-workflow-status-heading { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.followup-workflow-status-heading label { font-size: 11px; font-weight: 600; }
+.followup-workflow-status-help { position: relative; }
+.followup-workflow-status-help summary { display: grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 50%; color: var(--muted); background: var(--paper); cursor: pointer; font-size: 12px; font-weight: 700; list-style: none; }
+.followup-workflow-status-help summary::-webkit-details-marker { display: none; }
+.followup-workflow-status-help summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.followup-workflow-status-explanation { position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; width: min(250px, 80vw); padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--white); box-shadow: 0 6px 20px rgba(0,0,0,.15); font-size: 11px; line-height: 1.5; }
+/* Keep the labeled registry selects and their native menus legible in dark mode. */
+html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filter-control, .followup-workflow-status-control) > select,
+html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filter-control, .followup-workflow-status-control) > select option { color: var(--ink); background: var(--white); color-scheme: dark; }
 @media (max-width: 650px) {
   .registry-filter-panel .registry-filter-primary > :is(.lead-search-field,.customer-search-field) { flex: 1 1 100%; min-width: 0; }
   .registry-filter-panel .registry-filter-primary > select,
@@ -3530,7 +3537,8 @@ html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filt
   .registry-filter-chip { min-height: 40px; }
   .customer-status-scroll { flex-basis: 36px; min-height: 44px; }
   .followup-filter-row-primary .search-box, .followup-filter-row-primary > select, .followup-filter-row-primary > .date-filter-control { flex: 1 1 100%; min-width: 0; }
-  .followup-filter-row-primary > .followup-task-type-control { flex: 1 1 calc(50% - 9px); min-width: 0; }
+  .followup-filter-row-primary > .followup-workflow-status-control { flex: 1 1 100%; min-width: 0; }
+  .followup-workflow-status-help summary { width: 32px; height: 32px; }
 }
 
 /* Dashboard: preserve the configured role's action order and make the row

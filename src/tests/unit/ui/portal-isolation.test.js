@@ -43,12 +43,12 @@ test('profile changes clear customer records, follow-ups, details and cached res
   assert.equal(current.data[0].id, 'result-2');
 });
 
-test('Follow-ups requests use lead temperature and ignore retired client type, status and priority filters', async () => {
+test('Follow-ups requests use workflow status and lead temperature, and ignore retired filter state', async () => {
   const urls = [];
   const app = browser(async url => { urls.push(url); return response('reminder'); });
   app.state.authUser = user('agent');
   Object.assign(app.state.followupModule, {
-    leadStatus: 'Contacted', clientType: 'international', status: 'Pending', priority: 'High', temperature: 'very_hot', city: 'Lahore', date: 'today', recentTaskType: 'Call', nextTaskType: 'Follow-up', search: 'Sample'
+    leadStatus: 'Contacted', clientType: 'international', status: 'Pending', priority: 'High', temperature: 'very_hot', city: 'Lahore', date: 'today', recentTaskType: 'Call', nextTaskType: 'Follow-up', workflowStatus: 'meet_client', search: 'Sample'
   });
   await app.loadFollowups();
   assert.equal(urls.length, 1);
@@ -60,14 +60,35 @@ test('Follow-ups requests use lead temperature and ignore retired client type, s
   assert.equal(params.get('temperature'), 'very_hot');
   assert.equal(params.get('city'), 'Lahore');
   assert.equal(params.get('date'), 'today');
-  assert.equal(params.get('recentTaskType'), 'Call');
-  assert.equal(params.get('nextTaskType'), 'Follow-up');
+  assert.equal(params.has('recentTaskType'), false);
+  assert.equal(params.has('nextTaskType'), false);
+  assert.equal(params.get('workflowStatus'), 'meet_client');
   assert.equal(params.get('q'), 'Sample');
   assert.equal(app.state.followups.appliedTemperature, 'very_hot');
+  assert.equal(app.state.followups.appliedWorkflowStatus, 'meet_client');
   app.state.followupModule.temperature = '';
+  app.state.followupModule.workflowStatus = '';
   await app.loadFollowups();
   assert.equal(new URL(urls[1], 'https://crm.example.test').searchParams.has('temperature'), false);
+  assert.equal(new URL(urls[1], 'https://crm.example.test').searchParams.has('workflowStatus'), false);
   assert.equal(app.state.followups.appliedTemperature, '');
+  assert.equal(app.state.followups.appliedWorkflowStatus, '');
+});
+
+test('late workflow Status responses cannot overwrite the selected newer status results', async () => {
+  const pending = [];
+  const app = browser(() => new Promise(resolve => pending.push(resolve)));
+  app.state.authUser = user('adan');
+  app.state.followupModule.workflowStatus = 'arrange_meeting';
+  const oldResult = app.loadFollowups();
+  app.state.followupModule.workflowStatus = 'meet_client';
+  const newResult = app.loadFollowups();
+  pending[1](response('meet-reminder'));
+  await newResult;
+  pending[0](response('stale-arrange-reminder'));
+  await oldResult;
+  assert.equal(app.state.followups.appliedWorkflowStatus, 'meet_client');
+  assert.equal(app.state.followups.items[0].id, 'meet-reminder');
 });
 
 test('late follow-up and customer responses cannot overwrite the new profile', async () => {
