@@ -44,6 +44,6 @@ test('memory Lead Bank society catalog retains approved zero-match options witho
     assert.equal(empty.meta.total, 0, 'manual records are not society-source bank leads even if the area name matches');
     assert.deepEqual(empty.meta.filters.societySources, expected, 'selection cannot remove a registered zero-match option');
     const union = await get(agent, `/api/leads/my?${search}&origin=manual&origin=lead_bank&societySource=${key}`);
-    assert.deepEqual(union.data.map(row => row.id), [ownId], 'society refinement preserves the other origin without sharing another agent's lead');
+    assert.deepEqual(union.data.map(row => row.id), [ownId], "society refinement preserves the other origin without sharing another agent's lead");
   }
 });
