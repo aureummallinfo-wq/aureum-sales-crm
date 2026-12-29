@@ -16,7 +16,7 @@ const { followUpDateBucket } = require('./followup-date-buckets');
 const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-search');
 const { leadOriginRecord } = require('./lead-origin');
 const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-filter');
-const { readLeadListFilters, leadSourceOptions } = require('./lead-list-filters');
+const { readLeadListFilters, leadSourceOptions, validSocietySourceKey, leadSocietySourceOptions } = require('./lead-list-filters');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, matchesLeadCity } = require('./lead-city-filter');
 const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
@@ -495,6 +495,13 @@ function memoryLeadOrigin(lead) {
   });
 }
 
+// The memory adapter has no classification tables; use the trusted projected
+// classification fields on a Lead Bank row, not its generic source label.
+function memoryLeadSocietySource(lead) {
+  if (memoryLeadOrigin(lead).lead_origin !== 'lead_bank' || !validSocietySourceKey(lead.society_source_tag_key)) return null;
+  return { key: lead.society_source_tag_key, label: lead.society_source_tag };
+}
+
 function memoryLeadInterest(value) {
   const text = String(value || '').trim();
   return text === 'Commercial Shop' ? 'Commercial' : text === 'Corporate Office' ? 'Office' : text;
@@ -508,7 +515,8 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
   const compact = value => normalizeSearch(value).replace(/[\s().-]/g, '');
   const q = normalizeSearch(get('q'));
   const tokens = q.split(' ').filter(Boolean);
-  const { status, statusTag, source, origin, interest, priority, temperature, recentTaskType, recentTaskSubtype, assignment, clientType, city, agentId } = filters;
+  const { status, statusTag, source, origin, societySource, interest, priority, temperature, recentTaskType, recentTaskSubtype, assignment, clientType, city, agentId } = filters;
+  const selectedOrigins = origin.length ? origin : societySource.length ? ['lead_bank'] : [];
   const cityFilters = city.map(leadCityFilter);
   const imported = get('imported');
   let dateFrom = get('dateFrom'); let dateTo = get('dateTo');
@@ -529,7 +537,13 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
     }
     if (status.length && !status.includes(statusTags.normalize(lead.status))) return false;
     if (source.length && !source.includes(lead.lead_source)) return false;
-    if (origin.length && !origin.includes(memoryLeadOrigin(lead).lead_origin)) return false;
+    if (selectedOrigins.length) {
+      const leadOrigin = memoryLeadOrigin(lead).lead_origin;
+      if (!selectedOrigins.includes(leadOrigin)) return false;
+      // A society refines only the Lead Bank branch (Meta OR selected Bank
+      // societies), rather than intersecting every other origin with Bank.
+      if (leadOrigin === 'lead_bank' && societySource.length && !societySource.includes(memoryLeadSocietySource(lead)?.key)) return false;
+    }
     if (interest.length && !interest.some(value => memoryLeadInterest(lead.interested_in) === memoryLeadInterest(value))) return false;
     if (priority.length && !priority.includes(lead.priority)) return false;
     if (temperature.length && !temperature.includes(canonicalTemperature(lead.lead_temperature))) return false;
@@ -574,6 +588,7 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
     cities: leadCityOptions(scoped.map(lead => lead.city)),
     statuses: statusTags.values.filter(status => scopeStatuses.has(status)),
     sources: leadSourceOptions(scoped.map(lead => lead.lead_source)),
+    societySources: leadSocietySourceOptions(scoped.map(memoryLeadSocietySource)),
     clientTypes: ['local', 'international', 'unknown']
   };
   data = data.slice(paging.offset, paging.offset + paging.pageSize);
@@ -3964,3 +3979,4 @@ if (require.main === module) {
     });
   }
 }
+

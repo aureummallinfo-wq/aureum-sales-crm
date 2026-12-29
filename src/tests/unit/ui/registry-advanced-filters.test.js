@@ -28,7 +28,7 @@ function app(kind, role = 'SALES_MANAGER') {
   const my = kind === 'leads' && role === 'SALES_AGENT';
   const scope = my ? 'my-leads' : kind;
   const fixture = { id: 'server-row', full_name: 'Server selected match', city: 'Lahore', status: 'New', customer_status: 'New', assigned_agent_id: 'agent-known', assigned_agent: 'Known agent', lead_temperature: 'moderate' };
-  const page = { items: [fixture], meta: { page: 3, pageSize: 25, total: 75, filters: { cities: ['Lahore', 'Karachi'] } } };
+  const page = { items: [fixture], meta: { page: 3, pageSize: 25, total: 75, filters: { cities: ['Lahore', 'Karachi'], societySources: [{ key: 'bahria_town_lahore', label: 'Bahria Town Lahore' }, { key: 'sui_gas_housing_society', label: 'Sui Gas Housing Society' }] } } };
   const state = {
     role, screen: scope, authUser: { id: 'person-1', role, workspace_id: 'workspace-1' },
     leads: { ...page }, customers: { ...page }, leadFilters: { dateRange: 'all' },
@@ -129,68 +129,118 @@ test('All Leads checkbox drawer is UI-only; group order is scoped and persists',
   assert.equal(a.requests.length, 0);
 });
 
-test('Source starts collapsed, keeps selected count, expands and Clear advanced preserves search', async () => {
+test('Lead Source starts collapsed, keeps selected count, expands and Clear advanced preserves search', async () => {
   const a = app('leads');
   a.toggle();
   a.state.leadFilters.q = 'Ahmed';
-  a.state.leadFilters.source = ['Website'];
+  a.state.leadFilters.origin = ['manual'];
   let html = a.render();
   assert.match(html, /Personalize your view/);
   assert.match(html, /<h2>Advanced filters<\/h2>/);
-  assert.match(html, /data-leads-group-toggle="source" aria-expanded="false">Source <span class="lead-check-count">1<\/span>/);
-  assert.match(html, /data-filter-group="source"[\s\S]*?class="lead-check-group-body" hidden/);
+  assert.match(html, /data-leads-group-toggle="origin" aria-expanded="false">Lead Source <span class="lead-check-count">1<\/span>/);
+  assert.match(html, /data-filter-group="origin"[\s\S]*?class="lead-check-group-body" hidden/);
   const body = { hidden: true };
-  const toggle = control('[data-leads-group-toggle]', '', { leadsGroupToggle: 'source' }, { 'aria-expanded': 'false' });
+  const toggle = control('[data-leads-group-toggle]', '', { leadsGroupToggle: 'origin' }, { 'aria-expanded': 'false' });
   const originalClosest = toggle.closest.bind(toggle);
   toggle.closest = selector => selector === '[data-filter-group]' ? { querySelector: () => body } : originalClosest(selector);
   a.dispatch('click', toggle);
   assert.equal(body.hidden, false);
-  assert.match(a.render(), /data-leads-group-toggle="source" aria-expanded="true"/);
+  assert.match(a.render(), /data-leads-group-toggle="origin" aria-expanded="true"/);
   a.click('[data-leads-clear-advanced]');
   await flush();
   assert.equal(a.query().get('q'), 'Ahmed');
-  assert.equal(a.query().has('source'), false);
+  assert.equal(a.query().has('origin'), false);
+  assert.equal(a.query().has('societySource'), false);
   assert.equal(a.state.leadFilters.q, 'Ahmed');
   assert.match(a.render(), /data-leads-filter-close>View results/);
 });
 
-test('Lead status choices follow the complete authorized facet and retain canonical selected values', () => {
-  const a = app('leads');
-  a.toggle();
-  a.state.leads.meta.filters.statuses = ['New', 'Closed Lost', 'Contacted'];
-  a.state.leadFilters.status = ['Closed Lost', 'Hot'];
-  let html = a.render();
-  const values = [...html.matchAll(/data-filter-key="status" value="([^"]+)"/g)].map(match => match[1]);
-  assert.deepEqual(values, ['New', 'Not Interested', 'Contacted', 'Hot']);
-  assert.match(html, /data-filter-key="status" value="Not Interested" checked/);
-  assert.match(html, /data-filter-key="status" value="Hot" checked/);
-  assert.equal(a.state.leadFilters.status.includes('Closed Lost'), false);
-  a.state.leadFilters.status = [];
-  a.state.leads.meta.filters.statuses = [];
-  html = a.render();
-  assert.doesNotMatch(html, /data-filter-key="status" value=/);
-  delete a.state.leads.meta.filters.statuses;
-  assert.match(a.render(), /data-filter-key="status" value="New"/);
+test('Leads drawer removes lifecycle status and status tag groups and combines sources; quick tags remain unchanged in both scopes', async () => {
+  const expectedTags = ['', 'New', 'Contacted', 'Qualified', 'Cold', 'Follow-up', 'Visit Scheduled', 'Negotiation', 'Closed Won', 'No Response', 'Not Interested', 'Invalid'];
+  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('leads', role);
+    a.toggle();
+    const html = a.render();
+    const groups = [...html.matchAll(/data-filter-group="([^"]+)"/g)].map(([, id]) => id);
+    assert.deepEqual(groups, ['temperature', 'tasks', 'assignment', ...(role === 'SALES_MANAGER' ? ['agentId'] : []), 'origin', 'clientType', 'city', 'interest', 'dateRange']);
+    assert.doesNotMatch(html, /data-filter-key="status(?:Tag)?"/);
+    assert.deepEqual([...html.matchAll(/data-leads-status-facet="([^"]*)"/g)].map(([, tag]) => tag), expectedTags);
+    const priorRequests = a.requests.length;
+    a.check('status', 'New');
+    a.check('statusTag', 'Qualified');
+    a.change('[data-leads-status]', 'Hot');
+    assert.equal(a.requests.length, priorRequests, 'removed advanced controls cannot silently filter leads');
+    a.state.leadFilters.status = ['Closed Lost', 'Hot'];
+    a.click('[data-leads-status-facet]', { leadsStatusFacet: 'Qualified' });
+    await flush();
+    assert.equal(a.query().has('status'), false);
+    assert.equal(Boolean(a.state.leadFilters.status), false);
+    assert.equal(a.query().get('statusTag'), 'Qualified');
+    assert.match(a.render(), /data-leads-status-facet="Qualified" aria-pressed="true"/);
+    assert.match(a.render(), /Status tag: Qualified/);
+    a.click('[data-leads-clear-filter]', { leadsClearFilter: 'statusTag', filterValue: 'Qualified' });
+    await flush();
+    assert.equal(a.query().has('statusTag'), false);
+    assert.match(a.render(), /data-leads-status-facet="" aria-pressed="true"/);
+  }
 });
 
-test('Source choices use scoped server values, preserve selections, and fall back only if the facet is absent', async () => {
-  const a = app('leads');
-  a.toggle();
-  const values = () => [...a.render().matchAll(/data-filter-key="source" value="([^"]+)"/g)].map(match => match[1]);
-  a.state.leads.meta.filters.sources = ['meta_lead_ads', 'Society Import'];
-  a.state.leadFilters.source = ['Website'];
-  assert.deepEqual(values(), ['meta_lead_ads', 'Society Import', 'Website']);
-  assert.match(a.render(), /data-filter-key="source" value="meta_lead_ads"[^>]*><span>Meta Lead Ads<\/span>/);
-  assert.match(a.render(), /data-filter-key="source" value="Website" checked/);
-  a.check('source', 'meta_lead_ads');
-  await flush();
-  assert.deepEqual(a.query().getAll('source'), ['Website', 'meta_lead_ads']);
-  a.state.leadFilters.source = [];
-  a.state.leads.meta.filters.sources = [];
-  assert.deepEqual(values(), []);
-  delete a.state.leads.meta.filters.sources;
-  assert.ok(values().includes('Website'));
-  assert.ok(values().includes('Facebook'));
+test('Lead Source consolidates all origins, reveals scoped society options only for Lead Bank and preserves other selections', async () => {
+  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('leads', role);
+    a.toggle();
+    const values = key => [...a.render().matchAll(new RegExp('data-filter-key="' + key + '" value="([^"]+)"', 'g'))].map(match => match[1]);
+    assert.deepEqual(values('origin'), ['meta', 'lead_bank', 'manual']);
+    assert.deepEqual(values('source'), []);
+    assert.deepEqual(values('societySource'), []);
+    assert.doesNotMatch(a.render(), /data-filter-group="source"/);
+    assert.match(a.render(), /data-leads-group-toggle="origin"[^>]*>Lead Source/);
+    a.state.leads.meta.filters.sources = ['Website', 'Facebook', 'WhatsApp'];
+    a.state.leadFilters.source = ['Website'];
+    a.state.leadFilters.origin = ['other'];
+    a.check('origin', 'other');
+    a.check('source', 'Facebook');
+    a.check('societySource', 'bahria_town_lahore');
+    assert.equal(a.requests.length, 0, 'hidden filter choices cannot trigger requests');
+    a.check('origin', 'meta');
+    await flush();
+    assert.deepEqual(a.query().getAll('origin'), ['meta']);
+    assert.equal(a.query().has('source'), false);
+    assert.deepEqual(values('societySource'), []);
+    a.check('origin', 'lead_bank');
+    await flush();
+    assert.deepEqual(values('societySource'), ['bahria_town_lahore', 'sui_gas_housing_society']);
+    assert.match(a.render(), /Bahria Town Lahore/);
+    assert.match(a.render(), /Sui Gas Housing Society/);
+    a.check('societySource', 'bahria_town_lahore');
+    a.check('societySource', 'sui_gas_housing_society');
+    await flush();
+    assert.deepEqual(a.query().getAll('origin'), ['meta', 'lead_bank']);
+    assert.deepEqual(a.query().getAll('societySource'), ['bahria_town_lahore', 'sui_gas_housing_society']);
+    assert.match(a.render(), /data-leads-clear-filter="societySource" data-filter-value="bahria_town_lahore"/);
+    const count = a.requests.length;
+    a.check('societySource', 'not_a_scoped_society');
+    assert.equal(a.requests.length, count);
+    a.click('[data-leads-clear-filter]', { leadsClearFilter: 'societySource', filterValue: 'bahria_town_lahore' });
+    await flush();
+    assert.deepEqual(a.query().getAll('societySource'), ['sui_gas_housing_society']);
+    a.click('[data-leads-clear-filter]', { leadsClearFilter: 'origin', filterValue: 'lead_bank' });
+    await flush();
+    assert.deepEqual(a.query().getAll('origin'), ['meta']);
+    assert.equal(a.query().has('societySource'), false);
+    assert.deepEqual(values('societySource'), []);
+    a.check('origin', 'lead_bank');
+    await flush();
+    assert.equal(a.query().has('societySource'), false, 'old society selections do not reappear');
+    a.check('societySource', 'bahria_town_lahore');
+    a.check('origin', 'lead_bank', false);
+    await flush();
+    assert.equal(a.query().has('societySource'), false, 'unchecking Lead Bank clears society selections');
+    a.state.leads.meta.filters.societySources = [];
+    a.check('origin', 'lead_bank');
+    await flush();
+    assert.deepEqual(values('societySource'), []);
+  }
 });
 
 test('Leads summary, quick controls and tag strip share server-backed filter state', async () => {
@@ -208,7 +258,8 @@ test('Leads summary, quick controls and tag strip share server-backed filter sta
   assert.deepEqual(a.query().getAll('statusTag'), ['New']);
   assert.match(a.render(), /data-leads-status-facet="New" aria-pressed="true"/);
   a.toggle();
-  assert.match(a.render(), /data-filter-key="statusTag" value="New" checked/);
+  assert.doesNotMatch(a.render(), /data-filter-key="statusTag"/);
+  assert.match(a.render(), /Status tag: New/);
   a.change('[data-leads-quick-assignment]', 'unassigned');
   a.change('[data-leads-quick-temperature]', 'hot');
   await flush();
@@ -239,11 +290,12 @@ test('Lead checkbox selections repeat query keys, preserve chips, reset page and
   const a = app('leads');
   a.toggle();
   a.state.leadFilters.priority = 'High';
-  const choices = [['status','New'],['status','Hot'],['source','Website'],['origin','meta'],['clientType','international'],['city','Karachi'],['city','Lahore'],['interest','Office'],['assignment','assigned'],['agentId','agent-known'],['temperature','very_hot']];
+  const choices = [['origin','meta'],['origin','lead_bank'],['societySource','bahria_town_lahore'],['clientType','international'],['city','Karachi'],['city','Lahore'],['interest','Office'],['assignment','assigned'],['agentId','agent-known'],['temperature','very_hot']];
   for (const [key,value] of choices) a.check(key,value);
   await flush();
   assert.equal(a.requests.length, choices.length);
-  assert.deepEqual(a.query().getAll('status'), ['New','Hot']);
+  assert.deepEqual(a.query().getAll('origin'), ['meta','lead_bank']);
+  assert.deepEqual(a.query().getAll('societySource'), ['bahria_town_lahore']);
   assert.deepEqual(a.query().getAll('city'), ['Karachi','Lahore']);
   assert.equal(a.query().get('temperature'), 'very_hot');
   assert.equal(a.query().get('agentId'), 'agent-known');
@@ -273,9 +325,10 @@ test('Lead checkbox selections repeat query keys, preserve chips, reset page and
   await flush();
   assert.deepEqual(a.query().getAll('city'), ['Lahore']);
   assert.equal(a.query().has('priority'), false);
-  a.check('status','New',false);
+  a.check('origin','lead_bank',false);
   await flush();
-  assert.deepEqual(a.query().getAll('status'), ['Hot']);
+  assert.deepEqual(a.query().getAll('origin'), ['meta']);
+  assert.equal(a.query().has('societySource'), false);
   a.state.leadFilters.q = 'old search';
   a.click('[data-leads-reset]');
   await flush();
@@ -287,9 +340,9 @@ test('Lead recent task checkboxes preserve only subtypes valid for selected main
     const a = app('leads',role);
     a.toggle();
     assert.match(a.render(), /data-filter-key="temperature" value="very_cold"/);
-    assert.match(a.render(), /data-filter-key="status" value="New"/);
+    assert.doesNotMatch(a.render(), /data-filter-key="status(?:Tag)?"/);
     assert.doesNotMatch(a.render(), /data-filter-key="recentTaskSubtype"/);
-    a.check('status','Hot');
+    a.click('[data-leads-status-facet]', { leadsStatusFacet: 'New' });
     a.check('temperature','very_cold');
     a.check('recentTaskType','Call');
     a.check('recentTaskType','Meeting');
@@ -299,7 +352,7 @@ test('Lead recent task checkboxes preserve only subtypes valid for selected main
     assert.deepEqual(a.query().getAll('recentTaskType'), ['Call','Meeting']);
     assert.deepEqual(a.query().getAll('recentTaskSubtype'), ['Answered','Outside']);
     assert.equal(a.query().get('temperature'), 'very_cold');
-    assert.equal(a.query().get('status'), 'Hot');
+    assert.equal(a.query().get('statusTag'), 'New');
     assert.match(a.render(), /data-filter-key="recentTaskSubtype" value="Answered" checked/);
     assert.match(a.requests.at(-1).endpoint, role === 'SALES_AGENT' ? /^\/api\/leads\/my\?/ : /^\/api\/leads\?/);
     a.check('recentTaskType','Call',false);
@@ -712,14 +765,16 @@ test('Lead filter groups and choices render once and closing the drawer preserve
   for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
     const a = app('leads', role);
     a.toggle();
-    a.check('status', 'Closed Won');
-    a.check('statusTag', 'Qualified');
+    a.click('[data-leads-status-facet]', { leadsStatusFacet: 'Qualified' });
+    a.click('[data-leads-status-facet]', { leadsStatusFacet: 'Closed Won' });
     a.check('temperature', 'hot');
     a.check('recentTaskType', 'Call');
     a.check('recentTaskSubtype', 'Answered');
     await flush();
-    assert.deepEqual(['status', 'statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype'].map(key => a.query().get(key)),
-      ['Closed Won', 'Qualified', 'hot', 'Call', 'Answered']);
+    assert.deepEqual(a.query().getAll('statusTag'), ['Qualified', 'Closed Won']);
+    assert.equal(a.query().has('status'), false);
+    assert.deepEqual(['temperature', 'recentTaskType', 'recentTaskSubtype'].map(key => a.query().get(key)),
+      ['hot', 'Call', 'Answered']);
     const html = a.render();
     const groups = [...html.matchAll(/data-filter-group="([^"]+)"/g)].map(([, id]) => id);
     assert.equal(new Set(groups).size, groups.length);
@@ -732,8 +787,10 @@ test('Lead filter groups and choices render once and closing the drawer preserve
     assert.equal(a.requests.length, count);
     a.toggle();
     assert.match(a.render(), /data-filter-key="recentTaskType" value="Call" checked/);
-    a.check('statusTag', 'Unapproved');
+    a.check('statusTag', 'Invalid');
+    a.click('[data-leads-status-facet]', { leadsStatusFacet: 'Unapproved' });
     assert.equal(a.requests.length, count);
     assert.equal(a.query().get('statusTag'), 'Qualified');
   }
 });
+

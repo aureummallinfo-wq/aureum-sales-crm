@@ -4,13 +4,21 @@ const tags = require('../frontend/shared/crm-status-tags');
 const { canonicalTemperature } = require('./followup-task-contract');
 const { RECENT_TYPES, RECENT_SUBTYPES } = require('./followup-filter-types');
 
-const KEYS = ['status', 'statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype', 'assignment', 'agentId', 'origin', 'source', 'clientType', 'city', 'interest', 'priority'];
+const KEYS = ['status', 'statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype', 'assignment', 'agentId', 'origin', 'source', 'societySource', 'clientType', 'city', 'interest', 'priority'];
 const MAX_VALUES = 100;
 const MAX_LENGTH = 200;
 const normalize = value => String(value || '').trim().toLowerCase();
 // Preserve actual source names, since the list filter compares exact values.
 const leadSourceOptions = values => [...new Set(values.filter(value => typeof value === 'string' && value.trim()))]
   .sort((a, b) => a.localeCompare(b));
+
+// Society classifications are stored under stable canonical tag_key values;
+// the displayed society name is not a filter identifier.
+const validSocietySourceKey = value => typeof value === 'string' && value.length <= 64 && /^[a-z0-9]+(?:_[a-z0-9]+)*$/.test(value);
+const leadSocietySourceOptions = values => [...new Map(values
+  .filter(value => validSocietySourceKey(value?.key) && typeof value?.label === 'string' && value.label.trim())
+  .map(value => [value.key, { key: value.key, label: value.label.trim() }])).values()]
+  .sort((a, b) => a.label.localeCompare(b.label) || a.key.localeCompare(b.key));
 
 function readLeadListFilters(params) {
   const result = {};
@@ -51,6 +59,8 @@ function readLeadListFilters(params) {
       return match;
     });
   }
+  if (!result.societySource.every(validSocietySourceKey)) throw new Error('Choose a valid Lead Bank society source.');
   return result;
 }
-module.exports = { readLeadListFilters, leadSourceOptions };
+module.exports = { readLeadListFilters, leadSourceOptions, validSocietySourceKey, leadSocietySourceOptions };
+

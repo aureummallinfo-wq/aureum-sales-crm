@@ -6,7 +6,7 @@
   const purposes = constants.purposes || ['End use', 'Investment', 'Business', 'Rental', 'Ready to move', 'Other'];
   const timelines = constants.timelines || ['Within 30 days', '1–3 months', '3–6 months', 'Exploring', 'Not decided'];
   const priorities = constants.priorities || ['Low', 'Medium', 'High', 'VIP'];
-  const leadOrigins = [['lead_bank', 'Lead Bank'], ['meta', 'Meta Lead Ads'], ['manual', 'Manual / CRM'], ['other', 'Other inbound']];
+  const leadOrigins = [['meta', 'Meta Lead Ads'], ['lead_bank', 'Lead Bank'], ['manual', 'Manual / CRM']];
   const clientTypes = [['local', 'Local'], ['international', 'International'], ['unknown', 'Unknown']];
   const temperatures = [['very_hot', 'Very Hot'], ['hot', 'Hot'], ['moderate', 'Moderate'], ['cold', 'Cold'], ['very_cold', 'Very Cold']];
   // Match the Task Centre's recorded task vocabulary; Closed Won needs no sub-task.
@@ -60,12 +60,13 @@
   const permittedAssignments = my => my ? ['needs-action', 'reassigned'] : isManager() ? ['needs-action', 'assigned', 'reassigned', 'unassigned'] : [];
   const optionalLeadFields = [
     ['tasks', 'Recent task and sub-task'], ['agentId', 'Assigned agent'],
-    ['origin', 'Lead origin'], ['source', 'Source'], ['clientType', 'Client type'],
+    ['origin', 'Lead Source'], ['clientType', 'Client type'],
     ['city', 'City'], ['interest', 'Interest'], ['dateRange', 'Date']
   ];
   const availableLeadFields = my => optionalLeadFields.filter(([key]) => key !== 'agentId' || canFilterAgent(my));
   const fieldPreferenceKey = my => filterPreferenceKey(my) ? filterPreferenceKey(my) + ':fields' : '';
   const filterFieldNames = field => field === 'tasks' ? ['recentTaskType', 'recentTaskSubtype']
+    : field === 'origin' ? ['origin', 'societySource']
     : field === 'dateRange' ? ['dateRange', 'startDate', 'endDate'] : field === 'interest' ? ['interest', 'propertyType'] : [field];
   function leadFieldVisibility(my) {
     const key = fieldPreferenceKey(my);
@@ -201,6 +202,7 @@
   const sourceForm = lead => lead?.source_form || lead?.source_form_name || lead?.form_name || '';
   const leadOrigin = lead => {
     if (lead?.lead_origin) return String(lead.lead_origin);
+    if (/^lead[ _-]bank$/i.test(String(lead?.external_source || '').trim())) return 'lead_bank';
     if (lead?.meta_attribution || lead?.is_meta_lead || String(lead?.external_source || '').toLowerCase() === 'meta') return 'meta';
     return lead?.external_source ? 'other' : 'manual';
   };
@@ -345,7 +347,7 @@
   async function deleteAllUnassigned() {
     const filters = state.leadFilters || {};
     const assignments = filterValues(filters.assignment);
-    const otherFields = ['status', 'statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype', 'source', 'origin', 'interest', 'propertyType', 'agentId', 'clientType', 'city', 'priority'];
+    const otherFields = ['status', 'statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype', 'source', 'origin', 'societySource', 'interest', 'propertyType', 'agentId', 'clientType', 'city', 'priority'];
     const hasOtherFilters = Boolean(String(filters.q || '').trim()) || (filters.dateRange && filters.dateRange !== 'all') || Boolean(currentDateDraft(false)) || otherFields.some(key => filterValues(filters[key]).length);
     if (state.leadModule.deletingUnassigned || state.role !== 'SUPER_ADMIN' || state.screen !== 'leads' || !state.leads?.meta || state.leads?.loading || state.leads?.error || assignments.length !== 1 || assignments[0] !== 'unassigned' || hasOtherFilters) return;
     if (!window.confirm('Request deletion of all unassigned leads in this workspace? This affects the entire unassigned collection, not just the current page. Existing CRM protections may reject this request.')) return;
@@ -404,10 +406,12 @@
       const tokenMatch = queryTokens.every(token => haystack.includes(token));
       const compactMatch = Boolean(q) && compact(haystack).includes(compact(q));
       if (q && !tokenMatch && !compactMatch) return false;
-      if (filters.status && lead.status !== filters.status) return false;
       if (filters.temperature && String(lead.lead_temperature || '').toLowerCase().replace(/[\s-]+/g, '_') !== filters.temperature) return false;
-      if (filters.source && (lead.lead_source || lead.source) !== filters.source) return false;
-      if (filters.origin && leadOrigin(lead) !== filters.origin) return false;
+      const origins = filterValues(filters.origin);
+      const origin = leadOrigin(lead);
+      if (origins.length && !origins.includes(origin)) return false;
+      const selectedSocieties = filterValues(filters.societySource);
+      if (origin === 'lead_bank' && selectedSocieties.length && !selectedSocieties.includes(String(lead.society_source_tag_key || ''))) return false;
       // The screen label is "Interested in" and the table renders
       // `interested_in`; never use the separate property_type field for this
       // filter. Keep the old propertyType key as a read-only compatibility
@@ -511,34 +515,38 @@
   const clearDateDraft = my => { if (currentDateDraft(my)) state.leadModule.dateFilterDraft = null; };
 
   const filterValues = value => [...new Set((Array.isArray(value) ? value : value ? [value] : []).map(item => String(item).trim()).filter(Boolean))];
-  const checkboxFilterKeys = ['status', 'statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype', 'assignment', 'agentId', 'origin', 'source', 'clientType', 'city', 'interest'];
+  const checkboxFilterKeys = ['statusTag', 'temperature', 'recentTaskType', 'recentTaskSubtype', 'assignment', 'agentId', 'origin', 'societySource', 'clientType', 'city', 'interest'];
+  function normalizeLeadSourceFilters(filters) {
+    // These filters no longer have lifecycle/source-channel controls. Clear
+    // stale selections, not record data, so there can be no invisible predicate.
+    delete filters.status;
+    delete filters.source;
+    filters.origin = filterValues(filters.origin).filter(value => leadOrigins.some(([key]) => key === value));
+    filters.societySource = filters.origin.includes('lead_bank') ? filterValues(filters.societySource) : [];
+    return filters;
+  }
+  function societySourceOptions() {
+    const facet = state.leads?.meta?.filters?.societySources;
+    if (!Array.isArray(facet)) return [];
+    return [...new Map(facet.filter(item => typeof item?.key === 'string' && item.key.trim() && typeof item?.label === 'string' && item.label.trim())
+      .map(item => [item.key.trim(), item.label.trim()]))];
+  }
   function leadFilterGroups(my) {
     const f = state.leadFilters || {};
-    const canonicalStatus = value => window.AureumCRMStatusTags?.normalize(value, '') || (value === 'Closed Lost' ? 'Not Interested' : value);
-    const selectedStatuses = filterValues(f.status).map(canonicalStatus);
-    // Migrate only the in-memory selection; no stored CRM record is changed.
-    if (filterValues(f.status).some((value, index) => value !== selectedStatuses[index])) f.status = Array.isArray(f.status) ? [...new Set(selectedStatuses)] : selectedStatuses[0] || '';
-    const scopedStatuses = state.leads?.meta?.filters?.statuses;
-    const statusOptions = [...new Set([...(Array.isArray(scopedStatuses) ? scopedStatuses : allStatuses), ...selectedStatuses].filter(value => typeof value === 'string' && value.trim()).map(canonicalStatus))];
     const agents = (state.leadModule.agents || []).filter(agent => !agent.status || ['active', 'Active'].includes(agent.status));
     const agentOptions = agents.map(agent => [String(agent.id), agent.full_name || agent.fullName || agent.name || String(agent.id)]);
     filterValues(f.agentId).forEach(id => { if (!agentOptions.some(option => option[0] === id)) agentOptions.push([id, 'Selected agent']); });
     const cities = [...new Set([...(state.leads?.meta?.filters?.cities || []), ...filterValues(f.city)])].filter(value => typeof value === 'string' && value.trim()).sort((a, b) => a.localeCompare(b));
-    // A present facet (including an empty one) describes the whole permitted
-    // scope. Fall back only for an older response that does not supply it.
-    const sourceFacet = state.leads?.meta?.filters?.sources;
-    const sourceOptions = [...new Set([...(Array.isArray(sourceFacet) ? sourceFacet : sources), ...filterValues(f.source)])].filter(value => typeof value === 'string' && value.trim());
+    // Society choices are supplied by the server's authorized scope facet, not a static marketing list.
+    const leadBankSelected = filterValues(f.origin).includes('lead_bank');
     const types = filterValues(f.recentTaskType);
     const subtypes = [...new Set(recentTaskGroups.filter(group => types.includes(group.type)).flatMap(group => group.subtypes))];
     const groups = [
-      { id: 'status', title: 'Lead status', help: 'Current lifecycle stage', fields: [['status', statusOptions.map(value => [value, value])]] },
-      { id: 'statusTag', title: 'Status tag', help: 'Tags recorded on a lead', fields: [['statusTag', (window.AureumCRMStatusTags?.tagValues || tags).map(value => [value, value])]] },
       { id: 'temperature', title: 'Temperature', help: 'Interest level', fields: [['temperature', temperatures]] },
       { id: 'tasks', title: 'Recent task', help: 'Most recent recorded task and its outcome', fields: [['recentTaskType', recentTaskGroups.map(group => [group.type, group.label])], ['recentTaskSubtype', subtypes.map(value => [value, value])]] },
       ...(permittedAssignments(my).length ? [{ id: 'assignment', title: 'Assignment', fields: [['assignment', permittedAssignments(my).map(value => [value, ({'needs-action':'Needs action', assigned:'Assigned', reassigned:'Reassigned', unassigned:'Unassigned'})[value]])]] }] : []),
       ...(canFilterAgent(my) ? [{ id: 'agentId', title: 'Assigned agent', fields: [['agentId', agentOptions]] }] : []),
-      { id: 'origin', title: 'Lead origin', fields: [['origin', leadOrigins]] },
-      { id: 'source', title: 'Source', fields: [['source', sourceOptions.map(value => [value, value === 'meta_lead_ads' ? 'Meta Lead Ads' : value])]] },
+      { id: 'origin', title: 'Lead Source', fields: [['origin', leadOrigins], ...(leadBankSelected ? [['societySource', societySourceOptions()]] : [])] },
       { id: 'clientType', title: 'Client type', fields: [['clientType', clientTypes]] },
       { id: 'city', title: 'City', fields: [['city', cities.map(value => [value, value])]] },
       { id: 'interest', title: 'Interested in', fields: [['interest', propertyTypes.map(value => [value, value])]] },
@@ -578,7 +586,11 @@
     const groups = orderedFilterGroups(my);
     const openGroups = state.leadModule.checkboxOpenGroups || (state.leadModule.checkboxOpenGroups = {});
     const opened = openGroups[scope] || (openGroups[scope] = {});
-    const values = groups.flatMap(group => group.fields.flatMap(([key, options]) => filterValues(f[key]).map(value => ({ key, value, label: options.find(option => String(option[0]) === value)?.[1] || value, group: group.title }))));
+    // Keep quick status-tag chips without duplicating the tag strip inside the drawer.
+    const values = [
+      ...filterValues(f.statusTag).map(value => ({ key: 'statusTag', value, label: value, group: 'Status tag' })),
+      ...groups.flatMap(group => group.fields.flatMap(([key, options]) => filterValues(f[key]).map(value => ({ key, value, label: options.find(option => String(option[0]) === value)?.[1] || value, group: group.title }))))
+    ];
     if (f.dateRange && f.dateRange !== 'all') values.push({ key: 'dateRange', value: f.dateRange, label: f.dateRange === 'custom' ? `${f.startDate} - ${f.endDate}` : (window.AureumDateFilter?.options || []).find(option => option[0] === f.dateRange)?.[1] || f.dateRange, group: 'Date' });
     const chips = values.map(item => `<button type="button" class="registry-filter-chip" data-leads-clear-filter="${escape(item.key)}" data-filter-value="${escape(item.value)}" aria-label="Remove ${escape(item.group)}: ${escape(item.label)}"><span>${escape(item.group)}: ${escape(item.label)}</span><span aria-hidden="true"> ×</span></button>`).join('');
     const draft = currentDateDraft(my);
@@ -587,9 +599,9 @@
       const isOpen = opened[group.id] === true;
       const count = group.fields.reduce((sum, [key]) => sum + filterValues(f[key]).length, 0) + (group.id === 'dateRange' && f.dateRange && f.dateRange !== 'all' ? 1 : 0);
       const fields = group.fields.map(([key, options]) => {
-        const heading = group.id === 'tasks' ? `<div class="lead-check-heading">${key === 'recentTaskType' ? 'Main task' : 'Sub-task'}</div>` : '';
+        const heading = group.id === 'tasks' ? `<div class="lead-check-heading">${key === 'recentTaskType' ? 'Main task' : 'Sub-task'}</div>` : key === 'societySource' ? '<div class="lead-check-heading">Society</div>' : '';
         const choices = options.map(([value, label]) => `<label class="lead-check-option"><input type="checkbox" data-leads-filter-check data-filter-key="${escape(key)}" value="${escape(value)}" ${filterValues(f[key]).includes(String(value)) ? 'checked' : ''}><span>${escape(label)}</span></label>`).join('');
-        return heading + (choices || `<p class="lead-check-empty">${key === 'recentTaskSubtype' ? 'Choose a main task to see its sub-tasks.' : 'No options available.'}</p>`);
+        return heading + (choices || `<p class="lead-check-empty">${key === 'recentTaskSubtype' ? 'Choose a main task to see its sub-tasks.' : key === 'societySource' ? 'No societies available.' : 'No options available.'}</p>`);
       }).join('');
       return `<section class="lead-check-group" data-filter-group="${escape(group.id)}" draggable="true"><div class="lead-check-group-head"><span class="lead-check-drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span><button type="button" class="lead-check-group-toggle" data-leads-group-toggle="${escape(group.id)}" aria-expanded="${isOpen}">${escape(group.title)}${count ? ` <span class="lead-check-count">${count}</span>` : ''}<span aria-hidden="true">${isOpen ? '−' : '+'}</span></button><button type="button" class="lead-check-move" data-leads-group-move="up" data-group-id="${escape(group.id)}" aria-label="Move ${escape(group.title)} up" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" class="lead-check-move" data-leads-group-move="down" data-group-id="${escape(group.id)}" aria-label="Move ${escape(group.title)} down" ${index === groups.length - 1 ? 'disabled' : ''}>↓</button></div><div class="lead-check-group-body" ${isOpen ? '' : 'hidden'}>${group.help ? `<p class="lead-check-help">${escape(group.help)}</p>` : ''}${group.id === 'dateRange' ? dateFilter : fields}</div></section>`;
     }).join('');
@@ -597,6 +609,7 @@
   }
 
   function renderLeadsModule(my = false) {
+    normalizeLeadSourceFilters(state.leadFilters || {});
     if (state.leads?.loading && !state.leads.items?.length && !state.leads.meta) return leadsLoading(my);
     if (state.leads?.error && !state.leads.items?.length && !state.leads.meta) return leadsError(my);
     const items = leadModuleItems(my);
@@ -875,7 +888,7 @@
       event.preventDefault();
       const key = clearFilter.dataset.leadsClearFilter;
       if (key === 'dateRange') { Object.assign(state.leadFilters, { dateRange: 'all', startDate: '', endDate: '' }); clearDateDraft(my); }
-      else if (checkboxFilterKeys.includes(key)) { state.leadFilters[key] = filterValues(state.leadFilters[key]).filter(value => value !== clearFilter.dataset.filterValue); if (key === 'recentTaskType') pruneRecentSubtypes(); if (key === 'interest') state.leadFilters.propertyType = ''; }
+      else if (checkboxFilterKeys.includes(key)) { state.leadFilters[key] = filterValues(state.leadFilters[key]).filter(value => value !== clearFilter.dataset.filterValue); if (key === 'recentTaskType') pruneRecentSubtypes(); if (key === 'origin') normalizeLeadSourceFilters(state.leadFilters); if (key === 'interest') state.leadFilters.propertyType = ''; }
       else return;
       reloadFilteredLeadPage(); return;
     }
@@ -883,13 +896,13 @@
     if (clearAdvanced) {
       event.preventDefault();
       const q = state.leadFilters.q || '';
-      state.leadFilters = { q, status: '', statusTag: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' };
+      state.leadFilters = { q, status: '', statusTag: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', societySource: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' };
       clearDateDraft(my);
       reloadFilteredLeadPage('[data-leads-clear-advanced]');
       return;
     }
     const reset = event.target.closest('[data-leads-reset]');
-    if (reset) { event.preventDefault(); state.leadFilters = { q: '', status: '', statusTag: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' }; clearDateDraft(state.screen === 'my-leads'); reloadFilteredLeadPage('[data-leads-reset]'); return; }
+    if (reset) { event.preventDefault(); state.leadFilters = { q: '', status: '', statusTag: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', societySource: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' }; clearDateDraft(state.screen === 'my-leads'); reloadFilteredLeadPage('[data-leads-reset]'); return; }
     const dateApply = event.target.closest('[data-date-apply="leads"]');
     if (dateApply) { event.preventDefault(); applyCustomLeadDates(state.screen === 'my-leads'); return; }
     const action = event.target.closest('[data-leads-action]');
@@ -975,6 +988,7 @@
       if (input.checked) next.add(input.value); else next.delete(input.value);
       state.leadFilters[key] = [...next];
       if (key === 'recentTaskType') pruneRecentSubtypes();
+      if (key === 'origin') normalizeLeadSourceFilters(state.leadFilters);
       if (key === 'interest') state.leadFilters.propertyType = '';
       reloadFilteredLeadPage('[data-leads-filter-check]');
       return;
@@ -1022,10 +1036,12 @@
       reloadFilteredLeadPage('[data-leads-recent-task-subtype]');
       return;
     }
-    const listFilterKeys = { status: 'status', source: 'source', origin: 'origin', 'client-type': 'clientType', city: 'city', assignment: 'assignment', agent: 'agentId' };
+    const listFilterKeys = { origin: 'origin', 'client-type': 'clientType', city: 'city', assignment: 'assignment', agent: 'agentId' };
     for (const [attribute, key] of Object.entries(listFilterKeys)) {
       if (!input.matches(`[data-leads-${attribute}]`)) continue;
+      if (key === 'origin' && input.value && !leadOrigins.some(([value]) => value === input.value)) return;
       state.leadFilters[key] = input.value;
+      if (key === 'origin') normalizeLeadSourceFilters(state.leadFilters);
       reloadFilteredLeadPage();
       return;
     }
@@ -1092,3 +1108,4 @@
 
   if (state.authUser && (state.screen === 'add-lead' || state.screen === 'leads')) loadLeadAgents();
 })();
+

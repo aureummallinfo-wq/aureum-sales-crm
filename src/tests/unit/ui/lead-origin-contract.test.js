@@ -22,9 +22,13 @@ test('CRM exposes a stable Meta versus manual lead origin contract', () => {
   assert.match(leads, /\['manual', 'Manual \/ CRM'\]/);
   assert.match(leads, /Meta Lead Ads/);
   assert.match(leads, /lead-origin-badge/);
-  // Goal 3 uses the actual lifecycle vocabulary in a primary selector. New
-  // remains a status; first-action work is a separate assignment filter.
-  assert.match(leads, /id: 'status', title: 'Lead status'/);
+  // One acquisition filter replaces the overlapping origin and source
+  // groups. The quick tags retain their lifecycle vocabulary, and first
+  // action work remains a separate assignment filter.
+  assert.match(leads, /id: 'origin', title: 'Lead Source'/);
+  assert.doesNotMatch(leads, /id: '(?:status|statusTag|source)', title:/);
+  assert.match(leads, /societySource/);
+  assert.match(leads, /data-leads-status-facet/);
   assert.match(leads, /id: 'assignment', title: 'Assignment'/);
   assert.match(css, /\.lead-origin-meta/);
   assert.match(index, /aureum-design-system\.css\?v=20261209-report-figma-complete/);
@@ -36,3 +40,4 @@ test('CRM exposes a stable Meta versus manual lead origin contract', () => {
   assert.match(index, /features\/leads\/leads-module\.js\?v=20261207-lead-attribution-main-fields/);
   assert.match(index, /features\/customers\/customers-module\.js\?v=20261214-client-navigation/);
 });
+
