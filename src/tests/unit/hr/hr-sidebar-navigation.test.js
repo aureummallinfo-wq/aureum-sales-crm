@@ -32,14 +32,18 @@ test('HR Portal exposes every eligible HR workspace in its dropdown', () => {
   assert.match(hrPremiumCss, /#hr-subnav \{ max-height:/);
 });
 
-test('HR Portal toggle changes only the local accordion state', () => {
+test('HR Portal opens the rail overlay without changing route or saved compact preference', () => {
   const toggleStart = hrModule.indexOf('function toggleHrNavigation()');
   const renderStart = hrModule.indexOf('window.renderSidebarNavigation = function ()', toggleStart);
   const toggle = hrModule.slice(toggleStart, renderStart);
 
-  assert.match(toggle, /hrNavigationOpen = !isHrNavigationExpanded\(\)/);
-  assert.match(toggle, /renderHrPortal\(\)/);
-  assert.doesNotMatch(toggle, /pushState|hrFetch|state\.screen\s*=/);
+  assert.match(toggle, /const fromRail = Boolean\(window\.isDesktopSidebarCollapsed\?\.\(\)\)/);
+  assert.match(toggle, /hrNavigationOpen = fromRail \|\| !isHrNavigationExpanded\(\)/);
+  assert.match(toggle, /if \(fromRail\) \{[\s\S]*state\.mobileSidebarOpen = true;[\s\S]*syncSidebarCollapsedDom\?\.\(\)/);
+  assert.match(toggle, /setAttribute\('aria-expanded', String\(hrNavigationOpen\)\)/);
+  assert.match(toggle, /children\.hidden = !hrNavigationOpen/);
+  assert.match(toggle, /focus\?\.\(\)/);
+  assert.doesNotMatch(toggle, /pushState|hrFetch|state\.screen\s*=|setSidebarCollapsed|state\.sidebarCollapsed\s*=|renderHrPortal\(\)/);
   assert.match(hrModule, /\[data-hr-nav-toggle\]/);
   assert.match(hrModule, /target\.dataset\.hrNavToggle !== undefined/);
 });
@@ -53,4 +57,5 @@ test('HR Portal navigation and deep links honor per-user screen access', () => {
   assert.match(appShell, /if \(!canAccess\(screen\)\) \{ state\.drawer = null; state\.deniedPath = screen; state\.screen = 'unauthorized'; \}/);
   assert.match(hrModule, /if \(!window\.canAccess\(screen\)\) return/);
 });
+
 

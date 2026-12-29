@@ -5,7 +5,14 @@ function apiUrl(path) { if (/^https?:\/\//i.test(path)) return path; const norma
 const icons = {
   dashboard: window.AureumUI?.icon('home'), leads: window.AureumUI?.icon('chart'), customers: window.AureumUI?.icon('users'), followups: window.AureumUI?.icon('calendar'), reports: window.AureumUI?.icon('chart'), agents: window.AureumUI?.icon('users'), settings: window.AureumUI?.icon('settings'), search: window.AureumUI?.icon('search'), bell: window.AureumUI?.icon('bell'), plus: window.AureumUI?.icon('plus'), arrow: window.AureumUI?.icon('arrow'), close: window.AureumUI?.icon('close'), lock: window.AureumUI?.icon('shield'), eye: window.AureumUI?.icon('eye'), eyeOff: window.AureumUI?.icon('eyeOff'), key: window.AureumUI?.icon('key'), mail: window.AureumUI?.icon('mail'), calendar: window.AureumUI?.icon('calendar'), filter: '≡', phone: window.AureumUI?.icon('phone'), whatsapp: '?'
 };
-const icon = (name) => `<span class="nav-icon" aria-hidden="true">${icons[name] || '&#8226;'}</span>`;
+const navigationIconKeys = Object.freeze({
+  dashboard: 'dashboard', reports: 'chart', customers: 'users', leads: 'records',
+  'my-leads': 'records', 'lead-bank': 'database', 'follow-ups': 'calendar',
+  'meta-inbox': 'inbox', 'add-lead': 'plus', agents: 'team', users: 'team',
+  'my-account': 'user', tasks: 'tasks', 'access-control': 'shield', settings: 'settings'
+});
+const icon = (name) => `<span class="nav-icon" aria-hidden="true">${icons[name] || window.AureumUI?.icon(name) || ''}</span>`;
+const navigationIcon = (screen, fallback) => `<span class="nav-icon" aria-hidden="true">${window.AureumUI?.icon(navigationIconKeys[screen] || fallback) || ''}</span>`;
 
 // HR routes must be known before authentication boot resolves the current URL.
 // Feature modules may render these screens, but the application shell remains the
@@ -372,7 +379,7 @@ const AUREUM_PREFERENCE_KEY = 'aureum.crm.preferences.v1';
 const AUREUM_DEFAULT_PREFERENCES = Object.freeze({ theme: 'light', compact_mode: false, sidebar_collapsed: false, date_format: 'DD MMM YYYY', time_format: '12-hour', timezone: 'Asia/Karachi' });
 function aureumReadLocalPreferences() { try { const value = JSON.parse(localStorage.getItem(AUREUM_PREFERENCE_KEY) || '{}'); return { ...AUREUM_DEFAULT_PREFERENCES, ...value }; } catch (_) { return { ...AUREUM_DEFAULT_PREFERENCES }; } }
 function aureumValidPreferences(value = {}) { const next = { ...AUREUM_DEFAULT_PREFERENCES, ...value }; if (!['light', 'dark', 'system'].includes(next.theme)) next.theme = AUREUM_DEFAULT_PREFERENCES.theme; if (!['DD MMM YYYY', 'MMM DD, YYYY', 'YYYY-MM-DD'].includes(next.date_format)) next.date_format = AUREUM_DEFAULT_PREFERENCES.date_format; if (!['12-hour', '24-hour'].includes(next.time_format)) next.time_format = AUREUM_DEFAULT_PREFERENCES.time_format; next.timezone = 'Asia/Karachi'; return next; }
-function aureumApplyTheme(theme) { const selected = ['light', 'dark', 'system'].includes(theme) ? theme : 'light'; const dark = selected === 'dark' || (selected === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches); document.documentElement.dataset.theme = dark ? 'dark' : 'light'; document.documentElement.style.colorScheme = dark ? 'dark' : 'light'; document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0d141b' : '#f7f1e7'); }
+function aureumApplyTheme(theme) { const selected = ['light', 'dark', 'system'].includes(theme) ? theme : 'light'; const dark = selected === 'dark' || (selected === 'system' && window.matchMedia?.('(prefers-color-scheme: dark)').matches); document.documentElement.dataset.theme = dark ? 'dark' : 'light'; document.documentElement.style.colorScheme = dark ? 'dark' : 'light'; document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0c1424' : '#f4f5f8'); }
 function aureumSetLocalPreferences(value) { const next = aureumValidPreferences(value); try { localStorage.setItem(AUREUM_PREFERENCE_KEY, JSON.stringify(next)); } catch (_) { /* private browsing can disable storage */ } aureumApplyTheme(next.theme); return next; }
 function aureumAccountPreferences() { return aureumValidPreferences({ ...aureumReadLocalPreferences(), ...(state.account?.preferences?.display || {}), ...(state.account?.preferences?.appearance || {}) }); }
 function aureumDateParts(value) { const date = value instanceof Date ? value : new Date(value); if (Number.isNaN(date.getTime())) return null; const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date); return Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, part.value])); }
@@ -397,40 +404,99 @@ async function aureumLoadDisplayPreferences() {
 }
 window.aureumLoadDisplayPreferences = aureumLoadDisplayPreferences;
 
-function renderSidebarCollapseToggle() {
-  const collapsed = Boolean(state.sidebarCollapsed);
-  const label = collapsed ? 'Expand sidebar' : 'Collapse sidebar';
-  return `<button type="button" class="sidebar-collapse-toggle" data-sidebar-collapse-toggle aria-label="${label}" aria-pressed="${collapsed}" title="${label}"><span aria-hidden="true">${collapsed ? '&#8250;' : '&#8249;'}</span></button>`;
+// The navigation drawer is transient. Desktop starts with a narrow icon rail;
+// smaller viewports start fully hidden. The existing appearance preference
+// controls spacing inside the expanded menu, never access or route visibility.
+function navigationDesktopRail() { return Boolean(window.matchMedia?.('(min-width: 851px)').matches); }
+function renderNavigationToggle() {
+  const open = Boolean(state.mobileSidebarOpen);
+  return `<button type="button" class="mobile-menu-toggle" data-mobile-sidebar-toggle aria-label="${open ? 'Close navigation' : 'Open navigation'}" aria-expanded="${open}" aria-controls="aureum-navigation-drawer">${window.AureumUI?.icon('menu') || '☰'}</button>`;
 }
 
-function setSidebarCollapsed(value) {
-  const next = Boolean(value);
-  state.sidebarCollapsed = next;
-  const local = window.AureumPreferences?.read?.() || {};
-  window.AureumPreferences?.saveLocal?.({ ...local, sidebar_collapsed: next });
-  if (state.account?.preferences) state.account.preferences.appearance = { ...(state.account.preferences.appearance || {}), sidebar_collapsed: next };
-  render();
-  if (!state.authUser) return;
-  apiFetch('/api/account/preferences/appearance', { method: 'PATCH', body: JSON.stringify({ sidebar_collapsed: next }) })
-    .then(result => {
-      if (result?.data && state.account?.preferences) state.account.preferences.appearance = { ...state.account.preferences.appearance, ...result.data };
-      window.AureumPreferences?.saveLocal?.({ ...(window.AureumPreferences.read?.() || {}), ...(result?.data || {}) });
-    })
-    .catch(() => showToast('Sidebar preference could not be saved.'));
-}
-
-function toggleSidebarCollapsed() {
-  if (window.matchMedia?.('(max-width: 850px)').matches) return;
-  setSidebarCollapsed(!state.sidebarCollapsed);
+function renderNavigationDrawer(nav) {
+  const open = Boolean(state.mobileSidebarOpen);
+  const rail = navigationDesktopRail() && !open;
+  // Capture the preceding rendered menu's focus and scroll on a background
+  // content refresh; never read or alter page form values.
+  const previous = document.getElementById('aureum-navigation-drawer');
+  if (open && previous?.classList.contains('mobile-sidebar-open')) {
+    const focused = previous.contains(document.activeElement) ? document.activeElement : null;
+    const attributes = ['data-screen', 'data-report-nav-section', 'data-report-nav-toggle', 'data-hr-nav-toggle', 'data-mobile-sidebar-close', 'data-logout'];
+    const attribute = attributes.find(name => focused?.hasAttribute(name));
+    state.navigationRestore = { scroll: previous.querySelector('.nav-list')?.scrollTop || 0, attribute, value: attribute ? focused.getAttribute(attribute) : '' };
+  }
+  return `<aside id="aureum-navigation-drawer" class="sidebar${open ? ' mobile-sidebar-open' : rail ? ' navigation-icon-rail' : ''}" role="${open ? 'dialog' : 'complementary'}" aria-label="Aureum workspace navigation" ${open ? 'aria-modal="true"' : rail ? '' : 'hidden inert'}>
+    <div class="sidebar-heading"><div class="brand"><span class="sidebar-logo-frame"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /></span><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><button class="mobile-sidebar-close" type="button" aria-label="Close navigation" data-mobile-sidebar-close>${window.AureumUI?.icon('close') || '×'}</button></div>
+    <div class="sidebar-label">Workspace</div><nav class="nav-list" aria-label="Workspace pages">${nav}</nav>
+    <figure class="sidebar-architecture"><img src="/assets/aureum-sidebar-background.webp" alt="Aureum Mall architectural view" width="720" height="405" /></figure>
+    <div class="sidebar-footer sidebar-signout-footer"><button type="button" class="sidebar-signout" aria-label="Sign out" title="Sign out" data-logout>${window.AureumUI?.icon('logout') || ''}<span>Sign out</span></button></div>
+  </aside><div class="mobile-sidebar-backdrop" data-mobile-sidebar-close aria-hidden="true" ${open ? '' : 'hidden'}></div>`;
 }
 
 function syncSidebarCollapsedDom() {
   const shell = document.querySelector('.app-shell');
   if (!shell) return;
-  shell.classList.toggle('sidebar-collapsed', Boolean(state.sidebarCollapsed));
-  const sidebar = shell.querySelector('.sidebar');
-  if (sidebar && !sidebar.querySelector('[data-sidebar-collapse-toggle]')) sidebar.insertAdjacentHTML('afterbegin', renderSidebarCollapseToggle());
+  const drawer = shell.querySelector('#aureum-navigation-drawer');
+  if (!drawer) return;
+  const open = Boolean(state.mobileSidebarOpen);
+  const desktopRail = navigationDesktopRail();
+  const rail = desktopRail && !open;
+  shell.classList.remove('sidebar-collapsed');
+  shell.classList.toggle('navigation-has-rail', desktopRail);
+  shell.classList.toggle('navigation-compact', Boolean(state.sidebarCollapsed));
+  shell.classList.toggle('navigation-drawer-open', open);
+  drawer.hidden = !open && !rail;
+  drawer.toggleAttribute('inert', !open && !rail);
+  drawer.classList.toggle('mobile-sidebar-open', open);
+  drawer.classList.toggle('navigation-icon-rail', rail);
+  drawer.setAttribute('role', open ? 'dialog' : 'complementary');
+  if (open) drawer.setAttribute('aria-modal', 'true');
+  else drawer.removeAttribute('aria-modal');
+  // Hidden rail submenus are not announced as expanded. Their previous
+  // expansion state is restored when the full menu is opened.
+  drawer.querySelectorAll('[data-report-nav-toggle], [data-hr-nav-toggle]').forEach(control => {
+    const submenu = document.getElementById(control.getAttribute('aria-controls'));
+    if (rail) {
+      if (!control.hasAttribute('data-rail-expanded')) control.setAttribute('data-rail-expanded', control.getAttribute('aria-expanded') || 'false');
+      control.setAttribute('aria-expanded', 'false');
+      if (submenu) submenu.hidden = true;
+    } else if (control.hasAttribute('data-rail-expanded')) {
+      const expanded = control.getAttribute('data-rail-expanded') === 'true';
+      control.removeAttribute('data-rail-expanded');
+      control.setAttribute('aria-expanded', String(expanded));
+      control.closest('.nav-report-group')?.classList.toggle('expanded', expanded);
+      if (submenu) submenu.hidden = !expanded;
+    }
+  });
+  const backdrop = shell.querySelector('.mobile-sidebar-backdrop');
+  if (backdrop) backdrop.hidden = !open;
+  const main = shell.querySelector('.main');
+  if (main) main.toggleAttribute('inert', open);
+  const toggle = shell.querySelector('[data-mobile-sidebar-toggle]');
+  if (toggle) {
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.setAttribute('aria-label', open ? 'Close navigation' : 'Open navigation');
+  }
+  if (open && state.navigationRestore) {
+    const restore = state.navigationRestore;
+    state.navigationRestore = null;
+    const nav = drawer.querySelector('.nav-list');
+    if (nav) nav.scrollTop = restore.scroll;
+    if (restore.attribute) {
+      const target = Array.from(drawer.querySelectorAll(`[${restore.attribute}]`)).find(control => control.getAttribute(restore.attribute) === restore.value && control.getClientRects().length);
+      target?.focus?.({ preventScroll: true });
+    }
+  }
+  if (open && !drawer.contains(document.activeElement)) {
+    drawer.querySelector('[data-mobile-sidebar-close]')?.focus?.();
+  } else if (!open && state.navigationFocusPending) {
+    state.navigationFocusPending = false;
+    toggle?.focus?.();
+  }
 }
+
+// Legacy accordion callers must always retain full labels and child routes.
+function isDesktopSidebarCollapsed() { return navigationDesktopRail() && !state.mobileSidebarOpen; }
 
 const roleLabels = { SUPER_ADMIN: 'Super Admin', SALES_MANAGER: 'Sales Manager', SALES_AGENT: 'Sales Executive', HR: 'HR', PROJECT_MANAGER: 'Project Manager' };
 const isSalesManagerRole = role => ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(String(role || '').toUpperCase());
@@ -630,19 +696,20 @@ function isReportMenuExpanded() {
   return state.reportMenuOpen === null ? state.screen === 'reports' : Boolean(state.reportMenuOpen);
 }
 
-function isDesktopSidebarCollapsed() {
-  return Boolean(state.sidebarCollapsed) && !window.matchMedia?.('(max-width: 850px)').matches;
-}
-
 function toggleReportNavigation() {
-  if (isDesktopSidebarCollapsed()) {
-    state.reportMenuOpen = true;
-    setSidebarCollapsed(false);
-  } else {
-    state.reportMenuOpen = !isReportMenuExpanded();
-    render();
+  const fromRail = isDesktopSidebarCollapsed();
+  state.reportMenuOpen = fromRail || !isReportMenuExpanded();
+  if (fromRail) {
+    state.mobileSidebarOpen = true;
+    syncSidebarCollapsedDom();
+    if (typeof syncMobileSidebarBodyScroll9 === 'function') syncMobileSidebarBodyScroll9();
   }
-  document.querySelector('[data-report-nav-toggle]')?.focus?.();
+  const toggle = document.querySelector('[data-report-nav-toggle]');
+  toggle?.setAttribute('aria-expanded', String(state.reportMenuOpen));
+  toggle?.closest('.nav-report-group')?.classList.toggle('expanded', state.reportMenuOpen);
+  const children = document.getElementById('reports-subnav');
+  if (children) children.hidden = !state.reportMenuOpen;
+  toggle?.focus?.();
 }
 
 function navigateReportSection(section, options = {}) {
@@ -705,11 +772,11 @@ function renderSidebarNavigation() {
     const badge = sidebarBadgeDescriptions[id] ? `<span class="nav-badge" aria-hidden="true"${count ? '' : ' hidden'}>${sidebarBadgeText(count)}</span>` : '';
     if (id === 'reports') {
       const activeSection = currentReportSection();
-      const expanded = isReportMenuExpanded() && !isDesktopSidebarCollapsed();
+      const expanded = isReportMenuExpanded();
       const children = REPORT_NAV_SECTIONS.map(section => `<button type="button" class="nav-report-subitem ${state.screen === 'reports' && activeSection === section.key ? 'active' : ''}" data-report-nav-section="${section.key}" ${state.screen === 'reports' && activeSection === section.key ? 'aria-current="page"' : ''} title="${section.label}"><span class="nav-report-dot" aria-hidden="true"></span><span>${section.label}</span></button>`).join('');
-      return `<div class="nav-report-group ${expanded ? 'expanded' : ''}"><button type="button" class="nav-item nav-report-parent ${state.screen === 'reports' ? 'is-current-branch' : ''}" data-report-nav-toggle aria-expanded="${expanded}" aria-controls="reports-subnav" aria-label="Reports" title="Reports">${icon(ico)}<span class="nav-label">Reports</span><span class="nav-report-chevron" aria-hidden="true"></span></button><div id="reports-subnav" class="nav-report-submenu" role="group" aria-label="Report sections" ${expanded ? '' : 'hidden'}>${children}</div></div>`;
+      return `<div class="nav-report-group ${expanded ? 'expanded' : ''}"><button type="button" class="nav-item nav-report-parent ${state.screen === 'reports' ? 'is-current-branch' : ''}" data-report-nav-toggle aria-expanded="${expanded}" aria-controls="reports-subnav" aria-label="Reports" title="Reports">${navigationIcon(id, ico)}<span class="nav-label">Reports</span><span class="nav-report-chevron" aria-hidden="true"></span></button><div id="reports-subnav" class="nav-report-submenu" role="group" aria-label="Report sections" ${expanded ? '' : 'hidden'}>${children}</div></div>`;
     }
-    return `<button type="button" class="nav-item ${state.screen === id ? 'active' : ''}" data-screen="${id}"${state.screen === id ? ' aria-current="page"' : ''} aria-label="${accessibleLabel}" title="${accessibleLabel}">${icon(ico)}<span class="nav-label">${label}</span>${badge}</button>`;
+    return `<button type="button" class="nav-item ${state.screen === id ? 'active' : ''}" data-screen="${id}"${state.screen === id ? ' aria-current="page"' : ''} aria-label="${accessibleLabel}" title="${accessibleLabel}">${navigationIcon(id, ico)}<span class="nav-label">${label}</span>${badge}</button>`;
   };
   const groups = [
     { label: 'Overview', ids: new Set(['dashboard', 'reports']) },
@@ -823,7 +890,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { en
 function layout(content) {
   const nav = renderSidebarNavigation();
   const userMenu = state.userMenu ? `<div class="user-menu"><div class="user-menu-name">${state.authUser.full_name}</div><div class="user-menu-role">${roleLabels[state.role]} ? ${state.authUser.email}</div><button class="user-menu-link" type="button" data-screen="my-account">My Account</button><button class="user-menu-link" type="button" data-screen="change-password">Change Password</button><button class="user-menu-link user-menu-signout" type="button" data-logout>Sign out</button></div>` : '';
-  return `<div class="app-shell${state.sidebarCollapsed ? ' sidebar-collapsed' : ''}"><aside class="sidebar">${renderSidebarCollapseToggle()}<div class="brand"><img class="brand-logo" src="/assets/aureum-logo.png" alt="Aureum" /><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside><div class="main"><header class="topbar"><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast" role="status" aria-live="polite">${esc(state.toast)}</div>` : ''}</div>`;
+  return `<div class="app-shell aureum-navigation-shell">${renderNavigationDrawer(nav)}<div class="main"><header class="topbar">${renderNavigationToggle()}<div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast" role="status" aria-live="polite">${esc(state.toast)}</div>` : ''}</div>`;
 }
 
 function screenLabel(screen) {
@@ -1138,10 +1205,11 @@ function render() {
 async function logout() {
   await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
   window.aureumStopNotificationPolling?.();
-  state.authUser = null; state.userMenu = false; state.screen = 'login'; state.ready = true; render();
+  state.mobileSidebarOpen = false; state.navigationRestore = null; state.authUser = null; state.userMenu = false; state.screen = 'login'; state.ready = true; render();
 }
 
 window.addEventListener('popstate', () => {
+  state.mobileSidebarOpen = false;
   if (!state.authUser) { state.screen = 'login'; render(); return; }
   const previousSection = state.screen === 'reports' ? currentReportSection() : null;
   state.screen = routeScreenForLocation();
@@ -1254,7 +1322,6 @@ function navigate(screen) {
 }
 
 function baseBind() {
-  document.querySelectorAll('[data-sidebar-collapse-toggle]').forEach(el => el.addEventListener('click', toggleSidebarCollapsed));
   document.querySelectorAll('[data-report-nav-toggle]').forEach(el => el.addEventListener('click', toggleReportNavigation));
   document.querySelectorAll('[data-report-nav-section]').forEach(el => el.addEventListener('click', () => navigateReportSection(el.dataset.reportNavSection)));
   document.querySelectorAll('[data-screen]').forEach(el => el.addEventListener('click', () => navigate(el.dataset.screen)));
