@@ -90,6 +90,63 @@ test('preflight and candidate parity fail before the live container changes', ()
   for (const field of ['Entrypoint', 'Cmd', 'Healthcheck', 'Labels', 'StopSignal']) assert.match(script, new RegExp(`\\b${field}\\b`));
 });
 
+test('HostConfig parity accepts only empty DNS and enabled OOM defaults; other settings still fail closed', () => {
+  const script = read('scripts/deploy-vps-release.sh');
+  const start = script.indexOf('  # Docker daemon versions/API');
+  const end = script.indexOf('  for field in Env Tty OpenStdin', start);
+  assert.ok(start >= 0 && end > start);
+  const parity = script.slice(start, end);
+  if (process.platform === 'win32') {
+    // Linux production CI runs the executable Bash fixture; Windows may not
+    // have a usable Bash runtime. Still assert the exact normalization here.
+    assert.ok(parity.includes('Unexpected live custom DNS setting.'));
+    assert.ok(parity.includes('Unexpected candidate custom DNS setting.'));
+    for (const name of ['current', 'candidate']) {
+      assert.ok(parity.includes(name + '_host_config="${' + name + '_host_config/\\"Dns\\":null/\\"Dns\\":[]}"'));
+    }
+    return;
+  }
+  const { spawnSync } = require('node:child_process');
+  const bash = 'bash';
+  const fixture = [
+    'set -eu',
+    'container_name=live; candidate_name=candidate',
+    'die() { exit 17; }',
+    'docker() { case "$3:$4" in',
+    '  "{{json .HostConfig.OomKillDisable}}:live") printf "%s\\n" "$fixture_live_oom" ;;',
+    '  "{{json .HostConfig.OomKillDisable}}:candidate") printf "%s\\n" "$fixture_candidate_oom" ;;',
+    '  "{{json .HostConfig.Dns}}:live") printf "%s\\n" "$fixture_live_dns" ;;',
+    '  "{{json .HostConfig.Dns}}:candidate") printf "%s\\n" "$fixture_candidate_dns" ;;',
+    '  *) exit 99 ;; esac; }',
+    'check() {', parity, '}', 'check'
+  ].join('\n');
+  const defaults = { Dns: null, OomKillDisable: false, NetworkMode: 'host', Privileged: false };
+  const oldDefaults = { ...defaults, Dns: [], OomKillDisable: null };
+  const verify = (live, candidate, accepted) => {
+    const result = spawnSync(bash, ['-c', fixture], { encoding: 'utf8', env: {
+      ...process.env, current_host_config: JSON.stringify(live), candidate_host_config: JSON.stringify(candidate),
+      fixture_live_oom: JSON.stringify(live.OomKillDisable), fixture_candidate_oom: JSON.stringify(candidate.OomKillDisable),
+      fixture_live_dns: JSON.stringify(live.Dns), fixture_candidate_dns: JSON.stringify(candidate.Dns)
+    } });
+    assert.ifError(result.error);
+    assert.equal(result.status, accepted ? 0 : 17, JSON.stringify({ live, candidate }));
+  };
+  verify(oldDefaults, defaults, true);
+  verify(defaults, oldDefaults, true);
+  verify(defaults, defaults, true);
+  verify(oldDefaults, oldDefaults, true);
+  const customDns = { ...defaults, Dns: ['1.1.1.1'] };
+  verify(customDns, defaults, false);
+  verify(defaults, customDns, false);
+  verify(customDns, customDns, false);
+  verify(defaults, { ...defaults, Dns: 'invalid' }, false);
+  verify(defaults, { ...defaults, OomKillDisable: true }, false);
+  verify({ ...defaults, OomKillDisable: true }, defaults, false);
+  verify(defaults, { ...defaults, NetworkMode: 'bridge' }, false);
+  verify(defaults, { ...defaults, Privileged: true }, false);
+  verify(defaults, { ...defaults, DnsSearch: ['example.invalid'] }, false);
+});
+
 test('candidate preserves only the two reviewed production bind mounts', () => {
   const script = read('scripts/deploy-vps-release.sh');
   assert.match(script, /existing mounts differ from the reviewed two-path contract/i);
