@@ -1,0 +1,660 @@
+/* Aureum CRM brand theme
+   Shared palette and component contracts. Loaded after the legacy/module CSS,
+   before feature adapters; no route, table layout, or workflow changes. */
+
+/* Light defaults also cover first render before the saved theme is applied. */
+:root,
+html[data-theme="light"],
+html[data-theme="light"] .app-shell {
+  color-scheme: light;
+  --brand-canvas: #F4F5F8;
+  --brand-sidebar: #163473;
+  --brand-panel: #FFFFFF;
+  --brand-raised: #F0F4F8;
+  --brand-input: #FFFFFF;
+  --brand-table-head: #E8F1FA;
+  --brand-text: #163473;
+  --brand-muted: #5A6580;
+  --brand-border: #D5DFEC;
+  --brand-control-border: #75859E;
+  --brand-primary: #163473;
+  --brand-on-primary: #FFFFFF;
+  --brand-accent: #1B63AD;
+  --brand-selected-bg: #E8F1FA;
+  --brand-selected-text: #1B63AD;
+  --brand-selected-border: #1B63AD;
+  --brand-hover: #EDF4FB;
+  --brand-focus: #1B63AD;
+  --brand-gold: #C6A15B;
+  --brand-info-bg: #E5F0FA;
+  --brand-info-text: #24536F;
+  --brand-success-bg: #E7F1E9;
+  --brand-success-text: #235C3D;
+  --brand-warning-bg: #FBF0D8;
+  --brand-warning-text: #79521A;
+  --brand-danger-bg: #F6E6E4;
+  --brand-danger-text: #913B35;
+  --brand-neutral-bg: #E9EEF5;
+  --brand-neutral-text: #465670;
+  --brand-nav-text: #F4F5F8;
+  --brand-nav-muted: #C3D7EC;
+  --brand-nav-hover: #1A3A7A;
+  --brand-nav-selected: #255598;
+  --brand-nav-accent: #A8C4E0;
+  --brand-nav-border: #5177AA;
+  --brand-chart-primary: #1B63AD;
+  --brand-chart-secondary: #163473;
+  --brand-chart-tertiary: #287A9F;
+  --brand-chart-quaternary: #6A5E9D;
+  --brand-chart-success: #2F6B4F;
+  --brand-chart-warning: #986619;
+  --brand-chart-danger: #A74445;
+  --brand-shadow: 0 8px 24px rgba(22, 52, 115, .08);
+  --brand-drawer-shadow: -18px 0 48px rgba(22, 52, 115, .18);
+}
+
+html[data-theme="dark"],
+html[data-theme="dark"] .app-shell {
+  color-scheme: dark;
+  --brand-canvas: #0C1424;
+  --brand-sidebar: #101B30;
+  --brand-panel: #121E35;
+  --brand-raised: #172740;
+  --brand-input: #172740;
+  --brand-table-head: #1A2C49;
+  --brand-text: #F4F5F8;
+  --brand-muted: #A8C4E0;
+  --brand-border: #304868;
+  --brand-control-border: #7696B3;
+  --brand-primary: #3694CF;
+  --brand-on-primary: #0C1424;
+  --brand-accent: #79B8E6;
+  --brand-selected-bg: #203C63;
+  --brand-selected-text: #D5E7FA;
+  --brand-selected-border: #79B8E6;
+  --brand-hover: #1B304D;
+  --brand-focus: #79B8E6;
+  --brand-gold: #D7B875;
+  --brand-info-bg: #233B4D;
+  --brand-info-text: #B6DDF6;
+  --brand-success-bg: #1C392C;
+  --brand-success-text: #B4DEC2;
+  --brand-warning-bg: #49391C;
+  --brand-warning-text: #F6D58F;
+  --brand-danger-bg: #48282C;
+  --brand-danger-text: #FFB4AB;
+  --brand-neutral-bg: #27384F;
+  --brand-neutral-text: #D5E2F1;
+  --brand-nav-text: #F4F5F8;
+  --brand-nav-muted: #A8C4E0;
+  --brand-nav-hover: #1A2C49;
+  --brand-nav-selected: #203C63;
+  --brand-nav-accent: #79B8E6;
+  --brand-nav-border: #385879;
+  --brand-chart-primary: #3694CF;
+  --brand-chart-secondary: #A8C4E0;
+  --brand-chart-tertiary: #63C7C5;
+  --brand-chart-quaternary: #B5A5F1;
+  --brand-chart-success: #76B98F;
+  --brand-chart-warning: #EAC66B;
+  --brand-chart-danger: #F39F9F;
+  --brand-shadow: 0 8px 28px rgba(0, 0, 0, .25);
+  --brand-drawer-shadow: -18px 0 56px rgba(0, 0, 0, .43);
+}
+
+/* Legacy API adapter. The former "gold" tokens are used by ordinary active
+   controls, links and selection states; those now resolve to the blue accent.
+   The explicitly named brand gold remains available for premium detail. */
+:root,
+html[data-theme="light"],
+html[data-theme="dark"],
+.app-shell,
+html[data-theme="light"] .app-shell,
+html[data-theme="dark"] .app-shell,
+.login-page {
+  --ink: var(--brand-text);
+  --muted: var(--brand-muted);
+  --cream: var(--brand-canvas);
+  --cream-deep: var(--brand-raised);
+  --paper: var(--brand-panel);
+  --white: var(--brand-input);
+  --sidebar: var(--brand-sidebar);
+  --sidebar-soft: var(--brand-nav-hover);
+  --gold: var(--brand-accent);
+  --gold-soft: var(--brand-selected-text);
+  --gold-pale: var(--brand-selected-bg);
+  --selection-pale: var(--brand-selected-bg);
+  --green: var(--brand-success-text);
+  --green-pale: var(--brand-success-bg);
+  --red: var(--brand-danger-text);
+  --red-pale: var(--brand-danger-bg);
+  --amber: var(--brand-warning-text);
+  --amber-pale: var(--brand-warning-bg);
+  --danger: var(--brand-danger-text);
+  --line: var(--brand-border);
+  --shadow: var(--brand-shadow);
+  --ui-accent-text: var(--brand-accent);
+  --ui-control-border: var(--brand-control-border);
+  --ui-focus-ring: var(--brand-focus);
+  --ui-status-neutral-text: var(--brand-neutral-text);
+  --ui-status-neutral-bg: var(--brand-neutral-bg);
+  --ui-status-success-text: var(--brand-success-text);
+  --ui-status-success-bg: var(--brand-success-bg);
+  --ui-status-warning-text: var(--brand-warning-text);
+  --ui-status-warning-bg: var(--brand-warning-bg);
+  --ui-status-danger-text: var(--brand-danger-text);
+  --ui-status-danger-bg: var(--brand-danger-bg);
+  --crm-row-hover: var(--brand-hover);
+  --crm-row-selected: var(--brand-selected-bg);
+  --crm-row-selected-border: var(--brand-selected-border);
+  --aureum-cream: var(--brand-canvas);
+  --aureum-ivory: var(--brand-panel);
+  --aureum-soft-beige: var(--brand-raised);
+  --aureum-gold: var(--brand-accent);
+  --aureum-soft-gold: var(--brand-selected-bg);
+  --aureum-deep-brown: var(--brand-text);
+  --aureum-charcoal: var(--brand-text);
+  --aureum-muted: var(--brand-muted);
+  --aureum-success: var(--brand-success-text);
+  --aureum-warning: var(--brand-warning-text);
+  --aureum-error: var(--brand-danger-text);
+  --aureum-gold-border: var(--brand-control-border);
+  --aureum-focus: 0 0 0 3px color-mix(in srgb, var(--brand-focus) 30%, transparent);
+}
+
+:root, body,
+html[data-theme] .app-shell,
+html[data-theme] .app-shell :is(.main, .page) {
+  color: var(--brand-text);
+  background-color: var(--brand-canvas);
+}
+::selection {
+  color: var(--brand-selected-text);
+  background-color: var(--brand-selected-bg);
+}
+
+/* Navigation remains the recognisable dark blue brand anchor in both modes. */
+html[data-theme] .app-shell .sidebar {
+  color: var(--brand-nav-text);
+  background: var(--brand-sidebar);
+  border-color: var(--brand-nav-border);
+}
+html[data-theme] .app-shell .sidebar::after {
+  opacity: .13;
+  background: url('/assets/aureum-sidebar-background.webp') center / cover no-repeat;
+}
+html[data-theme] .app-shell .sidebar .brand,
+html[data-theme] .app-shell .sidebar :is(.sidebar-footer, .sidebar-signout-footer),
+html[data-theme] .app-shell .sidebar .nav-report-submenu {
+  border-color: var(--brand-nav-border);
+}
+html[data-theme] .app-shell .sidebar :is(.brand-mark, .brand-logo) {
+  background-color: color-mix(in srgb, var(--brand-gold) 12%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--brand-gold) 52%, transparent);
+}
+html[data-theme] .app-shell .sidebar .brand-title { color: var(--brand-nav-text); }
+html[data-theme] .app-shell .sidebar :is(.brand-subtitle, .sidebar-label, .nav-group-label, .secure-note) {
+  color: var(--brand-nav-muted);
+}
+html[data-theme] .app-shell .sidebar :is(.nav-item, .nav-report-subitem, .sidebar-signout) {
+  color: var(--brand-nav-text);
+}
+html[data-theme] .app-shell .sidebar .nav-item:hover:not(.active):not(.is-current-branch),
+html[data-theme] .app-shell .sidebar :is(.nav-report-subitem, .sidebar-signout):hover:not(.active) {
+  color: var(--brand-nav-text);
+  border-color: var(--brand-nav-border);
+  background: var(--brand-nav-hover);
+}
+html[data-theme] .app-shell .sidebar :is(.nav-item.active, .nav-report-subitem.active) {
+  color: var(--brand-nav-text);
+  border-color: var(--brand-nav-accent);
+  background: var(--brand-nav-selected);
+  box-shadow: inset 3px 0 var(--brand-nav-accent);
+}
+html[data-theme] .app-shell .sidebar .nav-report-parent.is-current-branch {
+  color: var(--brand-nav-text);
+  border-color: var(--brand-nav-border);
+  background: transparent;
+  box-shadow: none;
+}
+html[data-theme] .app-shell .sidebar .nav-report-parent.is-current-branch:hover {
+  background: var(--brand-nav-hover);
+}
+html[data-theme] .app-shell .sidebar :is(.nav-icon, .sidebar-signout span:first-child) {
+  color: var(--brand-nav-muted);
+}
+html[data-theme] .app-shell .sidebar .nav-item:hover:not(.active):not(.is-current-branch) .nav-icon,
+html[data-theme] .app-shell .sidebar .nav-item.active .nav-icon,
+html[data-theme] .app-shell .sidebar .nav-report-parent.is-current-branch .nav-icon {
+  color: var(--brand-nav-accent);
+}
+html[data-theme] .app-shell .sidebar .nav-item .nav-badge,
+html[data-theme] .app-shell .sidebar .nav-item.active .nav-badge {
+  color: #0C1424;
+  background: var(--brand-nav-accent);
+  border-color: var(--brand-nav-accent);
+}
+html[data-theme] .app-shell .sidebar .nav-report-dot {
+  background: var(--brand-nav-muted);
+  box-shadow: none;
+}
+html[data-theme] .app-shell .sidebar .nav-report-subitem.active .nav-report-dot {
+  background: var(--brand-nav-accent);
+  box-shadow: none;
+}
+html[data-theme] .app-shell .sidebar :is(.sidebar-collapse-toggle, .mobile-sidebar-close) {
+  color: var(--brand-nav-text);
+  background: var(--brand-nav-hover);
+  border-color: var(--brand-nav-accent);
+}
+html[data-theme] .app-shell .sidebar .sidebar-collapse-toggle:is(:hover, :focus-visible),
+html[data-theme] .app-shell .sidebar .mobile-sidebar-close:is(:hover, :focus-visible) {
+  color: var(--brand-nav-text);
+  background: var(--brand-nav-selected);
+  border-color: var(--brand-nav-accent);
+}
+html[data-theme] .app-shell .sidebar .nav-list {
+  scrollbar-color: var(--brand-nav-accent) var(--brand-sidebar);
+}
+html[data-theme] .app-shell .sidebar :is(button, a):focus-visible {
+  outline-color: var(--brand-nav-accent);
+}
+
+/* Common chrome, panels and text. Only colour/shadow properties are replaced. */
+html[data-theme] .app-shell .topbar {
+  color: var(--brand-text);
+  border-color: var(--brand-border);
+  background: var(--brand-panel);
+}
+html[data-theme] .app-shell :is(.crumbs, .crumbs strong, .page-header h1, h2, h3, h4,
+  .kpi-value, .detail-value, .person-name, .section-title h3, .empty-state strong) {
+  color: var(--brand-text);
+}
+html[data-theme] .app-shell :is(.page-subtitle, .person-meta, .kpi-label, .kpi-foot, .detail-label,
+  .timeline-copy, .timeline-time, .section-title p, .table-head p, .empty-state,
+  .lead-summary-detail, .customer-summary-detail, .followup-summary-detail) {
+  color: var(--brand-muted);
+}
+html[data-theme] .app-shell :is(.eyebrow, .drawer-section-label, .link-gold, .section-link),
+html[data-theme] .app-shell .main .section-link,
+html[data-theme] .app-shell .main .section-link:hover { color: var(--brand-accent); }
+html[data-theme] .app-shell :is(.profile-link-button, .lead-name-button, .customer-name-button):is(:hover, :focus-visible) .person-name {
+  color: var(--brand-accent);
+}
+html[data-theme] .app-shell :is(.card, .table-card, .chart-card, .kpi-card, .dashboard-card,
+  .dashboard-welcome, .followup-performance-card, .followup-calendar-card,
+  .report-metric-card, .report-section) {
+  background-color: var(--brand-panel);
+  border-color: var(--brand-border);
+  box-shadow: var(--brand-shadow);
+}
+html[data-theme] .app-shell .card:hover { box-shadow: var(--brand-shadow); }
+html[data-theme] .app-shell :is(.lead-summary-card, .customer-summary-card, .followup-summary-card,
+  .followup-metric, .mini-stat, .customer-note, .customer-followup-preview,
+  .followup-history-row, .followup-detail-note, .presence-picker) {
+  color: var(--brand-text);
+  border-color: var(--brand-border);
+  background-color: var(--brand-raised);
+}
+html[data-theme] .app-shell :is(.notification-panel, .notification-head, .user-menu, .global-search-popover) {
+  color: var(--brand-text);
+  border-color: var(--brand-border);
+  background-color: var(--brand-panel);
+}
+html[data-theme] .app-shell .notification-item:is(:hover, .unread) { background-color: var(--brand-selected-bg); }
+html[data-theme] .app-shell :is(.notification-head b, .notification-item b, .user-menu-name) { color: var(--brand-text); }
+html[data-theme] .app-shell :is(.notification-head small, .notification-item small, .notification-item time,
+  .notification-filter, .user-menu-role, .presence-picker label, .presence-picker small) { color: var(--brand-muted); }
+html[data-theme] .app-shell :is(.avatar) {
+  color: #FFFFFF;
+  background: #1A3A7A;
+}
+html[data-theme] .app-shell :is(.drawer, .report-drawer) {
+  color: var(--brand-text);
+  background-color: var(--brand-panel);
+  border-color: var(--brand-border);
+  box-shadow: var(--brand-drawer-shadow);
+}
+html[data-theme] .app-shell :is(.drawer-header, .drawer-section, .tabs,
+  .followup-drawer-tabs, .filter-bar, .lead-filter-bar, .customer-filter-bar,
+  .followup-filter-bar, .followup-custom-date-bar, .registry-filter-panel) {
+  border-color: var(--brand-border);
+}
+html[data-theme] .app-shell :is(.filter-bar, .lead-filter-bar, .customer-filter-bar, .followup-filter-bar,
+  .followup-custom-date-bar, .registry-filter-panel) {
+  color: var(--brand-text);
+  background-color: var(--brand-panel);
+}
+
+/* Controls share a readable boundary; quiet decorative lines are separate. */
+html[data-theme] .app-shell :is(.search-box, .lead-search-field, .customer-search-field, .top-search,
+  .select, .tag-dropdown > summary, .dashboard-agent-filter summary, .icon-btn,
+  .drawer-close, .mobile-menu-toggle, .contact-private-action) {
+  color: var(--brand-text);
+  background-color: var(--brand-input);
+  border-color: var(--brand-control-border);
+}
+html[data-theme] .app-shell select,
+html[data-theme] .app-shell select option,
+html[data-theme] .app-shell :is(.form-field, .form-grid, .report-filter-grid, .user-filter-bar,
+  .dashboard-date-filter, .date-filter-control, .coaching-action-form, .notification-filter,
+  .lead-check-sidebar, .followup-filter-row, .lead-quick-control, .presence-picker)
+  :is(select, textarea, input:not(:where([type="checkbox"], [type="radio"], [type="hidden"],
+    [type="file"], [type="range"], [type="color"], [type="button"], [type="submit"], [type="reset"]))) {
+  color: var(--brand-text);
+  background-color: var(--brand-input);
+  border-color: var(--brand-control-border);
+}
+html[data-theme="light"] .app-shell select,
+html[data-theme="light"] .app-shell select option { color-scheme: light; }
+html[data-theme="dark"] .app-shell select,
+html[data-theme="dark"] .app-shell select option { color-scheme: dark; }
+html[data-theme] .app-shell :is(.search-box, .lead-search-field, .customer-search-field, .top-search) input {
+  color: var(--brand-text);
+  background: transparent;
+}
+html[data-theme] .app-shell :is(input, textarea)::placeholder,
+html[data-theme] .app-shell :is(.search-box, .lead-search-field, .customer-search-field, .top-search) input::placeholder {
+  color: var(--brand-muted);
+  opacity: 1;
+}
+html[data-theme] .app-shell :is(.search-box, .lead-search-field, .customer-search-field, .top-search) svg {
+  color: var(--brand-accent);
+}
+html[data-theme] .app-shell .form-field > :is(label, span):not(.form-error, .field-error, .error),
+html[data-theme] .app-shell :is(.form-label, .date-filter-control > span, .lead-workflow-label, .followup-filter-label) {
+  color: var(--brand-muted);
+}
+html[data-theme] .app-shell :is(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--brand-accent);
+}
+html[data-theme] .app-shell :is(input, textarea, select)[aria-invalid="true"],
+html[data-theme] .app-shell :is(input, textarea, select).is-invalid {
+  border-color: var(--brand-danger-text);
+}
+html[data-theme] .app-shell .tag-dropdown-options {
+  color: var(--brand-text);
+  border-color: var(--brand-border);
+  background: var(--brand-panel);
+  box-shadow: var(--brand-shadow);
+}
+html[data-theme] .app-shell .tag-dropdown-option:hover {
+  background-color: var(--brand-hover);
+}
+
+/* Existing class .btn-gold is a primary action API, not an instruction to
+   colour ordinary CRM actions gold. Preserve all original button sizing. */
+html[data-theme] .app-shell :is(.btn-gold, .btn-primary) {
+  color: var(--brand-on-primary);
+  background: var(--brand-primary);
+  border-color: var(--brand-primary);
+  box-shadow: none;
+}
+html[data-theme] .app-shell :is(.btn-gold, .btn-primary):hover:not(:disabled) {
+  color: var(--brand-on-primary);
+  background: var(--brand-primary);
+  border-color: var(--brand-primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-primary) 24%, transparent);
+}
+html[data-theme] .app-shell .btn-secondary {
+  color: var(--brand-text);
+  background: var(--brand-input);
+  border-color: var(--brand-control-border);
+}
+html[data-theme] .app-shell .table-action {
+  color: var(--brand-accent);
+  border-color: var(--brand-control-border);
+}
+html[data-theme] .app-shell :is(.btn-secondary, .table-action, .icon-btn,
+  .drawer-close, .mobile-menu-toggle, .contact-private-action):hover:not(:disabled) {
+  color: var(--brand-selected-text);
+  border-color: var(--brand-selected-border);
+  background-color: var(--brand-hover);
+}
+html[data-theme] .app-shell .btn-danger {
+  color: var(--brand-danger-text);
+  border-color: var(--brand-danger-text);
+  background-color: var(--brand-danger-bg);
+}
+html[data-theme] .app-shell :is(.tab, .followup-drawer-tabs button) { color: var(--brand-muted); }
+html[data-theme] .app-shell :is(.tab.active, .followup-drawer-tabs button.active) {
+  color: var(--brand-selected-text);
+  border-bottom-color: var(--brand-selected-border);
+}
+
+/* Paired status background/foreground. Colour accompanies the existing label. */
+html[data-theme] .app-shell :is(.badge-new, .badge-neutral, .lead-tag) {
+  color: var(--brand-neutral-text);
+  background-color: var(--brand-neutral-bg);
+  border-color: color-mix(in srgb, var(--brand-neutral-text) 28%, transparent);
+}
+html[data-theme] .app-shell :is(.badge-hot, .badge-booking, .badge-warm, .badge-follow) {
+  color: var(--brand-warning-text);
+  background-color: var(--brand-warning-bg);
+  border-color: color-mix(in srgb, var(--brand-warning-text) 34%, transparent);
+}
+html[data-theme] .app-shell :is(.badge-completed, .badge-closed, .live-pill) {
+  color: var(--brand-success-text);
+  background-color: var(--brand-success-bg);
+  border-color: color-mix(in srgb, var(--brand-success-text) 34%, transparent);
+}
+html[data-theme] .app-shell :is(.badge-overdue, .badge-lost) {
+  color: var(--brand-danger-text);
+  background-color: var(--brand-danger-bg);
+  border-color: color-mix(in srgb, var(--brand-danger-text) 34%, transparent);
+}
+html[data-theme] .app-shell :is(.lead-origin-meta, .followup-contacted-badge) {
+  color: var(--brand-info-text);
+  background-color: var(--brand-info-bg);
+  border-color: color-mix(in srgb, var(--brand-info-text) 30%, transparent);
+}
+html[data-theme] .app-shell :is(.lead-origin-manual, .lead-origin-other) {
+  color: var(--brand-neutral-text);
+  background-color: var(--brand-neutral-bg);
+  border-color: color-mix(in srgb, var(--brand-neutral-text) 30%, transparent);
+}
+
+/* Tables share the same head and hover treatment; data-cell semantic fills
+   (heatmaps, overdue/attention rows) remain available to feature adapters. */
+html[data-theme] .app-shell table th {
+  color: var(--brand-text);
+  background-color: var(--brand-table-head);
+  border-color: var(--brand-border);
+}
+html[data-theme] .app-shell table td {
+  color: var(--brand-text);
+  border-color: var(--brand-border);
+}
+html[data-theme] .app-shell .table-wrap table tbody td:first-child {
+  background-color: var(--brand-panel);
+}
+html[data-theme] .app-shell .table-wrap table thead th:first-child {
+  background-color: var(--brand-table-head);
+}
+html[data-theme] .app-shell table tbody tr:hover {
+  background-color: var(--brand-hover);
+}
+html[data-theme] .app-shell table tbody tr:where(.is-selected, [aria-selected="true"]) {
+  background-color: var(--brand-selected-bg);
+  box-shadow: inset 3px 0 var(--brand-selected-border);
+}
+html[data-theme] .app-shell .table-wrap table tbody tr:hover > td:first-child {
+  background-color: var(--brand-hover);
+}
+html[data-theme] .app-shell .table-wrap table tbody tr:where(.is-selected, [aria-selected="true"]) > td:first-child {
+  background-color: var(--brand-selected-bg);
+}
+html[data-theme] .app-shell .table-wrap {
+  scrollbar-color: var(--brand-control-border) var(--brand-raised);
+}
+html[data-theme] .app-shell .aureum-pagination {
+  color: var(--brand-text);
+  background: var(--brand-panel);
+  border-color: var(--brand-border);
+}
+html[data-theme] .app-shell .aureum-pagination-info { color: var(--brand-muted); }
+html[data-theme] .app-shell :is(.aureum-pagination-size select,
+  .aureum-pagination-jump input, .aureum-page-btn, .aureum-pagination-jump button) {
+  color: var(--brand-text);
+  background: var(--brand-input);
+  border-color: var(--brand-control-border);
+}
+html[data-theme] .app-shell .aureum-page-btn[aria-current="page"] {
+  color: var(--brand-selected-text);
+  background: var(--brand-selected-bg);
+  border-color: var(--brand-selected-border);
+}
+html[data-theme] .app-shell :is(.aureum-page-btn, .aureum-pagination-jump button):not(:disabled):hover {
+  color: var(--brand-selected-text);
+  background: var(--brand-hover);
+  border-color: var(--brand-selected-border);
+}
+
+/* Foundation and keyboard feedback: preserve animation/reduced-motion rules. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.skip-link {
+  color: var(--brand-on-primary);
+  background: var(--brand-primary);
+}
+.skeleton-line {
+  background-image: linear-gradient(90deg, var(--brand-raised), var(--brand-table-head), var(--brand-raised));
+}
+.aureum-error {
+  border-color: color-mix(in srgb, var(--brand-danger-text) 38%, transparent);
+  background-color: var(--brand-danger-bg);
+  color: var(--brand-danger-text);
+}
+.aureum-tooltip:is(:hover, :focus-visible)::after {
+  color: var(--brand-on-primary);
+  background: var(--brand-primary);
+}
+html[data-theme] :is(.app-shell, .login-page) :is(button, a, input, select, textarea, summary,
+  [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--brand-focus);
+  outline-offset: 2px;
+}
+html[data-theme] .app-shell .sidebar :is(button, a):focus-visible {
+  outline-color: var(--brand-nav-accent);
+  outline-offset: -2px;
+}
+html[data-theme] .app-shell :is(.search-box, .lead-search-field, .customer-search-field, .top-search):focus-within {
+  border-color: var(--brand-focus);
+  outline: 2px solid var(--brand-focus);
+  outline-offset: 1px;
+}
+html[data-theme] .app-shell :is(.search-box, .lead-search-field, .customer-search-field, .top-search) input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+/* The sign-in screen is outside app-shell. Keep the real hero and logo; the
+   working sign-in controls follow the saved theme just like the CRM. */
+html[data-theme] .login-page { color: var(--brand-text); background: var(--brand-canvas); }
+html[data-theme] .login-page .login-brand { color: #F4F5F8; background: #101B30; }
+html[data-theme] .login-page .login-brand-visual {
+  background-image: linear-gradient(180deg, rgba(12,20,36,.78), rgba(22,52,115,.48) 40%, rgba(12,20,36,.88)), url('/assets/aureum-login-hero.webp');
+}
+html[data-theme] .login-page .login-brand-visual::before {
+  background: linear-gradient(0deg, rgba(12,20,36,.95), transparent);
+}
+html[data-theme] .login-page .login-brand :is(.brand-title, .login-copy h1, .login-feature strong) { color: #F4F5F8; }
+html[data-theme] .login-page .login-brand :is(.brand-subtitle, .login-location, .login-copy p,
+  .login-feature span, .login-feature-num) { color: #D5E7FA; }
+html[data-theme] .login-page .login-brand .login-feature { background-color: rgba(12,20,36,.74); }
+html[data-theme] .login-page .login-brand .login-badge {
+  color: #D5E7FA;
+  border-color: #79B8E6;
+  background-color: rgba(12,20,36,.78);
+}
+html[data-theme] .login-page .login-form-wrap {
+  background: var(--brand-canvas);
+  border-color: var(--brand-border);
+}
+html[data-theme] .login-page .login-form {
+  color: var(--brand-text);
+  background: var(--brand-panel);
+  border-color: var(--brand-border);
+  box-shadow: var(--brand-shadow);
+}
+html[data-theme] .login-page .login-form:hover { border-color: var(--brand-control-border); box-shadow: var(--brand-shadow); }
+html[data-theme] .login-page .login-form :is(h2, .brand-title, .login-routing b) { color: var(--brand-text); }
+html[data-theme] .login-page .login-form :is(.brand-subtitle, .login-routing strong, .demo-note strong, .password-toggle) {
+  color: var(--brand-accent);
+}
+html[data-theme] .login-page .login-form :is(.page-subtitle, .form-field label, .form-help-row,
+  .form-help, .login-routing, .demo-note, .login-security, .login-note-min, .login-footer-links a, .login-footer-links span) {
+  color: var(--brand-muted);
+}
+html[data-theme] .login-page .login-form .secure-sso { color: var(--brand-success-text); }
+html[data-theme] .login-page .login-form .login-routing {
+  background: var(--brand-raised);
+  border-color: var(--brand-border);
+}
+html[data-theme] .login-page .login-form .form-field input {
+  color: var(--brand-text);
+  border-color: var(--brand-control-border);
+  background: var(--brand-input);
+}
+html[data-theme] .login-page .login-form input::placeholder { color: var(--brand-muted); opacity: 1; }
+html[data-theme] .login-page .login-form .form-field input:hover { border-color: var(--brand-focus); }
+html[data-theme] .login-page .login-form .form-field input:focus {
+  border-color: var(--brand-focus);
+  background: var(--brand-input);
+  box-shadow: var(--aureum-focus);
+}
+html[data-theme] .login-page .login-form .btn-primary {
+  color: var(--brand-on-primary);
+  background: var(--brand-primary);
+  border-color: var(--brand-primary);
+}
+html[data-theme] .login-page .login-form .btn-primary:hover:not(:disabled) {
+  background: var(--brand-primary);
+  box-shadow: var(--aureum-focus);
+}
+html[data-theme] .login-page .login-form .password-toggle:hover {
+  color: var(--brand-accent);
+  background: var(--brand-hover);
+}
+html[data-theme] .login-page .login-form .login-footer-links a:hover { color: var(--brand-accent); }
+html[data-theme] .login-page ::selection {
+  color: var(--brand-selected-text);
+  background: var(--brand-selected-bg);
+}
+body:has(.login-page) { scrollbar-color: var(--brand-control-border) transparent; }
+body:has(.login-page)::-webkit-scrollbar-thumb { background: var(--brand-control-border); }
+body:has(.login-page)::-webkit-scrollbar-thumb:hover { background: var(--brand-accent); }
+
+/* Notification count remains semantic, and toggle tracks/knobs stay legible
+   when the native hidden input changes state in either theme. */
+html[data-theme] .app-shell .notification-count {
+  color: var(--brand-danger-text);
+  background: var(--brand-danger-bg);
+  border-color: var(--brand-panel);
+}
+html[data-theme] .app-shell .settings-toggle-row .toggle-ui {
+  background: var(--brand-control-border);
+}
+html[data-theme] .app-shell .settings-toggle-row .toggle-ui::after {
+  background: var(--brand-input);
+}
+html[data-theme] .app-shell .settings-toggle-row input:checked + .toggle-ui {
+  background: var(--brand-primary);
+}
+html[data-theme] .app-shell .settings-toggle-row input:checked + .toggle-ui::after {
+  background: var(--brand-on-primary);
+}
+html[data-theme] .app-shell .settings-toggle-row input:focus-visible + .toggle-ui {
+  outline: 2px solid var(--brand-focus);
+  outline-offset: 2px;
+}

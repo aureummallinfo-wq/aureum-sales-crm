@@ -29,7 +29,7 @@ function portal(role = 'SALES_AGENT') {
   let timerId = 0;
   const document = {
     hidden: false, documentElement: { dataset: {}, style: {} },
-    querySelector: () => null, querySelectorAll: () => [], addEventListener() {}
+    querySelector: () => null, querySelectorAll: () => [], getElementById: () => null, addEventListener() {}
   };
   const context = vm.createContext({
     window: {
@@ -60,6 +60,81 @@ function portal(role = 'SALES_AGENT') {
     }
   };
 }
+
+// A small DOM fixture for the real rail/overlay synchronization. It intentionally
+// exercises aria-expanded, submenu visibility, inert, and focus; it does not fake route data.
+function navigationDom(app, branch, expanded = true) {
+  const doc = app.document;
+  function element(attributes = {}) {
+    const attrs = new Map(Object.entries(attributes));
+    const classes = new Set();
+    return {
+      hidden: false, scrollTop: 0, focusCalls: 0,
+      classList: {
+        contains: name => classes.has(name),
+        remove: name => classes.delete(name),
+        toggle(name, force) {
+          const on = force === undefined ? !classes.has(name) : Boolean(force);
+          if (on) classes.add(name);
+          else classes.delete(name);
+          return on;
+        }
+      },
+      setAttribute(name, value) { attrs.set(name, String(value)); },
+      getAttribute(name) { return attrs.get(name) ?? null; },
+      hasAttribute(name) { return attrs.has(name); },
+      removeAttribute(name) { attrs.delete(name); },
+      toggleAttribute(name, force) {
+        const on = force === undefined ? !attrs.has(name) : Boolean(force);
+        if (on) attrs.set(name, '');
+        else attrs.delete(name);
+        return on;
+      },
+      focus() { this.focusCalls++; doc.activeElement = this; },
+      getClientRects() { return this.hidden ? [] : [{}]; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      closest() { return null; },
+      contains(node) { return node === this; }
+    };
+  }
+  const branchId = branch === 'hr' ? 'hr-subnav' : 'reports-subnav';
+  const branchSelector = branch === 'hr' ? '[data-hr-nav-toggle]' : '[data-report-nav-toggle]';
+  const submenu = element();
+  submenu.hidden = !expanded;
+  const branchToggle = element({ 'aria-controls': branchId, 'aria-expanded': String(expanded) });
+  const group = element(), menu = element(), shell = element(), main = element(),
+    backdrop = element(), openToggle = element(), close = element(), navList = element();
+  branchToggle.closest = selector => selector === '.nav-report-group' ? group : null;
+  group.classList.toggle('expanded', expanded);
+  menu.querySelectorAll = selector => selector.includes('data-report-nav-toggle') || selector.includes('data-hr-nav-toggle') ? [branchToggle] : [];
+  menu.querySelector = selector => selector === '[data-mobile-sidebar-close]' ? close : selector === '.nav-list' ? navList : null;
+  menu.contains = node => [menu, branchToggle, close, submenu, navList].includes(node);
+  shell.querySelector = selector => ({
+    '#aureum-navigation-drawer': menu, '.main': main, '.mobile-sidebar-backdrop': backdrop,
+    '[data-mobile-sidebar-toggle]': openToggle
+  })[selector] || null;
+  doc.querySelector = selector => selector === '.app-shell' ? shell : selector === branchSelector ? branchToggle : null;
+  doc.getElementById = id => id === branchId ? submenu : id === 'aureum-navigation-drawer' ? menu : null;
+  return { shell, menu, main, backdrop, openToggle, close, branchToggle, submenu, group };
+}
+
+test('navigation starts as an icon rail on desktop, hidden on mobile, and modal when opened', () => {
+  const app = portal('SALES_MANAGER');
+  app.context.window.matchMedia = query => ({ matches: query === '(min-width: 851px)' });
+  app.state.mobileSidebarOpen = false;
+  app.state.sidebarCollapsed = false;
+  let markup = app.context.renderNavigationDrawer(app.context.renderSidebarNavigation());
+  assert.match(markup, /class="sidebar navigation-icon-rail" role="complementary"/);
+  assert.doesNotMatch(markup, /<aside[^>]*hidden inert/);
+  app.context.window.matchMedia = () => ({ matches: false });
+  markup = app.context.renderNavigationDrawer(app.context.renderSidebarNavigation());
+  assert.match(markup, /<aside[^>]*class="sidebar"[^>]*hidden inert/);
+  app.state.mobileSidebarOpen = true;
+  markup = app.context.renderNavigationDrawer(app.context.renderSidebarNavigation());
+  assert.match(markup, /class="sidebar mobile-sidebar-open" role="dialog"/);
+  assert.match(markup, /aria-modal="true"/);
+});
 
 test('sidebar counts overdue follow-ups and today\'s new leads on every screen', async () => {
   const app = portal();
@@ -129,14 +204,43 @@ test('navigation identifies exactly one current destination and never marks an a
   assert.match(navigation, /class="nav-report-subitem active" data-report-nav-section="kpi" aria-current="page"/);
   assert.doesNotMatch(navigation, /class="nav-item [^"]*\bactive\b/);
 
+  // The persisted compact preference affects density, not whether children
+  // remain available in the full drawer.
   app.state.sidebarCollapsed = true;
   navigation = app.context.renderSidebarNavigation();
-  assert.match(navigation, /data-report-nav-toggle aria-expanded="false"/);
-  assert.match(navigation, /id="reports-subnav"[^>]* hidden>/);
+  assert.match(navigation, /data-report-nav-toggle aria-expanded="true"/);
+  assert.doesNotMatch(navigation, /id="reports-subnav"[^>]* hidden>/);
   assert.match(navigation, /nav-report-parent is-current-branch/);
+
+  // The actual desktop rail hides child controls until the overlay opens.
+  app.context.window.matchMedia = query => ({ matches: query === '(min-width: 851px)' });
+  app.state.mobileSidebarOpen = false;
+  const view = navigationDom(app, 'reports');
+  app.context.syncSidebarCollapsedDom();
+  assert.equal(view.menu.classList.contains('navigation-icon-rail'), true);
+  assert.equal(view.menu.hidden, false);
+  assert.equal(view.menu.hasAttribute('inert'), false);
+  assert.equal(view.branchToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(view.submenu.hidden, true);
+  assert.equal(app.state.reportMenuOpen, true, 'rail visibility must not change the stored accordion state');
+
+  app.context.toggleReportNavigation();
+  assert.equal(app.state.mobileSidebarOpen, true);
+  assert.equal(app.state.sidebarCollapsed, true, 'opening overlay must preserve compact preference');
+  assert.equal(app.state.screen, 'reports');
+  assert.equal(app.state.reports.activeSection, 'kpi');
+  assert.equal(view.menu.classList.contains('mobile-sidebar-open'), true);
+  assert.equal(view.main.hasAttribute('inert'), true);
+  assert.equal(view.branchToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(view.submenu.hidden, false);
+  assert.equal(app.document.activeElement, view.branchToggle);
+  app.context.toggleReportNavigation();
+  assert.equal(app.state.mobileSidebarOpen, true, 'accordion collapse does not close the overlay');
+  assert.equal(view.branchToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(view.submenu.hidden, true);
 });
 
-test('HR branch keeps its permitted current child visible across route changes and supports the collapsed desktop rail', () => {
+test('HR branch keeps its permitted current child visible across route changes and opens from the icon rail without changing compact preference', () => {
   const app = portal('HR');
   app.state.authUser = { id: 'hr-one', role: 'hr', workspace_id: 'workspace-a', screenAccess: ['dashboard', 'hr-attendance', 'hr-roster'] };
   const { window } = app.context;
@@ -145,12 +249,13 @@ test('HR branch keeps its permitted current child visible across route changes a
   window.canAccess = app.context.canAccess;
   window.screenLabel = app.context.screenLabel;
   window.isDesktopSidebarCollapsed = app.context.isDesktopSidebarCollapsed;
-  window.render = () => {};
-  window.setSidebarCollapsed = value => { app.state.sidebarCollapsed = value; };
+  window.syncSidebarCollapsedDom = app.context.syncSidebarCollapsedDom;
+  window.render = () => { throw new Error('HR accordion toggles should preserve the current DOM'); };
+  window.matchMedia = () => ({ matches: false });
+  app.state.mobileSidebarOpen = true;
+  const view = navigationDom(app, 'hr');
   let click;
-  let focused = 0;
   app.document.addEventListener = (event, callback) => { if (event === 'click') click = callback; };
-  app.document.querySelector = selector => selector === '[data-hr-nav-toggle]' ? { focus: () => { focused += 1; } } : null;
   vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../../../../frontend/features/hr/hr-module.js'), 'utf8'), app.context);
 
   const toggle = () => click({ target: { closest: () => ({ dataset: { hrNavToggle: '' } }) } });
@@ -164,7 +269,10 @@ test('HR branch keeps its permitted current child visible across route changes a
   navigation = window.renderSidebarNavigation();
   assert.match(navigation, /data-hr-nav-toggle aria-expanded="false"/);
   assert.equal(app.state.screen, 'hr-attendance');
-  assert.equal(focused, 1);
+  assert.equal(view.branchToggle.focusCalls, 1);
+  assert.equal(view.branchToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(view.submenu.hidden, true);
+  assert.equal(app.state.mobileSidebarOpen, true);
 
   app.state.screen = 'hr-roster';
   navigation = window.renderSidebarNavigation();
@@ -173,11 +281,28 @@ test('HR branch keeps its permitted current child visible across route changes a
   assert.equal((navigation.match(/aria-current="page"/g) || []).length, 1);
 
   app.state.sidebarCollapsed = true;
-  assert.match(window.renderSidebarNavigation(), /data-hr-nav-toggle aria-expanded="false"/);
-  toggle();
-  assert.equal(app.state.sidebarCollapsed, false);
   assert.match(window.renderSidebarNavigation(), /data-hr-nav-toggle aria-expanded="true"/);
-  assert.equal(focused, 2);
+
+  // Mimic the re-rendered HR submenu then close the full drawer onto the rail.
+  view.branchToggle.setAttribute('aria-expanded', 'true');
+  view.submenu.hidden = false;
+  window.matchMedia = query => ({ matches: query === '(min-width: 851px)' });
+  app.state.mobileSidebarOpen = false;
+  app.context.syncSidebarCollapsedDom();
+  assert.equal(view.menu.classList.contains('navigation-icon-rail'), true);
+  assert.equal(view.branchToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(view.submenu.hidden, true);
+  toggle();
+  assert.equal(app.state.sidebarCollapsed, true);
+  assert.equal(app.state.mobileSidebarOpen, true);
+  assert.equal(app.state.screen, 'hr-roster');
+  assert.equal(view.menu.classList.contains('mobile-sidebar-open'), true);
+  assert.equal(view.main.hasAttribute('inert'), true);
+  assert.equal(view.submenu.hidden, false);
+  assert.equal(view.branchToggle.getAttribute('aria-expanded'), 'true');
+  assert.match(window.renderSidebarNavigation(), /data-hr-nav-toggle aria-expanded="true"/);
+  assert.equal(view.branchToggle.focusCalls, 2);
+  assert.equal(app.document.activeElement, view.branchToggle);
 });
 
 test('badge polling requests Tasks and My Leads only when the current user can access them', async () => {
@@ -354,3 +479,4 @@ test('polling skips hidden tabs and resumes with the current signed-in user', as
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.state.sidebarCounts.tasks, 0);
 });
+
