@@ -25,6 +25,8 @@ function sqlLeadStatusTag(alias, parameter) {
     ELSE ARRAY[]::text[] END) tag(value)
   WHERE CASE replace(lower(btrim(tag.value)), '_', ' ')
     WHEN 'closed lost' THEN 'not interested'
+    WHEN 'active' THEN 'new'
+    WHEN 'follow-up needed' THEN 'follow-up'
     ELSE lower(btrim(tag.value)) END = lower(${parameter}))`;
 }
 

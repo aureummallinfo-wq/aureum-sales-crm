@@ -19,6 +19,7 @@ const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempo
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
 const { sqlLeadStatusTag } = require('../lead-status-tag-filter');
+const { leadSourceOptions } = require('../lead-list-filters');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, sqlLeadCityMatch } = require('../lead-city-filter');
 const { createKpiReportRepository } = require('./kpi-report-repository');
 const { normalizeFollowUpSearch, followUpPhoneVariants, followUpSearchSql } = require('../followup-search');
@@ -1215,7 +1216,6 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         ELSE 'new' END`;
       addGroup(status, value => `${statusExpression} = lower(${bind(value)})`);
     }
-    addGroup(statusTag, value => sqlLeadStatusTag('l', bind(value)));
     addGroup(source, value => 'src.name = ' + bind(value));
     // Every predicate must return a boolean: a missing attribution object
     // must not turn NOT(meta evidence) into SQL NULL and hide manual rows.
@@ -1280,15 +1280,51 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (imported === 'true' || imported === 'imported' || imported === 'webhook') conditions.push(`(l.metadata->>'is_imported')::boolean IS TRUE`);
     if (imported === 'unassigned') conditions.push(`(l.metadata->>'is_imported')::boolean IS TRUE AND l.assigned_agent_id IS NULL`);
     if (imported === 'webhook') conditions.push(`l.metadata->>'webhook_connection_id' IS NOT NULL`);
+    const nonTagWhere = conditions.join(' AND ');
+    const nonTagParams = [...params];
+    addGroup(statusTag, value => sqlLeadStatusTag('l', bind(value)));
     const where = conditions.join(' AND ');
     // Legacy callers keep the deterministic created_at/id fallback while Meta
     // rows use received_at so the list reflects actual form submission time.
     const leadOrder = `${prioritizeNeedsAction ? '(CASE WHEN assignment.requires_action = true AND assignment.first_action_at IS NULL AND l.assigned_agent_id IS NOT NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id THEN 0 ELSE 1 END) ASC, ' : ''}COALESCE(l.received_at, l.created_at) DESC, l.id DESC`; // Legacy shape: ORDER BY l.created_at DESC, l.id DESC
     if (pagination) {
-      const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total FROM (${leadSelect} WHERE ${where}) scoped_leads`, params);
+      // Unknown legacy statuses normalize to New in leadView, as does Active.
+      const nonNewStatuses = [...statusTags.values.filter(value => value !== 'New'), ...Object.keys(statusTags.legacy).filter(value => value !== 'Active')]
+        .map(value => "'" + value.toLowerCase().replaceAll("'", "''") + "'").join(',');
+      const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total,
+        COUNT(*) FILTER (WHERE lower(btrim(coalesce(status,''))) NOT IN (${nonNewStatuses}))::bigint AS new_count,
+        COUNT(*) FILTER (WHERE assigned_agent_id IS NOT NULL)::bigint AS assigned_count
+        FROM (${leadSelect} WHERE ${where}) scoped_leads`, params);
       const meta = paginationMeta(pagination, Number(totalRows[0]?.total || 0));
-      const facetRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(coalesce(nullif(l.city,''),l.metadata->>'city')),'') AS city FROM crm.leads l WHERE ${scoped.conditions.join(' AND ')} ORDER BY city NULLS LAST`, scoped.params);
-      meta.filters = { cities: leadCityOptions(facetRows.map(row => row.city)), clientTypes: ['local', 'international', 'unknown'] };
+      meta.newCount = Number(totalRows[0]?.new_count || 0);
+      meta.assignedCount = Number(totalRows[0]?.assigned_count || 0);
+      // Tags are faceted after every other selected filter and before the
+      // tag predicate; one lead counts once per tag even if tags repeat.
+      const tagRows = await sql.query(`SELECT CASE replace(lower(btrim(tag.value)), '_', ' ')
+          WHEN 'closed lost' THEN 'not interested' WHEN 'active' THEN 'new'
+          WHEN 'follow-up needed' THEN 'follow-up' ELSE lower(btrim(tag.value)) END AS tag,
+        COUNT(DISTINCT scoped_leads.id)::bigint AS count
+        FROM (${leadSelect} WHERE ${nonTagWhere}) scoped_leads
+        CROSS JOIN LATERAL unnest(CASE jsonb_typeof(scoped_leads.metadata->'tags')
+          WHEN 'array' THEN ARRAY(SELECT jsonb_array_elements_text(scoped_leads.metadata->'tags'))
+          WHEN 'string' THEN regexp_split_to_array(scoped_leads.metadata->>'tags', '[|;,]')
+          ELSE ARRAY[]::text[] END) tag(value)
+        GROUP BY 1`, nonTagParams);
+      const canonicalTags = new Map(statusTags.tagValues.map(value => [value.toLowerCase(), value]));
+      meta.statusTagCounts = Object.fromEntries(statusTags.tagValues.map(value => [value, 0]));
+      for (const row of tagRows) {
+        const tag = canonicalTags.get(row.tag);
+        if (tag) meta.statusTagCounts[tag] = Number(row.count || 0);
+      }
+      // Scope facets are independent of the selected filters and pagination.
+      // Aggregate these dimensions in one pass over the authorized lead scope.
+      const facetRows = await sql.query(`SELECT array_agg(DISTINCT NULLIF(BTRIM(coalesce(nullif(l.city,''),l.metadata->>'city')),'')) AS cities,
+        array_agg(DISTINCT ls.name) AS statuses, array_agg(DISTINCT src.name) AS sources FROM crm.leads l
+        LEFT JOIN crm.lead_statuses ls ON ls.id=l.status_id
+        LEFT JOIN crm.lead_sources src ON src.id=l.source_id
+        WHERE ${scoped.conditions.join(' AND ')}`, scoped.params);
+      const scopeStatuses = new Set((facetRows[0]?.statuses || []).map(value => statusTags.normalize(value)));
+      meta.filters = { cities: leadCityOptions(facetRows[0]?.cities || []), statuses: statusTags.values.filter(value => scopeStatuses.has(value)), sources: leadSourceOptions(facetRows[0]?.sources || []), clientTypes: ['local', 'international', 'unknown'] };
       const limit = params.length + 1; const offset = params.length + 2;
       const limitParam = '$' + limit; const offsetParam = '$' + offset;
       const rows = await sql.query(`${leadSelect} WHERE ${where} ORDER BY ${leadOrder} LIMIT ${limitParam} OFFSET ${offsetParam}`, [...params, pagination.pageSize, pagination.offset]);

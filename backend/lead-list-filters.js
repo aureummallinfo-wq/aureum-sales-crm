@@ -8,6 +8,9 @@ const KEYS = ['status', 'statusTag', 'temperature', 'recentTaskType', 'recentTas
 const MAX_VALUES = 100;
 const MAX_LENGTH = 200;
 const normalize = value => String(value || '').trim().toLowerCase();
+// Preserve actual source names, since the list filter compares exact values.
+const leadSourceOptions = values => [...new Set(values.filter(value => typeof value === 'string' && value.trim()))]
+  .sort((a, b) => a.localeCompare(b));
 
 function readLeadListFilters(params) {
   const result = {};
@@ -50,4 +53,4 @@ function readLeadListFilters(params) {
   }
   return result;
 }
-module.exports = { readLeadListFilters };
+module.exports = { readLeadListFilters, leadSourceOptions };

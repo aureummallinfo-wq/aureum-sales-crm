@@ -16,7 +16,7 @@ const { followUpDateBucket } = require('./followup-date-buckets');
 const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-search');
 const { leadOriginRecord } = require('./lead-origin');
 const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-filter');
-const { readLeadListFilters } = require('./lead-list-filters');
+const { readLeadListFilters, leadSourceOptions } = require('./lead-list-filters');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, matchesLeadCity } = require('./lead-city-filter');
 const { readTaskTypeFilters, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
@@ -528,7 +528,6 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
       if (!tokens.every(token => haystack.includes(token)) && !compact(haystack).includes(compact(q))) return false;
     }
     if (status.length && !status.includes(statusTags.normalize(lead.status))) return false;
-    if (statusTag.length && !statusTag.some(tag => matchesLeadStatusTag(lead, tag))) return false;
     if (source.length && !source.includes(lead.lead_source)) return false;
     if (origin.length && !origin.includes(memoryLeadOrigin(lead).lead_origin)) return false;
     if (interest.length && !interest.some(value => memoryLeadInterest(lead.interested_in) === memoryLeadInterest(value))) return false;
@@ -548,6 +547,18 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
     if ((validDate(dateFrom) || validDate(dateTo)) && !filterDateInRange(leadDate(lead), dateFrom, dateTo)) return false;
     return true;
   });
+  // Tag facets are computed from the permitted, otherwise-filtered leads;
+  // each lead contributes at most once to each tag.
+  const statusTagCounts = Object.fromEntries(statusTags.tagValues.map(tag => [tag, 0]));
+  if (paging) for (const lead of data) {
+    const rawTags = Array.isArray(lead.tags) ? lead.tags : String(lead.tags || '').split(/[|;,]/);
+    const tags = new Set(rawTags.map(value => {
+      const text = String(value || '').trim();
+      return text.toLowerCase().replaceAll('_', ' ') === 'closed lost' ? 'Not Interested' : statusTags.normalize(text, '');
+    }).filter(statusTags.isValidTag));
+    for (const tag of tags) statusTagCounts[tag]++;
+  }
+  if (statusTag.length) data = data.filter(lead => statusTag.some(tag => matchesLeadStatusTag(lead, tag)));
   data.sort((left, right) => {
     if (my && memoryNeedsAction(left) !== memoryNeedsAction(right)) return memoryNeedsAction(left) ? -1 : 1;
     const byDate = (Date.parse(right.received_at || right.created_at || '') || 0) - (Date.parse(left.received_at || left.created_at || '') || 0);
@@ -555,8 +566,14 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
   });
   if (!paging) return { data: data.map(leadView) };
   const meta = paginationMeta(paging, data.length);
+  meta.newCount = data.filter(lead => statusTags.normalize(lead.status) === 'New').length;
+  meta.assignedCount = data.filter(lead => Boolean(lead.assigned_agent_id)).length;
+  meta.statusTagCounts = statusTagCounts;
+  const scopeStatuses = new Set(scoped.map(lead => statusTags.normalize(lead.status)));
   meta.filters = {
     cities: leadCityOptions(scoped.map(lead => lead.city)),
+    statuses: statusTags.values.filter(status => scopeStatuses.has(status)),
+    sources: leadSourceOptions(scoped.map(lead => lead.lead_source)),
     clientTypes: ['local', 'international', 'unknown']
   };
   data = data.slice(paging.offset, paging.offset + paging.pageSize);
