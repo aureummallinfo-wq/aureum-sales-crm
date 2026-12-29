@@ -202,6 +202,11 @@ test('Lead, Client, phone storage, and Follow-up projection share one canonical 
   const existingContact = await repository.findExistingContact(workspace.id, { phone: '+971557778899' });
   assert.equal(existingContact?.customer?.id, customer.id, 'contact lookup must include every active canonical phone');
 
+  const beforeFailedLead = await repository.getLead(workspace.id, created.id);
+  const beforeFailedCustomer = await repository.getCustomer(workspace.id, customer.id);
+  assert.equal(beforeFailedLead.status, 'Contacted', 'the saved follow-up has already removed New');
+  assert.equal(beforeFailedCustomer.customer_status, 'Contacted');
+
   await db.exec(`
     CREATE FUNCTION crm.fail_combined_contact_update() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
@@ -227,8 +232,8 @@ test('Lead, Client, phone storage, and Follow-up projection share one canonical 
   );
   const rolledBackLead = await repository.getLead(workspace.id, created.id);
   const rolledBackCustomer = await repository.getCustomer(workspace.id, customer.id);
-  assert.equal(rolledBackLead.status, 'New', 'a failed paired contact update must roll back the status transition');
-  assert.equal(rolledBackCustomer.customer_status, 'New');
+  assert.equal(rolledBackLead.status, beforeFailedLead.status, 'a failed paired contact update must roll back the status transition');
+  assert.equal(rolledBackCustomer.customer_status, beforeFailedCustomer.customer_status);
   assert.equal(rolledBackLead.phone, '+44 7911 123456');
   assert.equal(rolledBackCustomer.phone, '+44 7911 123456');
   assert.equal(
