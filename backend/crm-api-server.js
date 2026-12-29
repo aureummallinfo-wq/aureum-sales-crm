@@ -17,6 +17,7 @@ const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-s
 const { leadOriginRecord } = require('./lead-origin');
 const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-filter');
 const { readLeadListFilters, leadSourceOptions, validSocietySourceKey, leadSocietySourceOptions } = require('./lead-list-filters');
+const { TAGS: MEMORY_SOCIETY_CATALOG } = require('./society-source-rules');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, matchesLeadCity } = require('./lead-city-filter');
 const { readTaskTypeFilters, readWorkflowStatusFilter, WORKFLOW_STATUS_LABELS, workflowStatusForFollowUp, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
@@ -590,7 +591,10 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
     cities: leadCityOptions(scoped.map(lead => lead.city)),
     statuses: statusTags.values.filter(status => scopeStatuses.has(status)),
     sources: leadSourceOptions(scoped.map(lead => lead.lead_source)),
-    societySources: leadSocietySourceOptions(scoped.map(memoryLeadSocietySource)),
+    // The single-workspace memory/demo adapter has no registration tables.
+    // Expose its approved fixture catalog even with zero matching CRM leads;
+    // retain scoped projected options, and never broaden the row predicate.
+    societySources: leadSocietySourceOptions([...scoped.map(memoryLeadSocietySource), ...MEMORY_SOCIETY_CATALOG]),
     clientTypes: ['local', 'international', 'unknown']
   };
   data = data.slice(paging.offset, paging.offset + paging.pageSize);
