@@ -119,6 +119,15 @@ test('memory API combines repeated lead filters across all permitted results', a
   assert.ok(metaFacet.meta.filters.sources.includes('meta_lead_ads'));
   assert.deepEqual(metaFacet.data.map(row => row.id), [metaLead.id]);
   assert.ok(unanswered.id);
+  // The memory path accepts the new society query but never matches non-bank
+  // records simply because their source is a familiar marketing channel.
+  const noBankSociety = await get('/api/leads/my?q=Checkbox+Filter+QA&societySource=bahria_town_lahore&page=1&pageSize=10');
+  assert.equal(noBankSociety.meta.total, 0);
+  assert.deepEqual(noBankSociety.data, []);
+  assert.ok(Array.isArray(noBankSociety.meta.filters.societySources));
+  const preservedManual = await get('/api/leads/my?q=Checkbox+Filter+QA&origin=manual&origin=lead_bank&societySource=bahria_town_lahore&source=Partner+Portal&page=1&pageSize=10');
+  assert.deepEqual(preservedManual.data.map(row => row.id), [customLead.id]);
+  assert.equal((await request('/api/leads/my?societySource=bad%20key&page=1&pageSize=10')).response.status, 400);
   const invalid = await request('/api/leads/my?recentTaskType=Call&recentTaskSubtype=Company');
   assert.equal(invalid.response.status, 400);
   const unassign = await request('/api/leads/bulk-assign', admin, 'PATCH', { lead_ids: [answered.id], clear_agent: true });
@@ -214,4 +223,86 @@ test('relational API uses repeated filters before scoped counts and pagination',
   const union = await send(`/api/leads?${filters}&origin=meta&origin=manual&assignment=unassigned&assignment=assigned`, admin);
   assert.equal(union.status, 200, JSON.stringify(union.body));
   assert.deepEqual(new Set(union.body.data.map(item => item.id)), new Set([answered.id, meeting.id, cold.id, ...moreAnswered, otherLead.id]));
+
+  // The optional Lead Bank classification schema is deliberately absent in
+  // this minimal migration fixture. A society choice must match no bank rows,
+  // rather than broaden a query, and must leave another selected origin alone.
+  const missingSchema = await get('/api/leads/my?societySource=bahria_town_lahore&page=1&pageSize=10');
+  assert.deepEqual(missingSchema.meta.filters.societySources, []);
+  assert.equal(missingSchema.meta.total, 0);
+  const missingSchemaUnion = await send('/api/leads?origin=meta&origin=lead_bank&societySource=bahria_town_lahore&page=1&pageSize=10', admin);
+  assert.equal(missingSchemaUnion.status, 200);
+  assert.deepEqual(missingSchemaUnion.body.data.map(row => row.id), [answered.id]);
+
+  // Use the classification relations' deployed read shape in the isolated
+  // fixture so the actual repository joins and role predicates execute on SQL.
+  await db.exec(`CREATE TABLE crm.society_source_tags (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, tag_key text NOT NULL, display_name text NOT NULL
+    );
+    CREATE TABLE crm.lead_bank_records (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL, crm_lead_id uuid
+    );
+    CREATE TABLE crm.lead_bank_source_classifications (
+      workspace_id uuid NOT NULL, lead_bank_record_id uuid NOT NULL, source_tag_id uuid NOT NULL
+    );`);
+  const tag = async (key, label, workspace = ws.id) => (await sql.query(
+    'INSERT INTO crm.society_source_tags(workspace_id,tag_key,display_name) VALUES($1,$2,$3) RETURNING id', [workspace, key, label]
+  ))[0];
+  const bahriaTag = await tag('bahria_town_lahore', 'Bahria Town Lahore');
+  const suiGasTag = await tag('sui_gas_housing_society', 'Sui Gas Housing Society');
+  const otherAgentTag = await tag('other_agent_society', 'Other agent society');
+  const unclaimedTag = await tag('unclaimed_society', 'Unclaimed society');
+  const nonBankTag = await tag('non_bank_society', 'Non-bank record');
+  const anotherWorkspaceTag = await tag('another_workspace_society', 'Other workspace society', otherWs.id);
+  async function classify(lead, sourceTag, workspace = ws.id, externalSource = 'lead-bank') {
+    if (lead && externalSource) await sql.query('UPDATE crm.leads SET external_source=$2 WHERE id=$1', [lead.dbId, externalSource]);
+    const [record] = await sql.query('INSERT INTO crm.lead_bank_records(workspace_id,crm_lead_id) VALUES($1,$2) RETURNING id', [workspace, lead?.dbId || null]);
+    await sql.query('INSERT INTO crm.lead_bank_source_classifications(workspace_id,lead_bank_record_id,source_tag_id) VALUES($1,$2,$3)', [workspace, record.id, sourceTag.id]);
+  }
+  const bahria = await makeLead(30, 'Call', 'Answered', 'hot');
+  const suiGas = await makeLead(31, 'Call', 'Answered', 'cold');
+  const otherAgentBank = await makeLead(32, 'Call', 'Answered', 'hot', other);
+  const otherWorkspaceBank = await makeLead(33, 'Call', 'Answered', 'hot', owner, otherWs.id);
+  await classify(bahria, bahriaTag);
+  await classify(suiGas, suiGasTag);
+  await classify(otherAgentBank, otherAgentTag);
+  await classify(otherWorkspaceBank, anotherWorkspaceTag, otherWs.id);
+  await classify(null, unclaimedTag);
+  await classify(meeting, nonBankTag, ws.id, null);
+
+  const ownSocieties = [
+    { key: 'bahria_town_lahore', label: 'Bahria Town Lahore' },
+    { key: 'sui_gas_housing_society', label: 'Sui Gas Housing Society' }
+  ];
+  const ownBankPage = await get('/api/leads/my?origin=lead_bank&page=1&pageSize=10');
+  assert.equal(ownBankPage.meta.total, 2);
+  assert.deepEqual(new Set(ownBankPage.data.map(row => row.id)), new Set([bahria.id, suiGas.id]));
+  assert.deepEqual(ownBankPage.meta.filters.societySources, ownSocieties);
+  const matchingBahria = await get('/api/leads/my?societySource=bahria_town_lahore&page=1&pageSize=10');
+  assert.deepEqual(matchingBahria.data.map(row => row.id), [bahria.id]);
+  assert.equal(matchingBahria.meta.total, 1);
+  assert.deepEqual(matchingBahria.meta.filters.societySources, ownSocieties, 'facet is independent of selection and page');
+  const repeatedSocieties = await get('/api/leads/my?origin=lead_bank&societySource=bahria_town_lahore&societySource=sui_gas_housing_society&page=1&pageSize=10');
+  assert.deepEqual(new Set(repeatedSocieties.data.map(row => row.id)), new Set([bahria.id, suiGas.id]));
+  const bankAndTemperature = await get('/api/leads/my?origin=lead_bank&societySource=bahria_town_lahore&temperature=Cold&page=1&pageSize=10');
+  assert.equal(bankAndTemperature.meta.total, 0, 'other selected groups still intersect the origin/society group');
+  assert.deepEqual(bankAndTemperature.meta.filters.societySources, ownSocieties);
+  const legacySource = await get('/api/leads/my?origin=lead_bank&societySource=bahria_town_lahore&source=Manual+Entry&page=1&pageSize=10');
+  assert.deepEqual(legacySource.data.map(row => row.id), [bahria.id], 'legacy detailed source filtering remains functional');
+  const manualExcluded = await get('/api/leads/my?origin=lead_bank&societySource=non_bank_society&page=1&pageSize=10');
+  assert.equal(manualExcluded.meta.total, 0);
+  const roleExcluded = await get('/api/leads/my?origin=lead_bank&societySource=other_agent_society&page=1&pageSize=10');
+  assert.equal(roleExcluded.meta.total, 0);
+  const malformed = await send('/api/leads/my?societySource=bad%20key');
+  assert.equal(malformed.status, 400);
+
+  const combined = await send('/api/leads?origin=lead_bank&origin=meta&societySource=bahria_town_lahore&page=1&pageSize=10', admin);
+  assert.equal(combined.status, 200, JSON.stringify(combined.body));
+  assert.deepEqual(new Set(combined.body.data.map(row => row.id)), new Set([answered.id, bahria.id]), 'society narrows the Lead Bank origin branch only');
+  assert.equal(combined.body.meta.total, 2);
+  assert.deepEqual(new Set(combined.body.meta.filters.societySources.map(source => source.key)), new Set(['bahria_town_lahore', 'sui_gas_housing_society', 'other_agent_society']));
+  const unknownSocietyUnion = await send('/api/leads?origin=lead_bank&origin=meta&societySource=unknown_society&page=1&pageSize=10', admin);
+  assert.equal(unknownSocietyUnion.status, 200);
+  assert.deepEqual(unknownSocietyUnion.body.data.map(row => row.id), [answered.id]);
 });
+
