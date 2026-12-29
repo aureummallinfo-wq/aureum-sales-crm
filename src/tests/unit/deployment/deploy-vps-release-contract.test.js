@@ -135,19 +135,30 @@ test('rollback is armed immediately before stop and disarmed only after readines
   assert.ok(renameOld < renameNew && renameNew < start && start < ready && ready < disarm);
 });
 
-test('normal deploy refuses an occupied rollback slot; source maintenance archives only a verified stopped predecessor', () => {
+test('normal deploy refuses arbitrary occupied rollback slots; the completed-source exception is exact and deferred until cutover', () => {
   const script = read('scripts/deploy-vps-release.sh');
   const workflow = read('.github/workflows/deploy-production.yml');
   const stage = read('scripts/stage-source-maintenance-production.js');
   const candidate = read('scripts/source-candidate-production.js');
   const liveRunning = script.indexOf('Existing CRM container must be running before deployment.');
-  const slotCheck = script.indexOf('if [[ "$source_backfill_mode" != apply ]]; then require_free_rollback_slot; fi', liveRunning);
+  const slotCheck = script.indexOf('if [[ "$source_backfill_mode" != apply ]]; then', liveRunning);
   const build = script.indexOf('docker build ');
   const ready = script.lastIndexOf('test "$healthy" = 1');
   const disarm = script.lastIndexOf('cutover_armed=0');
   const retained = script.lastIndexOf('Rollback container preserved:');
   assert.match(script, /require_free_rollback_slot\(\) \{[\s\S]*docker inspect "\$backup_name"[\s\S]*Previous container already exists/);
   assert.ok(liveRunning >= 0 && liveRunning < slotCheck && slotCheck < build);
+  const check = script.indexOf('archive-completed-source-rollback.py" --check', slotCheck);
+  const archive = script.indexOf('archive-completed-source-rollback.py" --archive', check);
+  const gate = script.indexOf('run_gate --require-current || die');
+  const preview = script.indexOf('AUREUM_PREFLIGHT_ONLY');
+  const promoted = script.lastIndexOf('\nstop_current_for_change\n');
+  assert.match(script.slice(slotCheck, build), /"\$source_backfill_mode" = off && "\$migration_mode" = require-current && "\$container_name" = aureum-sales-crm/);
+  assert.match(script.slice(slotCheck, build), /--check "\$release_sha" "\$archive_source_live_id" "\$archive_source_previous_id" \|\| die/);
+  assert.match(script.slice(slotCheck, build), /else\s+require_free_rollback_slot/);
+  assert.ok(slotCheck < check && check < build && build < preview && preview < gate && gate < archive && archive < promoted);
+  assert.match(script.slice(gate, promoted), /--archive "\$release_sha" "\$archive_source_live_id" "\$archive_source_previous_id" \|\| die/);
+  assert.match(script.slice(archive, promoted), /if \[\[ "\$migration_mode" = require-current \]\]; then require_free_rollback_slot; fi/);
   assert.ok(ready < disarm && disarm < retained);
   assert.doesNotMatch(script, /docker rm(?: -f)? "\$backup_name"/);
   assert.doesNotMatch(workflow, /CLEAR_STALE_PREVIOUS|clear-stale-rollback/);
