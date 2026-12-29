@@ -1445,12 +1445,15 @@ async function loadLeads(my = false, force = false, options = {}) {
   }
   const query = new URLSearchParams({ page: String(paging.page), pageSize: String(paging.pageSize) });
   const filters = state.leadFilters || {};
+  // No lifecycle-status control remains in the Leads registry. Discard any
+  // stale in-memory selection so it cannot silently hide matching records.
+  delete filters.status;
   if (filters.q) query.set('q', filters.q);
   const values = value => Array.isArray(value) ? value : value ? [value] : [];
   const appendValues = (key, value, allowed = null) => {
     [...new Set(values(value).map(item => String(item).trim()).filter(Boolean))].filter(item => !allowed || allowed.includes(item)).forEach(item => query.append(key, item));
   };
-  ['status', 'statusTag', 'source', 'origin', 'clientType', 'city'].forEach(key => appendValues(key, filters[key]));
+  ['statusTag', 'source', 'origin', 'clientType', 'city'].forEach(key => appendValues(key, filters[key]));
   appendValues('temperature', filters.temperature, ['very_cold', 'cold', 'moderate', 'hot', 'very_hot']);
   const recentTasks = window.AureumLeadTaskFilters?.selections?.(filters) || { recentTaskType: [], recentTaskSubtype: [] };
   appendValues('recentTaskType', recentTasks.recentTaskType);
