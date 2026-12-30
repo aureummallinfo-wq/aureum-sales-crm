@@ -421,8 +421,8 @@
       const origins = filterValues(filters.origin);
       const origin = leadOrigin(lead);
       if (origins.length && !origins.includes(origin)) return false;
-      const selectedSocieties = filterValues(filters.societySource);
-      if (origin === 'lead_bank' && selectedSocieties.length && !selectedSocieties.includes(String(lead.society_source_tag_key || ''))) return false;
+      const selectedSources = filterValues(filters.societySource);
+      if (origin === 'lead_bank' && selectedSources.length && !selectedSources.includes(String(lead.society_source_tag_key || ''))) return false;
       // The screen label is "Interested in" and the table renders
       // `interested_in`; never use the separate property_type field for this
       // filter. Keep the old propertyType key as a read-only compatibility
@@ -550,7 +550,7 @@
     if (canChooseAgent) filterValues(f.agentId).forEach(id => { if (!agentOptions.some(option => option[0] === id)) agentOptions.push([id, 'Selected agent']); });
     const ownAgentName = state.authUser?.full_name || state.authUser?.fullName || 'My account';
     const cities = [...new Set([...(state.leads?.meta?.filters?.cities || []), ...filterValues(f.city)])].filter(value => typeof value === 'string' && value.trim()).sort((a, b) => a.localeCompare(b));
-    // Society choices are supplied by the server's authorized scope facet, not a static marketing list.
+    // Lead Bank source choices are supplied by the server's authorized scope facet, not a static marketing list.
     const leadBankSelected = filterValues(f.origin).includes('lead_bank');
     const types = filterValues(f.recentTaskType);
     const subtypes = [...new Set(recentTaskGroups.filter(group => types.includes(group.type)).flatMap(group => group.subtypes))];
@@ -612,9 +612,9 @@
       const isOpen = opened[group.id] === true;
       const count = group.fields.reduce((sum, [key]) => sum + filterValues(f[key]).length, 0) + (group.id === 'dateRange' && f.dateRange && f.dateRange !== 'all' ? 1 : 0);
       const fields = group.fields.map(([key, options]) => {
-        const heading = group.id === 'tasks' ? `<div class="lead-check-heading">${key === 'recentTaskType' ? 'Main task' : 'Sub-task'}</div>` : key === 'societySource' ? '<div class="lead-check-heading">Society</div>' : '';
+        const heading = group.id === 'tasks' ? `<div class="lead-check-heading">${key === 'recentTaskType' ? 'Main task' : 'Sub-task'}</div>` : key === 'societySource' ? '<div class="lead-check-heading">Lead Bank source</div>' : '';
         const choices = options.map(([value, label, disabled]) => `<label class="lead-check-option"><input type="checkbox" data-leads-filter-check data-filter-key="${escape(key)}" value="${escape(value)}" ${disabled ? 'disabled' : filterValues(f[key]).includes(String(value)) ? 'checked' : ''}><span>${escape(label)}${disabled ? ' (not applicable)' : ''}</span></label>`).join('');
-        return heading + (choices || `<p class="lead-check-empty">${key === 'recentTaskSubtype' ? 'Choose a main task to see its sub-tasks.' : key === 'societySource' ? 'No societies available.' : 'No options available.'}</p>`);
+        return heading + (choices || `<p class="lead-check-empty">${key === 'recentTaskSubtype' ? 'Choose a main task to see its sub-tasks.' : key === 'societySource' ? 'No Lead Bank sources available.' : 'No options available.'}</p>`);
       }).join('');
       return `<section class="lead-check-group" data-filter-group="${escape(group.id)}" draggable="true"><div class="lead-check-group-head"><span class="lead-check-drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span><button type="button" class="lead-check-group-toggle" data-leads-group-toggle="${escape(group.id)}" aria-expanded="${isOpen}">${escape(group.title)}${count ? ` <span class="lead-check-count">${count}</span>` : ''}<span aria-hidden="true">${isOpen ? '−' : '+'}</span></button><button type="button" class="lead-check-move" data-leads-group-move="up" data-group-id="${escape(group.id)}" aria-label="Move ${escape(group.title)} up" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" class="lead-check-move" data-leads-group-move="down" data-group-id="${escape(group.id)}" aria-label="Move ${escape(group.title)} down" ${index === groups.length - 1 ? 'disabled' : ''}>↓</button></div><div class="lead-check-group-body" ${isOpen ? '' : 'hidden'}>${group.help ? `<p class="lead-check-help">${escape(group.help)}</p>` : ''}${group.id === 'dateRange' ? dateFilter : group.lockedOwner ? `<label class="lead-check-option"><input type="checkbox" checked disabled aria-label="Assigned to your account"><span>${escape(group.lockedOwner)} (you)</span></label>` : fields}</div></section>`;
     }).join('');

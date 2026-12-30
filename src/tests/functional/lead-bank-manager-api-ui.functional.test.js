@@ -56,7 +56,7 @@ test('Sales Manager sees allocation and scoped counts without import or publicat
   assert.doesNotMatch(html,/data-lead-bank-import-source|data-lead-bank-file|data-lead-bank-preview|Import batches/);
   assert.ok(endpoints.includes('/api/agents'));assert.ok(endpoints.includes('/api/lead-bank/source-tags/summary'));assert.ok(!endpoints.includes('/api/lead-bank/import-batches'));
   state.role='SUPER_ADMIN';summary.scope='workspace';assertSourceTable(context.window.renderLeadBank(),'Total');
-  state.role='SALES_AGENT';assert.doesNotMatch(context.window.renderLeadBank(),/data-lead-bank-assign-count|Society source counts/);
+  state.role='SALES_AGENT';assert.doesNotMatch(context.window.renderLeadBank(),/data-lead-bank-assign-count|Lead Bank source counts/);
 });
 
 test('manager and agent team identifiers fall back to same-workspace UUIDs when legacy ids are null',async t=>{

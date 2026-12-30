@@ -10,7 +10,8 @@ const { paginationMeta } = require('../pagination');
 const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
 const { analyzePhone, clientTypeForPhone, normalizePhoneEntries, sameSupportingIdentity } = require('../phone-quality');
-const { maskPhone } = require('../lead-bank-domain');
+const { maskPhone, summarizeLeadBankRows } = require('../lead-bank-domain');
+const { LEAD_BANK_SOURCE_TAGS, JAECOO_KEY, leadBankSourceTag } = require('../society-source-rules');
 const { metaAttributionRecord, leadOriginRecord, isLeadBankSource, sqlLeadBankSource, sqlMetaOrigin } = require('../lead-origin');
 const { transitionCoachingAction } = require('../manager-coaching');
 const { canonicalTaskType, canonicalTemperature, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
@@ -1346,7 +1347,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         LEFT JOIN crm.lead_sources src ON src.id=l.source_id
         WHERE ${scoped.conditions.join(' AND ')}`, scoped.params);
       const scopeStatuses = new Set((facetRows[0]?.statuses || []).map(value => statusTags.normalize(value)));
-      // The two approved active society names are workspace-wide filter
+      // The approved active Lead Bank source names are workspace-wide filter
       // vocabulary, even before their first Lead Bank record is assigned.
       // Other historical classifications remain visible only through a
       // permitted CRM lead. Neither query exposes unassigned inventory or
@@ -1357,7 +1358,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         const catalogRows = await sql.query(`SELECT tag_key AS key, display_name AS label
           FROM crm.society_source_tags
           WHERE workspace_id=$1 AND active=true
-            AND tag_key IN ('bahria_town_lahore','sui_gas_housing_society')`, [workspace]);
+            AND tag_key=ANY($2::text[])`, [workspace, LEAD_BANK_SOURCE_TAGS.map(tag => tag.key)]);
         const societyRows = facetRows[0]?.has_bank_leads
           ? await sql.query(`SELECT DISTINCT st.tag_key AS key, st.display_name AS label
             FROM crm.leads l
@@ -4131,14 +4132,66 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     return { ok: true, lead, duplicate: false };
   }
 
+  // The same read-only reconciliation is used by preview and by staging.
+  // Recheck at commit because inventory/CRM may change after preview. Do not
+  // mutate or retag existing leads; only mark new Jaecoo rows nonassignable.
+  async function reconcileJaecooImport(tx, workspace, preview) {
+    const memberships = [...new Set(preview.rows.map(row => row.membershipNo))];
+    const phones = [...new Set(preview.rows.flatMap(row => (row.phones || [])
+      .filter(phone => phone.searchable).map(phone => phone.normalizedE164)))];
+    const existingMemberships = new Set((memberships.length ? await tx.query(
+      `SELECT DISTINCT membership_no FROM crm.lead_bank_records
+        WHERE workspace_id=$1 AND state IN ('available','claimed','staged','quarantined')
+          AND membership_no=ANY($2::text[])`, [workspace, memberships]) : [])
+      .map(row => row.membership_no));
+    const conflicts = phones.length ? await tx.query(
+      `SELECT DISTINCT p.normalized_e164 AS number,'lead_bank' AS kind
+        FROM crm.lead_bank_phones p JOIN crm.lead_bank_records r
+          ON r.id=p.lead_bank_record_id AND r.workspace_id=p.workspace_id
+        WHERE p.workspace_id=$1 AND p.searchable
+          AND r.state IN ('available','claimed','staged','quarantined')
+          AND p.normalized_e164=ANY($2::text[])
+        UNION
+        SELECT DISTINCT p.normalized_e164 AS number,'crm_lead' AS kind
+        FROM crm.lead_phone_numbers p JOIN crm.leads l ON l.id=p.lead_id
+        WHERE l.workspace_id=$1 AND l.deleted_at IS NULL AND p.deleted_at IS NULL
+          AND p.normalized_e164=ANY($2::text[])`, [workspace, phones]) : [];
+    const bankMatches = new Set(conflicts.filter(row => row.kind === 'lead_bank').map(row => row.number));
+    const crmMatches = new Set(conflicts.filter(row => row.kind === 'crm_lead').map(row => row.number));
+    const rows = preview.rows.map(input => {
+      const row = { ...input, qaNotes: [...(input.qaNotes || [])] };
+      if (existingMemberships.has(row.membershipNo)) {
+        row.qaStatus = 'duplicate';
+        row.qaNotes.push('Membership number already exists in Lead Bank.');
+      }
+      const matches = (row.phones || []).filter(phone => phone.searchable)
+        .map(phone => phone.normalizedE164);
+      if (matches.some(number => bankMatches.has(number))) {
+        if (row.qaStatus === 'ready') row.qaStatus = 'review';
+        row.qaNotes.push('Phone already exists in Lead Bank; verify identity before assignment.');
+      }
+      if (matches.some(number => crmMatches.has(number))) {
+        if (row.qaStatus === 'ready') row.qaStatus = 'review';
+        row.qaNotes.push('Phone already exists in an active CRM lead; verify identity before assignment.');
+      }
+      return row;
+    });
+    return { rows, summary: summarizeLeadBankRows(rows) };
+  }
+
+  async function previewJaecooImport(workspace, preview) {
+    return reconcileJaecooImport(sql, workspace, preview);
+  }
+
   async function createLeadBankImportBatch(workspace, actor, input = {}) {
     const actorId = await resolveUserId(workspace, actor?.id);
     if (!actorId || actor?.role !== 'super_admin') throw new Error('LEAD_BANK_IMPORT_FORBIDDEN');
     const sourceName = String(input.sourceName || '').trim().slice(0, 180);
     const sourceSha256 = String(input.sourceSha256 || '').trim().toLowerCase();
     const sourceTagKey = input.sourceTagKey;
-    if (!['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey)) throw new Error('LEAD_BANK_SOURCE_REQUIRED');
-    const sourceDatasetKey = sourceTagKey === 'sui_gas_housing_society' ? 'sui_gas_register' : 'btl_lahore_register';
+    const source = leadBankSourceTag(sourceTagKey);
+    if (!source) throw new Error('LEAD_BANK_SOURCE_REQUIRED');
+    const sourceDatasetKey = source.datasetKey;
     const preview = input.preview || {};
     if (!sourceName || !/^[0-9a-f]{64}$/.test(sourceSha256) || !Array.isArray(preview.rows)) {
       throw new Error('LEAD_BANK_IMPORT_INVALID');
@@ -4158,11 +4211,27 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         return { ...existing[0], alreadyExisting: true };
       }
 
-      const tagLabel = sourceTagKey === 'sui_gas_housing_society' ? 'Sui Gas Housing Society' : 'Bahria Town Lahore';
+      const tagLabel = source.label;
       const sourceTag = await tx.query(`INSERT INTO crm.society_source_tags(workspace_id,tag_key,display_name)
         VALUES ($1,$2,$3) ON CONFLICT (workspace_id,tag_key) DO UPDATE SET display_name=EXCLUDED.display_name
         RETURNING id,active`, [workspace,sourceTagKey,tagLabel]);
       if (!sourceTag[0].active) throw new Error('LEAD_BANK_SOURCE_INACTIVE');
+
+      // The source tag upsert serializes imports of one register. Recheck
+      // exact replay after waiting for that lock; don't duplicate a batch.
+      let stagedPreview = preview;
+      if (sourceTagKey === JAECOO_KEY) {
+        const concurrentReplay = await tx.query(
+          `SELECT id,status,total_rows,ready_rows,review_rows,duplicate_rows,rejected_rows,created_at,published_at,metadata,source_dataset_key
+             FROM crm.lead_bank_import_batches WHERE workspace_id=$1 AND source_sha256=$2 LIMIT 1`,
+          [workspace, sourceSha256]);
+        if (concurrentReplay[0]) {
+          if (concurrentReplay[0].source_dataset_key !== sourceDatasetKey ||
+              (concurrentReplay[0].metadata?.source_tag_key && concurrentReplay[0].metadata.source_tag_key !== sourceTagKey)) throw new Error('LEAD_BANK_SOURCE_CONFLICT');
+          return { ...concurrentReplay[0], alreadyExisting: true };
+        }
+        stagedPreview = await reconcileJaecooImport(tx, workspace, preview);
+      }
 
       const batchRows = await tx.query(
         `INSERT INTO crm.lead_bank_import_batches
@@ -4172,11 +4241,11 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         [workspace, sourceName, sourceSha256, actorId, JSON.stringify({ sheet_name: input.sheetName || null, header_row: input.headerRow || null, source_tag_key: sourceTagKey }), sourceDatasetKey],
       );
       const batch = batchRows[0];
-      const counts = { total: preview.rows.length, ready: 0, review: 0, duplicate: 0, rejected: 0 };
+      const counts = { total: stagedPreview.rows.length, ready: 0, review: 0, duplicate: 0, rejected: 0 };
       const duplicateMemberships = [];
 
-      for (const row of preview.rows) {
-        const conflict = row.membershipNo ? await tx.query(
+      for (const row of stagedPreview.rows) {
+        const conflict = sourceTagKey !== JAECOO_KEY && row.membershipNo ? await tx.query(
           `SELECT id,membership_no
              FROM crm.lead_bank_records
             WHERE workspace_id=$1
@@ -4207,7 +4276,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         const recordId = inserted[0].id;
         await tx.query(`INSERT INTO crm.lead_bank_source_classifications(workspace_id,lead_bank_record_id,import_batch_id,source_tag_id,dataset_key,source_category,mapping_version,classified_by)
           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [workspace,recordId,batch.id,sourceTag[0].id,
-          sourceDatasetKey,row.societyArea || null,'aureum-dataset-source-2026-12-28-v2',actorId]);
+          sourceDatasetKey,row.societyArea || null,source.mappingVersion,actorId]);
         counts[effectiveQaStatus] = (counts[effectiveQaStatus] || 0) + 1;
         for (const phone of row.phones || []) {
           if (phone.rawNumber === '') continue;
@@ -4402,7 +4471,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const sourceTagKey = input.sourceTagKey;
     if (!actorId) throw new Error('LEAD_BANK_ASSIGN_FORBIDDEN');
     if (!targetAgentId) throw new Error('LEAD_BANK_TARGET_AGENT_REQUIRED');
-    if (!['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey)) throw new Error('LEAD_BANK_SOURCE_REQUIRED');
+    if (!leadBankSourceTag(sourceTagKey)) throw new Error('LEAD_BANK_SOURCE_REQUIRED');
     if (!Number.isInteger(count) || count < 1 || count > 50) throw new Error('LEAD_BANK_ASSIGNMENT_COUNT_INVALID');
     const rows = await sql.query(
       `SELECT crm.assign_lead_bank_count($1,$2::uuid,$3::uuid,$4,$5,$6) AS result`,
@@ -4532,7 +4601,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     });
   }
 
-  return { loadKpiFacts: kpiRepository.loadFacts, listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, getFollowUpLeadSourceContext, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listLeadFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, saveFollowUpTaskCentre, saveFirstTaskCentre, createFollowUpEvidence, createInitialTaskEvidence, getFollowUpEvidence, claimExpiredFollowUpEvidence, purgeDeletedFollowUpEvidence, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, createLeadBankImportBatch, listSocietySourceSummary, listLeadBankImportBatches, publishLeadBankBatch, searchLeadBank, claimLeadBankRecord, assignLeadBankCount, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
+  return { loadKpiFacts: kpiRepository.loadFacts, listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, getFollowUpLeadSourceContext, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listLeadFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, saveFollowUpTaskCentre, saveFirstTaskCentre, createFollowUpEvidence, createInitialTaskEvidence, getFollowUpEvidence, claimExpiredFollowUpEvidence, purgeDeletedFollowUpEvidence, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, createLeadBankImportBatch, previewJaecooImport, listSocietySourceSummary, listLeadBankImportBatches, publishLeadBankBatch, searchLeadBank, claimLeadBankRecord, assignLeadBankCount, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
 }
 
 async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query = {}) {

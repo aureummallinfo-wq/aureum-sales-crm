@@ -14,6 +14,7 @@
     importSource: '',
     importError: '',
     preview: null,
+    previewSource: '',
     batches: [],
     agents: [],
     agentsLoading: false,
@@ -46,6 +47,19 @@
   const isManager = () => state.role === 'SALES_MANAGER';
   const canAllocate = () => isAdmin() || isManager();
   const isAgent = () => state.role === 'SALES_AGENT';
+  const leadBankSources = [
+    ['sui_gas_housing_society', 'Sui Gas Housing Society'],
+    ['bahria_town_lahore', 'Bahria Town Lahore'],
+    ['jaecoo', 'Jaecoo']
+  ];
+  const validSource = key => leadBankSources.some(([value]) => value === key);
+  const sourceLabel = key => leadBankSources.find(([value]) => value === key)?.[1] || '';
+  const sourceOptions = selected => leadBankSources.map(([key, label]) => `<option value="${escape(key)}" ${selected === key ? 'selected' : ''}>${escape(label)}</option>`).join('');
+  const clearImportPreview = () => {
+    state.leadBank.importFileBase64 = '';
+    state.leadBank.preview = null;
+    state.leadBank.previewSource = '';
+  };
 
   function resultStatus(item) {
     if (item.ownLeadId) return '<span class="lead-bank-state lead-bank-state-owned">In My Leads</span>';
@@ -100,7 +114,7 @@
 
   function renderImportSummary() {
     const preview = state.leadBank.preview;
-    if (!preview) return '';
+    if (!preview || !validSource(state.leadBank.previewSource) || state.leadBank.previewSource !== state.leadBank.importSource) return '';
     const summary = preview.summary || {};
     const reviewRows = Array.isArray(preview.reviewRows) ? preview.reviewRows : [];
     return `<div class="lead-bank-import-preview">
@@ -111,9 +125,9 @@
         <div class="is-duplicate"><span>Duplicate</span><strong>${Number(summary.duplicate || 0)}</strong></div>
         <div class="is-rejected"><span>Rejected</span><strong>${Number(summary.rejected || 0)}</strong></div>
       </div>
-      <div class="lead-bank-preview-meta"><span>${escape(preview.fileName || '')}</span><span>${escape(preview.sheetName || '')}</span><span>Header row ${Number(preview.headerRow || 0)}</span></div>
+      <div class="lead-bank-preview-meta"><span>${escape(preview.fileName || '')}</span><span>${escape(preview.sheetName || '')}</span><span>Header row ${Number(preview.headerRow || 0)}</span><span>Source: ${escape(sourceLabel(state.leadBank.previewSource))}</span></div>
       ${reviewRows.length ? `<details class="lead-bank-review-details"><summary>Review sample (${reviewRows.length})</summary><div class="lead-bank-review-list">${reviewRows.slice(0, 20).map(row => `<div><strong>${escape(row.membershipNo || 'No membership')}</strong><span>${escape(row.fullName || 'Unnamed')}</span><small>${escape((row.qaNotes || []).join(' · '))}</small></div>`).join('')}</div></details>` : ''}
-      <div class="lead-bank-import-actions"><button type="button" class="btn btn-gold" data-lead-bank-stage ${state.leadBank.importLoading ? 'disabled' : ''}>${state.leadBank.importLoading ? 'Staging…' : 'Stage validated import'}</button><span>Staging does not create active CRM Leads.</span></div>
+      <div class="lead-bank-import-actions"><button type="button" class="btn btn-gold" data-lead-bank-stage ${state.leadBank.importLoading ? 'disabled' : ''}>${state.leadBank.importLoading ? 'Staging…' : 'Stage validated import'}</button><span>Staging does not create active CRM Leads. Counts are revalidated against current inventory.</span></div>
     </div>`;
   }
 
@@ -135,8 +149,8 @@
     const observed = summary.observed_at ? new Date(summary.observed_at) : null;
     const observedLabel = observed && !Number.isNaN(observed.getTime())
       ? ` Updated: ${escape(new Intl.DateTimeFormat('en-PK', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Karachi' }).format(observed))} PKT.` : '';
-    return `<section class="lead-bank-source-summary" aria-label="Society source counts">
-      <div class="lead-bank-section-title"><strong>Society source counts</strong><button type="button" class="table-action" data-lead-bank-refresh-source>Refresh</button></div>
+    return `<section class="lead-bank-source-summary" aria-label="Lead Bank source counts">
+      <div class="lead-bank-section-title"><strong>Lead Bank source counts</strong><button type="button" class="table-action" data-lead-bank-refresh-source>Refresh</button></div>
       <p class="person-meta">${summary.scope === 'team_and_bank' ? 'Claimed and assigned counts show leads linked to your team; bank inventory counts are workspace-wide. Visible total combines those two scopes and excludes claims outside your team or without a linked team. ' : ''}Published records only. Claimed records have left the bank; assigned now have a current owner on a valid CRM lead. Owner issues means a claimed record has no current owner or valid linked lead. Available records can include duplicate or shared phones, so fewer may be safe to assign. Totals include under-review records, which cannot be assigned. Unclassified: ${num(coverage.unclassified)} of ${num(coverage.eligible)}.${observedLabel}</p>
       ${rows.length ? `<div class="lead-bank-source-table-wrap"><table><thead><tr><th scope="col">Source tag</th><th scope="col">${summary.scope === 'team_and_bank' ? 'Visible total' : 'Total'}</th><th scope="col">Claimed</th><th scope="col">Assigned now</th><th scope="col">Owner issues</th><th scope="col">Available</th></tr></thead><tbody>${rows.map(row => `<tr><th scope="row">${escape(row.display_name)}${row.active === false ? ' (inactive)' : ''}</th><td>${num(row.total)}</td><td>${num(row.claimed)}</td><td>${num(row.assigned)}</td><td>${num(row.owner_issues)}</td><td>${num(row.available)}</td></tr>`).join('')}</tbody></table></div>` : '<p class="person-meta">No source tags have been configured yet.</p>'}
     </section>`;
@@ -163,7 +177,7 @@
           <form class="lead-bank-assignment-form" data-lead-bank-assign-count>
             <label><span>Sales agent</span><select name="target_agent_id" required ${assignmentDisabled ? 'disabled' : ''}><option value="">${state.leadBank.agentsLoading ? 'Loading agents…' : agentOptions ? 'Select an agent' : 'No active sales agents'}</option>${agentOptions}</select></label>
             <label><span>Lead count</span><input name="count" type="number" min="1" max="50" inputmode="numeric" value="${escape(state.leadBank.assignmentCount)}" placeholder="e.g. 25" required ${assignmentDisabled ? 'disabled' : ''} /></label>
-            <label><span>Lead source</span><select name="source_tag_key" required ${assignmentDisabled ? 'disabled' : ''}><option value="">Select source</option><option value="sui_gas_housing_society" ${state.leadBank.assignmentSource === 'sui_gas_housing_society' ? 'selected' : ''}>Sui Gas Housing Society</option><option value="bahria_town_lahore" ${state.leadBank.assignmentSource === 'bahria_town_lahore' ? 'selected' : ''}>Bahria Town Lahore</option></select></label>
+            <label><span>Lead source</span><select name="source_tag_key" required ${assignmentDisabled ? 'disabled' : ''}><option value="">Select source</option>${sourceOptions(state.leadBank.assignmentSource)}</select></label>
             <button type="submit" class="btn btn-gold" ${assignmentDisabled ? 'disabled' : ''}>${state.leadBank.assignmentLoading ? 'Assigning…' : 'Assign leads'}</button>
           </form>
           ${state.leadBank.assignmentError ? `<div class="lead-bank-error compact" role="alert">${escape(state.leadBank.assignmentError)}</div>` : ''}
@@ -171,9 +185,9 @@
         </section>
         ${isAdmin() ? `<div class="lead-bank-import-divider"><span>Inventory management</span></div>
         <div class="lead-bank-import-row">
-          <label class="lead-bank-file-picker"><input type="file" accept=".xlsx,.xls" data-lead-bank-file /><span>Select Excel workbook</span><small>${state.leadBank.importFile ? escape(state.leadBank.importFile.name) : 'Member workbook · maximum 10 MB'}</small></label>
-          <label><span>Import source</span><select data-lead-bank-import-source ${state.leadBank.importLoading ? 'disabled' : ''}><option value="">Select source</option><option value="sui_gas_housing_society" ${state.leadBank.importSource === 'sui_gas_housing_society' ? 'selected' : ''}>Sui Gas Housing Society</option><option value="bahria_town_lahore" ${state.leadBank.importSource === 'bahria_town_lahore' ? 'selected' : ''}>Bahria Town Lahore</option></select></label>
-          <button type="button" class="btn btn-secondary" data-lead-bank-preview ${!state.leadBank.importFile || state.leadBank.importLoading ? 'disabled' : ''}>Preview import</button>
+          <label class="lead-bank-file-picker"><input type="file" accept=".xlsx,.xls" data-lead-bank-file ${state.leadBank.importLoading ? 'disabled' : ''} /><span>Select Excel workbook</span><small>${state.leadBank.importFile ? escape(state.leadBank.importFile.name) : 'Lead Bank workbook · maximum 10 MB'}</small></label>
+          <label><span>Import source</span><select data-lead-bank-import-source ${state.leadBank.importLoading ? 'disabled' : ''}><option value="">Select source</option>${sourceOptions(state.leadBank.importSource)}</select></label>
+          <button type="button" class="btn btn-secondary" data-lead-bank-preview ${!state.leadBank.importFile || !validSource(state.leadBank.importSource) || state.leadBank.importLoading ? 'disabled' : ''}>Preview import</button>
         </div>
         ${state.leadBank.importError ? `<div class="lead-bank-error compact" role="alert">${escape(state.leadBank.importError)}</div>` : ''}
         ${renderImportSummary()}` : ''}
@@ -278,7 +292,7 @@
       const count = Number(data.count);
       const agentId = String(data.target_agent_id || '').trim();
       const sourceTagKey = String(data.source_tag_key || '');
-      if (!agentId || !['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey) || !Number.isInteger(count) || count < 1 || count > 50 || state.leadBank.assignmentLoading) return;
+      if (!canAllocate() || !agentId || !validSource(sourceTagKey) || !Number.isInteger(count) || count < 1 || count > 50 || state.leadBank.assignmentLoading) return;
       state.leadBank.assignmentAgentId = agentId;
       state.leadBank.assignmentCount = String(count);
       state.leadBank.assignmentSource = sourceTagKey;
@@ -337,12 +351,21 @@
 
   document.addEventListener('change', async event => {
     const importSource = event.target.closest?.('[data-lead-bank-import-source]');
-    if (importSource) { state.leadBank.importSource = importSource.value; return; }
+    if (importSource) {
+      if (!isAdmin() || state.leadBank.importLoading) return;
+      if (state.leadBank.importSource !== importSource.value) {
+        state.leadBank.importSource = importSource.value;
+        clearImportPreview();
+        state.leadBank.importError = '';
+        render();
+      }
+      return;
+    }
     const fileInput = event.target.closest?.('[data-lead-bank-file]');
     if (fileInput) {
+      if (!isAdmin() || state.leadBank.importLoading) return;
       state.leadBank.importFile = fileInput.files?.[0] || null;
-      state.leadBank.importFileBase64 = '';
-      state.leadBank.preview = null;
+      clearImportPreview();
       state.leadBank.importError = '';
       render();
       return;
@@ -358,14 +381,20 @@
     const preview = event.target.closest?.('[data-lead-bank-preview]');
     if (preview) {
       event.preventDefault();
-      if (!state.leadBank.importFile) return;
+      if (!isAdmin() || !state.leadBank.importFile || !validSource(state.leadBank.importSource) || state.leadBank.importLoading) return;
+      const file = state.leadBank.importFile;
+      const source = state.leadBank.importSource;
+      clearImportPreview();
       state.leadBank.importLoading = true;
       state.leadBank.importError = '';
       render();
       try {
-        const fileBase64 = await fileAsDataUrl(state.leadBank.importFile);
+        const fileBase64 = await fileAsDataUrl(file);
+        const result = await apiFetch('/api/lead-bank/import/preview', { method: 'POST', body: JSON.stringify({ file_name: file.name, file_base64: fileBase64, source_tag_key: source }) });
+        if (result.data?.sourceTagKey && result.data.sourceTagKey !== source) throw new Error('Import preview source did not match the selected source.');
+        if (state.leadBank.importSource !== source || state.leadBank.importFile !== file) return;
         state.leadBank.importFileBase64 = fileBase64;
-        const result = await apiFetch('/api/lead-bank/import/preview', { method: 'POST', body: JSON.stringify({ file_name: state.leadBank.importFile.name, file_base64: fileBase64 }) });
+        state.leadBank.previewSource = source;
         state.leadBank.preview = result.data || null;
       } catch (error) {
         state.leadBank.importError = error.message;
@@ -379,16 +408,15 @@
     const stage = event.target.closest?.('[data-lead-bank-stage]');
     if (stage) {
       event.preventDefault();
-      if (!state.leadBank.importFile || !state.leadBank.importFileBase64) return;
+      if (!isAdmin() || state.leadBank.importLoading || !state.leadBank.importFile || !state.leadBank.importFileBase64 || !state.leadBank.preview || !validSource(state.leadBank.importSource) || state.leadBank.previewSource !== state.leadBank.importSource) return;
       state.leadBank.importLoading = true;
       state.leadBank.importError = '';
       render();
       try {
         const result = await apiFetch('/api/lead-bank/import/commit', { method: 'POST', body: JSON.stringify({ file_name: state.leadBank.importFile.name, file_base64: state.leadBank.importFileBase64, source_tag_key: state.leadBank.importSource }) });
         showToast(result?.data?.alreadyExisting ? 'This workbook is already staged.' : 'Lead Bank import staged.');
-        state.leadBank.preview = null;
+        clearImportPreview();
         state.leadBank.importFile = null;
-        state.leadBank.importFileBase64 = '';
         await Promise.all([loadBatches(true), loadSourceSummary()]);
       } catch (error) {
         state.leadBank.importError = error.message;

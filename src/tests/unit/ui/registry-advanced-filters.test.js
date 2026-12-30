@@ -266,6 +266,34 @@ test('both registered society choices stay selectable when the selected society 
   }
 });
 
+test('Jaecoo remains a selectable Lead Bank source at zero matches without being presented as an acquisition origin', async () => {
+  for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('leads', role);
+    const catalog = [...a.state.leads.meta.filters.societySources, { key: 'jaecoo', label: 'Jaecoo' }];
+    a.respondWith(async endpoint => {
+      const params = new URLSearchParams(endpoint.split('?')[1]);
+      return { data: [], meta: { page: 1, pageSize: 25, total: 0, filters: { societySources: catalog } } };
+    });
+    a.toggle();
+    assert.doesNotMatch(a.render(), /data-filter-key="origin" value="jaecoo"/);
+    assert.doesNotMatch(a.render(), /data-filter-key="societySource" value="jaecoo"/);
+    a.check('origin', 'lead_bank');
+    await flush();
+    assert.match(a.render(), /lead-check-heading">Lead Bank source</);
+    assert.match(a.render(), /data-filter-key="societySource" value="jaecoo"/);
+    a.check('societySource', 'jaecoo');
+    await flush();
+    assert.deepEqual(a.query().getAll('origin'), ['lead_bank']);
+    assert.deepEqual(a.query().getAll('societySource'), ['jaecoo']);
+    assert.match(a.render(), /data-filter-key="societySource" value="jaecoo" checked/);
+    assert.match(a.render(), /0 matching leads/);
+    a.check('origin', 'lead_bank', false);
+    await flush();
+    assert.equal(a.query().has('societySource'), false);
+    assert.doesNotMatch(a.render(), /data-filter-key="societySource" value="jaecoo"/);
+  }
+});
+
 test('Leads summary, quick controls and tag strip share server-backed filter state', async () => {
   const a = app('leads');
   Object.assign(a.state.leads.meta, { total: 75, newCount: 12, assignedCount: 41, statusTagCounts: { New: 8, Contacted: 4 } });
