@@ -1172,6 +1172,8 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 .followup-task-cell { display: grid; min-width: 145px; gap: 4px; }
 .followup-task-cell strong { color: var(--ink); font-size: 10px; }
 .followup-task-cell span { color: var(--muted); font-size: 9px; line-height: 1.35; }
+.followup-approved-table .followup-task-cell strong { font-size: 11px; }
+.followup-approved-table .followup-task-cell span { font-size: 10px; overflow-wrap: anywhere; white-space: normal; }
 .followup-task-cell.is-next { padding-left: 9px; border-left: 2px solid var(--gold); }
 .followup-last-activity { display: -webkit-box; overflow: hidden; max-width: 220px; line-height: 1.4; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .followup-task-action-cell { width: 82px; text-align: center; }

@@ -48,7 +48,7 @@ test('Follow-ups requests use workflow status and lead temperature, and ignore r
   const app = browser(async url => { urls.push(url); return response('reminder'); });
   app.state.authUser = user('agent');
   Object.assign(app.state.followupModule, {
-    leadStatus: 'Contacted', clientType: 'international', status: 'Pending', priority: 'High', temperature: 'very_hot', city: 'Lahore', date: 'today', recentTaskType: 'Call', nextTaskType: 'Follow-up', workflowStatus: 'meet_client', search: 'Sample'
+    leadStatus: 'Contacted', clientType: 'international', status: 'Pending', priority: 'High', temperature: 'very_hot', city: 'Lahore', date: 'today', recentTaskType: 'Call', nextTaskType: 'Follow-up', taskType: 'Call', taskGroup: 'Call', type: 'Call', overdueType: 'Call', workflowStatus: 'meet_client', search: 'Sample'
   });
   await app.loadFollowups();
   assert.equal(urls.length, 1);
@@ -62,6 +62,10 @@ test('Follow-ups requests use workflow status and lead temperature, and ignore r
   assert.equal(params.get('date'), 'today');
   assert.equal(params.has('recentTaskType'), false);
   assert.equal(params.has('nextTaskType'), false);
+  assert.equal(params.has('taskType'), false);
+  assert.equal(params.has('taskGroup'), false);
+  assert.equal(params.has('type'), false);
+  assert.equal(params.has('overdueTask'), false);
   assert.equal(params.get('workflowStatus'), 'meet_client');
   assert.equal(params.get('q'), 'Sample');
   assert.equal(app.state.followups.appliedTemperature, 'very_hot');

@@ -63,6 +63,16 @@
   };
   const workflowStatuses = [['arrange_meeting', 'Arrange Meeting'], ['meet_client', 'Meet Client'], ['follow_up', 'Follow-up']];
   const workflowStatusLabel = value => workflowStatuses.find(([token]) => token === value)?.[1] || '';
+  // Only the authoritative list projection can describe completed work. A reminder
+  // may carry future task metadata even when nothing has actually been recorded.
+  const recordedTaskLabel = item => {
+    const recordedType = String(item?.recorded_task_type || '').trim();
+    if (!recordedType) return 'Not recorded';
+    const values = [recordedType, visibleTaskSubtype(item.recorded_task_subtype), item.recorded_task_outcome]
+      .map(value => String(value || '').trim()).filter(Boolean);
+    const uniqueValues = values.filter((value, index) => values.findIndex(candidate => candidate.toLowerCase() === value.toLowerCase()) === index);
+    return uniqueValues.join(' · ');
+  };
   const temperatures = (constants.temperatures || ['Very Hot', 'Hot', 'Moderate', 'Cold', 'Very Cold']).map(label => [label.toLowerCase().replace(/\s+/g, '_'), label]);
   const stateForModule = () => {
     state.followupModule = state.followupModule || {};
@@ -74,6 +84,7 @@
     delete state.followupModule.recentTaskType;
     delete state.followupModule.nextTaskType;
     if (!workflowStatusLabel(state.followupModule.workflowStatus)) state.followupModule.workflowStatus = '';
+    if (state.followupModule.workflowStatus) Object.assign(state.followupModule, { taskGroup: '', type: '', taskType: '', overdueType: '' });
     if (!temperatures.some(([value]) => value === state.followupModule.temperature)) state.followupModule.temperature = '';
     state.followupModule.pagination = { page: 1, pageSize: 25, ...(state.followupModule.pagination || {}) };
     return state.followupModule;
@@ -405,7 +416,7 @@
 
   function table(itemsToRender) {
     if (!itemsToRender.length) return emptyState();
-    return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table" aria-label="Follow-up schedule"><thead><tr><th scope="col">Name</th><th scope="col">Number</th><th scope="col">Recent Task</th><th scope="col">Last Activity Date</th><th scope="col">Schedule Status</th><th scope="col">Last Activity</th><th scope="col">Assigned Agent</th><th scope="col">Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const workflowStatus = workflowStatusLabel(item.workflow_status); const recentTask = item.recorded_task_type || 'Not recorded'; const activity = window.AureumFollowUpNoteUI.activityDetails(item).description; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
+    return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table" aria-label="Follow-up schedule"><thead><tr><th scope="col">Name</th><th scope="col">Number</th><th scope="col">Recent Task</th><th scope="col">Last Activity Date</th><th scope="col">Schedule Status</th><th scope="col">Last Activity</th><th scope="col">Assigned Agent</th><th scope="col">Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const workflowStatus = workflowStatusLabel(item.workflow_status); const recentTask = recordedTaskLabel(item); const activity = window.AureumFollowUpNoteUI.activityDetails(item).description; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
       <td data-label="Name"><button class="followup-customer-button" data-followup-module-open="${esc(item.id)}"><b>${esc(item.customer)}</b></button>${customerTagChips(item)}</td>
       <td class="crm-contact-cell" data-label="Number" data-followup-phone>${followupContactMarkup(item)}</td>
       <td data-label="Recent Task"><div class="followup-task-cell"><strong title="Current workflow status">${esc(workflowStatus || 'No workflow status')}</strong><span>Last recorded: ${esc(recentTask)}</span></div></td>
@@ -856,6 +867,10 @@
       // A saved task can leave the selected workflow view, including its last page.
       if (moduleState.workflowStatus) moduleState.pagination.page = 1;
       state.followups.appliedWorkflowStatus = null;
+      // The opener may disappear once its stage changes. Keep keyboard users in
+      // the filter controls rather than losing focus to the page body.
+      void refreshList('[data-followup-module-workflow-status]').catch(() => {});
+      return;
     }
     void refreshList().catch(() => {});
   }

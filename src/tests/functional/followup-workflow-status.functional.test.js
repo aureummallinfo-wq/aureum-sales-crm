@@ -6,7 +6,7 @@ const { PGlite } = require('@electric-sql/pglite');
 const { createNeonRepository } = require('../../../backend/db/neon-repository');
 const { createRelationalApi } = require('../../../backend/db/relational-api');
 const { startApiServer } = require('../helpers/api-test-server');
-const { workflowStatusForFollowUp, sqlWorkflowStatus } = require('../../../backend/followup-filter-types');
+const { workflowStatusForFollowUp, sqlWorkflowStatus, recentRecordedFollowUpTask } = require('../../../backend/followup-filter-types');
 
 const stageLabels = { arrange_meeting: 'Arrange Meeting', meet_client: 'Meet Client', follow_up: 'Follow-up' };
 const recentCall = { task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', notes: 'Genuine recorded call.' };
@@ -16,6 +16,21 @@ const scheduledMeeting = (subtype, day = 20) => ({
 });
 const query = (options = {}) => new URLSearchParams({
   page: '1', pageSize: '10', activeList: '1', ...options
+});
+
+test('recorded activity projection uses one genuine history event and not scheduling metadata', () => {
+  const call = { id: '1', activity_type: 'Call', created_at: '2030-01-01T10:00:00Z', metadata: { task_subtype: 'Answered', task_outcome: 'Connected' } };
+  const scheduled = { id: '2', activity_type: 'Meeting scheduled', created_at: '2030-01-01T11:00:00Z', metadata: { task_subtype: 'Arrange Meeting' } };
+  const synthetic = { id: '3', activity_type: 'Meeting', created_at: '2030-01-01T12:00:00Z', metadata: { task_action: 'Arrange Meeting', task_subtype: 'Meet Client' } };
+  const phoneFailed = { id: '4', activity_type: 'Phone call', created_at: '2030-01-01T13:00:00Z', metadata: { task_subtype: 'Busy' } };
+  const meeting = { id: '5', activity_type: 'Meeting', created_at: '2030-01-01T14:00:00Z', metadata: { task_action: 'Meeting', task_subtype: 'Company', task_outcome: 'Done' } };
+  assert.deepEqual(recentRecordedFollowUpTask([synthetic, scheduled]), { type: '', subtype: '', outcome: '' });
+  assert.deepEqual(recentRecordedFollowUpTask([scheduled, call, synthetic]), { type: 'Call', subtype: 'Answered', outcome: 'Connected' });
+  assert.deepEqual(recentRecordedFollowUpTask([synthetic, call, phoneFailed]), { type: 'Call', subtype: 'Not answered', outcome: 'Busy' });
+  assert.deepEqual(recentRecordedFollowUpTask([meeting, call, phoneFailed]), { type: 'Meeting', subtype: 'Company', outcome: 'Done' });
+  assert.equal(workflowStatusForFollowUp({ follow_up_type: 'Meeting', task_subtype: 'Arrange Meeting', next_task_type: 'Meeting' }), '', 'recent or generic meeting metadata is not a stage');
+  assert.equal(workflowStatusForFollowUp({ follow_up_type: 'Meeting', next_task_type: 'Meeting', next_task_subtype: 'Company/site visit' }), '', 'a historical meeting subtype is not a planned action');
+  assert.equal(workflowStatusForFollowUp({ follow_up_type: 'Site Visit Reminder', next_task_type: 'Message', next_task_subtype: 'SMS' }), '', 'an explicit non-meeting pending task overrides a stale type alias');
 });
 
 test('memory workflow status is server-authoritative, scoped, read-only, and updates after a real Task Centre save', async t => {
@@ -64,7 +79,7 @@ test('memory workflow status is server-authoritative, scoped, read-only, and upd
   assert.deepEqual([first.data.length, nextPage.data.length], [10, 1]);
   assert.deepEqual([first.meta.total, nextPage.meta.total, first.meta.summary.all, nextPage.meta.summary.all], [11, 11, 11, 11]);
   assert.deepEqual([...first.data, ...nextPage.data].map(row => row.id), entries.slice(0, 11));
-  assert.ok([...first.data, ...nextPage.data].every(row => row.workflow_status === 'arrange_meeting' && row.recorded_task_type === 'Call' && row.pending_task_type === 'Meeting'));
+  assert.ok([...first.data, ...nextPage.data].every(row => row.workflow_status === 'arrange_meeting' && row.recorded_task_type === 'Call' && row.recorded_task_subtype === 'Answered' && row.recorded_task_outcome === 'Connected' && row.pending_task_type === 'Meeting'));
   assert.deepEqual((await list('own', { workflowStatus: 'meet_client' })).data.map(row => [row.id, row.workflow_status]), [[meetId, 'meet_client']]);
   assert.deepEqual((await list('own', { workflowStatus: 'follow_up' })).data.map(row => [row.id, row.workflow_status]), [[followId, 'follow_up']]);
   const all = await list('own', { pageSize: '100' });
@@ -94,7 +109,7 @@ test('memory workflow status is server-authoritative, scoped, read-only, and upd
   assert.equal((await list('own', { workflowStatus: 'arrange_meeting' })).meta.total, 10);
   const transitioned = await list('own', { workflowStatus: 'meet_client' });
   assert.equal(transitioned.meta.total, 2);
-  assert.ok(transitioned.data.some(row => row.id === entries[0] && row.recorded_task_type === 'Call' && row.workflow_status === 'meet_client'));
+  assert.ok(transitioned.data.some(row => row.id === entries[0] && row.recorded_task_type === 'Call' && row.recorded_task_subtype === 'Answered' && row.recorded_task_outcome === 'Connected' && row.workflow_status === 'meet_client'));
   assert.ok((await request('own', `/api/follow-ups/${entries[0]}`)).body.activity.length > original.activity.length);
   const completed = await request('own', `/api/follow-ups/${entries[0]}/complete`, 'PATCH', { completion_note: 'Completed fixture' });
   assert.equal(completed.response.status, 200, completed.text);
@@ -152,7 +167,10 @@ test('JS and relational workflow-stage resolution agree for canonical, legacy, u
     assert.equal(stage || '', item.expected, `SQL: ${item.id}`);
   }
   const arrange = inserts.get('arrange');
-  await sql.query(`INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description) VALUES ($1,$2,'Call','Recorded call')`, [arrange.id, arrange.assigned_agent_id]);
+  await sql.query(`INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description,metadata,created_at) VALUES
+    ($1,$2,'Call','Recorded call','{"task_subtype":"Answered","task_outcome":"Connected"}','2030-01-01T11:00:00Z'),
+    ($1,$2,'Meeting','Synthetic planned meeting','{"task_action":"Arrange Meeting","task_subtype":"Meet Client"}','2030-01-01T12:00:00Z'),
+    ($1,$2,'Site Visit Reminder','Schedule event','{}','2030-01-01T13:00:00Z')`, [arrange.id, arrange.assigned_agent_id]);
   await sql.query(`INSERT INTO crm.follow_ups (workspace_id,legacy_id,lead_id,customer_id,assigned_agent_id,assigned_team_id,follow_up_type,due_at,priority,status,metadata)
     VALUES ($1,'duplicate-not-current',$2,$3,$4,$5,'Meeting','2099-12-31T10:00:00+05:00','Medium','Pending','{"next_task_type":"Meeting","next_task_subtype":"Meet Client"}'::jsonb)`, [workspace.id,arrange.lead_id,arrange.customer_id,arrange.assigned_agent_id,arrange.assigned_team_id]);
 
@@ -166,12 +184,18 @@ test('JS and relational workflow-stage resolution agree for canonical, legacy, u
   assert.equal(first.meta.total, 12);
   assert.equal(next.meta.total, 12);
   assert.ok([...first.rows, ...next.rows].every(row => row.workflow_status === 'arrange_meeting'));
-  assert.equal(first.rows.find(row => row.id === 'arrange').recorded_task_type, 'Call');
+  const recordedCall = first.rows.find(row => row.id === 'arrange');
+  assert.deepEqual([recordedCall.recorded_task_type, recordedCall.recorded_task_subtype, recordedCall.recorded_task_outcome], ['Call', 'Answered', 'Connected']);
+  const filteredByRecorded = await list(admin, { workflowStatus: 'arrange_meeting', recentTaskType: 'Call' });
+  assert.deepEqual(filteredByRecorded.rows.map(row => row.id), ['arrange']);
+  assert.equal((await list(admin, { workflowStatus: 'arrange_meeting', recentTaskType: 'Meeting' })).meta.total, 0);
   assert.equal((await list(owner, { workflowStatus: 'arrange_meeting' })).meta.total, 11);
   assert.deepEqual((await list(admin, { workflowStatus: 'meet_client' })).rows.map(row => row.id).sort(), ['legacy-meet','meet']);
   assert.deepEqual((await list(admin, { workflowStatus: 'follow_up' })).rows.map(row => row.id).sort(), ['follow','legacy-follow']);
   const all = await list(admin, { pagination: { page: 1, pageSize: 100, offset: 0 } });
   assert.ok(all.rows.some(row => row.id === 'message' && row.workflow_status === ''));
+  const unrecorded = all.rows.find(row => row.id === 'legacy-meet');
+  assert.deepEqual([unrecorded.recorded_task_type, unrecorded.recorded_task_subtype, unrecorded.recorded_task_outcome], ['', '', '']);
   assert.ok(!all.rows.some(row => row.id === 'duplicate-not-current'));
   assert.ok(all.meta.facets.workflowStatuses.some(facet => facet.value === 'arrange_meeting' && facet.count === 12));
   for (const token of Object.keys(stageLabels)) {
