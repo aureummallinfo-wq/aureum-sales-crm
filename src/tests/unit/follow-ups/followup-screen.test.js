@@ -31,6 +31,11 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
   let createTaskForm;
   let taskCentreSaveButton;
   let deferredRequest;
+  const workflowStatusControl = {
+    focused: false,
+    matches(selector) { return selector === '[data-followup-module-workflow-status]'; },
+    focus() { this.focused = true; document.activeElement = this; }
+  };
   const discardContinueButton = { focused: false, focus() { this.focused = true; } };
   const discardPrompt = {
     hidden: true,
@@ -49,6 +54,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
     addEventListener(type, listener) { (listeners[type] ||= []).push(listener); },
     querySelector(selector) {
       if (selector === '[data-followup-module-search]') return searchInput;
+      if (selector === '[data-followup-module-workflow-status]') return workflowStatusControl;
       if (selector === '#followup-module-recent-form') return recentTaskForm;
       if (selector === '#followup-module-reschedule-form') return nextTaskForm;
       if (selector === '#followup-module-create-form') return createTaskForm;
@@ -302,7 +308,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
     return taskCentreSaveButton;
   };
   return {
-    state, requests, leadRefreshes, opened, copied, toasts, window, document, statusRegion,
+    state, requests, leadRefreshes, opened, copied, toasts, window, document, statusRegion, workflowStatusControl,
     setLeadTasks(rows, error = null) { leadTaskRows = rows; leadTaskError = error; },
     setCustomerTasks(rows, error = null) { customerTaskRows = rows; customerTaskError = error; },
     setFollowupServerRows(rows) { authorizedItems.splice(0, authorizedItems.length, ...rows); },
@@ -949,6 +955,7 @@ test('workflow status changes hide stale rows/counts during refresh and failure,
   html = app.render();
   assert.match(html, /Unable to refresh workflow status/);
   assert.match(html, /data-followup-module-reload>Retry/);
+  assert.doesNotMatch(html, /Showing results last updated/, 'do not claim old results are displayed when they are hidden');
   assert.doesNotMatch(html, /Open tasks for Old stage prospect/);
   app.load();
   assert.equal(app.state.followups.meta.total, 0);
@@ -977,6 +984,7 @@ test('successful Task Centre save refreshes the selected workflow status view an
   assert.equal(app.state.followupModule.workflowStatus, 'arrange_meeting');
   assert.equal(app.state.followupModule.pagination.page, 1);
   assert.equal(app.state.followups.meta.total, 0, 'the committed stage no longer matches the old selected filter');
+  assert.equal(app.workflowStatusControl.focused, true, 'the filter is reachable after the saved row disappears');
   app.changeWorkflowStatus('meet_client');
   assert.equal(app.state.followups.meta.total, 1);
   assert.match(app.render(), /Last recorded: Call/);
@@ -1466,7 +1474,7 @@ test('table shows workflow stage and truthful Recent Task while the drawer keeps
     ...reminder('independent-task-sources', '2026-10-20'),
     customer_id: 'customer',
     task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Interested',
-    recorded_task_type: 'Call', workflow_status: 'meet_client',
+    recorded_task_type: 'Call', recorded_task_subtype: 'Answered', recorded_task_outcome: 'Connected', workflow_status: 'meet_client',
     next_task_type: 'Meet client', follow_up_type: 'Site Visit Reminder',
     notes: 'Customer answered the recent call.'
   };
@@ -1476,7 +1484,8 @@ test('table shows workflow stage and truthful Recent Task while the drawer keeps
   const table = app.render();
   const recentCell = table.match(/<div class="followup-task-cell"><strong[^>]*>[\s\S]*?<\/div>/)?.[0] || '';
   assert.match(recentCell, /<strong[^>]*>Meet Client<\/strong>/);
-  assert.match(recentCell, /Last recorded: Call/);
+  assert.match(recentCell, /Last recorded: Call · Answered · Connected/);
+  assert.doesNotMatch(recentCell, /Interested/, 'reminder task metadata is not authoritative activity');
   assert.doesNotMatch(table, /followup-task-cell is-next/);
 
   const html = app.drawer();
@@ -1489,6 +1498,22 @@ test('table shows workflow stage and truthful Recent Task while the drawer keeps
   assert.match(next, /name="task_action" value="Arrange Meeting"/);
   assert.match(next, /name="task_subtype" value="Meet Client"/);
   assert.doesNotMatch(next, /name="task_channel" value="WhatsApp"/);
+});
+
+test('Recent Task never falls back to reminder fields or orphaned historical details', () => {
+  const app = screen(undefined, [
+    { ...reminder('pending-only', '2026-10-20'), workflow_status: 'arrange_meeting', task_type: 'Meeting', task_subtype: 'Outside', task_outcome: 'Done', recorded_task_type: '', recorded_task_subtype: 'Outside', recorded_task_outcome: 'Done' },
+    { ...reminder('old-call', '2026-10-20'), task_type: 'Call', task_subtype: 'Answered', task_outcome: 'Connected', recorded_task_type: 'Call' },
+    { ...reminder('sent-message', '2026-10-20'), recorded_task_type: 'Message', recorded_task_subtype: 'SMS', recorded_task_outcome: 'Sent' }
+  ]);
+  const cells = new Map([...app.render().matchAll(/<tr data-followup-module-open="([^"]+)"[\s\S]*?<div class="followup-task-cell">([\s\S]*?)<\/div>[\s\S]*?<\/tr>/g)].map(match => [match[1], match[2]]));
+  assert.equal(cells.size, 3);
+  assert.match(cells.get('pending-only'), /Arrange Meeting/);
+  assert.match(cells.get('pending-only'), /Last recorded: Not recorded/);
+  assert.doesNotMatch(cells.get('pending-only'), /Outside|Done/);
+  assert.match(cells.get('old-call'), /Last recorded: Call<\/span>/);
+  assert.doesNotMatch(cells.get('old-call'), /Answered|Connected/);
+  assert.match(cells.get('sent-message'), /Last recorded: Message · SMS · Sent/);
 });
 
 test('reopening a scheduled task preserves its choice independently of the recent activity', () => {

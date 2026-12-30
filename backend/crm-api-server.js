@@ -19,7 +19,7 @@ const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-f
 const { readLeadListFilters, leadSourceOptions, validSocietySourceKey, leadSocietySourceOptions } = require('./lead-list-filters');
 const { TAGS: MEMORY_SOCIETY_CATALOG } = require('./society-source-rules');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, matchesLeadCity } = require('./lead-city-filter');
-const { readTaskTypeFilters, readWorkflowStatusFilter, WORKFLOW_STATUS_LABELS, workflowStatusForFollowUp, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedType, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
+const { readTaskTypeFilters, readWorkflowStatusFilter, WORKFLOW_STATUS_LABELS, workflowStatusForFollowUp, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedFollowUpTask, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
 const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, canonicalTemperature, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
@@ -3494,7 +3494,12 @@ async function handle(req, res) {
         workflowStatus = readWorkflowStatusFilter(url.searchParams);
       }
       catch (error) { json(res, 422, { error: error.message }); return; }
-      const recordedType = item => recentRecordedType(followUpActivities.get(item.id));
+      const recorded = new Map();
+      const recordedTask = item => {
+        if (!recorded.has(item.id)) recorded.set(item.id, recentRecordedFollowUpTask(followUpActivities.get(item.id)));
+        return recorded.get(item.id);
+      };
+      const recordedType = item => recordedTask(item).type;
       const overdueTask = canonicalTaskType(url.searchParams.get('overdueTask') || '');
       const priority = url.searchParams.get('priority');
       const agentId = url.searchParams.get('agentId') || '';
@@ -3598,7 +3603,10 @@ async function handle(req, res) {
       meta.summary = summary;
       meta.facets = facets;
       meta.filters = { cities: facets.cities.map(item => item.value), clientTypes: facets.clientTypes.map(item => item.value) };
-      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: pageRows.map(item => ({ ...followUpView(item), ...(activeList ? { status: activeFollowUpStatus(item) } : {}), recorded_task_type: recordedType(item), pending_task_type: nextPendingType(item), workflow_status: workflowStatusForFollowUp(item) })), meta });
+      json(res, 200, { scope: url.pathname.endsWith('/my') ? 'assigned' : user.role === 'super_admin' ? 'company' : 'team', data: pageRows.map(item => {
+        const recent = recordedTask(item);
+        return { ...followUpView(item), ...(activeList ? { status: activeFollowUpStatus(item) } : {}), recorded_task_type: recent.type, recorded_task_subtype: recent.subtype, recorded_task_outcome: recent.outcome, pending_task_type: nextPendingType(item), workflow_status: workflowStatusForFollowUp(item) };
+      }), meta });
     }
     return;
   }

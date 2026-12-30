@@ -12,7 +12,7 @@ const WORKFLOW_STATUS_LABELS = Object.freeze({
 });
 const WORKFLOW_STATUS_ALIASES = Object.freeze({
   arrange_meeting: Object.freeze(['arrange meeting', 'meeting scheduled', 'booking follow-up']),
-  meet_client: Object.freeze(['meet client', 'client meeting', 'site visit', 'site visit reminder', 'outdoor visit', 'company/site visit']),
+  meet_client: Object.freeze(['meet client', 'client meeting', 'site visit', 'site visit reminder']),
   follow_up: Object.freeze(['followup', 'follow up', 'follow-up', 'follow-ups', 'general follow-up', 'general follow up', 'payment plan follow-up'])
 });
 const TERMINAL_WORKFLOW = Object.freeze([...TERMINAL_NEXT, 'closed lost / not interested client']);
@@ -103,7 +103,7 @@ function readTaskTypeFilters(params) {
 function readWorkflowStatusFilter(params) {
   const raw = params.get('workflowStatus') || '';
   const workflowStatus = normalized(raw);
-  if (raw && !Object.prototype.hasOwnProperty.call(WORKFLOW_STATUS_LABELS, workflowStatus)) {
+  if (workflowStatus && !Object.prototype.hasOwnProperty.call(WORKFLOW_STATUS_LABELS, workflowStatus)) {
     throw new Error('Choose a valid follow-up workflow status.');
   }
   return workflowStatus;
@@ -111,11 +111,28 @@ function readWorkflowStatusFilter(params) {
 
 // Scheduled/updated reminder metadata can contain task_type, so it cannot
 // establish that a recent task actually occurred. Use recorded task events.
-function recentRecordedType(activities = []) {
-  const candidates = activities.filter(activity => filterType(activity.activity_type, RECENT_TYPES));
-  candidates.sort((left, right) => String(right.created_at || '').localeCompare(String(left.created_at || '')) ||
+function recentRecordedFollowUpTask(activities = []) {
+  // Select the latest actual event as a unit. Never borrow details from the
+  // reminder's mutable task/next-task metadata, or from another history row.
+  const candidates = activities.filter(activity => {
+    const type = recentLeadTaskType(activity.activity_type);
+    return type && !(type === 'Meeting' && SCHEDULE_ONLY_MEETING_ACTIONS.includes(normalized(activity.metadata?.task_action)));
+  });
+  candidates.sort((left, right) => (Date.parse(right.created_at) || 0) - (Date.parse(left.created_at) || 0) ||
     String(right.id || '').localeCompare(String(left.id || '')));
-  return filterType(candidates[0]?.activity_type, RECENT_TYPES);
+  const activity = candidates[0];
+  if (!activity) return { type: '', subtype: '', outcome: '' };
+  const type = recentLeadTaskType(activity.activity_type);
+  const metadata = activity.metadata || {};
+  // Old call records sometimes placed the actual result in task_subtype.
+  // Report only known stored results in that case, never infer one from notes.
+  const legacyOutcome = type === 'Call' ? TASK_OUTCOMES.Call.find(value => normalized(value) === normalized(metadata.task_subtype)) : '';
+  return { type, subtype: recentLeadTaskSubtype(activity, type),
+    outcome: typeof metadata.task_outcome === 'string' && metadata.task_outcome.trim() ? metadata.task_outcome.trim() : (legacyOutcome || '') };
+}
+
+function recentRecordedType(activities = []) {
+  return recentRecordedFollowUpTask(activities).type;
 }
 
 function nextPendingType(item = {}) {
@@ -201,9 +218,18 @@ function sqlRecentCustomerTask(alias, typeParameter, subtypeParameter = '') {
   )`;
   return sqlRecentRecordedTaskMatch(source, 'TRUE', typeParameter, subtypeParameter);
 }
+function sqlRecentFollowUpEvent(alias, projection) {
+  const type = sqlAliases(sqlNormalized('act.activity_type'), Object.fromEntries(RECENT_TYPES.map(value => [value, recentLeadTypeAliases(value)])));
+  const arranging = SCHEDULE_ONLY_MEETING_ACTIONS.map(sqlLiteral).join(',');
+  return `(SELECT ${projection || type} FROM crm.follow_up_activities act WHERE act.follow_up_id=${alias}.id AND (${type}) IS NOT NULL
+    AND NOT ((${type})='Meeting' AND ${sqlNormalized("act.metadata->>'task_action'")} IN (${arranging})) ORDER BY act.created_at DESC,act.id DESC LIMIT 1)`;
+}
 function sqlRecentType(alias) {
-  const type = sqlType('act.activity_type', RECENT_TYPES);
-  return `(SELECT ${type} FROM crm.follow_up_activities act WHERE act.follow_up_id=${alias}.id AND (${type}) IS NOT NULL ORDER BY act.created_at DESC,act.id DESC LIMIT 1)`;
+  return sqlRecentFollowUpEvent(alias);
+}
+function sqlRecentRecordedActivity(alias) {
+  // One correlated projection returns the same event used by the type filter.
+  return sqlRecentFollowUpEvent(alias, "jsonb_build_object('activity_type',act.activity_type,'metadata',act.metadata)");
 }
 function sqlNextType(alias) {
   const terminal = TERMINAL_NEXT.map(sqlLiteral).join(',');
@@ -233,4 +259,4 @@ function sqlLegacyGroup(alias, value) {
   return `(${sqlType(`${alias}.metadata->>'task_type'`, NEXT_TYPES)} = ${value} OR ${sqlType(`${alias}.follow_up_type`, NEXT_TYPES)} = ${value})`;
 }
 
-module.exports = { RECENT_TYPES, NEXT_TYPES, RECENT_SUBTYPES, WORKFLOW_STATUS_LABELS, readRecentTaskFilters, recentRecordedLeadTask, sqlRecentLeadTask, sqlRecentCustomerTask, readTaskTypeFilters, readWorkflowStatusFilter, recentRecordedType, nextPendingType, workflowStatusForFollowUp, legacyTaskGroups, sqlRecentType, sqlNextType, sqlWorkflowStatus, sqlWorkflowStatusLabel, sqlLegacyGroup };
+module.exports = { RECENT_TYPES, NEXT_TYPES, RECENT_SUBTYPES, WORKFLOW_STATUS_LABELS, readRecentTaskFilters, recentRecordedLeadTask, sqlRecentLeadTask, sqlRecentCustomerTask, readTaskTypeFilters, readWorkflowStatusFilter, recentRecordedFollowUpTask, recentRecordedType, nextPendingType, workflowStatusForFollowUp, legacyTaskGroups, sqlRecentType, sqlRecentRecordedActivity, sqlNextType, sqlWorkflowStatus, sqlWorkflowStatusLabel, sqlLegacyGroup };

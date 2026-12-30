@@ -1199,11 +1199,14 @@ async function loadFollowups(force = false) {
     if (moduleState.customEnd) query.set('customEnd', moduleState.customEnd);
     if (moduleState.selectedDate) query.set('selectedDate', moduleState.selectedDate);
     if (moduleState.agentId) query.set('agentId', moduleState.agentId);
-    if (moduleState.type) query.set('type', moduleState.type);
-    if (moduleState.taskType) query.set('taskType', moduleState.taskType);
-    if (moduleState.taskGroup) query.set('taskGroup', moduleState.taskGroup);
     if (moduleState.workflowStatus) query.set('workflowStatus', moduleState.workflowStatus);
-    if (moduleState.overdueType) query.set('overdueTask', moduleState.overdueType);
+    else {
+      // Preserve legacy callers' explicit filters only outside the unified Status view.
+      if (moduleState.type) query.set('type', moduleState.type);
+      if (moduleState.taskType) query.set('taskType', moduleState.taskType);
+      if (moduleState.taskGroup) query.set('taskGroup', moduleState.taskGroup);
+      if (moduleState.overdueType) query.set('overdueTask', moduleState.overdueType);
+    }
     if (moduleState.city) query.set('city', moduleState.city);
     if (moduleState.sortKey) query.set('sortKey', moduleState.sortKey);
     if (moduleState.sortDirection) query.set('sortDirection', moduleState.sortDirection);

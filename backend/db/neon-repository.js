@@ -14,7 +14,7 @@ const { maskPhone } = require('../lead-bank-domain');
 const { metaAttributionRecord, leadOriginRecord, isLeadBankSource, sqlLeadBankSource, sqlMetaOrigin } = require('../lead-origin');
 const { transitionCoachingAction } = require('../manager-coaching');
 const { canonicalTaskType, canonicalTemperature, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
-const { NEXT_TYPES, sqlRecentType, sqlRecentLeadTask, sqlRecentCustomerTask, sqlNextType, sqlWorkflowStatus, sqlWorkflowStatusLabel, sqlLegacyGroup } = require('../followup-filter-types');
+const { NEXT_TYPES, recentRecordedFollowUpTask, sqlRecentType, sqlRecentRecordedActivity, sqlRecentLeadTask, sqlRecentCustomerTask, sqlNextType, sqlWorkflowStatus, sqlWorkflowStatusLabel, sqlLegacyGroup } = require('../followup-filter-types');
 const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempotencyKey, createFollowUpDomainError } = require('../followup-command-reliability');
 const messageFormat = require('../../frontend/shared/followup-message-format');
 const contactGeo = require('../../frontend/shared/contact-geo');
@@ -2477,8 +2477,11 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     const where = conditions.join(' AND ');
     const uniqueSql = uniqueSqlFor(where);
-    const listTaskTypes = alias => `${sqlRecentType(alias)} AS recorded_task_type, ${sqlNextType(alias)} AS pending_task_type, ${sqlWorkflowStatus(alias)} AS workflow_status`;
-    const listRecord = row => ({ ...followUpRecord(row), recorded_task_type: row.recorded_task_type || '', pending_task_type: row.pending_task_type || '', workflow_status: row.workflow_status || '' });
+    const listTaskTypes = alias => `${sqlRecentRecordedActivity(alias)} AS recorded_task_activity, ${sqlNextType(alias)} AS pending_task_type, ${sqlWorkflowStatus(alias)} AS workflow_status`;
+    const listRecord = row => {
+      const recent = recentRecordedFollowUpTask([valueObject(row.recorded_task_activity)]);
+      return { ...followUpRecord(row), recorded_task_type: recent.type, recorded_task_subtype: recent.subtype, recorded_task_outcome: recent.outcome, pending_task_type: row.pending_task_type || '', workflow_status: row.workflow_status || '' };
+    };
     const computedStatusSql = followUpComputedStatusSql('', activeList);
     const statusSortSql = `CASE
       WHEN ${computedStatusSql}='Overdue' THEN 0
