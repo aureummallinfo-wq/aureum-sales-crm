@@ -694,7 +694,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     }
 
     if (pathname === '/api/lead-bank/search' && req.method === 'GET') {
-      if (!role(user, ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'], res, 'lead-bank')) return true;
+      if (!strictRole(user, ['super_admin', 'sales_manager', 'sales_agent', 'project_manager'], res, 'lead-bank')) return true;
       if (typeof repository.searchLeadBank !== 'function') return json(res, 503, { error: 'Lead Bank search is unavailable.' });
       const query = safeText(url.searchParams.get('q'), 80);
       const membershipCandidate = normalizeMembershipNo(query);
