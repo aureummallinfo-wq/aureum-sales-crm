@@ -54,7 +54,8 @@ test('memory Follow-ups filter all five Task Centre temperatures, not inferred s
     assert.equal(first.meta.total, expected.get(temperature).length);
     assert.equal(first.meta.summary.all, first.meta.total);
     assert.deepEqual(second.meta.summary, first.meta.summary);
-    assert.deepEqual(second.meta.facets, first.meta.facets);
+    assert.deepEqual(second.meta.facets, first.meta.facets, 'all facets, including recorded task counts, remain stable across pages');
+    assert.equal(first.meta.facets.recordedTasks.total, first.meta.total, 'recorded task facet total matches selected temperature');
   }
   const hot = await list({ temperature: 'Hot' });
   assert.equal(hot.data.length, 10);
@@ -64,11 +65,19 @@ test('memory Follow-ups filter all five Task Centre temperatures, not inferred s
   assert.equal(hot.meta.facets.temperatures.find(facet => facet.value === 'hot').count, 12);
   const all = await list({ temperature: '', pageSize: '25' });
   assert.equal(all.meta.total, 17);
+  const { recordedTasks: allRecorded, ...allFacets } = all.meta.facets;
+  const { recordedTasks: hotRecorded, ...hotFacets } = hot.meta.facets;
+  assert.deepEqual(hotFacets, allFacets, 'existing facets stay authorized across temperatures');
+  assert.equal(allRecorded.total, 17);
+  assert.equal(hotRecorded.total, 12);
   assert.equal(all.data.find(row => row.id === unset).lead_temperature, null);
   assert.ok(all.data.some(row => row.priority === 'High' && row.lead_temperature !== 'hot'));
   assert.equal((await list({ temperature: 'hot', recentTaskType: 'Call', nextTaskType: 'Message', city: 'Lahore', agentId: 'usr_003', selectedDate: NEXT.due_date })).meta.total, 12);
   const wrongDate = await list({ temperature: 'hot', date: 'today' });
   assert.equal(wrongDate.meta.total, 0);
+  const { recordedTasks: dateRecorded, ...dateFacets } = wrongDate.meta.facets;
+  assert.equal(dateRecorded.total, 0);
+  assert.deepEqual(dateFacets, hotFacets, 'existing facets stay authorized across date views');
   assert.equal(wrongDate.meta.summary.all, 12, 'hero buckets count the selected temperature independent of date');
   assert.equal((await list({ temperature: 'hot', city: 'Karachi' })).meta.total, 0);
   assert.equal((await list({ temperature: 'hot', priority: 'High' })).meta.total, 12, 'legacy priority remains independently filterable');
@@ -140,7 +149,8 @@ test('relational Follow-ups filter canonical linked lead temperature before pagi
     assert.equal(first.meta.total, expected.get(temperature).length);
     assert.equal(first.meta.summary.all, first.meta.total);
     assert.deepEqual(second.meta.summary, first.meta.summary);
-    assert.deepEqual(second.meta.facets, first.meta.facets);
+    assert.deepEqual(second.meta.facets, first.meta.facets, 'all facets, including recorded task counts, remain stable across pages');
+    assert.equal(first.meta.facets.recordedTasks.total, first.meta.total, 'recorded task facet total matches selected temperature');
   }
   const hot = await list({ temperature: 'Hot' });
   assert.equal(hot.data.length, 10);
@@ -149,10 +159,18 @@ test('relational Follow-ups filter canonical linked lead temperature before pagi
   assert.equal(hot.meta.facets.temperatures.find(facet => facet.value === 'hot').count, 12);
   const all = await list({ temperature: '', pageSize: '25' });
   assert.equal(all.meta.total, 17);
+  const { recordedTasks: allRecorded, ...allFacets } = all.meta.facets;
+  const { recordedTasks: hotRecorded, ...hotFacets } = hot.meta.facets;
+  assert.deepEqual(hotFacets, allFacets, 'existing facets stay authorized across temperatures');
+  assert.equal(allRecorded.total, 17);
+  assert.equal(hotRecorded.total, 12);
   assert.equal(all.data.find(row => row.id === unset).lead_temperature, null, 'legacy status and duplicate metadata cannot infer temperature');
   assert.equal((await list({ temperature: 'hot', priority: 'High', leadStatus: 'Hot', nextTaskType: 'Call', city: 'Lahore', selectedDate: NEXT.due_date })).meta.total, 12);
   const wrongDate = await list({ temperature: 'hot', date: 'today' });
   assert.equal(wrongDate.meta.total, 0);
+  const { recordedTasks: dateRecorded, ...dateFacets } = wrongDate.meta.facets;
+  assert.equal(dateRecorded.total, 0);
+  assert.deepEqual(dateFacets, hotFacets, 'existing facets stay authorized across date views');
   assert.equal(wrongDate.meta.summary.all, 12);
   assert.equal((await list({ temperature: 'hot', city: 'Karachi' })).meta.total, 0);
   assert.equal((await list({ temperature: 'hot', date: 'overdue' })).meta.total, 0);

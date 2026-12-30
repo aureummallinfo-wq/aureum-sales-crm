@@ -27,9 +27,10 @@ test('lead, customer and report forms expose canonical statuses while Follow-ups
 });
 
 test('workflow validates status tags and replaces a previous status without erasing historical labels', () => {
-  for (const tag of expectedTags) assert.equal(notePlan({ followup_tag: tag, next_followup_days: 'none' }).tag, tag);
+  for (const tag of expectedTags.filter(tag => tag !== 'New')) assert.equal(notePlan({ followup_tag: tag, next_followup_days: 'none' }).tag, tag);
+  for (const tag of ['New', 'Active']) assert.equal(notePlan({ followup_tag: tag, next_followup_days: 'none' }).tag, undefined, 'reserved legacy New is automatically ignored');
   for (const tag of ['Hot', 'Warm', 'Visit Completed', 'Meeting Scheduled', 'Booking', 'Closed Lost']) assert.throws(() => notePlan({ followup_tag: tag }), /valid CRM status tag/);
-  for (const tag of ['VIP', 'Active', 'Interested', 'Follow-up Needed', '<invalid>']) assert.throws(() => notePlan({ followup_tag: tag }), /valid CRM status tag/);
+  for (const tag of ['VIP', 'Interested', 'Follow-up Needed', '<invalid>']) assert.throws(() => notePlan({ followup_tag: tag }), /valid CRM status tag/);
   assert.deepEqual(policy.withStatus(['Imported Lead', 'Hot', 'VIP'], 'Negotiation'), ['Imported Lead', 'Hot', 'VIP', 'Negotiation']);
   assert.deepEqual(policy.withStatus(['Imported Lead', 'New'], ['Qualified', 'Follow-up', 'Visit Scheduled']), ['Imported Lead', 'Qualified', 'Follow-up', 'Visit Scheduled']);
   assert.deepEqual(notePlan({ followup_tag: ['Qualified', 'Follow-up'], next_followup_days: 'none' }).tags, ['Qualified', 'Follow-up']);

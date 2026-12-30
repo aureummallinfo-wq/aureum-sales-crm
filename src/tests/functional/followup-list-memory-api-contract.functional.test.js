@@ -92,11 +92,11 @@ test('memory Follow-ups list keeps pagination, summary, facets, validation, and 
       pageOne.body.meta.summary,
       'hero summary must be stable across pages and date views'
     );
-    assert.deepEqual(
-      result.body.meta.facets,
-      pageOne.body.meta.facets,
-      'facets must describe the full authorized scope rather than the current page/date view'
-    );
+    const { recordedTasks, ...scopeFacets } = result.body.meta.facets;
+    const { recordedTasks: allRecordedTasks, ...allScopeFacets } = pageOne.body.meta.facets;
+    assert.deepEqual(scopeFacets, allScopeFacets, 'existing facets retain the full authorized scope rather than the current page/date view');
+    assert.equal(recordedTasks.total, result.body.meta.total, 'recorded task facets follow the contextual selected date before pagination');
+    assert.equal(allRecordedTasks.total, pageOne.body.meta.total);
   }
   assert.deepEqual(pageTwo.body.meta.summary, pageOne.body.meta.summary, 'hero summary must not change on page 2');
   assert.deepEqual(pageThree.body.meta.summary, pageOne.body.meta.summary, 'hero summary must not change on page 3');

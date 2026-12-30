@@ -159,8 +159,23 @@ test('relational registry uses the same latest typed event, ignores reminder ali
   assert.ok((await filteredIds('Call')).includes('recent-qa-21'));
   assert.ok(!(await filteredIds('Call', 'Answered')).includes('recent-qa-21'));
   assert.deepEqual((await get(otherActor)(`/api/leads/my?${query('Call', 'Answered')}`)).data.map(row => row.id), ['recent-qa-18']);
+  // Historical lifecycle New and an old manually assigned New tag do not
+  // make a lead untouched when its immutable history proves actual work.
+  await sql.query(`UPDATE crm.leads SET metadata=coalesce(metadata,'{}'::jsonb) || '{"tags":["New","Qualified","Follow-up"]}'::jsonb WHERE id=$1`, [closed]);
   const newLead = await get(actor)(`/api/leads/my?${query('Closed Won', '', { status: 'New' })}`);
-  assert.deepEqual(newLead.data.map(row => row.id), ['recent-qa-19']);
+  assert.deepEqual(newLead.data, []);
+  const currentNewTag = await get(actor)(`/api/leads/my?${query('Closed Won', '', { statusTag: 'New', page: '1', pageSize: '10' })}`);
+  assert.equal(currentNewTag.meta.total, 0);
+  assert.equal(currentNewTag.meta.statusTagCounts.New, 0);
+  assert.equal(currentNewTag.meta.newCount, 0);
+  // Only the scheduled-but-unworked record qualifies as New in the owner's
+  // full candidate set. Its synthetic reminder is not a recorded recent task.
+  const untouched = await get(actor)('/api/leads/my?q=Recent+Task+Registry+QA&statusTag=New&page=1&pageSize=10');
+  assert.deepEqual(untouched.data.map(row => row.id), ['recent-qa-13']);
+  assert.equal(untouched.meta.total, 1);
+  assert.equal(untouched.meta.statusTagCounts.New, 1);
+  assert.equal(untouched.meta.newCount, 1);
+  assert.ok(untouched.data[0].tags.includes('New'));
   const tagged = await get(actor)(`/api/leads/my?${query('Closed Won', '', { statusTag: 'Qualified' })}`);
   assert.deepEqual(tagged.data.map(row => row.id), ['recent-qa-19']);
   assert.equal((await get(actor)(`/api/leads/my?${query('Call', 'Answered', { statusTag: 'Qualified' })}`)).data.length, 0);

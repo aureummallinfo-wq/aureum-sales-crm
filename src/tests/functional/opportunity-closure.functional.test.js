@@ -25,7 +25,7 @@ test('opportunity closure is atomic, scoped, idempotent and preserves history', 
     const [u] = await sql.query("INSERT INTO crm.users(workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES($1,$2,$3,$2,'fixture-only',$2,$4) RETURNING id",[w.id,role,role+'@example.test',team.id]);
     actors[role]={id:role,role,team_id:'team',full_name:role,dbId:u.id};
   }
-  for (const name of ['New','Closed Lost','Not Interested']) await sql.query('INSERT INTO crm.lead_statuses(workspace_id,name,slug) VALUES($1,$2,$3)',[w.id,name,name.toLowerCase().replaceAll(' ','-')]);
+  for (const name of ['New','Contacted','Closed Lost','Not Interested']) await sql.query('INSERT INTO crm.lead_statuses(workspace_id,name,slug) VALUES($1,$2,$3)',[w.id,name,name.toLowerCase().replaceAll(' ','-')]);
   await sql.query("INSERT INTO crm.notification_definitions(event_key,event_name) VALUES('follow_up_due','Due') ON CONFLICT DO NOTHING");
   const fixtures=[];
   for (const n of [1,2,3]) {
@@ -87,8 +87,17 @@ test('opportunity closure is atomic, scoped, idempotent and preserves history', 
     await assert.rejects(sql.query('SELECT crm.transition_opportunity($1,$2,$3,$4,$5)',[w.id,fixtures[2].l.id,other.id,'Closed Lost','Not Interested']),/ownership/);
   });
   await t.test('reactivation never restores cancelled rows; a fresh reminder is allowed',async()=>{
-    await repo.updateCustomer(w.id,'customer1',actors.sales_agent,{customer_status:'New',tags:['Closed Lost'],city:'Reactivated city'});
-    assert.equal((await repo.getLead(w.id,'lead1')).status,'New');
+    await assert.rejects(repo.updateCustomer(w.id,'customer1',actors.sales_agent,{customer_status:'New',tags:['Closed Lost'],city:'Rejected city'}), /system-managed/i);
+    const rejectedLead=await repo.getLead(w.id,'lead1');
+    const rejectedCustomer=await repo.getCustomer(w.id,'customer1');
+    assert.equal(rejectedLead.status,'Not Interested');
+    assert.equal(rejectedLead.closure_reason,'No longer buying');
+    assert.equal(rejectedCustomer.customer_status,'Not Interested');
+    assert.notEqual(rejectedCustomer.city,'Rejected city');
+    assert.equal((await repo.getFollowUp(w.id,'f1Pending')).lifecycle_status,'Cancelled');
+    await repo.updateCustomer(w.id,'customer1',actors.sales_agent,{customer_status:'Contacted',tags:['Closed Lost'],city:'Reactivated city'});
+    assert.equal((await repo.getLead(w.id,'lead1')).status,'Contacted');
+    assert.equal((await repo.getCustomer(w.id,'customer1')).customer_status,'Contacted');
     assert.equal((await repo.getCustomer(w.id,'customer1')).city,'Reactivated city');
     assert.equal((await repo.getFollowUp(w.id,'f1Pending')).lifecycle_status,'Cancelled');
     await repo.createFollowUp(w.id,actors.sales_agent,{customer_id:'customer1',due_date:'2099-01-01',due_time:'10:00'});
@@ -114,7 +123,8 @@ test('opportunity closure is atomic, scoped, idempotent and preserves history', 
     };
     await syncCrmSnapshot(sql,snapshot,{workspaceLegacyId:'closure'});
     await syncCrmSnapshot(sql,snapshot,{workspaceLegacyId:'closure'});
-    assert.equal((await repo.getLead(w.id,'lead1')).status,'New');
+    assert.equal((await repo.getLead(w.id,'lead1')).status,'Contacted');
+    assert.equal((await repo.getCustomer(w.id,'customer1')).customer_status,'Contacted');
     assert.equal((await repo.getLead(w.id,'lead2')).status,'Not Interested');
     assert.equal((await repo.getCustomer(w.id,'customer2')).customer_status,'Not Interested');
     assert.equal((await repo.getFollowUp(w.id,'f1Pending')).lifecycle_status,'Cancelled');

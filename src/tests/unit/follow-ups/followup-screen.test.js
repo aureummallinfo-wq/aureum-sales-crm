@@ -169,7 +169,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       return true;
     };
     const query = String(moduleState.search || '').trim().toLowerCase();
-    const summaryRows = allRows.filter(item => (!moduleState.agentId || item.assigned_agent_id === moduleState.agentId)
+    const contextualRows = allRows.filter(item => (!moduleState.agentId || item.assigned_agent_id === moduleState.agentId)
       && (!moduleState.type || item.type === moduleState.type || item.follow_up_type === moduleState.type)
       && taskMatches(item, moduleState.taskType)
       && taskMatches(item, moduleState.taskGroup)
@@ -182,8 +182,28 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       && (!query || [item.customer, item.customer_name, item.phone, item.agent, item.assigned_agent, item.type,
         item.follow_up_type, item.task_type, item.notes, item.last_activity_description, item.city]
         .some(value => String(value || '').toLowerCase().includes(query))));
-    const filtered = summaryRows.filter(item => dateMatches(item)
-      && (!moduleState.selectedDate || item.due_date === moduleState.selectedDate));
+    const recordedType = item => item.recorded_task_type || 'Unrecorded';
+    const recordedSubtype = item => item.recorded_task_subtype || 'Unspecified';
+    const recordedOutcome = item => item.recorded_task_outcome || 'Unspecified';
+    const matchesType = item => !moduleState.recordedTaskType || recordedType(item) === moduleState.recordedTaskType;
+    const matchesSubtype = item => !moduleState.recordedTaskSubtype || recordedSubtype(item) === moduleState.recordedTaskSubtype;
+    const matchesOutcome = item => !moduleState.recordedTaskOutcome || recordedOutcome(item) === moduleState.recordedTaskOutcome;
+    const matchesDate = item => dateMatches(item) && (!moduleState.selectedDate || item.due_date === moduleState.selectedDate);
+    const summaryRows = contextualRows.filter(item => matchesType(item) && matchesSubtype(item) && matchesOutcome(item));
+    const filtered = summaryRows.filter(matchesDate);
+    const facetRows = contextualRows.filter(matchesDate);
+    const counts = (rows, keyFor) => rows.reduce((map,item) => {
+      const key = keyFor(item);
+      map[key] = (map[key] || 0) + 1;
+      return map;
+    }, {});
+    const hasDependent = moduleState.recordedTaskType && moduleState.recordedTaskType !== 'Unrecorded';
+    const recordedTasks = {
+      total: facetRows.length,
+      types: counts(facetRows, recordedType),
+      subtypes: hasDependent ? counts(facetRows.filter(matchesType), recordedSubtype) : {},
+      outcomes: hasDependent ? counts(facetRows.filter(item => matchesType(item) && matchesSubtype(item)), recordedOutcome) : {}
+    };
     const direction = moduleState.sortDirection === 'desc' ? -1 : 1;
     const statusOrder = { Overdue: 0, Pending: 1, Contacted: 2, Rescheduled: 3, Missed: 4, Completed: 5, Cancelled: 6 };
     const comparable = item => {
@@ -211,7 +231,7 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       priorities: facet(allRows, item => item.priority),
       leadStatuses: facet(allRows, item => item.lead_status),
       statuses: facet(allRows, item => item.status),
-      taskGroups: facet(allRows, canonicalTaskType)
+      taskGroups: facet(allRows, canonicalTaskType), recordedTasks
     };
     state.followups = {
       ...state.followups,
@@ -219,6 +239,10 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       error: '',
       appliedTemperature: moduleState.temperature || '',
       appliedWorkflowStatus: moduleState.workflowStatus || '',
+      appliedRecordedTaskType: moduleState.recordedTaskType || '',
+      appliedRecordedTaskSubtype: moduleState.recordedTaskSubtype || '',
+      appliedRecordedTaskOutcome: moduleState.recordedTaskOutcome || '',
+      appliedRecordedFacetIdentity: window.AureumFollowUpRecordedFacetIdentity(moduleState),
       appliedSearch: query,
       items: sorted.slice((page - 1) * pageSize, page * pageSize),
       meta: {
@@ -337,6 +361,15 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
     changeWorkflowStatus(value) {
       const select = { value, matches: selector => selector === '[data-followup-module-workflow-status]' };
       for (const listener of listeners.change) listener({ target: select });
+    },
+    toggleAdditionalFilters() {
+      const button = { dataset: { followupModuleAdditionalFiltersToggle: '' } };
+      for (const listener of listeners.click) listener({ preventDefault() {}, target: { closest: selector => selector === '[data-followup-module-additional-filters-toggle]' ? button : null } });
+    },
+    clickRecordedTask(level, value) {
+      const key = 'followupModuleRecordedTask' + level[0].toUpperCase() + level.slice(1);
+      const button = { dataset: { [key]: value } };
+      for (const listener of listeners.click) listener({ preventDefault() {}, target: { closest: selector => selector === `[data-followup-module-recorded-task-${level}]` ? button : null } });
     },
     changeAgent(value) {
       const select = { value, matches: selector => selector === '[data-followup-module-agent]' };
@@ -824,7 +857,6 @@ test('follow-up screen uses one compact summary and the grouped Figma filter lay
 
 test('Follow-ups command center has one accessible title and preserves scoped date cards for every sales role', () => {
   const app = screen();
-  app.state.followups.meta = { total: 19, summary: { all: 19, overdue: 7, today: 3, tomorrow: 5 } };
   app.state.followupModule.date = 'today';
   const roles = {
     SALES_AGENT: 'My follow-up report',
@@ -834,6 +866,8 @@ test('Follow-ups command center has one accessible title and preserves scoped da
   };
   for (const [role, scope] of Object.entries(roles)) {
     app.state.role = role;
+    app.load();
+    app.state.followups.meta = { total: 19, summary: { all: 19, overdue: 7, today: 3, tomorrow: 5 } };
     const html = app.render();
     const hero = html.match(/<section class="card followup-command-summary"[^>]*>[\s\S]*?<\/section>/)?.[0];
     assert.ok(hero, `${role} should have the command center`);
@@ -1068,12 +1102,14 @@ test('a predefined message note uses the approved channel wording', () => {
 test('empty states explain the active date and overdue task context', () => {
   const app = screen();
   app.state.followupModule.date = 'yesterday';
+  app.load();
   let html = app.render();
   assert.match(html, /class="empty-state followup-context-empty"/);
   assert.match(html, /No follow-ups for yesterday\./);
 
   app.state.followupModule.date = 'overdue';
   app.state.followupModule.overdueType = 'Meeting';
+  app.load();
   html = app.render();
   assert.match(html, /No overdue meeting tasks\./);
 });
@@ -2437,3 +2473,122 @@ test('background refresh cannot replace a follow-up form while an agent is typin
   assert.equal(app.canAutoRefresh(), false, 'an in-flight save must block refresh');
 });
 
+
+test('Additional Filters lists task counts from the contextual server facet and composes with workflow and temperature', () => {
+  const items = [
+    { ...reminder('First connected', '2026-10-20'), workflow_status: 'arrange_meeting', lead_temperature:'hot', recorded_task_type:'Call', recorded_task_subtype:'Answered', recorded_task_outcome:'Connected' },
+    { ...reminder('Second connected', '2026-10-20'), workflow_status: 'arrange_meeting', lead_temperature:'cold', recorded_task_type:'Call', recorded_task_subtype:'Answered', recorded_task_outcome:'Connected' },
+    { ...reminder('Busy client', '2026-10-21'), workflow_status: 'meet_client', lead_temperature:'hot', recorded_task_type:'Call', recorded_task_subtype:'Not answered', recorded_task_outcome:'Busy' },
+    { ...reminder('Client met', '2026-10-20'), workflow_status: 'meet_client', lead_temperature:'hot', recorded_task_type:'Meeting', recorded_task_subtype:'Company', recorded_task_outcome:'Done' },
+    { ...reminder('Pending only', '2026-10-21'), workflow_status: 'follow_up', lead_temperature:'hot', pending_task_type:'Call', recorded_task_type:'' }
+  ];
+  const app = screen(undefined, items);
+  const filters = app.state.followupModule;
+  const chip = (html, level, value) => Array.from(html.matchAll(/<button[^>]*data-followup-module-recorded-task-(type|subtype|outcome)="([^"]*)"[^>]*>[\s\S]*?<\/button>/g)).find(match => match[1] === level && match[2] === value)?.[0];
+  const count = (html, level, value) => chip(html,level,value)?.match(/data-followup-recorded-count>([^<]+)<\/span>/)?.[1];
+  let html = app.render();
+  assert.match(html, /data-followup-module-additional-filters-toggle aria-expanded="false"/);
+  assert.doesNotMatch(html, /data-followup-module-recorded-task-type=/);
+  app.toggleAdditionalFilters();
+  html = app.render();
+  assert.match(html, /data-followup-module-additional-filters-toggle aria-expanded="true"/);
+  assert.equal(count(html,'type',''),'5');
+  assert.equal(count(html,'type','Call'),'3');
+  assert.equal(count(html,'type','Meeting'),'1');
+  assert.equal(count(html,'type','Unrecorded'),'1');
+  assert.doesNotMatch(html, /data-followup-module-recorded-task-subtype=/);
+  filters.pagination.page = 2;
+  app.clickRecordedTask('type','Call');
+  assert.equal(filters.pagination.page,1);
+  assert.equal(filters.recordedTaskType,'Call');
+  assert.equal(app.state.followups.meta.total,3);
+  html = app.render();
+  assert.match(chip(html,'type','Call'), /aria-pressed="true"/);
+  assert.equal(count(html,'subtype','Answered'),'2');
+  assert.equal(count(html,'subtype','Not answered'),'1');
+  assert.equal(count(html,'outcome','Connected'),'2');
+  app.clickRecordedTask('subtype','Answered');
+  app.clickRecordedTask('outcome','Connected');
+  assert.equal(app.state.followups.meta.total,2);
+  assert.ok(app.state.followups.items.every(item => item.recorded_task_subtype === 'Answered' && item.recorded_task_outcome === 'Connected'));
+  assert.match(app.render(), /aria-label="3 active task filters"/);
+  app.changeWorkflowStatus('arrange_meeting');
+  app.clickTemperature('hot');
+  assert.equal(app.state.followups.meta.total,1);
+  assert.equal(app.state.followups.items[0].customer,'First connected');
+  html = app.render();
+  assert.equal(count(html,'type',''),'1');
+  assert.equal(count(html,'outcome','Connected'),'1');
+  app.clickTemperature('');
+  app.changeWorkflowStatus('');
+  app.clickRecordedTask('subtype','Not answered');
+  assert.equal(filters.recordedTaskOutcome,'');
+  assert.equal(app.state.followups.meta.total,1);
+  assert.match(app.render(), /Open tasks for Busy client/);
+  app.clickRecordedTask('outcome','Busy');
+  app.clickRecordedTask('type','Meeting');
+  assert.equal(filters.recordedTaskSubtype,'');
+  assert.equal(filters.recordedTaskOutcome,'');
+  assert.equal(count(app.render(),'subtype','Company'),'1');
+  app.clickRecordedTask('type','Unrecorded');
+  assert.equal(app.state.followups.meta.total,1);
+  html = app.render();
+  assert.match(html, /Open tasks for Pending only/);
+  assert.doesNotMatch(html, /data-followup-module-recorded-task-subtype=|data-followup-module-recorded-task-outcome=/);
+  app.clearFollowupFilters();
+  assert.equal(filters.recordedTaskType,'');
+  assert.equal(filters.recordedTaskSubtype,'');
+  assert.equal(filters.recordedTaskOutcome,'');
+  assert.equal(filters.additionalFiltersExpanded,false);
+  assert.equal(app.state.followups.meta.total,5);
+  assert.equal(app.requests.length,0,'filter interactions do not mutate tasks');
+});
+
+test('recorded task chips never show stale numbers or previous mismatched rows during request failures or date scope changes', () => {
+  const app = screen(undefined,[{ ...reminder('Recorded previous call','2026-10-20'), recorded_task_type:'Call', recorded_task_subtype:'Answered', recorded_task_outcome:'Connected' }]);
+  app.state.role = 'SALES_MANAGER';
+  app.load();
+  app.toggleAdditionalFilters();
+  assert.match(app.render(), /data-followup-module-recorded-task-type="Call"[^>]*><span>Call<\/span><span[^>]*data-followup-recorded-count>1</);
+  app.state.followupModule.recordedTaskType = 'Meeting';
+  app.state.followups.loading = true;
+  let html = app.render();
+  assert.match(html,/Applying recorded task filters/);
+  assert.doesNotMatch(html,/Open tasks for Recorded previous call/);
+  assert.match(html,/data-followup-module-recorded-task-type="Call"[^>]*><span>Call<\/span><span[^>]*data-followup-recorded-count>[-\u2014]</);
+  app.state.followups.loading = false;
+  app.state.followups.error = 'request failed';
+  html = app.render();
+  assert.match(html,/Unable to apply the selected recorded task filters/);
+  assert.match(html,/data-followup-module-reload>Retry/);
+  assert.doesNotMatch(html,/Open tasks for Recorded previous call/);
+  app.load();
+  assert.equal(app.state.followups.meta.total,0);
+  assert.match(app.render(),/No follow-ups match the selected recorded task filters/);
+  app.clickRecordedTask('type','Call');
+  assert.match(app.render(),/Open tasks for Recorded previous call/);
+  app.window.AureumPagination = { render: () => '<div data-fixture-pager>Pager</div>' };
+  for (const [key, value] of [['selectedDate', '2026-10-22'], ['date', 'today'], ['city', 'Lahore'], ['agentId', 'agent-2']]) {
+    app.state.followupModule[key] = value;
+    app.state.followups.loading = true;
+    html = app.render();
+    assert.match(html, /Refreshing the selected follow-up scope/);
+    assert.doesNotMatch(html, /Open tasks for Recorded previous call|data-fixture-pager/);
+    assert.match(html, /<span>All follow-ups<\/span><small>Current view<\/small><strong>[-\u2014]<\/strong>/);
+    assert.match(html,/data-followup-module-recorded-task-type="Call"[^>]*><span>Call<\/span><span[^>]*data-followup-recorded-count>[-\u2014]</,'counts from the previous scope are not reused');
+    app.state.followups.loading = false;
+    app.state.followups.error = 'scope request failed';
+    html = app.render();
+    assert.match(html, /Unable to refresh the selected follow-up scope/);
+    assert.match(html, /scope request failed/);
+    assert.match(html, /data-followup-module-reload>Retry/);
+    assert.doesNotMatch(html, /Open tasks for Recorded previous call|Showing results last updated|data-fixture-pager/);
+    app.load();
+    assert.equal(app.state.followups.meta.total,0);
+    assert.doesNotMatch(app.render(), /Open tasks for Recorded previous call/);
+    app.state.followupModule[key] = key === 'date' ? 'all' : '';
+    app.load();
+    assert.match(app.render(), /Open tasks for Recorded previous call/);
+    assert.match(app.render(), /data-fixture-pager/);
+  }
+});

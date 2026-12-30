@@ -1,4 +1,5 @@
 const tags = require('../frontend/shared/crm-status-tags');
+const { isNewLead } = require('./lead-new-lifecycle');
 
 function readLeadStatusTag(params) {
   const raw = String(params.get('statusTag') || '').trim();
@@ -9,6 +10,7 @@ function readLeadStatusTag(params) {
 }
 
 function matchesLeadStatusTag(lead, tag) {
+  if (tag === 'New') return typeof lead.is_new === 'boolean' ? lead.is_new : isNewLead(lead);
   const values = Array.isArray(lead.tags) ? lead.tags : String(lead.tags || '').split(/[|;,]/);
   return !tag || values.some(value => {
     const text = String(value || '').trim();

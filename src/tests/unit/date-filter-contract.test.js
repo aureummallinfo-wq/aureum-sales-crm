@@ -45,7 +45,13 @@ test('date filters propagate to both relational and fallback data paths', () => 
   assert.match(repository, /c\.created_at AT TIME ZONE 'Asia\/Karachi'/);
   assert.match(repository, /t\.due_at AT TIME ZONE 'Asia\/Karachi'/);
   assert.match(fallback, /lead\.received_at \|\| lead\.created_at/);
-  assert.match(fallback, /filterDateInRange\(leadDate\(lead\), dateFrom, dateTo\)/);
+  // The same Pakistan-calendar helper must govern both the registry date
+  // filter and its Dashboard New drilldown. Functional lifecycle tests cover
+  // real before/after local-midnight dates and authorized count parity.
+  assert.match(fallback, /function memoryLeadCalendarDate\(lead\) \{/);
+  assert.match(fallback, /reportCalendarDate\(parsed\)/);
+  assert.match(fallback, /filterDateInRange\(memoryLeadCalendarDate\(lead\), dateFrom, dateTo\)/);
+  assert.match(fallback, /filterDateInRange\(memoryLeadCalendarDate\(item\),bounds\.startDate,bounds\.endDate\)/);
   assert.match(fallback, /lead\?\.received_at \|\| lead\?\.created_at \|\| customer\.created_at/);
   assert.match(fallback, /filterDateInRange\(dateValue\(customer\), dateFrom, dateTo\)/);
   assert.match(fallback, /filterDateInRange\(target\.created_at/);

@@ -88,7 +88,7 @@ function dashboardSummaryKpis(summary, role) {
     ['my-closed-deals', 'My Closed Deals', summary.myClosedDeals ?? summary.closedDeals, 'Won opportunities', 'gold']
   ] : [
     ['total-leads', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Leads' : 'Total Leads', summary.totalLeads, ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Visible team pipeline' : 'All active CRM leads', 'gold'],
-    ['new-leads', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'New Team Leads' : 'New Leads', summary.newLeads, 'Current intake', 'default'],
+    ['new-leads', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'New Team Leads' : 'New Leads', summary.newLeads, 'No recorded sales work', 'default'],
     ['hot-leads', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Hot Team Leads' : 'Hot Leads', summary.hotLeads, 'High purchase intent', 'warning'],
     ['follow-ups-due', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Follow-ups Due' : 'Follow-ups Due', summary.followUpsDue, 'Scheduled touchpoints', 'default'],
     ['overdue-follow-ups', ['SALES_MANAGER', 'PROJECT_MANAGER'].includes(role) ? 'Team Overdue Follow-ups' : 'Overdue Follow-ups', summary.overdueFollowUps, 'Action required', 'danger'],
@@ -149,7 +149,7 @@ function normalizeDashboardData(raw = {}) {
   const followUpRows = dashboardSafeArray(source.todayFollowUps ?? source.today_follow_ups ?? source.upcomingFollowUps ?? source.upcoming_follow_ups ?? source.followUps ?? source.follow_ups);
   const todayFollowUps = followUpRows.map((item, index) => ({ id: dashboardSafeString(dashboardValue(item, ['id', 'legacy_id'], null), `today-follow-up-${index + 1}`), customerId: dashboardValue(item, ['customerId', 'customer_id'], null), customerName: dashboardCustomerName(item), phone: dashboardSafeString(dashboardValue(item, ['phone', 'phone_number'], null), 'No phone'), followUpType: dashboardSafeString(dashboardValue(item, ['followUpType', 'follow_up_type', 'type'], null)), assignedAgent: dashboardAgentName(item), dueDate: dashboardSafeString(dashboardValue(item, ['dueDate', 'due_date'], null), 'No date'), dueTime: dashboardSafeString(dashboardValue(item, ['dueTime', 'due_time', 'time'], null), 'No time'), status: dashboardRecordStatus(item), priority: dashboardSafeString(dashboardValue(item, ['priority'], null), dashboardRecordStatus(item) === 'Overdue' ? 'High' : 'Medium') }));
   const recentActivities = dashboardSafeArray(source.recentActivities ?? source.recent_activities ?? source.activities).map((item, index) => ({ id: dashboardSafeString(dashboardValue(item, ['id', 'legacy_id'], null), `recent-activity-${index + 1}`), customerName: dashboardCustomerName(item), actorName: dashboardAgentName(item), description: dashboardSafeString(dashboardValue(item, ['description', 'activity', 'action'], null)), status: dashboardRecordStatus(item), createdAt: dashboardRecordDate(item) }));
-  return { role: dashboardRole().role, scope: dashboardRole().scope, dateRange: state.dashboardDateRange, summary, leadInflow, leadSources, followUpPerformance, agentPerformance: state.role === 'SALES_AGENT' ? [] : agentPerformance, conversionOverview, recentLeads, recentActivities, todayFollowUps, scopeLabel: dashboardSafeString(source.scopeLabel ?? raw?.scopeLabel ?? dashboardRole().scopeLabel), meta: { generatedAt: dashboardSafeString(source.meta?.generatedAt ?? raw?.meta?.generatedAt, new Date().toISOString()), timezone: 'Asia/Karachi', currency: 'PKR' } };
+  return { role: dashboardRole().role, scope: dashboardRole().scope, dateRange: state.dashboardDateRange, summary, leadInflow, leadSources, followUpPerformance, agentPerformance: state.role === 'SALES_AGENT' ? [] : agentPerformance, conversionOverview, recentLeads, recentActivities, todayFollowUps, scopeLabel: dashboardSafeString(source.scopeLabel ?? raw?.scopeLabel ?? dashboardRole().scopeLabel), meta: { generatedAt: dashboardSafeString(source.meta?.generatedAt ?? raw?.meta?.generatedAt, new Date().toISOString()), timezone: 'Asia/Karachi', currency: 'PKR', startDate: dashboardSafeString(source.meta?.startDate ?? raw?.meta?.startDate, ''), endDate: dashboardSafeString(source.meta?.endDate ?? raw?.meta?.endDate, '') } };
 }
 
 async function dashboardInitialEndpoint() {
@@ -324,13 +324,50 @@ function dashboardQuickActions(actions) {
   return `<div class="dashboard-quick-actions" data-dashboard-action-count="${actions.length}" role="group" aria-label="Quick actions">${actions.map(([screen, label], index) => `<button type="button" class="btn ${index === 0 ? 'btn-gold' : 'btn-secondary'}" data-screen="${screen}"><span class="dashboard-action-label">${dashboardEscape(label)}</span><span class="dashboard-action-arrow" aria-hidden="true">${icons.arrow}</span></button>`).join('')}</div>`;
 }
 
+function dashboardNewLeadDateFilter() {
+  // When the user opens a custom range editor but has not applied it, the
+  // card still describes the last successfully loaded dashboard range. Use
+  // its request key instead of the uncommitted editor selection.
+  let range = state.dashboardDateRange || 'this_month';
+  let start = state.dashboardCustomStart || '';
+  let end = state.dashboardCustomEnd || '';
+  if (state.dashboard?.data && state.dashboard.cacheKey) {
+    try {
+      const key = JSON.parse(state.dashboard.cacheKey);
+      if (Array.isArray(key)) [range, start, end] = key.slice(3, 6);
+    } catch { /* fall back to the dashboard view */ }
+  }
+  if (!['all', 'today', 'this_week', 'this_month', 'last_month', 'custom'].includes(range)) range = 'this_month';
+  if (range !== 'custom') return { dateRange: range, startDate: '', endDate: '' };
+  // Match the dashboard API custom-range rules, including one-sided, blank,
+  // and reversed dates, rather than silently widening the registry to all dates.
+  const valid = value => /^\d{4}-\d{2}-\d{2}$/.test(value || '');
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Karachi', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()).map(part => [part.type, part.value]));
+  const today = window.AureumDateFilter?.today?.() || `${parts.year}-${parts.month}-${parts.day}`;
+  start = valid(state.dashboard?.data?.meta?.startDate) ? state.dashboard.data.meta.startDate : valid(start) ? start : today;
+  end = valid(state.dashboard?.data?.meta?.endDate) ? state.dashboard.data.meta.endDate : valid(end) ? end : start;
+  if (end < start) [start, end] = [end, start];
+  return { dateRange: 'custom', startDate: start, endDate: end };
+}
+
 function dashboardNavigateFromKpi(element) {
   const screen = element.dataset.dashboardKpiScreen; const filter = element.dataset.dashboardKpiFilter || '';
-  if (screen === 'leads' || screen === 'my-leads') state.leadFilters = { ...(state.leadFilters || {}), status: filter === 'today' || filter === 'overdue' ? '' : filter };
+  const newLeadDrilldown = (screen === 'leads' || screen === 'my-leads') && filter === 'New';
+  if (newLeadDrilldown) {
+    state.leadFilters = { q: '', status: '', statusTag: ['New'], temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', societySource: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', ...dashboardNewLeadDateFilter() };
+    state.leadModule ||= {};
+    state.leadModule.pagination = { ...(state.leadModule.pagination || {}), page: 1 };
+    state.leadModule.dateFilterDraft = null;
+    if (state.leads) state.leads = { ...state.leads, loading: true, error: '', items: [], meta: null };
+  } else if (screen === 'leads' || screen === 'my-leads') state.leadFilters = { ...(state.leadFilters || {}), status: ['today', 'overdue'].includes(filter) ? '' : filter, statusTag: '' };
   if (screen === 'follow-ups') { state.followupDateFilter = filter || 'all'; state.followupTab = 'all'; }
   navigate(screen);
-  const queryKey = screen === 'follow-ups' ? 'filter' : filter ? 'status' : '';
-  if (queryKey) window.history.replaceState({}, '', `${routePaths[screen]}?${queryKey}=${encodeURIComponent(filter)}`);
+  const queryKey = screen === 'follow-ups' ? 'filter' : filter === 'New' ? 'statusTag' : filter ? 'status' : '';
+  if (newLeadDrilldown) {
+    const query = new URLSearchParams({ statusTag: 'New', dateRange: state.leadFilters.dateRange });
+    if (state.leadFilters.dateRange === 'custom') { query.set('startDate', state.leadFilters.startDate); query.set('endDate', state.leadFilters.endDate); }
+    window.history.replaceState({}, '', `${routePaths[screen]}?${query.toString()}`);
+  } else if (queryKey) window.history.replaceState({}, '', `${routePaths[screen]}?${queryKey}=${encodeURIComponent(filter)}`);
 }
 
 function bindDashboardModuleEvents() {

@@ -3520,6 +3520,20 @@ html[data-theme] .app-shell .customer-summary-detail.is-green {
 .followup-workflow-status-help summary::-webkit-details-marker { display: none; }
 .followup-workflow-status-help summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .followup-workflow-status-explanation { position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; width: min(250px, 80vw); padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--white); box-shadow: 0 6px 20px rgba(0,0,0,.15); font-size: 11px; line-height: 1.5; }
+.followup-additional-filters-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; white-space: nowrap; flex: 0 0 auto; }
+.followup-additional-filters-toggle[aria-expanded="true"] { border-color: var(--gold); }
+.followup-additional-filters-icon { font-size: 15px; line-height: 1; font-weight: 600; }
+.followup-additional-filters-active-count { display: inline-flex; align-items: center; justify-content: center; min-width: 19px; padding: 2px 5px; border-radius: 999px; background: var(--green); color: #fff; font-size: 10px; font-weight: 700; }
+.followup-additional-filters-panel { display: grid; gap: 10px; padding: 12px 22px; border-bottom: 1px solid var(--line); background: var(--paper); }
+.followup-additional-filters-panel[hidden] { display: none; }
+.followup-recorded-filter-title { margin: 0; color: var(--ink); font-size: 12px; font-weight: 700; }
+.followup-recorded-filter-group { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-items: start; gap: 8px; }
+.followup-recorded-filter-label { padding-top: 8px; color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1.25; }
+.followup-recorded-filter-choices { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.followup-recorded-filter-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; cursor: pointer; text-align: left; }
+.followup-recorded-filter-count { display: inline-flex; justify-content: center; min-width: 20px; padding: 2px 5px; border-radius: 999px; background: rgba(126,126,126,.14); color: inherit; font-variant-numeric: tabular-nums; font-size: 10px; line-height: 1.15; }
+.followup-recorded-filter-chip[aria-pressed="true"] .followup-recorded-filter-count { background: rgba(255,255,255,.22); }
+.followup-additional-filters-toggle:focus-visible, .followup-recorded-filter-chip:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 /* Keep the labeled registry selects and their native menus legible in dark mode. */
 html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filter-control, .followup-workflow-status-control) > select,
 html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filter-control, .followup-workflow-status-control) > select option { color: var(--ink); background: var(--white); color-scheme: dark; }
@@ -3540,6 +3554,11 @@ html[data-theme="dark"] .app-shell .followup-filter-row-primary > :is(.date-filt
   .customer-status-scroll { flex-basis: 36px; min-height: 44px; }
   .followup-filter-row-primary .search-box, .followup-filter-row-primary > select, .followup-filter-row-primary > .date-filter-control { flex: 1 1 100%; min-width: 0; }
   .followup-filter-row-primary > .followup-workflow-status-control { flex: 1 1 100%; min-width: 0; }
+  .followup-filter-row-primary > .followup-additional-filters-toggle { flex: 1 1 100%; min-height: 40px; }
+  .followup-additional-filters-panel { padding: 10px 14px; }
+  .followup-recorded-filter-group { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .followup-recorded-filter-label { padding-top: 0; }
+  .followup-recorded-filter-chip { min-height: 40px; }
   .followup-workflow-status-help summary { width: 32px; height: 32px; }
 }
 

@@ -16,10 +16,11 @@ const { followUpDateBucket } = require('./followup-date-buckets');
 const { normalizeFollowUpSearch, matchesFollowUpSearch } = require('./followup-search');
 const { leadOriginRecord } = require('./lead-origin');
 const { readLeadStatusTag, matchesLeadStatusTag } = require('./lead-status-tag-filter');
+const { isWorkActivity, stripNewTags, projectNewLead, normalizeWorkText, hasContactEvidence } = require('./lead-new-lifecycle');
 const { readLeadListFilters, leadSourceOptions, validSocietySourceKey, leadSocietySourceOptions } = require('./lead-list-filters');
 const { TAGS: MEMORY_SOCIETY_CATALOG } = require('./society-source-rules');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, matchesLeadCity } = require('./lead-city-filter');
-const { readTaskTypeFilters, readWorkflowStatusFilter, WORKFLOW_STATUS_LABELS, workflowStatusForFollowUp, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedFollowUpTask, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
+const { readTaskTypeFilters, readWorkflowStatusFilter, readRecordedTaskFilters, recordedTaskFilterTuple, matchesRecordedTaskFilters, recordedTaskFacets, WORKFLOW_STATUS_LABELS, workflowStatusForFollowUp, readRecentTaskFilters, recentRecordedLeadTask, recentRecordedFollowUpTask, nextPendingType, legacyTaskGroups } = require('./followup-filter-types');
 const { activeFollowUpStatus, notePlan, validateFollowUpSchedule, displayStatus, uniqueFollowUps, isCompletedFollowUp, activitySummary } = require('./followup-workflow');
 const { createMemoryFollowUpWorkflow } = require('./memory-followup-workflow');
 const { TASK_METADATA_KEYS, NEXT_TASK_METADATA_KEYS, canonicalTaskType, canonicalTemperature, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('./followup-task-contract');
@@ -446,45 +447,45 @@ function memoryAssignmentEvent(lead, actor, agent, reason) {
   });
   return event;
 }
-function memoryWorkActivity(activityType) {
-  return /^(Note added|Call|Meeting|Message|SMS|WhatsApp|Email|Site Visit|Follow-up|Task)/i.test(String(activityType || '').trim());
+// Evidence must belong to this opportunity, never merely the same phone or client identity.
+function memoryNewProjection(record, lead = record?.customer_status !== undefined ? findLead(record.lead_id) : record) {
+  const linked = lead ? customers.filter(item => item.lead_id === lead.id) : record?.customer_status !== undefined ? [record] : [];
+  const related = [lead, ...linked.filter(item => !item.deleted_at)].filter(Boolean);
+  const linkedRecords = related.filter(item => item !== record);
+  const linkedIds = new Set(linked.map(item => item.id));
+  const reminders = followUps.filter(item => (lead && item.lead_id === lead.id) || (!item.lead_id && linkedIds.has(item.customer_id)));
+  const reminderIds = new Set(reminders.map(item => item.id));
+  const activities = [ ...(leadActivities.get(lead?.id) || []),
+    ...linked.flatMap(item => customerActivities.get(item.id) || []),
+    ...reminders.flatMap(item => followUpActivities.get(item.id) || []) ];
+  const hasWork = linked.some(hasContactEvidence) || linked.some(item => (customerNotes.get(item.id) || []).some(note => String(note.note || '').trim()))
+    || tasks.some(task => (lead && task.lead_id === lead.id) || (!task.lead_id && (linkedIds.has(task.customer_id) || reminderIds.has(task.follow_up_id))));
+  return projectNewLead(record, { linkedRecords, activities, hasWork });
 }
 function markMemoryOpportunityWorked(user, lead, customer = null, { transitionStatus = true } = {}) {
   if (!lead) return;
   const now = new Date().toISOString();
-  const normalizedStatus = statusTags.normalize(lead.status);
-  if (!statusTags.isTerminal(lead.status, lead.tags) && transitionStatus && normalizedStatus === 'New') {
-    lead.status = 'Contacted';
-    lead.tags = statusTags.withStatus(lead.tags, ['Contacted']);
-    if (customer) {
-      customer.customer_status = 'Contacted';
-      customer.tags = statusTags.withStatus(customer.tags, ['Contacted']);
-    }
+  for (const record of [lead, customer].filter(Boolean)) {
+    const key = record === lead ? 'status' : 'customer_status';
+    const existing = stripNewTags(record.tags);
+    if (transitionStatus && !statusTags.isTerminal(record[key], existing) && statusTags.normalize(record[key]) === 'New') {
+      record[key] = 'Contacted';
+      record.tags = [...new Set([...existing, 'Contacted'])];
+    } else record.tags = existing;
+    record.needs_action = false;
+    record.first_action_at ||= now;
+    record.updated_at = now;
   }
-  if (normalizedStatus !== 'New') {
-    for (const record of [lead, customer].filter(Boolean)) {
-      if (Array.isArray(record.tags)) record.tags = record.tags.filter(tag => String(tag).toLowerCase() !== 'new');
-    }
-  }
-  lead.needs_action = false;
-  lead.first_action_at = lead.first_action_at || now;
-  lead.assignment_first_action_at = lead.assignment_first_action_at || now;
-  lead.updated_at = now;
-  if (customer) {
-    customer.needs_action = false;
-    customer.first_action_at = customer.first_action_at || now;
-    customer.updated_at = now;
-  }
+  lead.assignment_first_action_at ||= now;
 }
 function leadView(lead) {
-  lead.status = statusTags.normalize(lead.status);
-  lead.tags = statusTags.withStatus(lead.tags, lead.tags);
+  const projected = typeof lead.is_new === 'boolean' && NEON_REPOSITORY ? { is_new: lead.is_new, status: lead.status, tags: lead.tags } : memoryNewProjection(lead);
   lead.needs_action = memoryNeedsAction(lead);
   const customerId = NEON_SQL ? lead.customer_id : customers.find(item => item.lead_id === lead.id && item.assigned_agent_id === lead.assigned_agent_id && item.assigned_team_id === lead.assigned_team_id)?.id;
   const city = leadCityDisplay(lead.city);
   Object.assign(lead, memoryContactView(lead), memoryLeadOrigin(lead), { city });
   const assignedTeamName = lead.assigned_team_name || teams.find(team => team.id === lead.assigned_team_id)?.name || '';
-  return { ...lead, assigned_team_name: assignedTeamName, customer_id: customerId || null, meta: `${lead.phone} · ${lead.city}`, interest: lead.interested_in, budget: lead.budget, source: lead.lead_source, agent: lead.assigned_agent || 'Unassigned', tag: lead.tags?.[0] || '', next: lead.next_follow_up_at, contacted: lead.last_contacted_at };
+  return { ...lead, ...projected, assigned_team_name: assignedTeamName, customer_id: customerId || null, meta: `${lead.phone} · ${lead.city}`, interest: lead.interested_in, budget: lead.budget, source: lead.lead_source, agent: lead.assigned_agent || 'Unassigned', tag: projected.tags[0] || '', next: lead.next_follow_up_at, contacted: lead.last_contacted_at };
 }
 
 function memoryLeadOrigin(lead) {
@@ -512,6 +513,12 @@ function memoryLeadInterest(value) {
 
 // Apply every list filter after the ownership scope, before sorting and paging.
 // Keep unpaged callers compatible (e.g. global list badges).
+function memoryLeadCalendarDate(lead) {
+  const raw = String(lead.received_at || lead.created_at || '');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? '' : reportCalendarDate(parsed);
+}
 function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = {}) {
   const get = key => searchParams.get(key) || '';
   const normalizeSearch = value => String(value || '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -525,12 +532,7 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
   let dateFrom = get('dateFrom'); let dateTo = get('dateTo');
   const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value);
   if (validDate(dateFrom) && validDate(dateTo) && dateTo < dateFrom) [dateFrom, dateTo] = [dateTo, dateFrom];
-  function leadDate(lead) {
-    const raw = String(lead.received_at || lead.created_at || '');
-    if (validDate(raw)) return raw;
-    const parsed = new Date(raw);
-    return Number.isNaN(parsed.getTime()) ? '' : reportCalendarDate(parsed);
-  }
+  const projections = new Map(scoped.map(lead => [lead.id, memoryNewProjection(lead)]));
   let data = scoped.filter(lead => {
     if (q) {
       const extraPhones = Array.isArray(lead.phone_numbers) ? lead.phone_numbers.map(entry => entry?.number || entry?.normalized_number || '').join(' ') : '';
@@ -538,7 +540,7 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
       const haystack = normalizeSearch([lead.full_name, lead.phone, lead.whatsapp_number, extraPhones, lead.email, lead.city, lead.area, lead.interested_in, lead.property_type, lead.assigned_agent, lead.lead_source, lead.status, lead.external_lead_id, lead.idempotency_key, activities].join(' '));
       if (!tokens.every(token => haystack.includes(token)) && !compact(haystack).includes(compact(q))) return false;
     }
-    if (status.length && !status.includes(statusTags.normalize(lead.status))) return false;
+    if (status.length && !status.includes(projections.get(lead.id).status)) return false;
     if (source.length && !source.includes(lead.lead_source)) return false;
     if (selectedOrigins.length) {
       const leadOrigin = memoryLeadOrigin(lead).lead_origin;
@@ -561,21 +563,21 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
     if (['true', 'imported', 'unassigned', 'webhook'].includes(imported) && !lead.is_imported) return false;
     if (imported === 'unassigned' && lead.assigned_agent_id) return false;
     if (imported === 'webhook' && !lead.webhook_connection_id) return false;
-    if ((validDate(dateFrom) || validDate(dateTo)) && !filterDateInRange(leadDate(lead), dateFrom, dateTo)) return false;
+    if ((validDate(dateFrom) || validDate(dateTo)) && !filterDateInRange(memoryLeadCalendarDate(lead), dateFrom, dateTo)) return false;
     return true;
   });
   // Tag facets are computed from the permitted, otherwise-filtered leads;
   // each lead contributes at most once to each tag.
   const statusTagCounts = Object.fromEntries(statusTags.tagValues.map(tag => [tag, 0]));
   if (paging) for (const lead of data) {
-    const rawTags = Array.isArray(lead.tags) ? lead.tags : String(lead.tags || '').split(/[|;,]/);
+    const rawTags = projections.get(lead.id).tags;
     const tags = new Set(rawTags.map(value => {
       const text = String(value || '').trim();
       return text.toLowerCase().replaceAll('_', ' ') === 'closed lost' ? 'Not Interested' : statusTags.normalize(text, '');
     }).filter(statusTags.isValidTag));
     for (const tag of tags) statusTagCounts[tag]++;
   }
-  if (statusTag.length) data = data.filter(lead => statusTag.some(tag => matchesLeadStatusTag(lead, tag)));
+  if (statusTag.length) data = data.filter(lead => statusTag.some(tag => matchesLeadStatusTag({ ...lead, ...projections.get(lead.id) }, tag)));
   data.sort((left, right) => {
     if (my && memoryNeedsAction(left) !== memoryNeedsAction(right)) return memoryNeedsAction(left) ? -1 : 1;
     const byDate = (Date.parse(right.received_at || right.created_at || '') || 0) - (Date.parse(left.received_at || left.created_at || '') || 0);
@@ -583,10 +585,10 @@ function memoryLeadList(scoped, searchParams, paging, { my = false, filters } = 
   });
   if (!paging) return { data: data.map(leadView) };
   const meta = paginationMeta(paging, data.length);
-  meta.newCount = data.filter(lead => statusTags.normalize(lead.status) === 'New').length;
+  meta.newCount = data.filter(lead => projections.get(lead.id).is_new).length;
   meta.assignedCount = data.filter(lead => Boolean(lead.assigned_agent_id)).length;
   meta.statusTagCounts = statusTagCounts;
-  const scopeStatuses = new Set(scoped.map(lead => statusTags.normalize(lead.status)));
+  const scopeStatuses = new Set(scoped.map(lead => projections.get(lead.id).status));
   meta.filters = {
     cities: leadCityOptions(scoped.map(lead => lead.city)),
     statuses: statusTags.values.filter(status => scopeStatuses.has(status)),
@@ -608,7 +610,10 @@ function addLeadActivity(leadId, userId, activityType, description, metadata = {
   const lead = leads.find(item => item.id === leadId);
   const customer = customers.find(item => item.lead_id === leadId) || null;
   const user = users.find(item => item.id === userId);
-  if (lead && user && memoryWorkActivity(activityType)) markMemoryOpportunityWorked(user, lead, customer);
+  if (lead && user && isWorkActivity({ activity_type: activityType, description, metadata })) {
+    markMemoryOpportunityWorked(user, lead, customer);
+    if (!customer) ensureCustomerForLead(user, lead);
+  }
   memoryFollowUpWorkflow().touch(leadId,null,userId,activityType,description);
 }
 
@@ -716,12 +721,11 @@ function syncTaggedLeadFollowUp(user, lead) {
 function canViewCustomer(user, customer) { return canViewOwnedRecord(reportingScopeUser(user), customer); }
 
 function customerView(customer) {
-  customer.customer_status = statusTags.normalize(customer.customer_status);
-  customer.tags = statusTags.withStatus(customer.tags, customer.tags);
+  const projected = typeof customer.is_new === 'boolean' && NEON_REPOSITORY ? { is_new: customer.is_new, status: customer.customer_status, tags: customer.tags } : memoryNewProjection(customer);
   Object.assign(customer, memoryContactView(customer));
   const linkedLead = findLead(customer.lead_id);
   customer.needs_action = memoryNeedsAction(customer) || memoryNeedsAction(linkedLead);
-  return { ...customer, priority: customer.priority ?? linkedLead?.priority ?? '', lead_temperature: canonicalTemperature(linkedLead?.lead_temperature) || null, lead_received_at: linkedLead?.received_at || null, lead_created_at: linkedLead?.created_at || null, meta: `${customer.phone} · ${customer.city}`, interest: customer.interested_in, budget: customer.budget, status: customer.customer_status, source: customer.lead_source, agent: customer.assigned_agent, next: customer.next_follow_up_at, last_activity: customer.last_activity_description || '', last_activity_at: customer.last_activity_at || customer.updated_at };
+  return { ...customer, ...projected, customer_status: projected.status, priority: customer.priority ?? linkedLead?.priority ?? '', lead_temperature: canonicalTemperature(linkedLead?.lead_temperature) || null, lead_received_at: linkedLead?.received_at || null, lead_created_at: linkedLead?.created_at || null, meta: `${customer.phone} · ${customer.city}`, interest: customer.interested_in, budget: customer.budget, status: projected.status, source: customer.lead_source, agent: customer.assigned_agent, next: customer.next_follow_up_at, last_activity: customer.last_activity_description || '', last_activity_at: customer.last_activity_at || customer.updated_at };
 }
 
 // Match the existing Client filter vocabulary before slicing. A missing linked
@@ -755,7 +759,7 @@ function memoryCustomerList(user, searchParams, { assignedOnly = false, temperat
   const data = authorized.filter(customer => {
     const lead = linkedLeads.get(customer.lead_id);
     const contact = contacts.get(customer.id);
-    if (status && statusTags.normalize(customer.customer_status) !== status) return false;
+    if (status && memoryNewProjection(customer).status !== status) return false;
     if (source && customer.lead_source !== source) return false;
     if (city && clean(contact.city).toLowerCase() !== city) return false;
     if (interest && canonicalInterest(customer.interested_in) !== interest) return false;
@@ -819,7 +823,7 @@ function applyMemoryLifecycle(user, lead, patch) {
   const reason=closing ? String(patch.closure_reason || '').trim() || target : null;
   const now=new Date().toISOString();
   const related=customers.filter(item=>item.lead_id===lead.id);
-  const lifecycleTags = tags => [...new Set([...(Array.isArray(tags) ? tags : []).filter(tag => !statusTags.isClosingStatus(tag) && !['follow-up', 'follow up', 'follow-up needed', 'follow up needed'].includes(String(tag).toLowerCase().replaceAll('_', ' '))), target])];
+  const lifecycleTags = tags => [...new Set([...stripNewTags(tags).filter(tag => !statusTags.isClosingStatus(tag) && !['follow-up', 'follow up', 'follow-up needed', 'follow up needed'].includes(String(tag).toLowerCase().replaceAll('_', ' '))), target])];
   for (const item of [lead,...related]) Object.assign(item,{status:target,...(item===lead ? {} : {customer_status:target}),tags:lifecycleTags(patch.tags || item.tags),closure_reason:reason,lifecycle_version:(item.lifecycle_version || 0)+1,next_follow_up_at:null,updated_at:now});
   if (closing) {
     const ids=[];
@@ -844,7 +848,8 @@ function canViewFollowUp(user, item, includeClosed = false) {
   if (!customer || (item.lead_id && item.lead_id !== customer.lead_id)
     || item.assigned_agent_id !== customer.assigned_agent_id || item.assigned_team_id !== customer.assigned_team_id) return false;
   const lead = leads.find(record => record.id === customer.lead_id);
-  if (!includeClosed && (statusTags.isTerminal(customer.customer_status, customer.tags) || statusTags.isTerminal(lead?.status, lead?.tags))) return false;
+  const isTerminal = (status, tags) => statusTags.isTerminal(status, stripNewTags(tags).map(normalizeWorkText));
+  if (!includeClosed && (isTerminal(customer.customer_status, customer.tags) || isTerminal(lead?.status, lead?.tags))) return false;
   return canViewOwnedRecord(reportingScopeUser(user),item) && canViewCustomer(user,customer);
 }
 
@@ -879,8 +884,12 @@ function memoryFollowUpTemperature(item) {
   return canonicalTemperature(lead?.lead_temperature);
 }
 
+function memoryFollowUpRelatedRecord(item) {
+  return customers.find(record=>record.id===item.customer_id) || leads.find(record=>record.id===item.lead_id) || {};
+}
 function followUpView(item) {
-  const related=NEON_REPOSITORY ? {} : customers.find(record=>record.id===item.customer_id) || leads.find(record=>record.id===item.lead_id) || {};
+  const related=NEON_REPOSITORY ? {} : memoryFollowUpRelatedRecord(item);
+  const projected = related.id ? memoryNewProjection(related) : null;
   const contact = memoryContactView({ ...related, phone: related.phone || item.customer_phone, city: related.city || item.city });
   Object.assign(item, {
     customer_phone: contact.phone || item.customer_phone,
@@ -893,11 +902,12 @@ function followUpView(item) {
     city_province: contact.city_province
   });
   item.needs_action = memoryNeedsAction(related);
-  return { ...item, ...pendingTaskMetadata(item), lead_temperature: (NEON_REPOSITORY ? canonicalTemperature(item.lead_temperature) : memoryFollowUpTemperature(item)) || null, needs_action: Boolean(related.needs_action || item.needs_action), followup_tags: Array.isArray(related.tags) ? related.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: statusTags.normalize(related.customer_status || related.status || item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
+  return { ...item, ...pendingTaskMetadata(item), lead_temperature: (NEON_REPOSITORY ? canonicalTemperature(item.lead_temperature) : memoryFollowUpTemperature(item)) || null, needs_action: Boolean(related.needs_action || item.needs_action), followup_tags: projected ? projected.tags.filter(statusTags.isValidTag) : item.followup_tags || (item.followup_tag ? [item.followup_tag] : []), lead_status: projected?.status || statusTags.normalize(item.lead_status), lifecycle_status:item.lifecycle_status || item.status, status:displayStatus(item), last_activity:related.last_activity_description || item.last_activity_description || '', last_activity_description:related.last_activity_description || item.last_activity_description || '', last_activity_at:related.last_activity_at || item.last_activity_at || item.updated_at, last_activity_by:related.last_activity_by || item.last_activity_by || '', due_at: `${item.due_date} at ${item.due_time}`, type: item.follow_up_type, customer: item.customer_name, phone: item.customer_phone, agent: item.assigned_agent };
 }
 function memoryFollowUpLeadSourceContext(item) {
   const customer = customers.find(record => record.id === item.customer_id || (!item.customer_id && record.lead_id === item.lead_id)) || {};
   const lead = leads.find(record => record.id === (item.lead_id || customer.lead_id)) || {};
+  const projected = lead.id ? memoryNewProjection(lead) : customer.id ? memoryNewProjection(customer) : null;
   const metadata = { ...(lead.metadata && typeof lead.metadata === 'object' ? lead.metadata : {}), ...(customer.metadata && typeof customer.metadata === 'object' ? customer.metadata : {}) };
   const rawSource = String(lead.external_source || metadata.external_source || lead.lead_source || customer.lead_source || 'Manual / CRM').trim();
   const normalizedSource = rawSource.toLowerCase();
@@ -912,7 +922,7 @@ function memoryFollowUpLeadSourceContext(item) {
     data_quality: { original_phone: pick(lead.phone, customer.phone), normalized_phone: pick(metadata.normalized_phone), phone_validation_status: pick(metadata.phone_validation_status), phone_validation_reason: pick(metadata.phone_validation_reason), duplicate_status: pick(metadata.duplicate_status), duplicate_review_status: pick(metadata.duplicate_review_status), matching_record: pick(metadata.duplicate_match_name), duplicate_reason: pick(metadata.duplicate_reason) },
     qualification: { interested_in: pick(lead.interested_in, customer.interested_in, metadata.interested_in), property_type: pick(lead.property_type, metadata.property_type), residential_property_type: pick(metadata.residential_property_type), commercial_property_type: pick(metadata.commercial_property_type), residential_budget: pick(metadata.residential_budget), commercial_budget: pick(metadata.commercial_budget), budget: pick(lead.budget, metadata.budget), purpose: pick(lead.purpose, metadata.purpose), investment_type: pick(metadata.investment_type), down_payment: pick(metadata.down_payment), preferred_contact_method: pick(metadata.preferred_contact_method), payment_preference: pick(metadata.payment_preference), buying_timeline: pick(lead.buying_timeline, metadata.buying_timeline), site_visit_interest: pick(metadata.site_visit_interest) },
     attribution: { source_channel: pick(metadata.source_channel), source_medium: pick(metadata.source_medium), platform: pick(metadata.platform), form_name: pick(metadata.form_name), form_id: pick(metadata.form_id), campaign_name: pick(metadata.campaign_name), campaign_id: pick(metadata.campaign_id), adset_name: pick(metadata.adset_name), adset_id: pick(metadata.adset_id), ad_name: pick(metadata.ad_name), ad_id: pick(metadata.ad_id), page_id: pick(metadata.page_id), ingested_via: pick(metadata.ingested_via) },
-    crm_processing: { review_status: pick(metadata.review_status), crm_delivery: lead.id ? 'Sent to CRM' : 'Not sent', crm_lead_id: lead.id || null, assigned_sales_agent: lead.assigned_agent || item.assigned_agent || 'Unassigned', assigned_team: lead.assigned_team || item.assigned_team || 'Not assigned', crm_status: lead.status || customer.customer_status || item.lead_status || 'Not set', crm_priority: lead.priority || 'Not set', crm_tags: Array.isArray(lead.tags) ? lead.tags : [], received_at: pick(metadata.received_at, lead.created_at), reviewed_by: pick(metadata.reviewer_name), reviewed_at: pick(metadata.reviewed_at), crm_sent_at: pick(metadata.crm_sent_at), last_updated: lead.updated_at || null },
+    crm_processing: { review_status: pick(metadata.review_status), crm_delivery: lead.id ? 'Sent to CRM' : 'Not sent', crm_lead_id: lead.id || null, assigned_sales_agent: lead.assigned_agent || item.assigned_agent || 'Unassigned', assigned_team: lead.assigned_team || item.assigned_team || 'Not assigned', crm_status: projected?.status || item.lead_status || 'Not set', crm_priority: lead.priority || 'Not set', crm_tags: projected?.tags || [], received_at: pick(metadata.received_at, lead.created_at), reviewed_by: pick(metadata.reviewer_name), reviewed_at: pick(metadata.reviewed_at), crm_sent_at: pick(metadata.crm_sent_at), last_updated: lead.updated_at || null },
     original_payload: null,
     capabilities: { has_payload: false, can_view_payload: false, payload_redacted: true }
   };
@@ -1210,14 +1220,7 @@ function saveMemoryTaskCentre(user, item, input = {}, command = {}) {
       notes: recentNote,
       metadata
     });
-    if (successfulContact && lead && statusTags.normalize(lead.status) === 'New') {
-      lead.status = 'Contacted';
-      lead.tags = statusTags.withStatus(lead.tags, ['Contacted']);
-      if (customer) {
-        customer.customer_status = 'Contacted';
-        customer.tags = statusTags.withStatus(customer.tags, ['Contacted']);
-      }
-    }
+
   }
 
   if (successfulContact) {
@@ -1420,12 +1423,21 @@ function dashboardForUser(user, searchParams = new URLSearchParams()) {
   visibleLeads.forEach(item => sourceCounts.set(item.lead_source || 'Manual Entry', (sourceCounts.get(item.lead_source || 'Manual Entry') || 0) + 1));
   const totalLeads = visibleLeads.length;
   const leadSources = [...sourceCounts.entries()].sort((a, b) => b[1] - a[1]).map(([name, value]) => ({ name, value, count: value, percentage: totalLeads ? Number(((value / totalLeads) * 100).toFixed(1)) : 0 }));
-  const conversionOverview = REPORT_CONVERSION_STAGES.map(name => { const value = visibleLeads.filter(item => item.status === name).length; return { name, value, stage: name, count: value, percentage: totalLeads ? Number(((value / totalLeads) * 100).toFixed(1)) : 0 }; });
+  const conversionOverview = REPORT_CONVERSION_STAGES.map(name => { const value = visibleLeads.filter(item => memoryNewProjection(item).status === name).length; return { name, value, stage: name, count: value, percentage: totalLeads ? Number(((value / totalLeads) * 100).toFixed(1)) : 0 }; });
   const todayFollowUps = user.role === 'hr' ? [] : [...visibleFollowUps].sort((a, b) => `${a.due_date} ${a.due_time}`.localeCompare(`${b.due_date} ${b.due_time}`)).slice(0, 8).map(item => ({ id: item.id, time: item.due_time, dueDate: item.due_date, customer: item.customer_name, type: item.follow_up_type, agent: item.assigned_agent, status: item.status }));
   const assignedAgentId = searchParams.get('assignedAgentId') || '';
-  const recentLeads = user.role === 'hr' ? [] : [...visibleLeads].filter(item => !assignedAgentId || item.assigned_agent_id === assignedAgentId).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8).map(item => ({ id: item.id, name: item.full_name, initials: item.initials, phone: item.phone, source: item.lead_source, interest: item.interested_in, assignedAgentId: item.assigned_agent_id, agent: item.assigned_agent, status: item.status, created: item.created_at }));
+  const recentLeads = user.role === 'hr' ? [] : [...visibleLeads].filter(item => !assignedAgentId || item.assigned_agent_id === assignedAgentId).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8).map(item => ({ id: item.id, name: item.full_name, initials: item.initials, phone: item.phone, source: item.lead_source, interest: item.interested_in, assignedAgentId: item.assigned_agent_id, agent: item.assigned_agent, status: memoryNewProjection(item).status, created: item.created_at }));
   const base = dashboardByRole[user.role] || dashboardByRole.sales_agent;
-  const summary = { totalLeads, newLeads: visibleLeads.filter(item => item.status === 'New').length, hotLeads: visibleLeads.filter(item => ['Hot', 'Negotiation'].includes(item.status)).length, followUpsDue: pending, overdueFollowUps: overdue, activeCustomers: visibleCustomers.filter(item => !['Closed Won', 'Not Interested', 'Invalid'].includes(item.customer_status)).length, closedDeals: closed, conversionRate: totalLeads ? Number(((closed / totalLeads) * 100).toFixed(1)) : 0, bookingVolume: dashboardBookingVolume(visibleLeads) };
+  // The New KPI opens the lead registry, so match its received/created
+  // calendar date and ownership scope (recent-list assignment is independent).
+  const requestedAgent = searchParams.get('agentId') || 'all';
+  const requestedTeam = searchParams.get('teamId') || 'all';
+  const newLeads = leads.filter(item => canViewLead(dashboardScopeUser,item)
+    && (requestedAgent === 'all' || item.assigned_agent_id === requestedAgent)
+    && (requestedTeam === 'all' || item.assigned_team_id === requestedTeam)
+    && (bounds.dateRange === 'all' || filterDateInRange(memoryLeadCalendarDate(item),bounds.startDate,bounds.endDate))
+    && memoryNewProjection(item).is_new).length;
+  const summary = { totalLeads, newLeads, hotLeads: visibleLeads.filter(item => ['Hot', 'Negotiation'].includes(item.status)).length, followUpsDue: pending, overdueFollowUps: overdue, activeCustomers: visibleCustomers.filter(item => !['Closed Won', 'Not Interested', 'Invalid'].includes(item.customer_status)).length, closedDeals: closed, conversionRate: totalLeads ? Number(((closed / totalLeads) * 100).toFixed(1)) : 0, bookingVolume: dashboardBookingVolume(visibleLeads) };
   return { ...base, scopeLabel: user.role === 'super_admin' ? 'Company-wide data' : isSalesManagerScopeRole(user.role) ? `${userTeamName(user.team_id) || 'Sales team'} · Team data` : user.role === 'hr' ? 'People operations overview' : 'My data only', summary, leadInflow: dashboardLeadInflow(visibleLeads, bounds), leadSources, conversionOverview, agentPerformance: ['sales_agent', 'hr'].includes(user.role) ? null : dashboardAgentPerformance(dashboardScopeUser, bounds), todayFollowUps, recentLeads, followUpPerformance: [{ name: 'Completed', value: completed }, { name: 'Pending', value: pending }, { name: 'Overdue', value: overdue }, { name: 'Missed', value: visibleFollowUps.filter(item => item.status === 'Missed').length }, { name: 'Rescheduled', value: visibleFollowUps.filter(item => item.status === 'Rescheduled').length }], dateRange: bounds.dateRange, meta: { generatedAt: new Date().toISOString(), timezone: REPORT_TIMEZONE, startDate: bounds.startDate, endDate: bounds.endDate } };
 }
 
@@ -1676,7 +1688,7 @@ function ingestWebhookLead(connection, payload, options = {}) {
   if (duplicate) { if (!options.dryRun) addLeadActivity(duplicate.id, options.actorId || 'system', 'Duplicate webhook received', `Duplicate inbound lead matched existing record ${duplicate.id}.`, { connection_id: connection.id, external_lead_id: fields.externalLeadId || undefined }); createWebhookLog(connection, 'Duplicate', 'Matched existing lead; no duplicate created', fields, '', duplicate, options.actorId); return { ok: true, duplicate: true, lead: leadView(duplicate), fields }; }
   if (options.dryRun) return { ok: true, duplicate: false, fields, preview: { full_name: fields.fullName || 'Inbound lead', phone: fields.phone, email: fields.email, source: connection.default_lead_source, status: connection.default_lead_status, tags: connection.default_tags } };
   const assigned = connection.auto_assign_lead ? users.find(item => item.id === connection.default_assigned_agent && item.status === 'active' && ['sales_agent', 'sales_manager'].includes(item.role)) : null;
-  const tags = [...new Set([...(connection.default_tags || []), 'Imported Lead', 'Webhook Lead', connection.source_platform === 'meta' ? 'Meta Lead' : ''].filter(Boolean))].slice(0, 20);
+  const tags = stripNewTags([...new Set([...(connection.default_tags || []), 'Imported Lead', 'Webhook Lead', connection.source_platform === 'meta' ? 'Meta Lead' : ''].filter(Boolean))].slice(0, 20));
   const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fields.fullName || 'Inbound lead', initials: (fields.fullName || 'Inbound lead').split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), phone: fields.phone || fields.whatsapp || '', whatsapp_number: fields.whatsapp || fields.phone || '', email: fields.email, city: fields.city, area: fields.area, interested_in: fields.interestedIn || 'Not specified', property_type: fields.propertyType || 'Not specified', budget: fields.budget || 'Not specified', preferred_location: '', purpose: fields.purpose || 'Not specified', buying_timeline: fields.buyingTimeline || 'Not specified', financing_required: false, lead_source: canonicalWebhookSourceName(fields.raw, connection), status: connection.default_lead_status || 'New', priority: 'Medium', tags, assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || null, created_by: 'system', last_contacted_at: 'Not contacted', next_follow_up_at: 'Not scheduled', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), is_imported: true, imported_from: connection.source_platform, webhook_connection_id: connection.id, external_lead_id: fields.externalLeadId || null, idempotency_key: fields.idempotencyKey || null, payload_hash: fields.payloadHash, source_platform: fields.sourcePlatform, source_form_id: fields.formId || null, source_form_name: fields.sourceFormName || null, source_form: fields.sourceFormName || null, campaign_name: fields.campaignName || null, webhook_received_at: new Date().toISOString(), duplicate_checked: true };
   leads.unshift(lead); leadActivities.set(lead.id, []); addLeadActivity(lead.id, options.actorId || 'system', 'Webhook lead created', `Lead imported from ${connection.connection_name}.`, { connection_id: connection.id, source_form_name: fields.sourceFormName || undefined }); addNewLeadNotifications(lead, connection.source_platform === 'meta' ? 'Meta Lead Ads' : connection.connection_name); persistState(); createWebhookLog(connection, 'Success', 'Lead created from webhook payload', fields, '', lead, options.actorId); return { ok: true, duplicate: false, lead: leadView(lead), fields };
 }
@@ -1725,7 +1737,7 @@ function reportAgentRow(user, agent, bounds, params = {}) {
   const leadStatus = params.leadStatus && params.leadStatus !== 'all' ? params.leadStatus : '';
   const leadSource = params.leadSource && params.leadSource !== 'all' ? params.leadSource : '';
   const followUpStatus = params.followUpStatus && params.followUpStatus !== 'all' ? params.followUpStatus : '';
-  const agentLeads = leads.filter(item => item.assigned_agent_id === agent.id && reportInRange(item.created_at || item.updated_at, bounds) && (!leadStatus || item.status === leadStatus) && (!leadSource || item.lead_source === leadSource)); const agentCustomers = customers.filter(item => item.assigned_agent_id === agent.id && reportInRange(item.created_at || item.updated_at, bounds)); const agentFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => item.assigned_agent_id === agent.id && reportInRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`, bounds) && (!followUpStatus || item.status === followUpStatus)); const closed = agentLeads.filter(item => item.status === 'Closed Won').length; const contacted = agentLeads.filter(item => Boolean(item.last_contacted_at && item.last_contacted_at !== 'Not contacted') || REPORT_CONTACTED_STATUSES.includes(item.status)).length; return { agentId: agent.id, agentName: agent.full_name, agentRole: agent.role === 'sales_manager' ? 'Sales Manager' : 'Sales Executive', teamId: agent.team_id || undefined, teamName: agent.team_id === 'team_a' || agent.team_id === 'team_b' ? 'Sales Team A' : 'Leadership', status: agent.status === 'active' ? 'Active' : 'Inactive', assignedLeads: agentLeads.length, contactedLeads: contacted, hotLeads: agentLeads.filter(item => item.status === 'Hot').length, warmLeads: agentLeads.filter(item => item.status === 'Contacted').length, coldLeads: agentLeads.filter(item => item.status === 'Cold').length, followUpsAssigned: agentFollowUps.length, followUpsCompleted: agentFollowUps.filter(item => isCompletedFollowUp(item)).length, overdueFollowUps: agentFollowUps.filter(item => item.status === 'Overdue').length, missedFollowUps: agentFollowUps.filter(item => item.status === 'Missed').length, totalCustomers: agentCustomers.length, activeCustomers: agentCustomers.filter(item => REPORT_ACTIVE_CUSTOMER_STATUSES.includes(item.customer_status)).length, bookingInterestedCustomers: agentCustomers.filter(item => item.customer_status === 'Hot').length, closedDeals: closed, lostLeads: agentLeads.filter(item => item.status === 'Not Interested').length, conversionRate: agentLeads.length ? reportRound((closed / agentLeads.length) * 100) : 0, lastActivityAt: agent.updated_at || agent.created_at || new Date().toISOString() };
+  const agentLeads = leads.filter(item => item.assigned_agent_id === agent.id && reportInRange(item.created_at || item.updated_at, bounds) && (!leadStatus || memoryNewProjection(item).status === leadStatus) && (!leadSource || item.lead_source === leadSource)); const agentCustomers = customers.filter(item => item.assigned_agent_id === agent.id && reportInRange(item.created_at || item.updated_at, bounds)); const agentFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => item.assigned_agent_id === agent.id && reportInRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`, bounds) && (!followUpStatus || item.status === followUpStatus)); const closed = agentLeads.filter(item => item.status === 'Closed Won').length; const contacted = agentLeads.filter(item => Boolean(item.last_contacted_at && item.last_contacted_at !== 'Not contacted') || REPORT_CONTACTED_STATUSES.includes(item.status)).length; return { agentId: agent.id, agentName: agent.full_name, agentRole: agent.role === 'sales_manager' ? 'Sales Manager' : 'Sales Executive', teamId: agent.team_id || undefined, teamName: agent.team_id === 'team_a' || agent.team_id === 'team_b' ? 'Sales Team A' : 'Leadership', status: agent.status === 'active' ? 'Active' : 'Inactive', assignedLeads: agentLeads.length, contactedLeads: contacted, hotLeads: agentLeads.filter(item => item.status === 'Hot').length, warmLeads: agentLeads.filter(item => item.status === 'Contacted').length, coldLeads: agentLeads.filter(item => item.status === 'Cold').length, followUpsAssigned: agentFollowUps.length, followUpsCompleted: agentFollowUps.filter(item => isCompletedFollowUp(item)).length, overdueFollowUps: agentFollowUps.filter(item => item.status === 'Overdue').length, missedFollowUps: agentFollowUps.filter(item => item.status === 'Missed').length, totalCustomers: agentCustomers.length, activeCustomers: agentCustomers.filter(item => REPORT_ACTIVE_CUSTOMER_STATUSES.includes(item.customer_status)).length, bookingInterestedCustomers: agentCustomers.filter(item => item.customer_status === 'Hot').length, closedDeals: closed, lostLeads: agentLeads.filter(item => item.status === 'Not Interested').length, conversionRate: agentLeads.length ? reportRound((closed / agentLeads.length) * 100) : 0, lastActivityAt: agent.updated_at || agent.created_at || new Date().toISOString() };
 }
 function reportHourlyActivityFor(scopedAgents, bounds) {
   const agentIds = new Set(scopedAgents.map(agent => agent.id));
@@ -1747,7 +1759,7 @@ function reportHourlyActivityFor(scopedAgents, bounds) {
   };
 }
 function reportResponseFor(user, searchParams = new URLSearchParams()) {
-  refreshFollowUpStatuses(); const params = Object.fromEntries(searchParams.entries()); const bounds = reportDateBounds(params); const reportUser = reportAggregateScopeUser(user); const scopedAgents = reportScopedAgents(user, params); const agentIds = new Set(scopedAgents.map(item => item.id)); const visibleLeads = leads.filter(item => canViewLead(reportUser, item) && agentIds.has(item.assigned_agent_id) && reportInRange(item.created_at || item.updated_at, bounds)); const visibleCustomers = customers.filter(item => canViewCustomer(reportUser, item) && agentIds.has(item.assigned_agent_id) && reportInRange(item.created_at || item.updated_at, bounds)); const visibleFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => canViewFollowUp(reportUser, item) && agentIds.has(item.assigned_agent_id) && reportInRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`, bounds)); const rows = scopedAgents.map(agent => reportAgentRow(user, agent, bounds)); const total = key => rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0); const closedWon = visibleLeads.filter(item => item.status === 'Closed Won').length; const leadSummary = { totalLeads: visibleLeads.length, newLeads: visibleLeads.filter(item => item.status === 'New').length, contactedLeads: visibleLeads.filter(item => Boolean(item.last_contacted_at && item.last_contacted_at !== 'Not contacted') || REPORT_CONTACTED_STATUSES.includes(item.status)).length, hotLeads: visibleLeads.filter(item => item.status === 'Hot').length, warmLeads: visibleLeads.filter(item => item.status === 'Contacted').length, coldLeads: visibleLeads.filter(item => item.status === 'Cold').length, closedWon, notInterested: visibleLeads.filter(item => item.status === 'Not Interested').length, conversionRate: visibleLeads.length ? reportRound((closedWon / visibleLeads.length) * 100) : 0 }; const customerSummary = { totalCustomers: visibleCustomers.length, activeCustomers: visibleCustomers.filter(item => REPORT_ACTIVE_CUSTOMER_STATUSES.includes(item.customer_status)).length, hotCustomers: visibleCustomers.filter(item => item.customer_status === 'Hot').length, bookingInterestedCustomers: visibleCustomers.filter(item => item.customer_status === 'Hot').length, closedCustomers: visibleCustomers.filter(item => item.customer_status === 'Closed Won').length, notInterestedCustomers: visibleCustomers.filter(item => item.customer_status === 'Not Interested').length }; const followUpSummary = { totalFollowUps: visibleFollowUps.length, todaysFollowUps: visibleFollowUps.filter(item => item.due_date === reportCalendarDate()).length, completedFollowUps: visibleFollowUps.filter(item => isCompletedFollowUp(item)).length, overdueFollowUps: visibleFollowUps.filter(item => item.status === 'Overdue').length, missedFollowUps: visibleFollowUps.filter(item => item.status === 'Missed').length, rescheduledFollowUps: visibleFollowUps.filter(item => item.status === 'Rescheduled').length, completionRate: visibleFollowUps.length ? reportRound((visibleFollowUps.filter(item => isCompletedFollowUp(item)).length / visibleFollowUps.length) * 100) : 0 }; const summary = { totalAgents: rows.length, assignedLeads: total('assignedLeads'), contactedLeads: total('contactedLeads'), hotLeads: total('hotLeads'), followUpsCompleted: total('followUpsCompleted'), overdueFollowUps: total('overdueFollowUps'), closedDeals: total('closedDeals'), lostLeads: total('lostLeads'), conversionRate: total('assignedLeads') ? reportRound((total('closedDeals') / total('assignedLeads')) * 100) : 0 }; const chart = (items, value) => items.map(item => ({ label: item, value: visibleLeads.filter(lead => value(lead) === item).length })); const conversionOverview = REPORT_CONVERSION_STAGES.map(stage => ({ stage, count: visibleLeads.filter(item => item.status === stage).length, percentage: visibleLeads.length ? reportRound((visibleLeads.filter(item => item.status === stage).length / visibleLeads.length) * 100) : 0 })); return { role: user.role, scope: hasCompanyReportScope(user) ? 'company' : 'team', dateRange: bounds.dateRange, summary, agentReports: rows, hourlyActivity: reportHourlyActivityFor(scopedAgents, bounds), leadReport: leadSummary, customerReport: customerSummary, followUpReport: followUpSummary, charts: { conversionOverview, leadSourcePerformance: chart([...new Set(visibleLeads.map(item => item.lead_source))], item => item.lead_source), followUpStatusPerformance: REPORT_FOLLOWUP_STATUSES.map(status => ({ label: status, value: visibleFollowUps.filter(item => item.status === status).length })), agentConversionPerformance: rows.map(row => ({ label: row.agentName, value: row.conversionRate })) }, meta: { generatedAt: new Date().toISOString(), timezone: REPORT_TIMEZONE, currency: 'PKR' }, filters: { teams: [...new Set(scopedAgents.map(item => item.teamId).filter(Boolean))], agents: scopedAgents.map(item => ({ id: item.id, name: item.full_name, teamId: item.team_id })) } };
+  refreshFollowUpStatuses(); const params = Object.fromEntries(searchParams.entries()); const bounds = reportDateBounds(params); const reportUser = reportAggregateScopeUser(user); const scopedAgents = reportScopedAgents(user, params); const agentIds = new Set(scopedAgents.map(item => item.id)); const visibleLeads = leads.filter(item => canViewLead(reportUser, item) && agentIds.has(item.assigned_agent_id) && reportInRange(item.created_at || item.updated_at, bounds)); const visibleCustomers = customers.filter(item => canViewCustomer(reportUser, item) && agentIds.has(item.assigned_agent_id) && reportInRange(item.created_at || item.updated_at, bounds)); const visibleFollowUps = uniqueFollowUps(followUps.map(followUpView)).filter(item => canViewFollowUp(reportUser, item) && agentIds.has(item.assigned_agent_id) && reportInRange(`${item.due_date}T${item.due_time || '00:00'}:00+05:00`, bounds)); const rows = scopedAgents.map(agent => reportAgentRow(user, agent, bounds)); const total = key => rows.reduce((sum, row) => sum + (Number(row[key]) || 0), 0); const closedWon = visibleLeads.filter(item => item.status === 'Closed Won').length; const leadSummary = { totalLeads: visibleLeads.length, newLeads: visibleLeads.filter(item => memoryNewProjection(item).is_new).length, contactedLeads: visibleLeads.filter(item => Boolean(item.last_contacted_at && item.last_contacted_at !== 'Not contacted') || REPORT_CONTACTED_STATUSES.includes(item.status)).length, hotLeads: visibleLeads.filter(item => item.status === 'Hot').length, warmLeads: visibleLeads.filter(item => item.status === 'Contacted').length, coldLeads: visibleLeads.filter(item => item.status === 'Cold').length, closedWon, notInterested: visibleLeads.filter(item => item.status === 'Not Interested').length, conversionRate: visibleLeads.length ? reportRound((closedWon / visibleLeads.length) * 100) : 0 }; const customerSummary = { totalCustomers: visibleCustomers.length, activeCustomers: visibleCustomers.filter(item => REPORT_ACTIVE_CUSTOMER_STATUSES.includes(item.customer_status)).length, hotCustomers: visibleCustomers.filter(item => item.customer_status === 'Hot').length, bookingInterestedCustomers: visibleCustomers.filter(item => item.customer_status === 'Hot').length, closedCustomers: visibleCustomers.filter(item => item.customer_status === 'Closed Won').length, notInterestedCustomers: visibleCustomers.filter(item => item.customer_status === 'Not Interested').length }; const followUpSummary = { totalFollowUps: visibleFollowUps.length, todaysFollowUps: visibleFollowUps.filter(item => item.due_date === reportCalendarDate()).length, completedFollowUps: visibleFollowUps.filter(item => isCompletedFollowUp(item)).length, overdueFollowUps: visibleFollowUps.filter(item => item.status === 'Overdue').length, missedFollowUps: visibleFollowUps.filter(item => item.status === 'Missed').length, rescheduledFollowUps: visibleFollowUps.filter(item => item.status === 'Rescheduled').length, completionRate: visibleFollowUps.length ? reportRound((visibleFollowUps.filter(item => isCompletedFollowUp(item)).length / visibleFollowUps.length) * 100) : 0 }; const summary = { totalAgents: rows.length, assignedLeads: total('assignedLeads'), contactedLeads: total('contactedLeads'), hotLeads: total('hotLeads'), followUpsCompleted: total('followUpsCompleted'), overdueFollowUps: total('overdueFollowUps'), closedDeals: total('closedDeals'), lostLeads: total('lostLeads'), conversionRate: total('assignedLeads') ? reportRound((total('closedDeals') / total('assignedLeads')) * 100) : 0 }; const chart = (items, value) => items.map(item => ({ label: item, value: visibleLeads.filter(lead => value(lead) === item).length })); const conversionOverview = REPORT_CONVERSION_STAGES.map(stage => ({ stage, count: visibleLeads.filter(item => memoryNewProjection(item).status === stage).length, percentage: visibleLeads.length ? reportRound((visibleLeads.filter(item => memoryNewProjection(item).status === stage).length / visibleLeads.length) * 100) : 0 })); return { role: user.role, scope: hasCompanyReportScope(user) ? 'company' : 'team', dateRange: bounds.dateRange, summary, agentReports: rows, hourlyActivity: reportHourlyActivityFor(scopedAgents, bounds), leadReport: leadSummary, customerReport: customerSummary, followUpReport: followUpSummary, charts: { conversionOverview, leadSourcePerformance: chart([...new Set(visibleLeads.map(item => item.lead_source))], item => item.lead_source), followUpStatusPerformance: REPORT_FOLLOWUP_STATUSES.map(status => ({ label: status, value: visibleFollowUps.filter(item => item.status === status).length })), agentConversionPerformance: rows.map(row => ({ label: row.agentName, value: row.conversionRate })) }, meta: { generatedAt: new Date().toISOString(), timezone: REPORT_TIMEZONE, currency: 'PKR' }, filters: { teams: [...new Set(scopedAgents.map(item => item.teamId).filter(Boolean))], agents: scopedAgents.map(item => ({ id: item.id, name: item.full_name, teamId: item.team_id })) } };
 }
 
 function salesActivityResponseFor(user, searchParams = new URLSearchParams()) {
@@ -1763,12 +1775,12 @@ function salesActivityResponseFor(user, searchParams = new URLSearchParams()) {
   const agentIds = new Set(scopedAgents.map(agent => String(agent.id)));
   const eligibleLeads = leads.filter(lead => canViewLead(reportUser, lead)
     && agentIds.has(String(lead.assigned_agent_id))
-    && (filters.leadStatus === 'all' || lead.status === filters.leadStatus)
+    && (filters.leadStatus === 'all' || memoryNewProjection(lead).status === filters.leadStatus)
     && (filters.leadSource === 'all' || lead.lead_source === filters.leadSource)
     && (filters.clientType === 'all' || clientTypeForPhone(lead.phone || lead.whatsapp_number) === filters.clientType)
     && (filters.city === 'all' || String(lead.city || '').trim().toLowerCase() === filters.city.trim().toLowerCase()));
   const activityEligibleLeads = leads.filter(lead => canViewLead(reportUser, lead)
-    && (filters.leadStatus === 'all' || lead.status === filters.leadStatus)
+    && (filters.leadStatus === 'all' || memoryNewProjection(lead).status === filters.leadStatus)
     && (filters.leadSource === 'all' || lead.lead_source === filters.leadSource)
     && (filters.clientType === 'all' || clientTypeForPhone(lead.phone || lead.whatsapp_number) === filters.clientType)
     && (filters.city === 'all' || String(lead.city || '').trim().toLowerCase() === filters.city.trim().toLowerCase()));
@@ -1800,7 +1812,7 @@ function salesActivityResponseFor(user, searchParams = new URLSearchParams()) {
   const followUpHealth = Object.fromEntries(statuses.map(status => [status, visibleFollowUps.filter(item => item.status === status).length]));
   const leadOverview = {
     total: visibleLeads.length,
-    New: visibleLeads.filter(lead => lead.status === 'New').length,
+    New: visibleLeads.filter(lead => memoryNewProjection(lead).is_new).length,
     Contacted: visibleLeads.filter(lead => lead.status === 'Contacted').length,
     Hot: visibleLeads.filter(lead => lead.status === 'Hot').length,
     'Follow-up': visibleLeads.filter(lead => lead.status === 'Follow-up').length,
@@ -1907,7 +1919,7 @@ function reportAgentDetailFor(user, agentId, searchParams) {
   };
   const eligibleLeadRows = leads.filter(item => canViewLead(user, item)
     && String(item.assigned_agent_id) === String(agentId)
-    && (report.filters.leadStatus === 'all' || item.status === report.filters.leadStatus)
+    && (report.filters.leadStatus === 'all' || memoryNewProjection(item).status === report.filters.leadStatus)
     && (report.filters.leadSource === 'all' || item.lead_source === report.filters.leadSource)
     && (report.filters.clientType === 'all' || clientTypeForPhone(item.phone || item.whatsapp_number) === report.filters.clientType)
     && (report.filters.city === 'all' || String(item.city || '').trim().toLowerCase() === report.filters.city.trim().toLowerCase()));
@@ -2789,7 +2801,7 @@ async function handle(req, res) {
           if ((assignToImporter || user.role === 'sales_agent' || requestedAssignedAgentId) && !assigned) { failed.push({ row: rowNumber, error: 'Assigned agent is outside your permitted scope.' }); continue; }
           const source = safeText(value(row, 'lead_source', 'leadSource') || 'Manual Entry', 80); const status = safeText(value(row, 'status') || 'New', 80);
           if (!leadSources.some(item => item.name === source && item.is_active !== false) || !leadStatuses.some(item => item.name === status && item.is_active !== false)) { failed.push({ row: rowNumber, error: 'Lead source or status is not valid.' }); continue; }
-          const rawTags = value(row, 'tags', 'tag'); const tags = [...new Set(String(rawTags || '').split(/[|;]/).map(tag => safeText(tag, 40)).filter(Boolean))].slice(0, 20);
+          const rawTags = value(row, 'tags', 'tag'); const tags = stripNewTags([...new Set(String(rawTags || '').split(/[|;]/).map(tag => safeText(tag, 40)).filter(Boolean))].slice(0, 20));
           const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fullName, initials: fullName.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), ...contact, email, area: safeText(value(row, 'area'), 80), interested_in: interestedIn, property_type: safeText(value(row, 'property_type', 'propertyType'), 80), budget: safeText(value(row, 'budget'), 80), preferred_location: safeText(value(row, 'preferred_location', 'preferredLocation'), 120), purpose: safeText(value(row, 'purpose'), 80), buying_timeline: safeText(value(row, 'buying_timeline', 'buyingTimeline'), 80), financing_required: ['true', 'yes', '1'].includes(String(value(row, 'financing_required', 'financingRequired')).toLowerCase()), lead_source: source, status, priority: ['Low', 'Medium', 'High', 'VIP'].includes(value(row, 'priority')) ? value(row, 'priority') : 'Medium', tags, assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || (['sales_agent', 'sales_manager'].includes(user.role) ? user.team_id : null), created_by: user.id, last_contacted_at: 'Not contacted', next_follow_up_at: 'Not scheduled', created_at: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString().slice(0, 10), is_imported: true, imported_from: 'CSV' };
           leads.unshift(lead); leadActivities.set(lead.id, []); addLeadActivity(lead.id, user.id, 'Lead imported', `Lead imported by ${user.full_name}`); if (hasActiveMemoryCustomerTag(lead.tags) && !statusTags.isTerminal(lead.status, lead.tags)) ensureCustomerForLead(user, lead); syncTaggedLeadFollowUp(user, lead); created.push({ row: rowNumber, id: lead.id, name: lead.full_name });
         }
@@ -2942,6 +2954,7 @@ async function handle(req, res) {
     }
     if (body.lead_source !== undefined && !leadSources.some(item => item.name === body.lead_source && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead source.' }); return; }
     if (body.status !== undefined && !leadStatuses.some(item => item.name === body.status && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead status.' }); return; }
+    if (body.status === 'New' && !memoryNewProjection(lead).is_new) { json(res,422,{error:'New is system-managed and cannot be restored to a worked lead.'}); return; }
     if (applyMemoryLifecycle(user,lead,body)) { ensureCustomerForLead(user, lead); persistState(); json(res,200,{data:leadView(lead)}); return; }
     const editable = ['full_name', 'email', 'area', 'interested_in', 'property_type', 'budget', 'preferred_location', 'purpose', 'buying_timeline', 'lead_source', 'priority', 'next_follow_up_at'];
     editable.forEach(field => { if (body[field] !== undefined) lead[field] = typeof body[field] === 'string' ? safeText(body[field], 240) : body[field]; });
@@ -2952,7 +2965,7 @@ async function handle(req, res) {
     }
     if (body.financing_required !== undefined) lead.financing_required = Boolean(body.financing_required);
     if (body.status !== undefined) { lead.status = body.status; const linked = customers.find(item => item.lead_id === lead.id); if (linked) linked.customer_status = body.status; }
-    if (body.tags !== undefined) { lead.tags = Array.isArray(body.tags) ? body.tags.map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20) : lead.tags; const linkedForTags = customers.find(item => item.lead_id === lead.id); if (linkedForTags) linkedForTags.tags = [...lead.tags]; if (!statusTags.isTerminal(lead.status, lead.tags)) ensureCustomerForLead(user, lead); }
+    if (body.tags !== undefined) { lead.tags = stripNewTags(Array.isArray(body.tags) ? body.tags.map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20) : lead.tags); const linkedForTags = customers.find(item => item.lead_id === lead.id); if (linkedForTags) linkedForTags.tags = [...lead.tags]; if (!statusTags.isTerminal(lead.status, lead.tags)) ensureCustomerForLead(user, lead); }
     lead.updated_at = new Date().toISOString().slice(0, 10); addLeadActivity(lead.id, user.id, body.tags !== undefined ? 'Tags updated' : 'Lead updated', body.tags !== undefined ? `Tags: ${lead.tags.join(', ') || 'None'}` : 'Lead details updated'); syncTaggedLeadFollowUp(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
   }
 
@@ -2973,7 +2986,7 @@ async function handle(req, res) {
         const assigned = users.find(item => item.id === requestedAssignedAgentId && item.status === 'active' && ['sales_agent', 'sales_manager'].includes(item.role) && (user.role === 'super_admin' || item.team_id === user.team_id));
         const source = safeText(body.lead_source || 'Manual Entry', 80); const status = safeText(body.status || 'New', 80);
         if (!leadSources.some(item => item.name === source && item.is_active !== false) || !leadStatuses.some(item => item.name === status && item.is_active !== false)) { json(res, 422, { error: 'Lead source or status is not valid.' }); return; }
-        const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fullName, initials: fullName.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), ...contact, email, area: safeText(body.area, 80), interested_in: safeText(body.interested_in, 160), property_type: safeText(body.property_type, 80), budget: safeText(body.budget, 80), preferred_location: safeText(body.preferred_location, 120), purpose: safeText(body.purpose, 80), buying_timeline: safeText(body.buying_timeline, 80), financing_required: Boolean(body.financing_required), lead_source: source, status, priority: ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : 'Medium', tags: Array.isArray(body.tags) ? body.tags.map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20) : [], assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || user.team_id || null, created_by: user.id, last_contacted_at: 'Not contacted', next_follow_up_at: safeText(body.next_follow_up_at || 'Not scheduled', 80), created_at: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString().slice(0, 10) };
+        const lead = { id: `lead_${String(leads.length + 1).padStart(3, '0')}`, full_name: fullName, initials: fullName.split(' ').map(part => part[0]).slice(0, 2).join('').toUpperCase(), ...contact, email, area: safeText(body.area, 80), interested_in: safeText(body.interested_in, 160), property_type: safeText(body.property_type, 80), budget: safeText(body.budget, 80), preferred_location: safeText(body.preferred_location, 120), purpose: safeText(body.purpose, 80), buying_timeline: safeText(body.buying_timeline, 80), financing_required: Boolean(body.financing_required), lead_source: source, status, priority: ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : 'Medium', tags: stripNewTags(Array.isArray(body.tags) ? body.tags.map(tag => safeText(tag, 40)).filter(Boolean).slice(0, 20) : []), assigned_agent_id: assigned?.id || null, assigned_agent: assigned?.full_name || 'Unassigned', assigned_team_id: assigned?.team_id || user.team_id || null, created_by: user.id, last_contacted_at: 'Not contacted', next_follow_up_at: safeText(body.next_follow_up_at || 'Not scheduled', 80), created_at: new Date().toISOString().slice(0, 10), updated_at: new Date().toISOString().slice(0, 10) };
         leads.unshift(lead); leadActivities.set(lead.id, []); addLeadActivity(lead.id, user.id, 'Lead created', `Lead created by ${user.full_name}`); if (hasActiveMemoryCustomerTag(lead.tags) && !statusTags.isTerminal(lead.status, lead.tags)) ensureCustomerForLead(user, lead); syncTaggedLeadFollowUp(user, lead); persistState(); json(res, 201, { data: leadView(lead) });
       } catch (error) { json(res, 400, { error: error.message }); }
     }
@@ -3015,7 +3028,7 @@ async function handle(req, res) {
       lead.updated_at = new Date().toISOString().slice(0, 10); addLeadActivity(lead.id, user.id, 'Lead assigned', `Lead assigned to ${assigned.full_name}`, { assignment_event: assignmentEvent }); ensureCustomerForLead(user, lead); syncTaggedLeadFollowUp(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
     }
     if (req.method === 'PATCH' && action === 'status') {
-      const body = await readBody(req); const nextStatus = body.status || lead.status; if (!leadStatuses.some(item => item.name === nextStatus && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead status.' }); return; } if(applyMemoryLifecycle(user,lead,body)) {ensureCustomerForLead(user, lead);persistState();json(res,200,{data:leadView(lead)});return;} const oldStatus = lead.status; lead.status = nextStatus; const linkedCustomer = customers.find(item => item.lead_id === lead.id); if (linkedCustomer) linkedCustomer.customer_status = nextStatus; lead.priority = ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : lead.priority; lead.updated_at = new Date().toISOString().slice(0, 10); if (oldStatus !== lead.status) addLeadActivity(lead.id, user.id, 'Status changed', `${oldStatus} → ${lead.status}`); ensureCustomerForLead(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
+      const body = await readBody(req); if (body.status === 'New' && !memoryNewProjection(lead).is_new) { json(res,422,{error:'New is system-managed and cannot be restored to a worked lead.'}); return; } const nextStatus = body.status || lead.status; if (!leadStatuses.some(item => item.name === nextStatus && item.is_active !== false)) { json(res, 422, { error: 'Invalid lead status.' }); return; } if(applyMemoryLifecycle(user,lead,body)) {ensureCustomerForLead(user, lead);persistState();json(res,200,{data:leadView(lead)});return;} const oldStatus = lead.status; lead.status = nextStatus; const linkedCustomer = customers.find(item => item.lead_id === lead.id); if (linkedCustomer) linkedCustomer.customer_status = nextStatus; lead.priority = ['Low', 'Medium', 'High', 'VIP'].includes(body.priority) ? body.priority : lead.priority; lead.updated_at = new Date().toISOString().slice(0, 10); if (oldStatus !== lead.status) addLeadActivity(lead.id, user.id, 'Status changed', `${oldStatus} → ${lead.status}`); ensureCustomerForLead(user, lead); persistState(); json(res, 200, { data: leadView(lead) }); return;
     }
     if (req.method === 'POST' && action === 'notes') {
       const body = await readBody(req); const note = safeText(body.note, 2000); if (!note) { json(res, 400, { error: 'Note is required' }); return; } let saved;try { saved=memoryFollowUpWorkflow().saveNote(user,{leadId:lead.id,note,input:body}); } catch(error) { json(res,422,{error:error.message});return; }
@@ -3026,7 +3039,7 @@ async function handle(req, res) {
       persistState(); json(res, 201, { data: saved.entry }); return;
     }
     if (req.method === 'POST' && action === 'tags') {
-      const body = await readBody(req); const incoming = Array.isArray(body.tags) ? body.tags : body.tag ? [...(lead.tags || []), body.tag] : (lead.tags || []); const uniqueTags = []; const seen = new Set(); for (const value of incoming) { const tag = safeText(value, 40); const key = tag.toLowerCase(); if (tag && !seen.has(key)) { seen.add(key); uniqueTags.push(tag); } } if (applyMemoryLifecycle(user,lead,{...body,tags:uniqueTags})) { ensureCustomerForLead(user, lead); persistState(); json(res,201,{data:leadView(lead)}); return; } lead.tags = uniqueTags.slice(0,20); const linked = customers.find(item => item.lead_id === lead.id); if (linked) linked.tags = [...lead.tags]; if (!statusTags.isTerminal(lead.status, lead.tags) && hasActiveMemoryCustomerTag(lead.tags)) ensureCustomerForLead(user, lead); addLeadActivity(lead.id, user.id, 'Tags updated', lead.tags.join(', ') || 'None'); persistState(); json(res, 201, { data: leadView(lead) }); return;
+      const body = await readBody(req); const incoming = Array.isArray(body.tags) ? body.tags : body.tag ? [...(lead.tags || []), body.tag] : (lead.tags || []); const uniqueTags = []; const seen = new Set(); for (const value of stripNewTags(incoming)) { const tag = safeText(value, 40); const key = tag.toLowerCase(); if (tag && !seen.has(key)) { seen.add(key); uniqueTags.push(tag); } } if (applyMemoryLifecycle(user,lead,{...body,tags:uniqueTags})) { ensureCustomerForLead(user, lead); persistState(); json(res,201,{data:leadView(lead)}); return; } lead.tags = uniqueTags.slice(0,20); const linked = customers.find(item => item.lead_id === lead.id); if (linked) linked.tags = [...lead.tags]; if (!statusTags.isTerminal(lead.status, lead.tags) && hasActiveMemoryCustomerTag(lead.tags)) ensureCustomerForLead(user, lead); addLeadActivity(lead.id, user.id, 'Tags updated', lead.tags.join(', ') || 'None'); persistState(); json(res, 201, { data: leadView(lead) }); return;
     }
     json(res, 405, { error: 'Method not allowed' }); return;
   }
@@ -3063,6 +3076,7 @@ async function handle(req, res) {
     if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied — customer is outside your ownership scope' }); return; }
     const body = await readBody(req);
     if (body.customer_status !== undefined && !statusTags.isValid(body.customer_status)) { json(res,422,{error:'Invalid customer status.'}); return; }
+    if (body.customer_status === 'New' && !memoryNewProjection(customer).is_new) { json(res,422,{error:'New is system-managed and cannot be restored to a worked client.'}); return; }
     if (body.email !== undefined && body.email && !validateEmail(String(body.email))) { json(res, 422, { error: 'Enter a valid email address.' }); return; }
     const contactFieldsTouched = ['phone', 'whatsapp_number', 'phone_numbers', 'city'].some(field => body[field] !== undefined);
     let contactPatch = null;
@@ -3080,7 +3094,7 @@ async function handle(req, res) {
     }
     if (body.financing_required !== undefined) customer.financing_required = Boolean(body.financing_required);
     if (body.customer_status !== undefined) { customer.customer_status = body.customer_status; const linked = findLead(customer.lead_id); if (linked) linked.status = body.customer_status; }
-    if (Array.isArray(body.tags)) { customer.tags = body.tags.map(tag => safeText(tag, 60)).filter(Boolean).slice(0, 20); const linked = findLead(customer.lead_id); if (linked) linked.tags = [...customer.tags]; }
+    if (Array.isArray(body.tags)) { customer.tags = stripNewTags(body.tags.map(tag => safeText(tag, 60)).filter(Boolean).slice(0, 20)); const linked = findLead(customer.lead_id); if (linked) linked.tags = [...customer.tags]; }
     customer.updated_at = new Date().toISOString();
     addCustomerActivity(customer.id,user.id,body.tags !== undefined ? 'Tags updated' : 'Customer updated',body.tags !== undefined ? `Tags: ${customer.tags.join(', ') || 'None'}` : 'Customer profile details were updated.');
     json(res, 200, { data: customerView(customer) }); return;
@@ -3091,7 +3105,7 @@ async function handle(req, res) {
     const user = requireAuth(req, res); const customer = customers.find(item => item.id === customerStatusMatch[1]);
     if (!customer) { json(res, 404, { error: 'Customer not found' }); return; }
     if (!canViewCustomer(user, customer)) { json(res, 403, { error: 'Access denied — customer is outside your ownership scope' }); return; }
-    const body = await readBody(req); const allowedStatuses = customerStatuses.filter(item => item.is_active !== false).map(item => item.name); if (body.status && (!statusTags.isValid(body.status) || !allowedStatuses.includes(body.status))) { json(res, 400, { error: 'Invalid customer status' }); return; } if(applyMemoryLifecycle(user,findLead(customer.lead_id),body)) {json(res,200,{data:customerView(customer)});return;} const previous = customer.customer_status; customer.customer_status = body.status || previous; const linkedLead = findLead(customer.lead_id); if (linkedLead) linkedLead.status = customer.customer_status; addCustomerActivity(customer.id, user.id, 'Status changed', `${previous} → ${customer.customer_status}`); json(res, 200, { data: customerView(customer) }); return;
+    const body = await readBody(req); if (body.status === 'New' && !memoryNewProjection(customer).is_new) {json(res,422,{error:'New is system-managed and cannot be restored to a worked client.'});return;} const allowedStatuses = customerStatuses.filter(item => item.is_active !== false).map(item => item.name); if (body.status && (!statusTags.isValid(body.status) || !allowedStatuses.includes(body.status))) { json(res, 400, { error: 'Invalid customer status' }); return; } if(applyMemoryLifecycle(user,findLead(customer.lead_id),body)) {json(res,200,{data:customerView(customer)});return;} const previous = customer.customer_status; customer.customer_status = body.status || previous; const linkedLead = findLead(customer.lead_id); if (linkedLead) linkedLead.status = customer.customer_status; addCustomerActivity(customer.id, user.id, 'Status changed', `${previous} → ${customer.customer_status}`); json(res, 200, { data: customerView(customer) }); return;
   }
 
   const customerActionMatch = url.pathname.match(/^\/api\/customers\/([^/]+)\/(notes|timeline|follow-ups)$/);
@@ -3488,10 +3502,11 @@ async function handle(req, res) {
       const type = url.searchParams.get('type');
       const taskType = canonicalTaskType(url.searchParams.get('taskType') || '');
       const taskGroup = String(url.searchParams.get('taskGroup') || '');
-      let recentTaskType, nextTaskType, workflowStatus;
+      let recentTaskType, nextTaskType, workflowStatus, recordedTaskFilters;
       try {
         ({ recentTaskType, nextTaskType } = readTaskTypeFilters(url.searchParams));
         workflowStatus = readWorkflowStatusFilter(url.searchParams);
+        recordedTaskFilters = readRecordedTaskFilters(url.searchParams);
       }
       catch (error) { json(res, 422, { error: error.message }); return; }
       const recorded = new Map();
@@ -3500,6 +3515,12 @@ async function handle(req, res) {
         return recorded.get(item.id);
       };
       const recordedType = item => recordedTask(item).type;
+      const recordedFilterTuples = new Map();
+      const recordedFilterTuple = item => {
+        if (!recordedFilterTuples.has(item.id)) recordedFilterTuples.set(item.id, recordedTaskFilterTuple(recordedTask(item)));
+        return recordedFilterTuples.get(item.id);
+      };
+      const matchesNewRecordedFilters = item => matchesRecordedTaskFilters(recordedFilterTuple(item), recordedTaskFilters);
       const overdueTask = canonicalTaskType(url.searchParams.get('overdueTask') || '');
       const priority = url.searchParams.get('priority');
       const agentId = url.searchParams.get('agentId') || '';
@@ -3531,13 +3552,24 @@ async function handle(req, res) {
       if (temperature) data = data.filter(item => memoryFollowUpTemperature(item) === temperature);
       const followUpContact = item => customers.find(customer => customer.id === item.customer_id || (!item.customer_id && customer.lead_id === item.lead_id)) || {};
       const followUpLead = item => leads.find(lead => lead.id === (item.lead_id || followUpContact(item).lead_id)) || {};
-      if (leadStatus) data = data.filter(item => statusTags.normalize(followUpContact(item).customer_status || followUpLead(item).status || item.lead_status) === statusTags.normalize(leadStatus));
+      // Status facets must use the same lifetime New projection as the displayed row.
+      const projectedStatuses = new Map();
+      const projectedLeadStatus = item => {
+        if (!projectedStatuses.has(item.id)) {
+          const related = memoryFollowUpRelatedRecord(item);
+          projectedStatuses.set(item.id, related.id ? memoryNewProjection(related).status : statusTags.normalize(item.lead_status));
+        }
+        return projectedStatuses.get(item.id);
+      };
+      if (leadStatus) data = data.filter(item => projectedLeadStatus(item) === statusTags.normalize(leadStatus));
       if (clientType) data = data.filter(item => clientTypeForPhone(followUpContact(item).phone || followUpContact(item).whatsapp_number) === clientType);
       if (city) data = data.filter(item => String(followUpContact(item).city || followUpLead(item).city || '').trim().toLowerCase() === String(city).trim().toLowerCase());
       if (q) data = data.filter(item => matchesFollowUpSearch(item, q, followUpContact(item), followUpLead(item)));
       const bucketNow = new Date();
       const todayKey = followUpDates.todayInTimezone(bucketNow);
-      const summarySource = [...data];
+      // Preserve the hero's pre-date summary semantics, with the actual
+      // additional filter applied to this same canonical reminder set.
+      const summarySource = data.filter(matchesNewRecordedFilters);
       const summary = {
         all: summarySource.length,
         overdue: summarySource.filter(item => followUpDateBucket(item, bucketNow) === 'overdue').length,
@@ -3555,6 +3587,10 @@ async function handle(req, res) {
         else if (date === 'month') data = data.filter(item => item.due_date?.slice(0, 7) === todayKey.slice(0, 7));
         else data = data.filter(item => item.due_date === target.toISOString().slice(0, 10));
       }
+      // Facets include every non-recorded filter and the selected due-date
+      // scope, but deliberately omit the new selectors to reconcile totals.
+      const recordedTasks = recordedTaskFacets(data.map(recordedFilterTuple), recordedTaskFilters);
+      data = data.filter(matchesNewRecordedFilters);
       const statusOrder = { Overdue: 0, Pending: 1, Contacted: 2, Rescheduled: 3, Missed: 4, Completed: 5, Cancelled: 6 };
       const comparable = item => {
         if (sortKey === 'lastActivityDate') return Date.parse(item.last_activity_at || item.updated_at || '') || 0;
@@ -3589,12 +3625,13 @@ async function handle(req, res) {
         clientTypes: facetList(counts(item => clientTypeForPhone(followUpContact(item).phone || followUpContact(item).whatsapp_number)), value => value.charAt(0).toUpperCase() + value.slice(1)),
         priorities: facetList(counts(item => item.priority || '')),
         temperatures: facetList(counts(memoryFollowUpTemperature), value => value.split('_').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join(' ')),
-        leadStatuses: facetList(counts(item => statusTags.normalize(followUpContact(item).customer_status || followUpLead(item).status || item.lead_status))),
+        leadStatuses: facetList(counts(projectedLeadStatus)),
         statuses: facetList(counts(listStatus)),
         taskGroups: facetList(counts(legacyTaskGroups)),
         recentTaskTypes: facetList(counts(recordedType)),
         nextTaskTypes: facetList(counts(nextPendingType)),
-        workflowStatuses: facetList(counts(workflowStatusForFollowUp), value => WORKFLOW_STATUS_LABELS[value])
+        workflowStatuses: facetList(counts(workflowStatusForFollowUp), value => WORKFLOW_STATUS_LABELS[value]),
+        recordedTasks
       };
       const total = data.length;
       const effectivePaging = paging || { page: 1, pageSize: total || 25, offset: 0 };

@@ -332,7 +332,7 @@ function clearPortalData() {
     leadFilters: { q: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', origin: '', societySource: '', interest: '', propertyType: '', agentId: '', assignment: '', clientType: '', city: '', dateRange: 'all', startDate: '', endDate: '' },
     leadModule: { drawerTab: 'overview', notice: '', editing: false, agents: [], agentsLoading: false, agentsLoaded: false, agentsError: '', selectedLeadIds: [], bulkAssignment: null, importDialog: null, pagination: { page: 1, pageSize: 25 } },
     customerModule: { tab: 'overview', editing: false, filters: { search: '', status: '', temperature: '', recentTaskType: '', recentTaskSubtype: '', source: '', city: '', clientType: '', interestedIn: '', agentId: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 } },
-    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', workflowStatus: '', city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
+    followupModule: { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', workflowStatus: '', recordedTaskType: '', recordedTaskSubtype: '', recordedTaskOutcome: '', additionalFiltersExpanded: false, city: '', calendarMonth: new Date().toISOString().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } },
     tasks: { ...collection(), users: [], leads: [], customers: [], followUps: [], filters: { status: 'all', priority: 'all', assignedTo: 'all', search: '', dateRange: 'all', startDate: '', endDate: '' }, pagination: { page: 1, pageSize: 25 }, formOpen: false, editing: null },
     users: { ...collection(), teams: [], detail: null, filters: { search: '', role: 'All', status: 'All', inviteStatus: 'All', teamId: 'All', activityStatus: 'All' }, drawer: '' },
     account: { loading: false, error: '', data: null },
@@ -514,7 +514,8 @@ function sidebarCalendarDate(value) {
 
 function isLeadCreatedToday(item) {
   const created = item?.created_at || item?.createdAt;
-  return Boolean(created && sidebarCalendarDate(created) === sidebarCalendarDate(new Date()) && String(item.status || '').trim().toLowerCase() === 'new');
+  const isNew = typeof item?.is_new === 'boolean' ? item.is_new : String(item?.status || '').trim().toLowerCase() === 'new';
+  return Boolean(created && sidebarCalendarDate(created) === sidebarCalendarDate(new Date()) && isNew);
 }
 
 function isOverdueSidebarItem(item) {
@@ -1217,15 +1218,19 @@ async function loadFollowups(force = false) {
       if (moduleState.taskGroup) query.set('taskGroup', moduleState.taskGroup);
       if (moduleState.overdueType) query.set('overdueTask', moduleState.overdueType);
     }
+    if (moduleState.recordedTaskType) query.set('recordedTaskType', moduleState.recordedTaskType);
+    if (moduleState.recordedTaskSubtype) query.set('recordedTaskSubtype', moduleState.recordedTaskSubtype);
+    if (moduleState.recordedTaskOutcome) query.set('recordedTaskOutcome', moduleState.recordedTaskOutcome);
     if (moduleState.city) query.set('city', moduleState.city);
     if (moduleState.sortKey) query.set('sortKey', moduleState.sortKey);
     if (moduleState.sortDirection) query.set('sortDirection', moduleState.sortDirection);
     const queryString = [...query].map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
     const endpoint = `${state.role === 'SALES_AGENT' ? '/api/follow-ups/my' : '/api/follow-ups'}?${queryString}`;
+    const recordedFacetIdentity = window.AureumFollowUpRecordedFacetIdentity?.(moduleState);
     const result = await apiFetch(endpoint, { cacheTtl: 15 * 1000, force });
     if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return;
     const terminal = item => window.AureumCRMStatusTags?.isTerminal(item.lead_status || item.customer_status, item.followup_tags) || item.cancelled_by_closure;
-    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null, appliedTemperature: query.get('temperature') || '', appliedSearch: (query.get('q') || '').toLowerCase(), appliedWorkflowStatus: query.get('workflowStatus') || '', lastSuccessfulAt: Date.now() };
+    state.followups = { requestToken, loading: false, error: '', items: (result.data || []).filter(item => !terminal(item)), meta: result.meta || null, appliedTemperature: query.get('temperature') || '', appliedSearch: (query.get('q') || '').toLowerCase(), appliedWorkflowStatus: query.get('workflowStatus') || '', appliedRecordedTaskType: query.get('recordedTaskType') || '', appliedRecordedTaskSubtype: query.get('recordedTaskSubtype') || '', appliedRecordedTaskOutcome: query.get('recordedTaskOutcome') || '', appliedRecordedFacetIdentity: recordedFacetIdentity, lastSuccessfulAt: Date.now() };
   } catch (error) { if (sessionKey !== portalSessionKey() || requestToken !== state.followups.requestToken) return; state.followups = { ...state.followups, requestToken, loading: false, error: error.message, items: state.followups.items || [] }; }
   if (typeof renderWithSearchFocus === 'function') renderWithSearchFocus('[data-followup-module-search], [data-followup-search]'); else render();
 }

@@ -789,6 +789,21 @@ test('Clients share lead temperature and recent Task Centre main/sub-task filter
   }
 });
 
+test('Clients keep assignment first-action needs separate from the lifetime New lifecycle', async () => {
+  const a = app('customers');
+  let html = a.render();
+  assert.match(html, /data-customer-quick-filter="needsAction"[^>]*><span class="kpi-label">Needs First Action<\/span>/);
+  assert.match(html, /Awaiting activity after assignment/);
+  assert.doesNotMatch(html, /New \/ No Activity/);
+  a.click('[data-customer-quick-filter]', { customerQuickFilter: 'needsAction' });
+  await flush();
+  assert.equal(a.query().get('quickFilter'), 'needsAction');
+  assert.equal(a.query().has('status'), false);
+  html = a.render();
+  assert.match(html, /data-customer-quick-filter="needsAction" aria-pressed="true"/);
+  assert.match(html, /Quick filter: Needs First Action/);
+});
+
 test('Clients preserve task and temperature controls on empty refresh and failure without announcing zero results', async () => {
   for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
     const a = app('customers', role);

@@ -161,7 +161,12 @@ test('follow-up pages expose stable database totals, complete facets, and comput
   assert.deepEqual(pageOne.meta.facets.agents.map(facet => facet.count), [17, 17, 17, 17]);
   assert.deepEqual(pageOne.meta.facets.cities.map(facet => facet.value).sort(), [...cities].sort());
   for (const result of [pageThree, tomorrowView, overdueView]) {
-    assert.deepEqual(result.meta.facets, pageOne.meta.facets, 'facets must be authorized-scope values, not current-page values');
+    const { recordedTasks, ...scopeFacets } = result.meta.facets;
+    const { recordedTasks: allRecordedTasks, ...allScopeFacets } = pageOne.meta.facets;
+    assert.deepEqual(scopeFacets, allScopeFacets, 'existing facets must remain authorized-scope values, not current-page values');
+    assert.equal(recordedTasks.total, result.meta.total, 'recorded task facets follow contextual date scope before pagination');
+    assert.equal(allRecordedTasks.total, pageOne.meta.total);
+    if (result === pageThree) assert.deepEqual(recordedTasks, allRecordedTasks, 'recorded task counts are independent of page');
   }
   for (const key of ['agents', 'cities', 'clientTypes', 'priorities', 'leadStatuses', 'statuses', 'taskGroups']) {
     assert.ok(Array.isArray(pageOne.meta.facets[key]), `missing ${key} facet`);

@@ -6,6 +6,7 @@ const vm = require('node:vm');
 const { createRelationalApi } = require('../../../backend/db/relational-api');
 const { leadOriginRecord } = require('../../../backend/lead-origin');
 const statusTags = require('../../../frontend/shared/crm-status-tags');
+const { projectNewLead } = require('../../../backend/lead-new-lifecycle');
 const { leadCityDisplay } = require('../../../backend/lead-city-filter');
 
 function actualProjection() {
@@ -15,7 +16,7 @@ function actualProjection() {
   assert.ok(start >= 0 && end > start);
   const context = vm.createContext({
     statusTags, leadOriginRecord, leadCityDisplay, NEON_SQL: true, customers: [], teams: [],
-    memoryNeedsAction: () => false, memoryContactView: () => ({})
+    NEON_REPOSITORY: true, memoryNewProjection: projectNewLead, memoryNeedsAction: () => false, memoryContactView: () => ({})
   });
   vm.runInContext(server.slice(start, end), context);
   return { leadView: context.leadView, memoryLeadOrigin: context.memoryLeadOrigin };

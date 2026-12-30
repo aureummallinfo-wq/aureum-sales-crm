@@ -115,7 +115,13 @@ const REQUIRED_OBJECTS = [
   ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_leave_day_charge()'],
   ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_payroll_adjustment_request()'],
   ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_overtime_payroll_allocation()'],
-  ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_overtime_paid_state()']
+  ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_overtime_paid_state()'],
+  ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_lead_activities_lead_history'],
+  ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_lead_notes_lead_history'],
+  ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_customer_activities_customer_history'],
+  ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_customer_notes_customer_history'],
+  ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_followups_workspace_lead_history'],
+  ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_followups_workspace_customer_history']
 ];
 const REQUIRED_INVARIANTS = [
   {
@@ -268,6 +274,37 @@ const REQUIRED_INVARIANTS = [
           AND contype = 'u'
       )
     ) AS present`
+  },
+  {
+    source: '061_new_lead_evidence_indexes.sql',
+    label: 'lifetime NEW evidence lookup indexes are valid and match the reviewed columns',
+    table: 'crm.leads',
+    query: `SELECT NOT EXISTS (
+  SELECT 1
+  FROM (VALUES
+    ('idx_crm_lead_activities_lead_history', 'lead_activities', 'lead_id', NULL::text),
+    ('idx_crm_lead_notes_lead_history', 'lead_notes', 'lead_id', NULL::text),
+    ('idx_crm_customer_activities_customer_history', 'customer_activities', 'customer_id', NULL::text),
+    ('idx_crm_customer_notes_customer_history', 'customer_notes', 'customer_id', NULL::text),
+    ('idx_crm_followups_workspace_lead_history', 'follow_ups', 'workspace_id', 'lead_id'),
+    ('idx_crm_followups_workspace_customer_history', 'follow_ups', 'workspace_id', 'customer_id')
+  ) expected(index_name, table_name, first_key, second_key)
+  WHERE NOT EXISTS (
+    SELECT 1 FROM pg_index i
+    JOIN pg_class idx ON idx.oid = i.indexrelid
+    JOIN pg_namespace ns ON ns.oid = idx.relnamespace
+    JOIN pg_class tbl ON tbl.oid = i.indrelid
+    JOIN pg_namespace table_ns ON table_ns.oid = tbl.relnamespace
+    JOIN pg_am access_method ON access_method.oid = idx.relam
+    WHERE ns.nspname = 'crm' AND table_ns.nspname = 'crm'
+      AND idx.relname = expected.index_name AND tbl.relname = expected.table_name
+      AND access_method.amname = 'btree' AND i.indisvalid AND i.indisready
+      AND NOT i.indisunique AND i.indpred IS NULL AND i.indexprs IS NULL
+      AND i.indnatts = CASE WHEN expected.second_key IS NULL THEN 1 ELSE 2 END
+      AND pg_get_indexdef(i.indexrelid, 1, true) = expected.first_key
+      AND (expected.second_key IS NULL OR pg_get_indexdef(i.indexrelid, 2, true) = expected.second_key)
+  )
+) AS present`
   }
 ];
 const COUNTED_TABLES = ['leads', 'customers', 'lead_notes', 'customer_notes', 'lead_activities', 'customer_activities', 'follow_ups'];

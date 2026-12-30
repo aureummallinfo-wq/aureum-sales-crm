@@ -180,9 +180,9 @@ test('relational API uses repeated filters before scoped counts and pagination',
   const api = createRelationalApi({ repository, workspaceId: ws.id, json: (res, status, body) => { res.status = status; res.body = body; return true; }, leadView: row => row });
   async function send(route, user = actor) { const res = {}; await api.handle({ method: 'GET' }, res, new URL(route, 'http://crm.test'), user); return res; }
   const get = async route => { const res = await send(route); assert.equal(res.status, 200, JSON.stringify(res.body)); return res.body; };
-  await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id, newCount: 12 });
+  await verifyFilters(get, '/api/leads/my', { all: [answered.id, meeting.id, cold.id, ...moreAnswered], hot: [answered.id, meeting.id, ...moreAnswered], answered: [answered.id, ...moreAnswered], meetings: [meeting.id, cold.id], islamabad: answered.id, newCount: 0 });
   const scopedFacet = await get(`/api/leads/my?${filters}&page=1&pageSize=10`);
-  assert.deepEqual(scopedFacet.meta.filters.statuses, ['New'], 'another agent status is not exposed');
+  assert.deepEqual(scopedFacet.meta.filters.statuses, ['Contacted'], 'recorded tasks project Contacted; another agent status is not exposed');
   const emptyOwner = await makeUser('no-leads');
   assert.ok(emptyOwner.id);
   const noLeads = await send('/api/leads/my?page=1&pageSize=10', { ...actor, id: 'no-leads' });
@@ -199,11 +199,11 @@ test('relational API uses repeated filters before scoped counts and pagination',
   await sql.query('UPDATE crm.leads SET status_id=$2 WHERE id=$1', [cold.dbId, legacyStatus.id]);
   await sql.query("UPDATE crm.leads SET metadata=$2::jsonb WHERE id=$1", [cold.dbId, JSON.stringify({ tags: ['Active', 'New', 'closed_lost', 'Follow-up Needed'] })]);
   const legacy = await get(`/api/leads/my?${filters}&statusTag=New&page=1&pageSize=10`);
-  assert.equal(legacy.meta.total, 1);
+  assert.equal(legacy.meta.total, 0, 'historic New/Active is not New on a terminal or worked lead');
   assert.equal(legacy.meta.newCount, 0);
   assert.ok(legacy.meta.filters.statuses.includes('Not Interested'), 'legacy status is shown canonically');
   assert.ok(!legacy.meta.filters.statuses.includes('Closed Lost'));
-  assert.equal(legacy.meta.statusTagCounts.New, 1, 'duplicate and legacy aliases count once per lead');
+  assert.equal(legacy.meta.statusTagCounts.New, 0, 'legacy labels cannot override recorded work or terminal status');
   assert.equal(legacy.meta.statusTagCounts['Not Interested'], 1);
   assert.equal(legacy.meta.statusTagCounts['Follow-up'], 1);
   const legacyFilter = await get(`/api/leads/my?${filters}&statusTag=Follow-up&page=1&pageSize=10`);

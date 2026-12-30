@@ -19,7 +19,7 @@ test('only assigned leads with a valid tag create customer profiles', async t =>
   const profile = (await request(`/api/customers/${lead.customer_id}`)).body;
   assert.equal(profile.data.lead_id, lead.id);
   assert.equal(profile.data.city, 'Lahore');
-  assert.deepEqual(profile.data.tags, ['Contacted']);
+  assert.deepEqual(profile.data.tags, ['New', 'Contacted'], 'a manual Contacted tag without recorded work does not clear system New');
   const duplicate = await request('/api/leads', 'POST', { full_name: 'New relationship', phone: '+923001234567', email: 'new@example.test', interested_in: 'Commercial' });
   assert.equal(duplicate.response.status, 409);
   assert.equal(duplicate.body.code, 'DUPLICATE_CONTACT');
@@ -341,7 +341,8 @@ test('PostgreSQL creates the linked customer and pending reminder atomically', a
 
   const closedTagged = await repository.createLead({ workspaceId: workspace.id, actor: manager, lead: { full_name: 'Reactivated tagged lead', phone: '+923001234604', interested_in: 'Commercial', status: 'Not Interested', tags: ['Contacted'], lead_source: 'Manual Entry', assigned_agent_id: 'agent', assigned_team_id: 'team' } });
   assert.equal(closedTagged.customer_id, null);
-  const reactivated = await repository.changeLeadStatus(workspace.id, closedTagged.id, manager, 'New');
+  await assert.rejects(repository.changeLeadStatus(workspace.id, closedTagged.id, manager, 'New'), /system-managed/);
+  const reactivated = await repository.changeLeadStatus(workspace.id, closedTagged.id, manager, 'Contacted');
   assert.ok(reactivated.customer_id);
   await newLead('invalid');
   await assert.rejects(repository.createCustomerFromLead(workspace.id, 'invalid', actor, { ...schedule, next_due_date: '2099-02-30' }), /valid follow-up date/);

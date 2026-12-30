@@ -48,7 +48,7 @@ test('Follow-ups requests use workflow status and lead temperature, and ignore r
   const app = browser(async url => { urls.push(url); return response('reminder'); });
   app.state.authUser = user('agent');
   Object.assign(app.state.followupModule, {
-    leadStatus: 'Contacted', clientType: 'international', status: 'Pending', priority: 'High', temperature: 'very_hot', city: 'Lahore', date: 'today', recentTaskType: 'Call', nextTaskType: 'Follow-up', taskType: 'Call', taskGroup: 'Call', type: 'Call', overdueType: 'Call', workflowStatus: 'meet_client', search: 'Sample'
+    leadStatus: 'Contacted', clientType: 'international', status: 'Pending', priority: 'High', temperature: 'very_hot', city: 'Lahore', date: 'today', recentTaskType: 'Call', nextTaskType: 'Follow-up', taskType: 'Call', taskGroup: 'Call', type: 'Call', overdueType: 'Call', workflowStatus: 'meet_client', recordedTaskType: 'Call', recordedTaskSubtype: 'Not answered', recordedTaskOutcome: 'Busy', search: 'Sample'
   });
   await app.loadFollowups();
   assert.equal(urls.length, 1);
@@ -67,9 +67,18 @@ test('Follow-ups requests use workflow status and lead temperature, and ignore r
   assert.equal(params.has('type'), false);
   assert.equal(params.has('overdueTask'), false);
   assert.equal(params.get('workflowStatus'), 'meet_client');
+  assert.equal(params.get('recordedTaskType'), 'Call');
+  assert.equal(params.get('recordedTaskSubtype'), 'Not answered');
+  assert.equal(params.get('recordedTaskOutcome'), 'Busy');
   assert.equal(params.get('q'), 'Sample');
   assert.equal(app.state.followups.appliedTemperature, 'very_hot');
   assert.equal(app.state.followups.appliedWorkflowStatus, 'meet_client');
+  assert.equal(app.state.followups.appliedRecordedTaskType, 'Call');
+  assert.equal(app.state.followups.appliedRecordedTaskSubtype, 'Not answered');
+  assert.equal(app.state.followups.appliedRecordedTaskOutcome, 'Busy');
+  app.state.followupModule.recordedTaskType = '';
+  app.state.followupModule.recordedTaskSubtype = '';
+  app.state.followupModule.recordedTaskOutcome = '';
   app.state.followupModule.temperature = '';
   app.state.followupModule.workflowStatus = '';
   await app.loadFollowups();
@@ -77,6 +86,10 @@ test('Follow-ups requests use workflow status and lead temperature, and ignore r
   assert.equal(new URL(urls[1], 'https://crm.example.test').searchParams.has('workflowStatus'), false);
   assert.equal(app.state.followups.appliedTemperature, '');
   assert.equal(app.state.followups.appliedWorkflowStatus, '');
+  for (const field of ['recordedTaskType', 'recordedTaskSubtype', 'recordedTaskOutcome']) {
+    assert.equal(new URL(urls[1], 'https://crm.example.test').searchParams.has(field), false);
+    assert.equal(app.state.followups['applied' + field[0].toUpperCase() + field.slice(1)], '');
+  }
 });
 
 test('late workflow Status responses cannot overwrite the selected newer status results', async () => {
@@ -142,4 +155,29 @@ test('workspace, team and logout changes invalidate the same account scope', () 
   app.state.followups.items = [{ id: 'team-b-only' }];
   app.state.authUser = null;
   assert.equal(app.state.followups.items.length, 0);
+});
+
+test('late recorded task responses cannot overwrite rows or option counts for a newer parent/subtype/outcome selection', async () => {
+  const pending = [];
+  const app = browser(() => new Promise(resolve => pending.push(resolve)));
+  app.state.authUser = user('adan');
+  Object.assign(app.state.followupModule, { recordedTaskType: 'Call', recordedTaskSubtype: 'Answered', recordedTaskOutcome: 'Connected' });
+  const oldResult = app.loadFollowups();
+  Object.assign(app.state.followupModule, { recordedTaskType: 'Meeting', recordedTaskSubtype: 'Company', recordedTaskOutcome: 'Done' });
+  const newResult = app.loadFollowups();
+  const current = { total: 3, types: { Call: 2, Meeting: 1 }, subtypes: { Company: 1 }, outcomes: { Done: 1 } };
+  const stale = { total: 999, types: { Call: 999 }, subtypes: { Answered: 999 }, outcomes: { Connected: 999 } };
+  const result = (id, recordedTasks) => ({ ok: true, status: 200, json: async () => ({ data: [{ id }], meta: { facets: { recordedTasks } } }) });
+  pending[1](result('current-company-meeting',current));
+  await newResult;
+  pending[0](result('stale-connected-call',stale));
+  await oldResult;
+  assert.equal(app.state.followups.appliedRecordedTaskType,'Meeting');
+  assert.equal(app.state.followups.appliedRecordedTaskSubtype,'Company');
+  assert.equal(app.state.followups.appliedRecordedTaskOutcome,'Done');
+  assert.equal(app.state.followups.items[0].id,'current-company-meeting');
+  assert.deepEqual(app.state.followups.meta.facets.recordedTasks,current);
+  app.state.authUser = user('saqib');
+  assert.equal(app.state.followups.items.length,0);
+  assert.ok(!app.state.followups.meta?.facets?.recordedTasks,'prior profile counts are cleared');
 });

@@ -1,5 +1,6 @@
 const dates = require('../frontend/features/follow-ups/utils/followup-overdue-utils');
 const statusTags = require('../frontend/shared/crm-status-tags');
+const { stripNewTags } = require('./lead-new-lifecycle');
 const { taskContext, canonicalTemperature } = require('./followup-task-contract');
 
 function validateFollowUpSchedule(dueDate, dueTime, now = new Date()) {
@@ -17,7 +18,7 @@ function notePlan(input = {}, now = new Date()) {
   const temperature = canonicalTemperature(rawTemperature);
   if (rawTemperature && !temperature) throw new Error('Choose Very Cold, Cold, Moderate, Hot, or Very Hot.');
   const rawTags = input.followup_tags ?? input.followup_tag;
-  const tags = [...new Set((Array.isArray(rawTags) ? rawTags : rawTags == null || rawTags === '' ? [] : [rawTags]))];
+  const tags = [...new Set(stripNewTags(Array.isArray(rawTags) ? rawTags : rawTags == null || rawTags === '' ? [] : [rawTags]))];
   if (tags.some(tag => !statusTags.isValidTag(tag))) throw new Error('Choose valid CRM status tags.');
   const task = taskContext(input);
   const details = { contacted, ...task, ...(temperature ? { temperature } : {}), ...(tags.length ? { tag: tags[0], tags } : {}) };

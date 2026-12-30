@@ -39,11 +39,22 @@ test('Invalid suppresses memory reminders without cancelling them on read', asyn
   }
   assert.equal((await dashboard()).data.followUpsDue, dueBefore - 1);
   await request(`/api/leads/${lead.id}/follow-ups`, 'GET', undefined, otherCookie, 403);
-  await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'New' });
+  const rejectedInvalid = await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'New' }, cookie, 422);
+  assert.match(rejectedInvalid.error, /system-managed/i);
+  assert.equal((await request(`/api/leads/${lead.id}`)).data.status, 'Invalid');
+  assert.equal((await request(`/api/customers/${customer.id}`)).data.customer_status, 'Invalid');
+  assert.equal((await request(active)).data.length, 0);
+  assert.equal((await request(`/api/leads/${lead.id}/follow-ups`)).data.find(item => item.id === reminder.id).lifecycle_status, 'Pending');
+  await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'Contacted' });
   assert.deepEqual((await request(active)).data.map(item => item.id), [reminder.id], 'Invalid itself must not destroy an existing reminder');
   // Genuine closure remains irreversible for the old reminder.
   await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'Not Interested', closure_reason: 'Fixture closure' });
-  await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'New' });
+  const rejectedClosure = await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'New' }, cookie, 422);
+  assert.match(rejectedClosure.error, /system-managed/i);
+  assert.equal((await request(`/api/leads/${lead.id}`)).data.status, 'Not Interested');
+  assert.equal((await request(`/api/customers/${customer.id}`)).data.closure_reason, 'Fixture closure');
+  assert.equal((await request(`/api/leads/${lead.id}/follow-ups`)).data.find(item => item.id === reminder.id).lifecycle_status, 'Cancelled');
+  await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'Contacted' });
   assert.equal((await request(active)).data.length, 0);
   const closedHistory = (await request(`/api/leads/${lead.id}/follow-ups`)).data.find(item => item.id === reminder.id);
   assert.equal(closedHistory.lifecycle_status, 'Cancelled');
@@ -64,6 +75,7 @@ test('relational paginated and unpaged reminder scope suppresses Invalid status/
   const actor = { id: 'agent', role: 'sales_agent', team_id: 'team', workspace_id: ws.id };
   const [newStatus] = await sql.query("INSERT INTO crm.lead_statuses(workspace_id,name,slug) VALUES($1,'New','new') RETURNING id", [ws.id]);
   const [invalidStatus] = await sql.query("INSERT INTO crm.lead_statuses(workspace_id,name,slug) VALUES($1,'Invalid','invalid') RETURNING id", [ws.id]);
+  const [contactedStatus] = await sql.query("INSERT INTO crm.lead_statuses(workspace_id,name,slug) VALUES($1,'Contacted','contacted') RETURNING id", [ws.id]);
   for (const [key, leadStatus, customerStatus, leadTags, customerTags, owner] of [
     ['active', newStatus.id, 'New', [], [], agent.id],
     ['lead-invalid', invalidStatus.id, 'New', [], [], agent.id],
@@ -95,6 +107,9 @@ test('relational paginated and unpaged reminder scope suppresses Invalid status/
     assert.equal((await repo.listLeadFollowUpHistory(ws.id, `lead-${key}`, { ...actor, id: 'other' })).length, 0);
   }
   assert.deepEqual(await sql.query('SELECT legacy_id, status, cancelled_by_closure, updated_at FROM crm.follow_ups ORDER BY legacy_id'), before);
-  await sql.query("UPDATE crm.leads SET status_id=$1 WHERE legacy_id='lead-lead-invalid'", [newStatus.id]);
+  await assert.rejects(repo.changeLeadStatus(ws.id, 'lead-lead-invalid', actor, 'New'), /system-managed/i);
+  assert.equal((await repo.getLead(ws.id, 'lead-lead-invalid')).status, 'Invalid');
+  assert.deepEqual(await sql.query('SELECT legacy_id, status, cancelled_by_closure, updated_at FROM crm.follow_ups ORDER BY legacy_id'), before);
+  await sql.query("UPDATE crm.leads SET status_id=$1 WHERE legacy_id='lead-lead-invalid'", [contactedStatus.id]);
   assert.deepEqual(new Set((await request('/api/follow-ups/my')).data.map(row => row.id)), new Set(['reminder-active', 'reminder-lead-invalid']));
 });

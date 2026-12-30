@@ -26,11 +26,12 @@ test('multiple status tags synchronize the follow-up, lead and customer and reje
   const selected = ['Qualified', 'Follow-up', 'Visit Scheduled'];
   const saved = await request(`/api/customers/${customer.id}/notes`, 'POST', { note: 'Customer confirmed a site visit.', customer_contacted: true, next_followup_days: 'custom', next_due_date: '2099-10-24', next_due_time: '14:30', followup_tags: selected });
   assert.equal(saved.response.status, 201);
-  assert.deepEqual((await request(`/api/leads/${lead.id}`)).body.data.tags, selected);
-  assert.deepEqual((await request(`/api/customers/${customer.id}`)).body.data.tags, selected);
+  const workedTags = [...selected, 'Contacted'];
+  assert.deepEqual((await request(`/api/leads/${lead.id}`)).body.data.tags, workedTags);
+  assert.deepEqual((await request(`/api/customers/${customer.id}`)).body.data.tags, workedTags);
   const reminder = (await request('/api/follow-ups/my')).body.data.find(item => item.customer_id === customer.id);
-  assert.deepEqual(reminder.followup_tags, selected);
-  assert.equal(reminder.lead_status, 'New');
+  assert.deepEqual(reminder.followup_tags, workedTags);
+  assert.equal(reminder.lead_status, 'Contacted');
   await request(`/api/customers/${customer.id}/status`, 'PATCH', { status: 'Qualified' });
   assert.equal((await request(`/api/leads/${lead.id}`)).body.data.status, 'Qualified');
   await request(`/api/leads/${lead.id}/status`, 'PATCH', { status: 'Not Interested' });
