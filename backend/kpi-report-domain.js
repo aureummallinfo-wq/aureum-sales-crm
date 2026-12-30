@@ -2,6 +2,7 @@
 'use strict';
 const {parseExactPkr}=require('./verified-sales-ledger-domain');
 const {calculateTargetAchievement}=require('./verified-sales-target-domain');
+const {projectAssignmentEpochs,buildAssignmentResponseFacts,summarizeAssignmentResponses}=require('./lead-response-accountability');
 
 // KPI-only read model. Inputs are already workspace/authorization scoped by the repository.
 // No reads, mutations, fabricated historical values, or sample records are performed here.
@@ -577,7 +578,27 @@ function buildKpiReport(facts={},filters={}) {
   else values.targetAchieved=na('Both complete verified sales metrics and positive targets are required');
   return values;
  }
- const rows=selected.map(a=>({agentId:a.id,name:a.name,teamId:a.teamId,metrics:metricsFor(byAgent.get(a.id).records,byAgent.get(a.id).flags,a.id)}));
+ // Additive, count-only response accountability. Do not silently repurpose
+ // the approved legacy art metric or include other owners' actions.
+ const responseLeads=leads.filter(l=>perLead.has(id(l.id)));
+ const sourceAvailability=facts.aggregateOnly===true?false:av.responseAccountability??false;
+ // Today's visibility is not the entire historical workforce; absent legacy histories cannot be attributed retrospectively.
+ const responseAvailability=!current&&sourceAvailability===true?'partial':sourceAvailability;
+ const responseFacts=responseAvailability===false||responseAvailability==='unavailable'?[]:
+  buildAssignmentResponseFacts({
+   assignments:projectAssignmentEpochs(responseLeads,{asOf:range.cutoffUtcExclusive,current}),
+   events:responseLeads.flatMap(l=>Array.isArray(l.responseEvents)?l.responseEvents:[]),
+   asOf:range.cutoffUtcExclusive,from:range.startUtc,allowedAgentIds:[...selectedSet],
+   workEvidenceComplete:sourceAvailability===true,requireVerifiedEvents:true
+  });
+ const responseByAgent=new Map();
+ for(const row of responseFacts){
+  if(!responseByAgent.has(row.agentId))responseByAgent.set(row.agentId,[]);
+  responseByAgent.get(row.agentId).push(row);
+ }
+ const responseAccountability=summarizeAssignmentResponses(responseFacts,{availability:responseAvailability});
+ const rows=selected.map(a=>({agentId:a.id,name:a.name,teamId:a.teamId,metrics:metricsFor(byAgent.get(a.id).records,byAgent.get(a.id).flags,a.id),
+   responseAccountability:summarizeAssignmentResponses(responseByAgent.get(a.id)||[],{availability:a.id===UNASSIGNED?false:responseAvailability})}));
  const totalFlags=new Map();
  for(const row of byAgent.values())for(const [key,value] of row.flags){
   if(!totalFlags.has(key)||value.status==='unavailable')totalFlags.set(key,value);
@@ -619,7 +640,11 @@ function buildKpiReport(facts={},filters={}) {
  }
  evidence.all=evidenceFor(allRecords,totals);
  for(const row of rows)evidence[row.agentId]=evidenceFor(byAgent.get(row.agentId).records,row.metrics);
- return {schemaVersion:'kpi-v1',range,agents,rows,totals,charts:{coverage,trend},diagnostics,evidence};
+ // Private snapshot evidence, sourced from the very same assignment facts as
+ // the count-only SLA breakdown above. Never expose it on the summary route,
+ // and never reconstruct historic epochs from mutable current lead fields.
+ const responseEvidence=Object.freeze(responseFacts.map(row=>Object.freeze({...row})));
+ return {schemaVersion:'kpi-v1',range,agents,rows,totals,charts:{coverage,trend},diagnostics,evidence,responseAccountability,responseEvidence};
 }
 function getKpiEvidence(report,agentId,metricKey){
  if(!Object.hasOwn(KPI_METRICS,metricKey)||typeof agentId!=='string')return [];

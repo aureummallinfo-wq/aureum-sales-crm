@@ -202,16 +202,19 @@
 .app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(6) { width: 8%; }
 .app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(7) { width: 11%; }
 .app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(8) { width: 9%; }
-.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(9) { width: 17%; }
-.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(10) { width: 7%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(9) { width: 15%; }
+.app-shell .lead-data-table:has(th:nth-child(10)) th:nth-child(10) { width: 9%; }
 
-.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(1) { width: 18%; }
-.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(2) { width: 16%; }
-.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(3) { width: 15%; }
-.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(4) { width: 13%; }
-.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(5) { width: 11%; }
-.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(6) { width: 20%; }
-.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(7) { width: 7%; }
+/* My Leads omits the selection column, not any of the nine data columns. */
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(1) { width: 15%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(2) { width: 14%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(3) { width: 12%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(4) { width: 9%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(5) { width: 9%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(6) { width: 11%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(7) { width: 11%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(8) { width: 10%; }
+.app-shell .lead-data-table:not(:has(th:nth-child(10))) th:nth-child(9) { width: 9%; }
 
 .app-shell .lead-data-table td.lead-status-cell,
 .app-shell .lead-data-table td.lead-actions-cell,
@@ -219,6 +222,123 @@
   width: auto;
   min-width: 0;
   max-width: 100%;
+}
+
+/* Desktop and laptop registries keep every field accessible in their own
+   scroll region. Pin Actions at the right edge instead of squeezing them
+   out of the table or requiring browser zoom changes. */
+.app-shell .lead-table-wrap {
+  overflow: auto;
+  overscroll-behavior-inline: contain;
+  isolation: isolate;
+}
+.app-shell .lead-table-wrap:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+}
+.app-shell .lead-table-wrap .lead-data-table {
+  width: 100%;
+  min-width: 1180px;
+  table-layout: fixed;
+}
+.app-shell .lead-data-table thead th:last-child,
+.app-shell .lead-data-table tbody td.lead-actions-cell {
+  position: sticky;
+  right: 0;
+  z-index: 3;
+  background: var(--paper);
+  box-shadow: -4px 0 8px rgba(16, 24, 32, .12);
+}
+.app-shell .lead-data-table thead th:last-child {
+  z-index: 4;
+  background: var(--cream-deep);
+  white-space: nowrap;
+}
+.app-shell .lead-data-table .lead-actions-cell .lead-action-menu {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.app-shell .lead-data-table .lead-action-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.app-shell .lead-data-table .lead-action-trigger:hover {
+  transform: none;
+  border-color: var(--gold);
+}
+.app-shell .lead-data-table .lead-action-trigger:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.app-shell .lead-data-table .lead-action-chevron {
+  flex: 0 0 11px;
+  width: 11px;
+  height: 11px;
+}
+.app-shell .lead-data-table .lead-action-menu[open] > .lead-action-trigger .lead-action-chevron {
+  transform: rotate(180deg);
+}
+
+/* Native disclosure fallback remains in layout rather than becoming clipped
+   by the scroll region. Popover-enabled browsers lift the menu to the
+   viewport top layer and JS measures the available space before positioning. */
+.app-shell .lead-data-table .lead-action-options {
+  position: relative;
+  inset: auto;
+  display: grid;
+  gap: 2px;
+  width: min(14rem, 100%);
+  min-width: 0;
+  max-width: 100%;
+  margin: 6px 0 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background: var(--paper);
+}
+.app-shell .lead-data-table .lead-action-menu:not([open]) > .lead-action-options:not([popover]),
+.app-shell .lead-data-table .lead-action-options[popover]:not(:popover-open) {
+  display: none;
+}
+.app-shell .lead-data-table .lead-action-options[popover]:popover-open {
+  position: fixed;
+  inset: auto;
+  top: var(--lead-actions-y, 8px);
+  left: var(--lead-actions-x, 8px);
+  width: min(14rem, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: var(--lead-actions-max-height, calc(100dvh - 16px));
+  margin: 0;
+  display: grid;
+}
+.app-shell .lead-data-table .lead-action-options button {
+  width: 100%;
+  min-height: 34px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.app-shell .lead-data-table .lead-action-options button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .app-shell .lead-data-table .lead-action-trigger,
+  .app-shell .lead-data-table .lead-action-options button {
+    min-height: 40px;
+  }
 }
 
 .app-shell .followup-approved-table th:nth-child(1) { width: 13%; }
@@ -488,7 +608,7 @@
 }
 
 @container (max-width: 1080px) {
-  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) {
+  .app-shell :is(.customer-data-table, .followup-approved-table) {
     display: block;
     table-layout: auto;
   }
@@ -497,7 +617,7 @@
     table-layout: auto;
   }
 
-  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) thead {
+  .app-shell :is(.customer-data-table, .followup-approved-table) thead {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -508,13 +628,13 @@
     white-space: nowrap;
   }
 
-  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody {
+  .app-shell :is(.customer-data-table, .followup-approved-table) tbody {
     display: grid;
     gap: 12px;
     padding: 12px;
   }
 
-  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody tr {
+  .app-shell :is(.customer-data-table, .followup-approved-table) tbody tr {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0;
@@ -525,7 +645,7 @@
     box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
   }
 
-  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody td {
+  .app-shell :is(.customer-data-table, .followup-approved-table) tbody td {
     position: static;
     display: block;
     width: auto;
@@ -537,7 +657,7 @@
     white-space: normal;
   }
 
-  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody td::before {
+  .app-shell :is(.customer-data-table, .followup-approved-table) tbody td::before {
     display: block;
     margin-bottom: 5px;
     color: var(--muted);
@@ -549,11 +669,87 @@
     text-transform: uppercase;
   }
 
-  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody td[colspan] {
+  .app-shell :is(.customer-data-table, .followup-approved-table) tbody td[colspan] {
     grid-column: 1 / -1;
   }
 
-  .app-shell :is(.customer-data-table, .lead-data-table, .followup-approved-table) tbody td[colspan]::before {
+  .app-shell :is(.customer-data-table, .followup-approved-table) tbody td[colspan]::before {
+    display: none;
+  }
+}
+
+@container (max-width: 760px) {
+  .app-shell .lead-table-wrap .lead-data-table {
+    min-width: 0;
+    display: block;
+    table-layout: auto;
+  }
+
+  .app-shell .lead-data-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .app-shell .lead-data-table tbody {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+  }
+
+  .app-shell .lead-data-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0;
+    overflow: visible;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--paper);
+    box-shadow: 0 5px 16px rgba(16, 24, 32, .06);
+  }
+
+  .app-shell .lead-data-table tbody td {
+    position: static;
+    display: block;
+    width: auto;
+    min-width: 0;
+    max-width: none;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    box-shadow: none;
+    white-space: normal;
+  }
+
+  .app-shell .lead-data-table tbody td::before {
+    display: block;
+    margin-bottom: 5px;
+    color: var(--muted);
+    content: attr(data-label);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: .07em;
+    line-height: 1.25;
+    text-transform: uppercase;
+  }
+
+  .app-shell .lead-data-table tbody td.lead-actions-cell {
+    position: static;
+    right: auto;
+    z-index: auto;
+    box-shadow: none;
+    grid-column: 1 / -1;
+  }
+
+  .app-shell .lead-data-table tbody td[colspan] {
+    grid-column: 1 / -1;
+  }
+
+  .app-shell .lead-data-table tbody td[colspan]::before {
     display: none;
   }
 }

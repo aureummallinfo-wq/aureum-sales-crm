@@ -5,7 +5,10 @@ const { KPI_GROUPS, KPI_METRICS, buildKpiReport, parseKpiRange, getKpiEvidence }
 const { parseExactPkr } = require('./verified-sales-ledger-domain');
 const { parseTargetQuantity, parseTargetPkr } = require('./verified-sales-target-domain');
 
-const ROUTES = new Set(['/api/reports/kpi', '/api/reports/kpi/drill-down', '/api/reports/kpi/export']);
+const ASSIGNMENT_EVIDENCE_PATH = '/api/reports/kpi/assignment-responses';
+const ASSIGNMENT_EXPORT_PATH = ASSIGNMENT_EVIDENCE_PATH + '/export';
+const ASSIGNMENT_STATES = new Set(['all','timely','worked_late','overdue_untouched','pending','transferred_before_deadline','unknown']);
+const ROUTES = new Set(['/api/reports/kpi', '/api/reports/kpi/drill-down', '/api/reports/kpi/export', ASSIGNMENT_EVIDENCE_PATH, ASSIGNMENT_EXPORT_PATH]);
 const ROLES = new Set(['super_admin', 'sales_manager', 'sales_agent', 'project_manager', 'hr']);
 const MAX_AGENT_IDS = 100;
 const MAX_PAGE = 50;
@@ -24,7 +27,7 @@ const FINANCIAL_KEYS = new Set([...ACTUAL_KEYS, ...TARGET_KEYS, ...ACHIEVEMENT_K
 const FINGERPRINT = /^[a-f0-9]{64}$/i;
 const DECIMAL = /^(?:0|[1-9]\d{0,79})(?:\.\d{1,2})?$/;
 const INTEGER_STRING = /^(?:0|[1-9]\d{0,79})$/;
-const AVAILABILITY_KEYS = ['historicalLeadState','historicalPending','currentLeadState','currentPending','events','workEvents','plans','transitions'];
+const AVAILABILITY_KEYS = ['historicalLeadState','historicalPending','currentLeadState','currentPending','events','workEvents','plans','transitions','responseAccountability'];
 
 
 class KpiRequestError extends Error {
@@ -92,6 +95,84 @@ function canonicalInstant(value) {
   if (typeof value !== 'string') return false;
   const time = Date.parse(value);
   return Number.isFinite(time) && new Date(time).toISOString() === value;
+}
+function assignmentEvidenceId(value) {
+  // Opaque public audit identifier only. Legacy identifiers can include
+  // punctuation; keep them quoted in JSON/CSV but never accept arbitrary
+  // text, control characters or unbounded metadata.
+  return typeof value==='string' && value.length>0 && value.length<=160 && !/[\x00-\x1f\x7f]/.test(value) ? value : null;
+}
+function assignmentEvidenceRecord(record, agentName) {
+  const unknown = record.state === 'unknown';
+  const date = value => !unknown && canonicalInstant(value) ? value : null;
+  const assignedAt = date(record.startedAt), observedResponseAt = date(record.firstResponseAt);
+  const elapsedMs = !unknown && Number.isSafeInteger(record.elapsedMs) && record.elapsedMs >= 0 &&
+    assignedAt && observedResponseAt && Date.parse(observedResponseAt)-Date.parse(assignedAt)===record.elapsedMs
+    ? record.elapsedMs : null;
+  const unknownReasons = new Set(['Assignment start, owner, or history is not verified','Qualifying response history is incomplete']);
+  return {
+    leadId:assignmentEvidenceId(record.leadId), assignmentId:assignmentEvidenceId(record.assignmentId),
+    agentId:assignmentEvidenceId(record.agentId), agentName:typeof agentName==='string' ? agentName.slice(0,160) : null,
+    state:record.state, activeAtCutoff:unknown ? null : record.current === true,
+    // An unverified history row may contain a raw timestamp; it is not an
+    // authoritative assignment start/end and must not become one in export.
+    assignedAt, endedAt:date(record.endedAt), deadlineAt:date(record.deadlineAt),
+    observedResponseAt, elapsedMs,
+    reason:unknown ? unknownReasons.has(record.reason) ? record.reason : 'Assignment or response evidence is incomplete' : null
+  };
+}
+// The report domain needs full response facts to calculate counts. The API
+// snapshot does not: keep only the public drilldown projection, without raw
+// response-event IDs, unverified dates, repeated object keys or unused nulls.
+// Compact storage is private; the existing 8 MiB cap still measures the
+// actual serialized snapshot, and endpoint JSON/CSV stay unchanged.
+const ASSIGNMENT_UNKNOWN_REASONS=Object.freeze([
+  'Assignment start, owner, or history is not verified',
+  'Qualifying response history is incomplete',
+  'Assignment or response evidence is incomplete'
+]);
+function packAssignmentEvidence(records) {
+  return (records||[]).map(record=>{
+    const safe=assignmentEvidenceRecord(record,null);
+    const ids=[safe.leadId,safe.assignmentId,safe.agentId,safe.state];
+    if(safe.state==='unknown')return [...ids,ASSIGNMENT_UNKNOWN_REASONS.indexOf(safe.reason)];
+    return [...ids,safe.activeAtCutoff,safe.assignedAt,safe.endedAt,safe.deadlineAt,safe.observedResponseAt,safe.elapsedMs];
+  });
+}
+function unpackAssignmentEvidence(row,agentName) {
+  const [leadId,assignmentId,agentId,state,activeOrReason,assignedAt,endedAt,deadlineAt,observedResponseAt,elapsedMs]=row;
+  const unknown=state==='unknown';
+  return {leadId,assignmentId,agentId,agentName:typeof agentName==='string'?agentName.slice(0,160):null,state,
+    activeAtCutoff:unknown?null:activeOrReason,assignedAt:unknown?null:assignedAt,endedAt:unknown?null:endedAt,
+    deadlineAt:unknown?null:deadlineAt,observedResponseAt:unknown?null:observedResponseAt,elapsedMs:unknown?null:elapsedMs,
+    reason:unknown?ASSIGNMENT_UNKNOWN_REASONS[activeOrReason]||ASSIGNMENT_UNKNOWN_REASONS[2]:null};
+}
+function assignmentEvidenceSelection(report, agentId, state) {
+  const agents=new Map((report.rows||[]).map(row=>[String(row.agentId),row]));
+  const summary=agentId==='all' ? report.responseAccountability : agents.get(agentId)?.responseAccountability;
+  const available=summary && ['available','partial'].includes(summary.status);
+  const records=available ? (report.responseEvidence||[]).filter(([, ,owner,responseState])=>agents.has(owner) &&
+    (agentId==='all'||owner===agentId) && (state==='all'||responseState===state) &&
+    ASSIGNMENT_STATES.has(responseState) && responseState!=='all').map(row=>unpackAssignmentEvidence(row,agents.get(row[2]).name)) : [];
+  const counts={all:'assignmentCount',timely:'timely',worked_late:'workedLate',overdue_untouched:'overdueUntouched',pending:'pending',transferred_before_deadline:'transferredBeforeDeadline',unknown:'unknown'};
+  if(available && (!Number.isSafeInteger(summary[counts[state]]) || summary[counts[state]]!==records.length)) {
+    fail(503,'KPI_SOURCE_UNAVAILABLE','Assignment response records could not be reconciled with the selected snapshot.');
+  }
+  // Stable ordering across pages of the same frozen snapshot. Unknown times
+  // are sorted last, never filled from lead receipt/updated_at.
+  records.sort((a,b)=>String(a.assignedAt??'9999').localeCompare(String(b.assignedAt??'9999')) ||
+    String(a.leadId??'').localeCompare(String(b.leadId??'')) || String(a.assignmentId??'').localeCompare(String(b.assignmentId??'')) ||
+    String(a.agentId??'').localeCompare(String(b.agentId??'')));
+  return { records, status:summary?.status || 'unavailable', scope:summary?.scope || 'assignment_epochs_in_currently_visible_leads' };
+}
+function assignmentEvidenceCsv(report, selection) {
+  const header=['Period start (PKT)','Period end (PKT)','Cutoff exclusive (UTC)','Source availability','Scope',
+    'Agent ID','Agent','Lead ID','Assignment ID','Response state','Active at cutoff','Verified assigned at (UTC)',
+    'Verified ended at (UTC)','Response deadline (UTC)','Verified response observed (UTC)','Exact response elapsed (seconds)','Unknown reason'];
+  const prefix=[report.range.startDate,report.range.endDate,report.range.cutoffUtcExclusive,selection.status,selection.scope];
+  return [header.map(csvCell).join(','),...selection.records.map(row=>[...prefix,row.agentId,row.agentName,row.leadId,row.assignmentId,
+    row.state,row.activeAtCutoff,row.assignedAt,row.endedAt,row.deadlineAt,row.observedResponseAt,
+    row.elapsedMs==null ? null : row.elapsedMs/1000,row.reason].map(csvCell).join(','))].join('\r\n');
 }
 function canonicalDay(value) {
   return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && canonicalInstant(value + 'T00:00:00.000Z');
@@ -225,6 +306,37 @@ function guardFinancial(report,gates) {
     }
   }
 }
+// The domain deliberately holds the exact same evidence object in both the
+// total and its credited agent's metric list. Keep one object and a positional
+// reference in the private snapshot, but only for identities actually shared
+// within this metric. Unshared/filtered/guarded records stay separate, so a
+// company's availability or financial redaction cannot change an agent row.
+function packSharedMetricEvidence(report) {
+  const byScope=report.evidence;
+  if(!byScope?.all)return;
+  for(const key of METRIC_SET){
+    const total=byScope.all[key]||[];
+    const positions=new Map(total.map((record,index)=>[record,index]));
+    for(const agent of report.rows){
+      if(agent.agentId==='all')continue;
+      const records=byScope[agent.agentId]?.[key];
+      if(!Array.isArray(records))continue;
+      byScope[agent.agentId][key]=records.map(record=>positions.has(record)?positions.get(record):record);
+    }
+  }
+}
+function unpackMetricEvidencePage(report,agentId,metricKey,page) {
+  if(agentId==='all')return page;
+  const total=getKpiEvidence(report,'all',metricKey);
+  return page.map(record=>{
+    if(typeof record!=='number')return record;
+    const resolved=Number.isSafeInteger(record)&&record>=0&&record<total.length?total[record]:null;
+    if(!resolved||typeof resolved!=='object'||Array.isArray(resolved)||String(resolved.agentId)!==agentId) {
+      fail(503,'KPI_SOURCE_UNAVAILABLE','Metric evidence could not be reconciled with the selected snapshot.');
+    }
+    return resolved;
+  });
+}
 function createKpiReportApi({ repository, workspaceId, json, readBodyLimited, now = () => new Date(), enableVerifiedFinancialCandidates = false }) {
   const snapshots = new Map();
   const dateNow = () => new Date(now()).getTime();
@@ -282,6 +394,8 @@ function createKpiReportApi({ repository, workspaceId, json, readBodyLimited, no
     const { scoped, gates, fingerprint } = scopedFacts(facts, aggregateOnly, financialRequested(user));
     const report = buildKpiReport(scoped, { ...filters, startDate: range.startDate, endDate: range.endDate, asOf: range.asOf, ...(selection !== undefined ? {agentIds:selection} : {}) });
     guardFinancial(report,gates);
+    report.responseEvidence=packAssignmentEvidence(report.responseEvidence);
+    packSharedMetricEvidence(report);
     const snapshotId = crypto.randomUUID();
     const bytes = Buffer.byteLength(JSON.stringify(report));
     if (bytes > MAX_SNAPSHOT_BYTES) fail(413, 'KPI_REPORT_TOO_LARGE', 'The report evidence exceeds the safe snapshot limit. Select a smaller group or date range.');
@@ -297,6 +411,7 @@ function createKpiReportApi({ repository, workspaceId, json, readBodyLimited, no
       schemaVersion: report.schemaVersion, range: report.range, snapshotId,
       rows: aggregateOnly ? [] : report.rows,
       totals: report.totals,
+      ...(!aggregateOnly && report.responseAccountability ? { responseAccountability: report.responseAccountability } : {}),
       charts: aggregateOnly ? { ...report.charts, coverage: [] } : report.charts,
       agents, selectedAgentIds,
       canDrilldown: !aggregateOnly, aggregateOnly,
@@ -369,11 +484,41 @@ function createKpiReportApi({ repository, workspaceId, json, readBodyLimited, no
         const records = item?.status === 'unavailable' ? [] : getKpiEvidence(report, input.agentId, input.metric);
         const list = Array.isArray(records) ? records : [];
         // Financial evidence was sanitized before the snapshot was stored.
-        const page = FINANCIAL_KEYS.has(input.metric) ? list.slice(cursor,cursor+pageSize)
-          : list.slice(cursor,cursor+pageSize).map(evidenceRecord);
+        const selectedPage=unpackMetricEvidencePage(report,input.agentId,input.metric,list.slice(cursor,cursor+pageSize));
+        const page = FINANCIAL_KEYS.has(input.metric) ? selectedPage : selectedPage.map(evidenceRecord);
         return json(res, 200, { data: { metric: input.metric, agentId: input.agentId, value:item?.value ?? null, status:item?.status || 'unavailable',
           numerator:item?.numerator ?? null, denominator:item?.denominator ?? null, records:page, total:list.length,
           nextCursor:cursor + pageSize < list.length ? String(cursor + pageSize) : null } });
+      }
+      if ((url.pathname === ASSIGNMENT_EVIDENCE_PATH && req.method === 'GET') ||
+          (url.pathname === ASSIGNMENT_EXPORT_PATH && req.method === 'POST')) {
+        if (user.role === 'hr') fail(403, 'KPI_AGGREGATE_ONLY', 'Record-level assignment evidence is not available for this role.');
+        const isExport=url.pathname===ASSIGNMENT_EXPORT_PATH;
+        const allowed=['snapshotId','agentId','state','startDate','endDate','agentIds','asOf'];
+        let input;
+        if (isExport) {
+          queryInput(url.searchParams, []);
+          input=await readBodyLimited(req,16_384);
+          if (!input || typeof input!=='object' || Array.isArray(input) || Object.keys(input).some(key=>!allowed.includes(key))) fail(400,'KPI_INVALID_EXPORT','Invalid assignment evidence export request.');
+        } else input=queryInput(url.searchParams,[...allowed,'cursor','pageSize']);
+        const agentId=input.agentId, responseState=input.state??'all';
+        if (typeof agentId!=='string' || !ID.test(agentId) || !ASSIGNMENT_STATES.has(responseState)) fail(400,'KPI_INVALID_ASSIGNMENT_FILTER','Select a valid agent and assignment response state.');
+        const pageSize=input.pageSize==null ? MAX_PAGE : Number(input.pageSize);
+        const cursor=input.cursor==null || input.cursor==='' ? 0 : Number(input.cursor);
+        if (!Number.isSafeInteger(pageSize)||pageSize<1||pageSize>MAX_PAGE||!Number.isSafeInteger(cursor)||cursor<0) fail(400,'KPI_INVALID_PAGE','Invalid record page.');
+        const snapshot=await getSnapshot(user,input.snapshotId,agentId);
+        validateSnapshotFilters(snapshot,input);
+        if (snapshot.aggregateOnly) fail(403,'KPI_AGGREGATE_ONLY','Record-level assignment evidence is not available for this role.');
+        const selection=assignmentEvidenceSelection(snapshot.report,agentId,responseState);
+        if (isExport) {
+          const csv=assignmentEvidenceCsv(snapshot.report,selection);
+          res.writeHead(200, {'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="aureum-assignment-response-history.csv"','Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','X-Report-Snapshot-Id':input.snapshotId});
+          res.end(csv);
+          return true;
+        }
+        const records=selection.records.slice(cursor,cursor+pageSize);
+        return json(res,200,{data:{agentId,state:responseState,scope:selection.scope,status:selection.status,
+          range:snapshot.report.range,records,total:selection.records.length,nextCursor:cursor+pageSize<selection.records.length ? String(cursor+pageSize) : null}});
       }
       if (url.pathname === '/api/reports/kpi/export' && req.method === 'POST') {
         // Export filters belong to the JSON snapshot request only.

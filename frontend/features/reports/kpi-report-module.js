@@ -439,6 +439,25 @@
     const columns=1+GROUPS.reduce((n,group)=>n+(state.expanded.has(group.id)?group.metrics.length:1),0);
     return `<section class="akpi-panel akpi-table-panel"><header class="akpi-panel-head"><div><h3>Agent-wise KPI performance</h3><p>${aggregate?'Permission-scoped aggregate totals.':'Expand groups to view each KPI. Select available values to view source records.'}</p></div><div class="akpi-actions"><button class="akpi-btn" data-kpi-expand aria-disabled="${state.expanded.size===GROUPS.length}">Expand all</button><button class="akpi-btn" data-kpi-collapse aria-disabled="${!state.expanded.size}">Collapse all</button></div></header><div class="akpi-scroll akpi-matrix-scroll" tabindex="0" aria-label="KPI matrix, scroll horizontally if needed"><table class="akpi-table"><caption class="akpi-sr-only">KPI metrics by agent with selected-scope totals</caption><thead><tr class="akpi-grouphead"><th class="akpi-agent-col" rowspan="2" scope="col">${aggregate?'Scope':'Sales agent'}</th>${GROUPS.map(group=>{const open=state.expanded.has(group.id);return `<th scope="colgroup" colspan="${open?group.metrics.length:1}" class="akpi-group-sep"><button data-kpi-group="${group.id}" aria-expanded="${open}" title="${open?'Collapse':'Expand'} ${esc(group.title)}"><span class="akpi-plus" aria-hidden="true">${open?'-':'+'}</span>${esc(group.title)}</button></th>`;}).join('')}</tr><tr class="akpi-subhead">${GROUPS.map(group=>state.expanded.has(group.id)?group.metrics.map((key,index)=>`<th scope="col" class="${index===group.metrics.length-1?'akpi-group-sep':''}" title="${esc(METRICS[key].desc)}">${esc(METRICS[key].label)}</th>`).join(''):`<th scope="col" class="akpi-group-sep akpi-summary-head">${SUMMARY_LABELS[group.id]}</th>`).join('')}</tr></thead><tbody>${rows.map(row=>`<tr><th class="akpi-agent-col" scope="row"><span class="akpi-agent-label">${agentName(row)}</span></th>${cells(row.metrics,row.agentId)}</tr>`).join('')}${!aggregate&&!rows.length?`<tr><td colspan="${columns}" class="akpi-no-rows">No agent rows available for this selection.</td></tr>`:''}</tbody><tfoot><tr class="akpi-total-row"><th class="akpi-agent-col" scope="row">Total<small>${aggregate?'Aggregate only':total}</small></th>${cells(report.totals,'all')}</tr></tfoot></table></div><div class="akpi-note">Total Leads includes all owned leads through the end date. Assigned Leads excludes Unassigned. Worked Leads includes Not Interested. % Lead Worked excludes Not Interested from both worked and eligible leads.<br>- unavailable or not measured &#183; N/A not applicable &#183; * partial source coverage. Totals are recalculated by the server, not averages of percentages.</div></section>`;
   }
+  const ASSIGNMENT_STATES=Object.freeze({all:'Assignments',timely:'On time',worked_late:'Worked late',overdue_untouched:'Overdue untouched',pending:'Pending',transferred_before_deadline:'Transferred before deadline',unknown:'Unknown'});
+  const ASSIGNMENT_COUNTS=Object.freeze({all:'assignmentCount',timely:'timely',worked_late:'workedLate',overdue_untouched:'overdueUntouched',pending:'pending',transferred_before_deadline:'transferredBeforeDeadline',unknown:'unknown'});
+  function responseAccountabilityMarkup(report,role){
+    const summary=report?.responseAccountability;
+    if(role==='HR'||report?.aggregateOnly||!summary)return '';
+    const count=value=>Number.isSafeInteger(value)&&value>=0?num(value):'—';
+    const compliance=value=>value?.status==='available'&&finite(value.compliancePct)&&value.compliancePct>=0&&value.compliancePct<=100?num(value.compliancePct,1)+'%':'—';
+    const headers=[...Object.values(ASSIGNMENT_STATES),'SLA compliance'];
+    const cells=(value,agentId)=>Object.keys(ASSIGNMENT_STATES).map(state=>{
+      const amount=value?.[ASSIGNMENT_COUNTS[state]], label=count(amount);
+      return allowedDetails(report,role)&&['available','partial'].includes(value?.status)&&Number.isSafeInteger(amount)&&amount>0
+        ? `<button type="button" class="akpi-value" data-kpi-assignment-agent="${esc(agentId)}" data-kpi-assignment-state="${state}" aria-label="View ${esc(ASSIGNMENT_STATES[state])} assignment evidence">${esc(label)}</button>`
+        : esc(label);
+    }).concat(esc(compliance(value)));
+    const rows=list(report.rows).filter(row=>row.agentId!=='unassigned'&&row.responseAccountability);
+    const row=(name,value,agentId)=>`<tr><th scope="row">${esc(name)}</th>${cells(value,agentId).map(item=>`<td>${item}</td>`).join('')}</tr>`;
+    const coverage=summary.status==='available'?'Verified assignment evidence for the selected cohort.':summary.status==='partial'?'Some assignment history is unverified. Recorded counts are shown; SLA percentage is withheld.':'Assignment evidence unavailable. SLA percentage is withheld.';
+    return `<section class="akpi-panel" aria-labelledby="akpi-assignment-sla-title"><header class="akpi-panel-head"><div><h3 id="akpi-assignment-sla-title">Assignment SLA · 24 hours</h3><p>${esc(coverage)} Select a nonzero count to review its assignment history.</p></div></header><div class="akpi-scroll" tabindex="0" aria-label="Assignment SLA by sales agent"><table class="akpi-evidence-table"><thead><tr><th scope="col">Sales agent</th>${headers.map(header=>`<th scope="col">${esc(header)}</th>`).join('')}</tr></thead><tbody>${rows.map(item=>row(item.name,item.responseAccountability,item.agentId)).join('')}</tbody><tfoot>${row('Selected scope',summary,'all')}</tfoot></table></div><p class="akpi-note">Assignments starting within the selected period for currently visible leads. Compliance = on-time responses / (on-time + worked late + overdue untouched). Pending, early transfers and unknowns are separate. Unverified dates remain unknown. The original receipt-based ART above remains a separate measure; this history is not the live action centre.</p></section>`;
+  }
   function definitionsMarkup(){
     return `<details class="akpi-panel akpi-definitions"><summary>Metric definitions &amp; reporting rules</summary><div class="akpi-definition-grid"><div><h4>Leads</h4><dl><dt>% Lead Worked</dt><dd>${esc(METRICS.workedPct.desc)}</dd><dt>ART % on New Leads</dt><dd>${esc(METRICS.art.desc)}</dd><dt>Overdue</dt><dd>${esc(METRICS.overdue.desc)}</dd><dt>Pending Tasks / Overdue Tasks</dt><dd>${esc(METRICS.openNext.desc)} ${esc(METRICS.overdueTasks.desc)}</dd></dl></div><div><h4>Calls, meetings &amp; messages</h4><dl><dt>Call purpose and outcome</dt><dd>Answered and Not Answered are distinct recorded call outcomes. Historical unclassified outcomes remain in Total Call.</dd><dt>Meeting and next task</dt><dd>Done and Attempt are performed meeting outcomes; Company, Outside and Video Meeting describe completed meeting modes. Meeting Scheduled and Meet Client are planned work and excluded from the performed-meeting pie chart.</dd><dt>Messages</dt><dd>WhatsApp, SMS, Email and Catalogue are recorded message channels; unclassified channels remain in Total Messages.</dd></dl></div><div><h4>Closed Won &amp; targets</h4><dl><dt>Verified sales</dt><dd>${esc(METRICS.salesCount.desc)} ${esc(METRICS.salesValue.desc)}</dd><dt>Target achievement</dt><dd>${esc(METRICS.targetValuePct.desc)} ${esc(METRICS.targetAchieved.desc)}</dd></dl></div></div></details>`;
   }
@@ -498,7 +517,27 @@
     }).filter(Boolean).join('');
     return rows?`<dl class="akpi-finance-breakdown">${rows}</dl>`:'';
   }
+  function assignmentElapsed(milliseconds){
+    if(!Number.isSafeInteger(milliseconds)||milliseconds<0)return '-';
+    const hours=Math.floor(milliseconds/3600000),minutes=Math.floor(milliseconds%3600000/60000),seconds=Math.floor(milliseconds%60000/1000),remainder=milliseconds%1000;
+    return hours+':'+String(minutes).padStart(2,'0')+':'+String(seconds).padStart(2,'0')+(remainder?'.'+String(remainder).padStart(3,'0'):'');
+  }
+  function assignmentEvidenceMarkup(drawer,report,role){
+    if(!drawer||!Object.hasOwn(ASSIGNMENT_STATES,drawer.state)||!allowedDetails(report,role))return '';
+    const agent=list(report.rows).find(row=>String(row.agentId)===drawer.agentId);
+    const records=list(drawer.records);
+    const stamp=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?evidenceTime({at:value}):'-';
+    const recordRows=records.map(record=>{
+      const unknown=record.state==='unknown';
+      const date=value=>unknown?'-':stamp(value);
+      const active=unknown||record.activeAtCutoff==null?'Unknown':record.activeAtCutoff?'Active':'Ended';
+      return `<tr><td>${recordText(record.leadId)}<small>Assignment: ${recordText(record.assignmentId)}</small></td><td>${recordText(record.agentName||record.agentId)}</td><td>${recordText(ASSIGNMENT_STATES[record.state]||'Unknown')}<small>${recordText(active)} at cutoff</small>${record.reason?`<small>${recordText(record.reason)}</small>`:''}</td><td>${date(record.assignedAt)}</td><td>${date(record.endedAt)}</td><td>${date(record.deadlineAt)}</td><td>${date(record.observedResponseAt)}</td><td>${unknown?'-':esc(assignmentElapsed(record.elapsedMs))}</td></tr>`;
+    }).join('');
+    const summary=drawer.agentId==='all'?report.responseAccountability:agent?.responseAccountability;
+    return `<div class="akpi-overlay" data-kpi-close></div><aside class="akpi-drawer akpi-assignment-drawer" role="dialog" aria-modal="true" aria-labelledby="akpi-assignment-evidence-title"><header class="akpi-drawer-head"><div><div class="akpi-eyebrow">Assignment SLA evidence / Read only</div><h2 id="akpi-assignment-evidence-title">${esc(ASSIGNMENT_STATES[drawer.state])}</h2><p>${esc(agent?.name||'Selected scope')} · ${esc(dateLabel(report.range.startDate))} - ${esc(dateLabel(report.range.endDate))} · PKT</p></div><button type="button" class="akpi-btn" data-kpi-close aria-label="Close assignment evidence">x</button></header><p class="akpi-note">Assignment epochs on currently visible leads, assessed before ${stamp(report.range.cutoffUtcExclusive)} PKT. The historical owner and active/ended state refer to that cutoff, not necessarily today's owner. ${summary?.status==='partial'?'Some source history is incomplete; the compliance percentage is withheld.':''}</p>${drawer.error?`<div class="akpi-empty" role="alert">${esc(drawer.error)} <button type="button" class="akpi-btn" data-kpi-reload>Refresh report</button></div>`:''}${records.length?`<div class="akpi-scroll" tabindex="0" aria-label="Assignment evidence, scroll horizontally if needed"><table class="akpi-evidence-table"><thead><tr><th scope="col">Lead / assignment ID</th><th scope="col">Assigned agent</th><th scope="col">Response state</th><th scope="col">Verified assigned</th><th scope="col">Verified ended</th><th scope="col">Response deadline</th><th scope="col">Verified response observed</th><th scope="col">Exact elapsed (h:mm:ss)</th></tr></thead><tbody>${recordRows}</tbody></table></div>`:''}${drawer.loading?'<div class="akpi-empty" role="status">Loading permitted assignment evidence.</div>':!records.length&&!drawer.error?'<div class="akpi-empty">No assignment evidence available for this selection.</div>':''}${drawer.total!=null?`<p>Showing ${num(records.length)} of ${num(drawer.total)} assignments</p>`:''}<div class="akpi-actions">${drawer.nextCursor!=null&&!drawer.loading&&!drawer.error?'<button type="button" class="akpi-btn" data-kpi-more>Load more assignments</button>':''}${drawer.total>0&&!drawer.loading&&!drawer.error?`<button type="button" class="akpi-btn akpi-primary" data-kpi-assignment-export ${drawer.exporting?'disabled':''}>${drawer.exporting?'Exporting...':'Download assignment CSV'}</button>`:''}</div><p class="akpi-note">A verified observed response can establish on-time work even if earlier work history is incomplete; exact elapsed time remains blank unless measured. Unknown dates are not fabricated. Contact details and activity descriptions are not included.</p></aside>`;
+  }
   function evidenceMarkup(drawer,report,role){
+    if(drawer?.kind==='assignment')return assignmentEvidenceMarkup(drawer,report,role);
     if(!drawer||!EVIDENCE_KEYS.has(drawer.metric)||!financeReady(report,drawer.metric,role)||!allowedDetails(report,role))return'';
     const row=list(report.rows).find(item=>String(item.agentId)===drawer.agentId),metrics=drawer.agentId==='all'?report.totals:row?.metrics,metric=presentationMetric(drawer.metric,metrics?.[drawer.metric],report,role),financial=isFinancial(drawer.metric),records=list(drawer.records).filter(record=>!financial||relevantFinancialEvidence(record,drawer.metric));
     return `<div class="akpi-overlay" data-kpi-close></div><aside class="akpi-drawer" role="dialog" aria-modal="true" aria-labelledby="akpi-evidence-title"><header class="akpi-drawer-head"><div><div class="akpi-eyebrow">KPI evidence · Read only</div><h2 id="akpi-evidence-title">${esc(METRICS[drawer.metric].label)}</h2><p>${esc(row?.name||'Selected scope')} · ${esc(dateLabel(report.range.startDate))} – ${esc(dateLabel(report.range.endDate))}</p></div><button class="akpi-btn" data-kpi-close aria-label="Close KPI evidence">×</button></header><div class="akpi-evidence-summary"><strong>${esc(metricDisplay(drawer.metric,metric))}</strong><p>${esc(metricTitle(drawer.metric,metric))}</p>${financial?financialDenominatorMarkup(drawer.metric,metrics):''}</div>${drawer.error?`<div class="akpi-empty" role="alert">${esc(drawer.error)}<button class="akpi-btn" data-kpi-reload>Refresh report</button></div>`:''}${records.length?(financial?financialEvidenceTable(records,report,drawer.metric):`<div class="akpi-scroll" tabindex="0" aria-label="Source evidence, scroll horizontally if needed"><table class="akpi-evidence-table"><thead><tr><th>Record</th><th>Agent</th><th>Date / time</th><th>Outcome</th></tr></thead><tbody>${records.map(record=>`<tr><td>${recordText(record.leadId||record.lead_id||record.entityId||record.recordId||record.eventId||record.planId||record.id)}${record.recordId&&record.leadId?`<small>${recordText(record.recordId)}</small>`:''}</td><td>${recordText(record.agentName||record.agent||record.agentId||record.actorId||record.ownerId)}</td><td>${evidenceTime(record)}</td><td>${evidenceOutcome(record)}</td></tr>`).join('')}</tbody></table></div>`):''}${drawer.loading?'<div class="akpi-empty" role="status">Loading permitted source records…</div>':!records.length&&!drawer.error?'<div class="akpi-empty">No source records available for this metric.</div>':''}${drawer.total!=null?`<p>Showing ${num(records.length)} of ${num(drawer.total)} records</p>`:''}${drawer.nextCursor!=null&&!drawer.loading&&!drawer.error?'<button class="akpi-btn" data-kpi-more>Load more records</button>':''}</aside>`;
@@ -508,7 +547,7 @@
     if(ready)root.requestAnimationFrame?.(()=>{if(ui===state&&host.active())drawTrend();});
     const applied=ready?`<div class="akpi-snapshot" aria-live="polite"><span>${esc(dateLabel(report.range.startDate))} - ${esc(dateLabel(report.range.endDate))} &#183; Pakistan time</span><span>${esc(role==='HR'?'Aggregate only':role==='SALES_AGENT'?'My report · Own data only':filteredAgentText(state))}${report.range.asOf?' &#183; As of '+evidenceTime({at:report.range.asOf}):''} &#183; ${refreshEligible(state)?refreshBlocked(state)?'Auto refresh paused':'Auto refresh about every 2 min':'Historical snapshot: manual refresh'}</span></div>`:'';
     const drawer=ready?evidenceMarkup(state.drawer,report,role):'';
-    return `<section id="report-panel-kpi" class="aureum-kpi" aria-label="KPI report"><div class="akpi-workspace" ${drawer?'inert':''}><header class="akpi-title"><div><div class="akpi-eyebrow">Reports / KPI</div><h2>KPI Report</h2><p>Track agent performance, work coverage, task outcomes and sales.</p></div><div class="akpi-actions"><button class="akpi-btn" data-kpi-reload ${state.loading?'disabled':''}>Refresh</button><button class="akpi-btn akpi-primary" data-kpi-export ${ready&&report.snapshotId&&!state.exporting&&!draftChanged(state)?'':'disabled'}>${state.exporting?'Exporting...':'Download CSV'}</button></div></header>${state.loading?'<div class="akpi-panel akpi-empty" role="status">Loading permission-scoped KPI report.</div>':state.error?`<div class="akpi-panel akpi-empty" role="alert"><strong>Unable to load KPI report</strong><p>${esc(state.error)}</p><button class="akpi-btn" data-kpi-reload>Retry</button></div>`:ready?`${applied}<div class="akpi-charts ${role==='HR'?'akpi-aggregate':''}">${chartSection(state,'coverage',role)}${chartSection(state,'comparison',role)}${chartSection(state,'meetings',role)}</div>${filtersMarkup(state,role)}${tableMarkup(report,state,role)}${definitionsMarkup()}`:'<div class="akpi-panel akpi-empty">Refresh to load the KPI report.</div>'}</div>${drawer}</section>`;
+    return `<section id="report-panel-kpi" class="aureum-kpi" aria-label="KPI report"><div class="akpi-workspace" ${drawer?'inert':''}><header class="akpi-title"><div><div class="akpi-eyebrow">Reports / KPI</div><h2>KPI Report</h2><p>Track agent performance, work coverage, task outcomes and sales.</p></div><div class="akpi-actions"><button class="akpi-btn" data-kpi-reload ${state.loading?'disabled':''}>Refresh</button><button class="akpi-btn akpi-primary" data-kpi-export ${ready&&report.snapshotId&&!state.exporting&&!draftChanged(state)?'':'disabled'}>${state.exporting?'Exporting...':'Download CSV'}</button></div></header>${state.loading?'<div class="akpi-panel akpi-empty" role="status">Loading permission-scoped KPI report.</div>':state.error?`<div class="akpi-panel akpi-empty" role="alert"><strong>Unable to load KPI report</strong><p>${esc(state.error)}</p><button class="akpi-btn" data-kpi-reload>Retry</button></div>`:ready?`${applied}<div class="akpi-charts ${role==='HR'?'akpi-aggregate':''}">${chartSection(state,'coverage',role)}${chartSection(state,'comparison',role)}${chartSection(state,'meetings',role)}</div>${filtersMarkup(state,role)}${tableMarkup(report,state,role)}${responseAccountabilityMarkup(report,role)}${definitionsMarkup()}`:'<div class="akpi-panel akpi-empty">Refresh to load the KPI report.</div>'}</div>${drawer}</section>`;
   }
   function drawTrend(){
     const canvas=root.document?.querySelector('[data-kpi-canvas]');
@@ -582,17 +621,22 @@
   async function moreEvidence(drawer,owner){
     const request=owner.request,snapshot=owner.report?.snapshotId;
     if(drawer.loading)return;
-    if(!allowedDetails(owner.report,host.role)||!financeReady(owner.report,drawer.metric,host.role))return;
+    const assignment=drawer.kind==='assignment';
+    if(!allowedDetails(owner.report,host.role)||(!assignment&&!financeReady(owner.report,drawer.metric,host.role)))return;
     drawer.loading=true;drawer.error='';repaint('.akpi-drawer [data-kpi-close]');
     try{
-      const q=new URLSearchParams({snapshotId:snapshot,metric:drawer.metric,agentId:drawer.agentId,pageSize:'25',cursor:String(drawer.nextCursor??0)});
-      const result=await host.read('/api/reports/kpi/drill-down?'+q.toString(),{force:true,cacheTtl:0});
+      const q=assignment?new URLSearchParams({snapshotId:snapshot,agentId:drawer.agentId,pageSize:'25',cursor:String(drawer.nextCursor??0),state:drawer.state})
+        :new URLSearchParams({snapshotId:snapshot,metric:drawer.metric,agentId:drawer.agentId,pageSize:'25',cursor:String(drawer.nextCursor??0)});
+      const result=await host.read((assignment?'/api/reports/kpi/assignment-responses?':'/api/reports/kpi/drill-down?')+q.toString(),{force:true,cacheTtl:0});
       if(!current(owner,request)||owner.drawer!==drawer)return;
+      if(assignment&&(result?.data?.agentId!==drawer.agentId||result?.data?.state!==drawer.state||
+        !Array.isArray(result?.data?.records)||result.data.records.length>25||!Number.isSafeInteger(result.data.total)||result.data.total<0||
+        (result.data.nextCursor!=null&&!/^\d+$/.test(result.data.nextCursor))))throw new Error('Assignment response evidence did not match this snapshot.');
       drawer.records.push(...list(result?.data?.records));drawer.total=result?.data?.total??null;drawer.nextCursor=result?.data?.nextCursor??null;
     }catch(error){
       if(!current(owner,request)||owner.drawer!==drawer)return;
       // Every evidence request revalidates scope/snapshot. Never retain stale rows after failure.
-      drawer.records=[];drawer.total=null;drawer.nextCursor=null;drawer.error=isFinancial(drawer.metric)?'Financial source records unavailable. Refresh the report.':'Source records unavailable. Refresh the report.';
+      drawer.records=[];drawer.total=null;drawer.nextCursor=null;drawer.error=assignment?'Assignment source records unavailable or changed. Refresh the report.':isFinancial(drawer.metric)?'Financial source records unavailable. Refresh the report.':'Source records unavailable. Refresh the report.';
     }
     if(!current(owner,request)||owner.drawer!==drawer)return;
     drawer.loading=false;repaint('.akpi-drawer [data-kpi-close]');
@@ -603,9 +647,21 @@
     if(!allowedDetails(report,host.role)||!EVIDENCE_KEYS.has(metric)||!financeReady(report,metric,host.role)||metricDisplay(metric,item)==='-'||item?.value==null||['unavailable','na'].includes(item.status))return;
     ui.picker=false;ui.drawer={metric:button.dataset.kpiMetric,agentId:button.dataset.kpiAgent,records:[],nextCursor:null,total:null,error:'',loading:false,triggerClass:button.classList?.contains('akpi-bar')?'akpi-bar':'akpi-value'};void moreEvidence(ui.drawer,ui);
   }
+  function openAssignmentEvidence(button){
+    const agentId=button.dataset.kpiAssignmentAgent,responseState=button.dataset.kpiAssignmentState,report=ui.report;
+    if(!allowedDetails(report,host.role)||!Object.hasOwn(ASSIGNMENT_STATES,responseState)||draftChanged(ui))return;
+    const item=agentId==='all'?report.responseAccountability:list(report.rows).find(row=>String(row.agentId)===agentId)?.responseAccountability;
+    if(!['available','partial'].includes(item?.status)||!(item?.[ASSIGNMENT_COUNTS[responseState]]>0))return;
+    ui.picker=false;ui.drawer={kind:'assignment',agentId,state:responseState,records:[],nextCursor:null,total:null,error:'',loading:false,exporting:false};
+    void moreEvidence(ui.drawer,ui);
+  }
   function closeEvidence(){
     if(!ui.drawer)return;
-    const {metric,agentId,triggerClass}=ui.drawer;ui.drawer=null;repaint();
+    const {kind,metric,agentId,triggerClass,state:responseState}=ui.drawer;ui.drawer=null;repaint();
+    if(kind==='assignment'){
+      [...root.document.querySelectorAll('[data-kpi-assignment-agent]')].find(button=>button.dataset.kpiAssignmentAgent===agentId&&button.dataset.kpiAssignmentState===responseState)?.focus({preventScroll:true});
+      return;
+    }
     const matches=[...root.document.querySelectorAll('[data-kpi-metric]')].filter(button=>button.dataset.kpiMetric===metric&&button.dataset.kpiAgent===agentId);
     (matches.find(button=>button.classList?.contains(triggerClass))||matches[0])?.focus({preventScroll:true});
   }
@@ -618,18 +674,32 @@
     }catch(error){if(current(owner,request))host.toast('CSV export unavailable. Refresh the report and retry.');}
     finally{if(current(owner,request)){owner.exporting=false;repaint();}}
   }
+  async function exportAssignmentEvidence(){
+    const owner=ui,drawer=owner?.drawer,report=owner?.report;
+    if(drawer?.kind!=='assignment'||!allowedDetails(report,host.role)||drawer.loading||drawer.error||drawer.exporting||owner.exporting||!(drawer.total>0)||draftChanged(owner)||typeof host.exportAssignment!=='function')return;
+    const request=owner.request;
+    drawer.exporting=true;owner.exporting=true;repaint('.akpi-drawer [data-kpi-close]');
+    try{
+      const blob=await host.exportAssignment(report.snapshotId,drawer.agentId,drawer.state);
+      if(!current(owner,request)||owner.drawer!==drawer||draftChanged(owner))return;
+      const url=root.URL.createObjectURL(blob),anchor=root.document.createElement('a');anchor.href=url;anchor.download=`Aureum_Assignment_Response_${report.range.startDate}_${report.range.endDate}.csv`;root.document.body.append(anchor);anchor.click();anchor.remove();root.setTimeout(()=>root.URL.revokeObjectURL(url),1000);
+    }catch(error){if(current(owner,request)&&owner.drawer===drawer)host.toast('Assignment history export unavailable. Refresh report and retry.');}
+    finally{if(current(owner,request)){owner.exporting=false;drawer.exporting=false;repaint();}}
+  }
   let bound=false;
   function bind(){
     if(bound||!root.document)return;bound=true;
     root.document.addEventListener('toggle',event=>{if(event.target?.open&&event.target.querySelector?.('[data-kpi-canvas]')&&host?.active())drawTrend();},true);
     root.document.addEventListener('click',event=>{
       if(!host?.active()||!ui)return;
-      const target=event.target,button=target.closest?.('[data-kpi-reload],[data-kpi-export],[data-kpi-reset],[data-kpi-apply],[data-kpi-picker],[data-kpi-group],[data-kpi-expand],[data-kpi-collapse],[data-kpi-metric],[data-kpi-close],[data-kpi-more],[data-kpi-chart-retry]');
+      const target=event.target,button=target.closest?.('[data-kpi-reload],[data-kpi-export],[data-kpi-reset],[data-kpi-apply],[data-kpi-picker],[data-kpi-group],[data-kpi-expand],[data-kpi-collapse],[data-kpi-metric],[data-kpi-close],[data-kpi-more],[data-kpi-chart-retry],[data-kpi-assignment-agent],[data-kpi-assignment-export]');
       if(!button){if(ui.picker&&!target.closest('.akpi-agent-field')){ui.picker=false;const pop=root.document.querySelector('.akpi-agent-pop'),toggle=root.document.querySelector('[data-kpi-picker]');if(pop)pop.hidden=true;toggle?.setAttribute('aria-expanded','false');}return;}
       if(button.disabled)return;
       if(button.hasAttribute('data-kpi-reload')){ui.charts={};void load();return;}
       if(button.hasAttribute('data-kpi-chart-retry')){const id=button.dataset.kpiChartRetry;if(CHARTS.includes(id))void loadChart(ui,id);repaint();return;}
       if(button.hasAttribute('data-kpi-export')){void exportReport();return;}
+      if(button.hasAttribute('data-kpi-assignment-export')){void exportAssignmentEvidence();return;}
+      if(button.hasAttribute('data-kpi-assignment-agent')){openAssignmentEvidence(button);return;}
       if(button.hasAttribute('data-kpi-reset')){const [startDate,endDate]=periodDates('this_month');ui.filters={period:'this_month',startDate,endDate,agentIds:[]};ui.draft=cloneFilters(ui.filters);ui.picker=false;syncUrl(true);void load(host,{keepCharts:true});return;}
       if(button.hasAttribute('data-kpi-apply')){applyDates();return;}
       if(button.hasAttribute('data-kpi-picker')){if(['HR','SALES_AGENT'].includes(host.role))return;ui.picker=!ui.picker;repaint(ui.picker?'[data-kpi-all]':'[data-kpi-picker]');return;}
@@ -701,6 +771,6 @@
       observer.observe(root.document.documentElement,{attributes:true,attributeFilter:['data-theme']});
     }
   }
-  const api={render,load,deactivate,GROUPS,METRICS,KEYS,parseFilters,periodDates,pktToday,metricDisplay,metricCell,chartScale,tableMarkup,coverageMarkup,trendMarkup,meetingDistribution,meetingPieMarkup,financeReady,evidenceMarkup};
+  const api={render,load,deactivate,GROUPS,METRICS,KEYS,parseFilters,periodDates,pktToday,metricDisplay,metricCell,chartScale,tableMarkup,coverageMarkup,trendMarkup,meetingDistribution,meetingPieMarkup,financeReady,evidenceMarkup,responseAccountabilityMarkup};
   if(typeof module==='object'&&module.exports)module.exports=api;else root.AureumKpiReport=api;
 })(typeof window!=='undefined'?window:globalThis);

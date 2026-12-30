@@ -471,11 +471,12 @@
   }
 
   function table(itemsToRender) {
+    if (!state.followups?.loading && !state.followups?.error) window.AureumLeadActionCenter?.prepareAnnotations?.('follow-ups', itemsToRender.map(item => item.lead_id || item.leadId));
     if (!itemsToRender.length) return emptyState();
     return `<div class="table-wrap followup-table-wrap"><table class="followup-approved-table" aria-label="Follow-up schedule"><thead><tr><th scope="col">Name</th><th scope="col">Number</th><th scope="col">Recent Task</th><th scope="col">Last Activity Date</th><th scope="col">Schedule Status</th><th scope="col">Last Activity</th><th scope="col">Assigned Agent</th><th scope="col">Add New Task</th></tr></thead><tbody>${itemsToRender.map(item => { const workflowStatus = workflowStatusLabel(item.workflow_status); const recentTask = recordedTaskLabel(item); const activity = window.AureumFollowUpNoteUI.activityDetails(item).description; return `<tr data-followup-module-open="${esc(item.id)}" tabindex="0" aria-label="Open tasks for ${esc(item.customer)}">
       <td data-label="Name"><button class="followup-customer-button" data-followup-module-open="${esc(item.id)}"><b>${esc(item.customer)}</b></button>${customerTagChips(item)}</td>
       <td class="crm-contact-cell" data-label="Number" data-followup-phone>${followupContactMarkup(item)}</td>
-      <td data-label="Recent Task"><div class="followup-task-cell"><strong title="Current workflow status">${esc(workflowStatus || 'No workflow status')}</strong><span>Last recorded: ${esc(recentTask)}</span></div></td>
+      <td data-label="Recent Task"><div class="followup-task-cell"><strong title="Current workflow status">${esc(workflowStatus || 'No workflow status')}</strong><span>Last recorded: ${esc(recentTask)}</span></div>${!state.followups?.loading && !state.followups?.error ? window.AureumLeadActionCenter?.annotation?.(item.lead_id || item.leadId) || '' : ''}</td>
       <td data-label="Last Activity Date">${window.AureumFollowUpNoteUI.activity(item, { dateTimeOnly: true })}</td><td data-label="Schedule Status">${statusBadge(item)}</td><td data-label="Last Activity"><span class="followup-last-activity" title="${esc(activity)}">${esc(activity)}</span></td><td data-label="Assigned Agent">${esc(item.agent)}</td>
       <td class="followup-task-action-cell" data-label="Add New Task"><button type="button" class="btn btn-secondary btn-sm followup-add-task" data-followup-module-add-task="${esc(item.id)}" data-followup-id="${esc(item.id)}" aria-label="Open task actions for ${esc(item.customer)}" title="Add Task or view Task History"><span aria-hidden="true">+</span></button></td></tr>`; }).join('')}</tbody></table></div>`;
   }
@@ -1578,6 +1579,7 @@
 
   async function openTaskForRecord({ leadId = '', customerId = '', followUpId = '', leadName = '', leadStatus = '', view = 'add' } = {}) {
     const request = ++taskLookupRequest;
+    const sessionKey = window.aureumPortalSessionKey?.();
     const recordLookup = Boolean(leadId || customerId);
     if (recordLookup) {
       rememberFollowupDrawerOpener();
@@ -1589,12 +1591,12 @@
     try {
       tasks = await tasksForRecord({ leadId, customerId, followUpId });
     } catch (error) {
-      if (request !== taskLookupRequest || (recordLookup && state.drawer !== 'followup')) return false;
+      if (request !== taskLookupRequest || sessionKey !== window.aureumPortalSessionKey?.() || (recordLookup && state.drawer !== 'followup')) return false;
       state.followupDetail = { error: error.message || 'Unable to load this lead’s tasks.' };
       if (recordLookup) render(); else showToast(state.followupDetail.error);
       return false;
     }
-    if (request !== taskLookupRequest || (recordLookup && state.drawer !== 'followup')) return false;
+    if (request !== taskLookupRequest || sessionKey !== window.aureumPortalSessionKey?.() || (recordLookup && state.drawer !== 'followup')) return false;
     const ordered = [...tasks].sort((left, right) => taskTimestamp(right) - taskTimestamp(left));
     if (view !== 'history' && closedLeadTaskStatus(leadStatus || ordered[0]?.lead_status || ordered[0]?.customer_status)) {
       state.followupDetail = { error: 'This lead is closed. Review its task history or reactivate the lead before adding work.' };

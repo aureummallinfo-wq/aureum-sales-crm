@@ -248,3 +248,8 @@ html[data-theme="light"] .aureum-kpi select {color:var(--akpi-text);background:v
 .aureum-kpi .akpi-drawer .akpi-scroll {flex-shrink:0;}
 .aureum-kpi .akpi-evidence-table td {overflow-wrap:anywhere;}
 .aureum-kpi .akpi-drawer [data-kpi-close] {color:var(--akpi-gold);min-width:38px;}
+.aureum-kpi .akpi-assignment-drawer {width:min(1080px,100vw);}
+.aureum-kpi .akpi-assignment-drawer .akpi-evidence-table {min-width:920px;}
+.aureum-kpi .akpi-assignment-drawer .akpi-evidence-table td {vertical-align:top;}
+.aureum-kpi .akpi-assignment-drawer .akpi-evidence-table td:first-child {width:195px;overflow-wrap:anywhere;}
+.aureum-kpi .akpi-assignment-drawer .akpi-evidence-table small {display:block;margin-top:4px;color:var(--akpi-muted);font-size:11px;}

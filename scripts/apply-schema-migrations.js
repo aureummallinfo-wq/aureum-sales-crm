@@ -121,7 +121,11 @@ const REQUIRED_OBJECTS = [
   ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_customer_activities_customer_history'],
   ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_customer_notes_customer_history'],
   ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_followups_workspace_lead_history'],
-  ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_followups_workspace_customer_history']
+  ['061_new_lead_evidence_indexes.sql', 'index', 'crm.idx_crm_followups_workspace_customer_history'],
+  ['063_lead_response_alerts.sql', 'index', 'crm.idx_crm_lead_response_assignment_audit'],
+  ['063_lead_response_alerts.sql', 'index', 'crm.idx_crm_lead_response_work_audit'],
+  ['063_lead_response_alerts.sql', 'index', 'crm.idx_crm_lead_response_notifications'],
+  ['063_lead_response_alerts.sql', 'index', 'crm.idx_crm_assignment_lead_epoch_lookup']
 ];
 const REQUIRED_INVARIANTS = [
   {
@@ -305,6 +309,50 @@ const REQUIRED_INVARIANTS = [
       AND (expected.second_key IS NULL OR pg_get_indexdef(i.indexrelid, 2, true) = expected.second_key)
   )
 ) AS present`
+  },
+  {
+    source: '063_lead_response_alerts.sql',
+    label: 'lead response accountability lookup indexes have valid reviewed keys, directions and predicates',
+    table: 'crm.lead_assignment_history',
+    query: `SELECT NOT EXISTS (
+      SELECT 1 FROM (VALUES
+        ('idx_crm_lead_response_assignment_audit', 'audit_events', 'workspace_id', 'entity_id',
+          '(after_data ->> ''assignment_history_id''::text)', '0 0 0',
+          'entity_type = ''lead''::text AND action = ''lead_assignment_epoch_started''::text'),
+        ('idx_crm_lead_response_work_audit', 'audit_events', 'workspace_id', 'entity_id',
+          '(after_data ->> ''assignment_history_id''::text)', '0 0 0',
+          'entity_type = ''lead''::text AND action = ''lead_assignment_response_recorded''::text'),
+        ('idx_crm_lead_response_notifications', 'notifications', 'user_id', 'related_entity_id',
+          'event_key', '0 0 0', 'related_entity_type = ''lead_assignment_response''::text'),
+        ('idx_crm_assignment_lead_epoch_lookup', 'lead_assignment_history', 'lead_id', 'created_at',
+          'id', '0 3 3', NULL::text)
+      ) expected(index_name, table_name, first_key, second_key, third_key, options, predicate)
+      WHERE NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_namespace ns ON ns.oid = idx.relnamespace
+        JOIN pg_class tbl ON tbl.oid = i.indrelid
+        JOIN pg_namespace table_ns ON table_ns.oid = tbl.relnamespace
+        JOIN pg_am access_method ON access_method.oid = idx.relam
+        WHERE ns.nspname = 'crm' AND table_ns.nspname = 'crm'
+          AND idx.relname = expected.index_name AND tbl.relname = expected.table_name
+          AND access_method.amname = 'btree' AND i.indisvalid AND i.indisready
+          AND NOT i.indisunique AND i.indnatts = 3 AND i.indnkeyatts = 3
+          AND i.indoption::text = expected.options
+          AND pg_get_indexdef(i.indexrelid, 1, true) = expected.first_key
+          AND pg_get_indexdef(i.indexrelid, 2, true) = expected.second_key
+          AND pg_get_indexdef(i.indexrelid, 3, true) = expected.third_key
+          AND pg_get_expr(i.indpred, i.indrelid, true) IS NOT DISTINCT FROM expected.predicate
+      )
+    ) AS present`
+  },
+  {
+    source: '063_lead_response_alerts.sql',
+    label: 'both lead response alert notification definitions are active',
+    table: 'crm.notification_definitions',
+    query: `SELECT count(*) = 2 AS present
+      FROM crm.notification_definitions
+      WHERE event_key IN ('lead_response_due_soon', 'lead_response_overdue') AND is_active = true`
   }
 ];
 const COUNTED_TABLES = ['leads', 'customers', 'lead_notes', 'customer_notes', 'lead_activities', 'customer_activities', 'follow_ups'];

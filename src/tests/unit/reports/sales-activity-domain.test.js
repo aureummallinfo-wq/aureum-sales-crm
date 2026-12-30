@@ -37,8 +37,8 @@ test('contact coverage and ART use qualifying source activities rather than lead
     { id: 'lead-3', received_at: '2026-12-08T05:00:00.000Z', status: 'Hot' }
   ];
   const activities = [
-    { id: 'a1', lead_id: 'lead-1', activity_type: 'Call', created_at: '2026-12-08T06:00:00.000Z' },
-    { id: 'a2', lead_id: 'lead-1', activity_type: 'WhatsApp', created_at: '2026-12-08T07:00:00.000Z' },
+    { id: 'a1', lead_id: 'lead-1', activity_type: 'Call', metadata: { task_type: 'Call', task_outcome: 'Connected' }, created_at: '2026-12-08T06:00:00.000Z' },
+    { id: 'a2', lead_id: 'lead-1', activity_type: 'WhatsApp sent', created_at: '2026-12-08T07:00:00.000Z' },
     { id: 'a3', lead_id: 'lead-2', activity_type: 'Internal import', created_at: '2026-12-08T07:00:00.000Z' }
   ];
   const metrics = activityMetrics(activities, leads);
@@ -47,8 +47,85 @@ test('contact coverage and ART use qualifying source activities rather than lead
   assert.equal(metrics.contactCoveragePercent, 33.3);
   assert.equal(metrics.responseSlaRatePercent, 100);
   assert.equal(metrics.averageResponseSeconds, 3600);
+  assert.equal(metrics.responseMeasuredCount, 1);
+  assert.equal(metrics.responseWithinSlaCount, 1);
   assert.equal(metrics.byType.message, 1);
   assert.equal(metrics.byType.unmapped, 1);
+});
+
+test('100 intake leads with ten observed responses have 10% coverage, not 100% all-lead compliance', () => {
+  const leads = Array.from({ length: 100 }, (_, index) => ({
+    id: `lead-${index}`, assigned_agent_id: 'agent-a', received_at: '2026-12-08T05:00:00Z'
+  }));
+  const activities = leads.map((lead, index) => ({
+    id: `activity-${index}`, lead_id: lead.id, agent_id: 'agent-a',
+    activity_type: index < 10 ? 'Call' : 'Call scheduled',
+    metadata: { task_type: 'Call', task_outcome: index < 10 ? 'Not answered' : 'Connected' },
+    created_at: '2026-12-08T06:00:00Z'
+  }));
+  const metrics = activityMetrics(activities, leads);
+  assert.equal(metrics.total, 100, 'raw actor event count is retained');
+  assert.equal(metrics.contactedLeads, 10);
+  assert.equal(metrics.contactCoveragePercent, 10);
+  assert.equal(metrics.responseMeasuredCount, 10);
+  assert.equal(metrics.responseWithinSlaCount, 10);
+  assert.equal(metrics.responseSlaRatePercent, 100, 'only within measured responses, not 100 eligible leads');
+  assert.equal(metrics.averageResponseSeconds, 3600);
+  assert.equal(metrics.byType.call, 10);
+  assert.equal(metrics.byType.unmapped, 90);
+  const working = workingActivitySnapshot(activities);
+  assert.equal(working.workingTotal, 10);
+  assert.equal(working.excludedSystemEventTotal, 90);
+});
+
+test('scheduled, administrative and ambiguous events never manufacture a measured response', () => {
+  const lead = { id: 'a', assigned_agent_id: 'one', received_at: '2026-12-08T05:00:00Z' };
+  const fakeTypes = ['Follow-up scheduled', 'Site Visit Reminder', 'Lead updated', 'Note added', 'Booking Follow-up', 'Call', 'WhatsApp'];
+  const raw = fakeTypes.map((type, index) => ({
+    id: `fake-${index}`, activity_type: type, lead_id: 'a', agent_id: 'one', created_at: '2026-12-08T06:00:00Z'
+  }));
+  raw.push({ id: 'bad-time', activity_type: 'Call logged', lead_id: 'a', agent_id: 'one', created_at: 'invalid' });
+  raw.push({ id: 'before-receipt', activity_type: 'Call logged', lead_id: 'a', agent_id: 'one', created_at: '2026-12-08T02:00:00Z' });
+  const metrics = activityMetrics(raw, [lead]);
+  assert.equal(metrics.contactedLeads, 0);
+  assert.equal(metrics.responseMeasuredCount, 0);
+  assert.equal(metrics.responseWithinSlaCount, 0);
+  assert.equal(metrics.responseSlaRatePercent, null);
+  assert.equal(metrics.averageResponseSeconds, null);
+  assert.equal(activityMetrics([], []).responseSlaRatePercent, null);
+});
+
+test('response coverage never credits another owner or a non-cohort lead, while actor work remains recorded', () => {
+  const own = { id: 'own-lead', assigned_agent_id: 'a', received_at: '2026-12-08T05:00:00Z' };
+  const transferred = { id: 'transferred-lead', assigned_agent_id: 'b', received_at: own.received_at };
+  const event = (id, leadId, actorId, hour) => ({
+    id, lead_id: leadId, agent_id: actorId, activity_type: 'WhatsApp sent',
+    created_at: `2026-12-08T0${hour}:00:00Z`
+  });
+  const actorA = [event('a1', own.id, 'a', 6), event('a2', transferred.id, 'a', 6), event('a3', 'other-lead', 'a', 6)];
+  const actorB = [event('b1', transferred.id, 'b', 7)];
+  const a = activityMetrics(actorA, [own]);
+  const b = activityMetrics(actorB, [transferred]);
+  const all = activityMetrics([...actorA, ...actorB], [own, transferred]);
+  assert.equal(a.total, 3);
+  assert.equal(a.contactedLeads, 1);
+  assert.deepEqual(a.contactedLeadIds, [own.id]);
+  assert.equal(a.contactCoveragePercent, 100);
+  assert.equal(b.averageResponseSeconds, 7200);
+  assert.equal(all.contactedLeads, a.contactedLeads + b.contactedLeads);
+  assert.equal(all.responseMeasuredCount, a.responseMeasuredCount + b.responseMeasuredCount);
+  assert.equal(all.averageResponseSeconds, 5400, 'old owner activity cannot stand in for the current owner');
+  assert.equal(activityMetrics(actorA, [transferred]).responseSlaRatePercent, null);
+});
+
+test('a qualifying response with no receipt timestamp is counted but not assigned a fictitious response duration', () => {
+  const lead = { id: 'lead-a', assigned_agent_id: 'agent-a' };
+  const activity = { id: 'a', lead_id: lead.id, agent_id: 'agent-a', activity_type: 'Call logged', created_at: '2026-12-08T07:00:00Z' };
+  const metrics = activityMetrics([activity], [lead]);
+  assert.equal(metrics.contactedLeads, 1);
+  assert.equal(metrics.responseMeasuredCount, 0);
+  assert.equal(metrics.responseSlaRatePercent, null);
+  assert.equal(metrics.averageResponseSeconds, null);
 });
 
 test('hourly activity exposes only the approved 11 AM to 9 PM operational buckets', () => {
@@ -126,4 +203,14 @@ test('agent table defaults to overdue priority and keeps stable name ordering fo
     { agentName: 'Ahmed', overdueFollowUps: 3 }
   ]);
   assert.deepEqual(rows.map(row => row.agentName), ['Ahmed', 'Ali', 'Zara']);
+});
+
+test('unmeasurable responses sort after measured response results in both directions', () => {
+  const rows = [
+    { agentName: 'Missing', responseSlaRatePercent: null },
+    { agentName: 'Late', responseSlaRatePercent: 0 },
+    { agentName: 'On time', responseSlaRatePercent: 100 }
+  ];
+  assert.deepEqual(sortAgentRows(rows, 'artPercent', 'desc').map(row => row.agentName), ['On time', 'Late', 'Missing']);
+  assert.deepEqual(sortAgentRows(rows, 'artPercent', 'asc').map(row => row.agentName), ['Late', 'On time', 'Missing']);
 });

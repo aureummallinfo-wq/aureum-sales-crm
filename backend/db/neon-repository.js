@@ -9,10 +9,12 @@ const { deriveAureumEmail } = require('../user-email');
 const { paginationMeta } = require('../pagination');
 const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
+const { listOpenResponseNotifications, markOpenResponseNotificationRead } = require('../lead-response-alerts');
 const { analyzePhone, clientTypeForPhone, normalizePhoneEntries, sameSupportingIdentity } = require('../phone-quality');
 const { maskPhone } = require('../lead-bank-domain');
 const { metaAttributionRecord, leadOriginRecord, isLeadBankSource, sqlLeadBankSource, sqlMetaOrigin } = require('../lead-origin');
 const { transitionCoachingAction } = require('../manager-coaching');
+const { classifyQualifyingResponse } = require('../lead-response-accountability');
 const { canonicalTaskType, canonicalTemperature, taskTypeAliases, taskContext, taskCentreContext, assertManagerRemarksAccess, metadataForTask, replaceTaskMetadata } = require('../followup-task-contract');
 const { NEXT_TYPES, recentRecordedFollowUpTask, recordedTaskFacets, sqlRecordedTaskTuple, sqlRecordedTaskFilterMatch, sqlRecentType, sqlRecentRecordedActivity, sqlRecentLeadTask, sqlRecentCustomerTask, sqlNextType, sqlWorkflowStatus, sqlWorkflowStatusLabel, sqlLegacyGroup } = require('../followup-filter-types');
 const { FollowUpDomainError, hashFollowUpCommandRequest, normalizeFollowUpIdempotencyKey, createFollowUpDomainError } = require('../followup-command-reliability');
@@ -24,6 +26,8 @@ const { sqlLeadIsNew, sqlLeadProjectedStatus, sqlCustomerIsNew, sqlCustomerProje
 const { leadSourceOptions, leadSocietySourceOptions } = require('../lead-list-filters');
 const { leadCityDisplay, cityOptions: leadCityOptions, cityFilter: leadCityFilter, sqlLeadCityMatch } = require('../lead-city-filter');
 const { createKpiReportRepository } = require('./kpi-report-repository');
+const { createLeadActionQueueRepository } = require('./lead-action-queue-repository');
+const { createFollowUpWorkloadRepository } = require('./follow-up-workload-repository');
 const { normalizeFollowUpSearch, followUpPhoneVariants, followUpSearchSql } = require('../followup-search');
 
 function hashToken(value) {
@@ -415,10 +419,15 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
 
   async function updateLastLogin(userId) { await sql.query('UPDATE crm.users SET last_login_at = now(), last_activity_at = now(), updated_at = now() WHERE id = $1', [userId]); }
 
-  async function updateLastActivity(userIdentifier) {
-    const userId = await resolveUserId(workspace, userIdentifier);
-    if (!userId) return null;
-    const rows = await sql.query('UPDATE crm.users SET last_activity_at = now(), updated_at = now() WHERE id = $1 RETURNING id, legacy_id, status, last_login_at, last_activity_at', [userId]);
+  async function updateLastActivity(workspace, actor) {
+    // The authenticated session supplies both the exact database identity and
+    // public identifier. A legacy/UUID collision or foreign-workspace actor
+    // must never update a different account's presence.
+    if (!workspace || !actor?.db_id || !actor.id || actor.must_change_password || String(actor.workspace_id || '') !== String(workspace)) return null;
+    const rows = await sql.query(`UPDATE crm.users SET last_activity_at = now(), updated_at = now()
+      WHERE workspace_id = $1 AND id::text = $2 AND (id::text = $3 OR legacy_id = $3)
+        AND deleted_at IS NULL AND status = 'active' AND NOT must_change_password
+      RETURNING id, legacy_id, status, last_login_at, last_activity_at`, [workspace, String(actor.db_id), String(actor.id)]);
     const row = rows[0];
     return row ? { id: row.legacy_id || row.id, db_id: row.id, status: row.status, last_login_at: row.last_login_at, last_activity_at: row.last_activity_at } : null;
   }
@@ -467,6 +476,51 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       AND lead_id IN (SELECT id FROM crm.leads WHERE workspace_id = $3)`, [primary.id, legacy.id, workspace]);
     await sql.query('UPDATE crm.teams SET is_active = false, updated_at = now() WHERE id = $1', [legacy.id]);
     return true;
+  }
+
+  // Every genuinely new owner epoch has an immutable server audit marker.
+  // Legacy rows are intentionally not backfilled: a generic old first_action_at
+  // cannot establish that work was actually performed.
+  async function insertAssignmentEpoch(tx, workspace, { leadId, previousAgentId = null, agentId = null, previousTeamId = null, teamId = null, actorId = null, eventType, source, reason = null }) {
+    const history = await tx.query(`INSERT INTO crm.lead_assignment_history
+      (lead_id,from_agent_id,to_agent_id,from_team_id,to_team_id,changed_by,event_type,reassignment_reason,requires_action,assignment_source,created_at)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp()) RETURNING id`,
+    [leadId,previousAgentId,agentId,previousTeamId,teamId,actorId,eventType,reason,Boolean(agentId),source]);
+    await tx.query(`INSERT INTO crm.audit_events
+      (workspace_id,actor_user_id,action,entity_type,entity_id,after_data)
+      VALUES ($1,$2,'lead_assignment_epoch_started','lead',$3,$4::jsonb)`,
+    [workspace,actorId,leadId,JSON.stringify({ assignment_history_id: history[0].id, event_type: eventType, source, requires_action: Boolean(agentId) })]);
+    return history[0].id;
+  }
+
+  async function moveLeadAssignment(workspace, { leadId, observedAgentId, observedTeamId, agentId, teamId, followUpAgentId, actorId, source, reason }) {
+    return repositoryTransaction(async tx => {
+      const current = (await tx.query(`SELECT assigned_agent_id,assigned_team_id FROM crm.leads
+        WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE`, [workspace,leadId]))[0];
+      const same = (a,b) => String(a || '') === String(b || '');
+      // Authorization was checked against the observed record. Never silently
+      // transfer a changed or newly out-of-scope lead after waiting on a lock.
+      if (!current || !same(current.assigned_agent_id, observedAgentId) || !same(current.assigned_team_id, observedTeamId)) return null;
+      const previousAgentId = current.assigned_agent_id;
+      const previousTeamId = current.assigned_team_id;
+      if (same(previousAgentId,agentId) && same(previousTeamId,teamId)) return { eventType: null };
+      await tx.query(`WITH moved_lead AS (
+        UPDATE crm.leads SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
+        WHERE id=$3 AND workspace_id=$4 RETURNING id
+      ), moved_customers AS (
+        UPDATE crm.customers SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
+        WHERE workspace_id=$4 AND lead_id IN (SELECT id FROM moved_lead) RETURNING id
+      ) UPDATE crm.follow_ups SET assigned_agent_id=$5,assigned_team_id=$2,updated_at=now()
+        WHERE workspace_id=$4 AND assigned_agent_id=$6 AND assigned_team_id IS NOT DISTINCT FROM $7::uuid
+          AND ((customer_id IN (SELECT id FROM moved_customers) AND (lead_id IS NULL OR lead_id=$3))
+          OR (customer_id IS NULL AND lead_id IN (SELECT id FROM moved_lead)))`,
+      [agentId,teamId,leadId,workspace,followUpAgentId,previousAgentId,previousTeamId]);
+      // Team-only changes and retries must not restart an existing agent SLA.
+      if (same(previousAgentId,agentId)) return { eventType: null };
+      const eventType = agentId ? (previousAgentId ? 'reassigned' : 'initial_assignment') : 'unassigned';
+      await insertAssignmentEpoch(tx,workspace,{leadId,previousAgentId,agentId,previousTeamId,teamId,actorId,eventType,source,reason});
+      return { eventType };
+    });
   }
 
   // Deactivation must be an ownership transition, not just a status toggle.
@@ -565,9 +619,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
             WHERE workspace_id = $4 AND id = ANY($5::uuid[])`, [lead.assigned_team_id, targetId, lockedTarget.full_name, workspace, customerIds]);
         }
 
-        await tx.query(`INSERT INTO crm.lead_assignment_history
-          (lead_id, from_agent_id, to_agent_id, from_team_id, to_team_id, changed_by, event_type, reassignment_reason)
-          VALUES ($1, $2, NULL, $3, $3, $4, 'unassigned', 'user_deactivated')`, [lead.id, targetId, lead.assigned_team_id, actorId]);
+        await insertAssignmentEpoch(tx,workspace,{leadId:lead.id,previousAgentId:targetId,previousTeamId:lead.assigned_team_id,teamId:lead.assigned_team_id,actorId,eventType:'unassigned',source:'user_deactivated',reason:'user_deactivated'});
         await tx.query(`INSERT INTO crm.lead_activities
           (lead_id, actor_user_id, activity_type, description, metadata)
           VALUES ($1, $2, 'Lead unassigned', $3, $4::jsonb)`, [
@@ -794,13 +846,50 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   async function ensureCustomerStatusTable(workspace) {
     if (customerStatusTablesReady.has(String(workspace))) return;
     await sql.query(`CREATE TABLE IF NOT EXISTS crm.customer_statuses (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), workspace_id uuid NOT NULL REFERENCES crm.workspaces(id) ON DELETE CASCADE, legacy_id text, name text NOT NULL, slug text NOT NULL, color text, sort_order integer NOT NULL DEFAULT 0, is_default boolean NOT NULL DEFAULT false, is_active boolean NOT NULL DEFAULT true, UNIQUE (workspace_id, slug), UNIQUE (workspace_id, legacy_id))`, []);
-    const defaults = statusTags.values.map((name, index) => ['customer-status-' + name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), name, name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), statusTags.colors[name], index + 1]);
-    for (const item of defaults) await sql.query(`INSERT INTO crm.customer_statuses (workspace_id,legacy_id,name,slug,color,sort_order,is_default,is_active) VALUES ($1,$2,$3,$4,$5,$6,true,true) ON CONFLICT (workspace_id,legacy_id) DO NOTHING`, [workspace, ...item]);
+    // Existing migrations use both crm-status-* and customer-status-* IDs.
+    // The canonical slug identifies a definition; preserve its existing UUID,
+    // legacy ID and configuration. If the suggested legacy ID is already used
+    // for a different slug, a newly inserted definition can use its UUID alone.
+    // Both unique constraints are respected even if two cold workers seed at once.
+    await sql.query(`WITH defaults AS (
+      SELECT name, lower(regexp_replace(name,'[^a-zA-Z0-9]+','-','g')) AS slug, position
+      FROM unnest($2::text[]) WITH ORDINALITY AS approved(name,position)
+    ) INSERT INTO crm.customer_statuses (workspace_id,legacy_id,name,slug,color,sort_order,is_default,is_active)
+      SELECT $1, CASE WHEN EXISTS (SELECT 1 FROM crm.customer_statuses existing
+        WHERE existing.workspace_id=$1 AND existing.legacy_id='customer-status-' || defaults.slug)
+        THEN NULL ELSE 'customer-status-' || defaults.slug END,
+        defaults.name, defaults.slug, coalesce(($3::jsonb)->>defaults.name,'#8d7658'),
+        defaults.position, defaults.name='New', true
+      FROM defaults
+      ON CONFLICT DO NOTHING`, [workspace, statusTags.values, JSON.stringify(statusTags.colors)]);
+    // A concurrent writer could claim the suggested legacy ID after the
+    // earlier snapshot. Ensure any still-missing canonical slug has its own
+    // UUID without taking that legacy ID. Never touch an existing definition.
+    await sql.query(`WITH defaults AS (
+      SELECT name, lower(regexp_replace(name,'[^a-zA-Z0-9]+','-','g')) AS slug, position
+      FROM unnest($2::text[]) WITH ORDINALITY AS approved(name,position)
+    ) INSERT INTO crm.customer_statuses (workspace_id,legacy_id,name,slug,color,sort_order,is_default,is_active)
+      SELECT $1, NULL, defaults.name, defaults.slug, coalesce(($3::jsonb)->>defaults.name,'#8d7658'),
+        defaults.position, defaults.name='New', true FROM defaults
+      WHERE NOT EXISTS (SELECT 1 FROM crm.customer_statuses existing WHERE existing.workspace_id=$1 AND existing.slug=defaults.slug)
+      ON CONFLICT DO NOTHING`, [workspace, statusTags.values, JSON.stringify(statusTags.colors)]);
     customerStatusTablesReady.add(String(workspace));
   }
 
   async function listLeadConfiguration(workspace, type) {
-    if (type === 'customer-statuses') await ensureCustomerStatusTable(workspace);
+    if (type === 'customer-statuses') {
+      await ensureCustomerStatusTable(workspace);
+      // Reading a filter list must not overwrite an existing configured
+      // customer-status row or reactivate a status disabled by an admin.
+      // Project canonical labels by slug for consistent filter options even
+      // when a migrated row retained an old spelling/case. Stored attributes
+      // remain intact, and obsolete, noncanonical slugs remain historical.
+      const canonicalBySlug = new Map(statusTags.values.map(name => [name.toLowerCase().replace(/[^a-z0-9]+/g, '-'), name]));
+      const slugs = [...canonicalBySlug.keys()];
+      const rows = await sql.query(`SELECT * FROM crm.customer_statuses WHERE workspace_id=$1 AND slug=ANY($2::text[])
+        ORDER BY array_position($2::text[],slug),id`, [workspace, slugs]);
+      return rows.map(row => ({ ...row, name: canonicalBySlug.get(row.slug) }));
+    }
     const table = type === 'lead-statuses' ? 'crm.lead_statuses' : type === 'customer-statuses' ? 'crm.customer_statuses' : type === 'lead-tags' ? 'crm.lead_tags' : 'crm.lead_sources';
     if (type !== 'lead-sources') {
       const statuses = type !== 'lead-tags';
@@ -998,10 +1087,15 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const hasRelationalAssignment = Object.prototype.hasOwnProperty.call(row, 'assigned_agent_id_legacy');
     const assignedAgentId = hasRelationalAssignment ? (row.assigned_agent_id_legacy || null) : (metadata.assigned_agent_id || null);
     const assignedAgent = hasRelationalAssignment ? (row.assigned_agent || 'Unassigned') : (row.assigned_agent || metadata.assigned_agent || 'Unassigned');
+    // In the relational projection, an explicit NULL means the Lead has no
+    // valid team. Never restore old imported metadata as current ownership.
+    const hasRelationalTeam = Object.prototype.hasOwnProperty.call(row, 'assigned_team_id_legacy');
+    const assignedTeamId = hasRelationalTeam ? (row.assigned_team_id_legacy || null) : (metadata.assigned_team_id || null);
+    const assignedTeamName = hasRelationalTeam ? (assignedTeamId ? row.assigned_team_name || '' : '') : (row.assigned_team_name || metadata.assigned_team_name || '');
     const assignmentEventType = row.assignment_event_type || metadata.assignment_event_type || null;
-    const reassignmentPending = assignmentEventType === 'reassigned' && !row.assignment_acknowledged_at && Boolean(assignedAgentId);
+    const reassignmentPending = assignmentEventType === 'reassigned' && !row.assignment_acknowledged_at && Boolean(assignedAgentId) && Boolean(row.assignment_matches_owner);
     const needsAction = Boolean(row.assignment_requires_action) && !row.assignment_first_action_at && Boolean(assignedAgentId) && Boolean(row.assignment_matches_owner);
-    return { ...metadata, ...leadOrigin, is_new: row.is_new === true, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, client_type: clientTypeForPhone(row.phone || row.whatsapp_number), city: normalizedCity.canonical, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, society_source_tag: row.society_source_tag || null, society_source_tag_key: row.society_source_tag_key || null, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: row.assigned_team_id_legacy || metadata.assigned_team_id || null, assigned_team_name: row.assigned_team_name || metadata.assigned_team_name || '', created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, assignment_event_type: assignmentEventType, reassignment_pending: reassignmentPending, assignment_acknowledged_at: row.assignment_acknowledged_at || null, needs_action: needsAction, needs_action_since: needsAction ? (row.last_assignment_at || null) : null, first_action_at: row.assignment_first_action_at || null, assignment_source: row.assignment_source || null, last_assignment_at: row.last_assignment_at || null, previous_assigned_agent_id: row.previous_assigned_agent_id || null, previous_assigned_agent: row.previous_assigned_agent || null, assignment_changed_by_id: row.assignment_changed_by_id || null, assignment_changed_by: row.assignment_changed_by || null, reassignment_reason: row.reassignment_reason || null, created_at: row.created_at, updated_at: row.updated_at };
+    return { ...metadata, ...leadOrigin, is_new: row.is_new === true, meta_attribution: metaAttribution, lifecycle_version: row.lifecycle_version, lead_temperature: row.lead_temperature || null, customer_id: row.linked_customer_id || null, workspace_id: row.workspace_id, id: row.legacy_id || row.id, full_name: row.full_name, email: row.email, phone: row.phone, whatsapp_number: row.whatsapp_number, client_type: clientTypeForPhone(row.phone || row.whatsapp_number), city: normalizedCity.canonical, area: row.area, interested_in: row.interested_in, property_type: row.property_type, budget: row.budget, preferred_location: row.preferred_location, purpose: row.purpose, buying_timeline: row.buying_timeline, financing_required: row.financing_required, status: statusTags.normalize(row.status), lead_source: row.lead_source, society_source_tag: row.society_source_tag || null, society_source_tag_key: row.society_source_tag_key || null, priority: row.priority, assigned_agent_id: assignedAgentId, assigned_agent: assignedAgent, assigned_team_id: assignedTeamId, assigned_team_name: assignedTeamName, created_by: row.created_by_legacy || metadata.created_by || null, external_source: row.external_source || metadata.external_source || null, external_lead_id: row.external_lead_id || metadata.external_lead_id || null, idempotency_key: row.idempotency_key || metadata.idempotency_key || null, received_at: row.received_at || null, last_activity_at: metadata.last_activity_at || row.updated_at, last_activity_description: metadata.last_activity_description || '', last_activity_by: metadata.last_activity_by || '', last_contacted_at: row.last_contacted_at || metadata.last_contacted_at || null, next_follow_up_at: row.next_follow_up_at !== undefined ? row.next_follow_up_at : metadata.next_follow_up_at, assignment_event_type: assignmentEventType, reassignment_pending: reassignmentPending, assignment_acknowledged_at: row.assignment_acknowledged_at || null, needs_action: needsAction, needs_action_since: needsAction ? (row.last_assignment_at || null) : null, first_action_at: row.assignment_first_action_at || null, assignment_source: row.assignment_source || null, last_assignment_at: row.last_assignment_at || null, previous_assigned_agent_id: row.previous_assigned_agent_id || null, previous_assigned_agent: row.previous_assigned_agent || null, assignment_changed_by_id: row.assignment_changed_by_id || null, assignment_changed_by: row.assignment_changed_by || null, reassignment_reason: row.reassignment_reason || null, created_at: row.created_at, updated_at: row.updated_at };
   }
 
   function customerRecord(row) {
@@ -1110,7 +1204,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     (SELECT coalesce(c.legacy_id,c.id::text) FROM crm.customers c WHERE c.lead_id=l.id AND c.workspace_id=l.workspace_id AND c.deleted_at IS NULL
       AND c.assigned_agent_id IS NOT DISTINCT FROM l.assigned_agent_id AND c.assigned_team_id IS NOT DISTINCT FROM l.assigned_team_id LIMIT 1) AS linked_customer_id,
     au.legacy_id AS assigned_agent_id_legacy, au.full_name AS assigned_agent,
-    t.legacy_id AS assigned_team_id_legacy, t.name AS assigned_team_name, cu.legacy_id AS created_by_legacy,
+    coalesce(t.legacy_id,t.id::text) AS assigned_team_id_legacy, t.name AS assigned_team_name, cu.legacy_id AS created_by_legacy,
     assignment.event_type AS assignment_event_type,
     assignment.acknowledged_at AS assignment_acknowledged_at,
     assignment.requires_action AS assignment_requires_action,
@@ -1125,7 +1219,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     assignment.reassignment_reason
     FROM crm.leads l LEFT JOIN crm.lead_statuses ls ON ls.id = l.status_id
     LEFT JOIN crm.lead_sources src ON src.id = l.source_id LEFT JOIN crm.users au ON au.id = l.assigned_agent_id
-    LEFT JOIN crm.teams t ON t.id = l.assigned_team_id LEFT JOIN crm.users cu ON cu.id = l.created_by
+    LEFT JOIN crm.teams t ON t.id = l.assigned_team_id AND t.workspace_id = l.workspace_id LEFT JOIN crm.users cu ON cu.id = l.created_by
     LEFT JOIN LATERAL (
       SELECT h.event_type, h.acknowledged_at, h.requires_action,
         h.first_action_at, h.assignment_source, h.created_at, h.from_agent_id,
@@ -1275,7 +1369,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     addGroup(clientType, value => ['local', 'international', 'unknown'].includes(String(value).toLowerCase()) ? `${clientTypeExpression} = ${bind(String(value).toLowerCase())}` : '');
     addGroup(city, value => { const filter = leadCityFilter(value); return sqlLeadCityMatch("coalesce(nullif(l.city,''),l.metadata->>'city')", bind(filter.aliases || filter.raw), filter); });
-    const assignments = { assigned: 'l.assigned_agent_id IS NOT NULL', unassigned: 'l.assigned_agent_id IS NULL', reassigned: "assignment.event_type = 'reassigned' AND assignment.acknowledged_at IS NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id", 'needs-action': 'assignment.requires_action = true AND assignment.first_action_at IS NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id' };
+    const assignments = { assigned: 'l.assigned_agent_id IS NOT NULL', unassigned: 'l.assigned_agent_id IS NULL', reassigned: "assignment.event_type = 'reassigned' AND assignment.acknowledged_at IS NULL AND l.assigned_agent_id IS NOT NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id", 'needs-action': 'assignment.requires_action = true AND assignment.first_action_at IS NULL AND l.assigned_agent_id IS NOT NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id' };
     addGroup(assignment, value => assignments[value] ? `(${assignments[value]})` : '');
     const agentClauses = [];
     for (const value of values(agentId)) agentClauses.push(`l.assigned_agent_id = ${bind(await resolveUserId(workspace, value))}`);
@@ -1427,50 +1521,80 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
 
   async function listLeadActivities(workspace, identifier) { const id = await resolveLeadId(workspace, identifier); if (!id) return []; return sql.query(`SELECT a.id, a.activity_type, a.description, a.metadata, u.full_name AS user_name, u.legacy_id AS user_id, a.created_at FROM crm.lead_activities a LEFT JOIN crm.users u ON u.id = a.actor_user_id WHERE a.lead_id = $1 ORDER BY a.created_at DESC`, [id]); }
 
+  async function lockCurrentAssignment(tx, workspace, leadId, actorId) {
+    const owner = (await tx.query(`SELECT assigned_agent_id FROM crm.leads
+      WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE`, [workspace,leadId]))[0];
+    if (!owner || !actorId || String(owner.assigned_agent_id || '') !== String(actorId)) return null;
+    // Always choose the latest epoch before filtering by owner, acknowledgement,
+    // or first_action_at. Otherwise returning owners can stamp older epochs.
+    const latest = (await tx.query(`SELECT id,to_agent_id,event_type,acknowledged_at,requires_action,first_action_at,created_at
+      FROM crm.lead_assignment_history WHERE lead_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE`, [leadId]))[0];
+    return latest && String(latest.to_agent_id || '') === String(actorId) ? latest : null;
+  }
+
+  async function acknowledgeCurrentAssignment(tx, workspace, leadId, actorId, assignment) {
+    if (!assignment || assignment.event_type !== 'reassigned' || assignment.acknowledged_at) return false;
+    const rows = await tx.query(`UPDATE crm.lead_assignment_history SET acknowledged_at=clock_timestamp()
+      WHERE id=$1 AND to_agent_id=$2 AND event_type='reassigned' AND acknowledged_at IS NULL RETURNING id`, [assignment.id,actorId]);
+    if (!rows[0]) return false;
+    await tx.query(`INSERT INTO crm.audit_events (workspace_id,actor_user_id,action,entity_type,entity_id,after_data)
+      VALUES ($1,$2,'lead_reassignment_acknowledged','lead',$3,$4::jsonb)`,
+    [workspace,actorId,leadId,JSON.stringify({assignment_history_id:assignment.id})]);
+    return true;
+  }
+
   async function acknowledgeLeadReassignment(workspace, identifier, actor) {
     const leadId = await resolveLeadId(workspace, identifier);
     const actorId = await resolveUserId(workspace, actor?.id);
     if (!leadId || !actorId) return false;
-    const rows = await sql.query(`UPDATE crm.lead_assignment_history
-      SET acknowledged_at = now()
-      WHERE id = (
-        SELECT h.id FROM crm.lead_assignment_history h
-        JOIN crm.leads l ON l.id = h.lead_id
-        WHERE h.lead_id = $1
-          AND h.to_agent_id = $2
-          AND l.assigned_agent_id = $2
-          AND h.event_type = 'reassigned'
-          AND h.acknowledged_at IS NULL
-        ORDER BY h.created_at DESC, h.id DESC
-        LIMIT 1
-      )
-      RETURNING id`, [leadId, actorId]);
-    if (!rows[0]) return false;
-    await insertAudit(workspace, actor, 'lead_reassignment_acknowledged', 'lead', leadId, { assignment_history_id: rows[0].id });
+    return repositoryTransaction(async tx => {
+      const assignment = await lockCurrentAssignment(tx,workspace,leadId,actorId);
+      return acknowledgeCurrentAssignment(tx,workspace,leadId,actorId,assignment);
+    });
+  }
+
+  // Only called after the server validates and persists a performed Task Centre
+  // event in the same transaction. Generic activity/metadata is not accepted.
+  async function recordAssignmentResponse(tx,workspace,leadId,actorId,activity,recent,trigger) {
+    if (!leadId || !activity?.id || !activity.created_at
+      || !classifyQualifyingResponse({type:recent.task_type,metadata:recent})) return false;
+    const assignment = await lockCurrentAssignment(tx,workspace,leadId,actorId);
+    if (!assignment || !assignment.requires_action || new Date(activity.created_at) < new Date(assignment.created_at)) return false;
+    const marker = {assignment_history_id:assignment.id,activity_id:activity.id,trigger};
+    await tx.query(`INSERT INTO crm.audit_events (workspace_id,actor_user_id,action,entity_type,entity_id,after_data)
+      VALUES ($1,$2,'lead_assignment_response_recorded','lead',$3,$4::jsonb)`,
+    [workspace,actorId,leadId,JSON.stringify(marker)]);
+    const first = await tx.query(`UPDATE crm.lead_assignment_history SET first_action_at=$3
+      WHERE id=$1 AND to_agent_id=$2 AND requires_action=true AND first_action_at IS NULL RETURNING id`,
+    [assignment.id,actorId,activity.created_at]);
+    if (first[0]) await tx.query(`INSERT INTO crm.audit_events (workspace_id,actor_user_id,action,entity_type,entity_id,after_data)
+      VALUES ($1,$2,'lead_first_action_recorded','lead',$3,$4::jsonb)`,
+    [workspace,actorId,leadId,JSON.stringify(marker)]);
+    await acknowledgeCurrentAssignment(tx,workspace,leadId,actorId,assignment);
     return true;
   }
 
-  async function markLeadAssignmentActioned(workspace, identifier, actor, trigger = 'activity', { recordedWork = false } = {}) {
-    const leadId = await resolveLeadId(workspace, identifier);
-    const actorId = await resolveUserId(workspace, actor?.id);
+  // The original New/Contacted lifecycle clears its visual assignment marker
+  // after a saved task (including a manager task or a scheduled next action).
+  // Keep that contract independent of verified SLA evidence. Never derive an
+  // assignment response from this legacy marker or acknowledge another owner.
+  // Select the latest row before testing owner/marker so a returning agent
+  // cannot accidentally stamp an older unresolved assignment.
+  async function markLegacyTaskLifecycle(tx,workspace,leadId,actorId,trigger,expectedOwnerId) {
     if (!leadId || !actorId) return false;
-    const rows = await sql.query(`UPDATE crm.lead_assignment_history
-      SET first_action_at = now()
-      WHERE id = (
-        SELECT h.id FROM crm.lead_assignment_history h
-        JOIN crm.leads l ON l.id = h.lead_id
-        WHERE h.lead_id = $1
-          AND h.to_agent_id = l.assigned_agent_id
-          AND ($3::boolean OR l.assigned_agent_id = $2)
-          AND h.requires_action = true
-          AND h.first_action_at IS NULL
-        ORDER BY h.created_at DESC, h.id DESC
-        LIMIT 1
-      )
-      RETURNING id`, [leadId, actorId, recordedWork]);
-    if (rows[0]) await insertAudit(workspace, actor, 'lead_first_action_recorded', 'lead', leadId, { assignment_history_id: rows[0].id, trigger });
-    const reassignmentAcknowledged = await acknowledgeLeadReassignment(workspace, identifier, actor);
-    return Boolean(rows[0] || reassignmentAcknowledged);
+    const owner=(await tx.query(`SELECT assigned_agent_id FROM crm.leads
+      WHERE workspace_id=$1 AND id=$2 AND deleted_at IS NULL FOR UPDATE`,[workspace,leadId]))[0];
+    if (!owner?.assigned_agent_id || (expectedOwnerId!==undefined && String(owner.assigned_agent_id)!==String(expectedOwnerId||''))) return false;
+    const currentOwner=owner.assigned_agent_id;
+    const assignment=(await tx.query(`SELECT id,to_agent_id,event_type,acknowledged_at,requires_action,first_action_at,created_at
+      FROM crm.lead_assignment_history WHERE lead_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE`,[leadId]))[0];
+    if (!assignment || String(assignment.to_agent_id||'')!==String(currentOwner)) return false;
+    const marked=await tx.query(`UPDATE crm.lead_assignment_history SET first_action_at=clock_timestamp()
+      WHERE id=$1 AND to_agent_id=$2 AND requires_action=true AND first_action_at IS NULL RETURNING id`,[assignment.id,currentOwner]);
+    if(marked[0])await tx.query(`INSERT INTO crm.audit_events (workspace_id,actor_user_id,action,entity_type,entity_id,after_data)
+      VALUES ($1,$2,'lead_first_action_recorded','lead',$3,$4::jsonb)`,[workspace,actorId,leadId,JSON.stringify({assignment_history_id:assignment.id,trigger,classification:'legacy_lifecycle_only'})]);
+    const acknowledged=String(actorId)===String(currentOwner) && await acknowledgeCurrentAssignment(tx,workspace,leadId,actorId,assignment);
+    return Boolean(marked[0]||acknowledged);
   }
 
   async function insertAudit(workspace, actor, action, entityType, entityId, afterData = {}) { await sql.query('INSERT INTO crm.audit_events (workspace_id, actor_user_id, action, entity_type, entity_id, after_data) VALUES ($1, $2, $3, $4, $5, $6::jsonb)', [workspace, await resolveUserId(workspace, actor?.id || actor), action, entityType, entityId || null, JSON.stringify(afterData)]); }
@@ -1519,8 +1643,14 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const legacyId = lead.legacy_id || `lead_${crypto.randomUUID()}`; const actorId = await resolveUserId(workspace, actor.id); const agentId = await resolveUserId(workspace, lead.assigned_agent_id); const teamId = await resolveTeamId(workspace, lead.assigned_team_id || actor.team_id); const receivedAt = leadReceivedAt(lead);
     const configuration = await ensureWebhookLeadConfiguration(workspace, lead.status || 'New', lead.lead_source || 'Manual Entry');
     const statusRows = configuration.statusRows; const sourceRows = configuration.sourceRows;
-    const rows = await sql.query(`INSERT INTO crm.leads (workspace_id, legacy_id, full_name, email, phone, whatsapp_number, city, area, interested_in, property_type, budget, preferred_location, purpose, buying_timeline, financing_required, status_id, source_id, priority, assigned_agent_id, assigned_team_id, created_by, external_source, external_lead_id, idempotency_key, received_at, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::timestamptz,$26::jsonb) RETURNING id`, [workspace, legacyId, lead.full_name, lead.email || null, lead.phone || null, lead.whatsapp_number || null, lead.city || null, lead.area || null, lead.interested_in || null, lead.property_type || null, lead.budget || null, lead.preferred_location || null, lead.purpose || null, lead.buying_timeline || null, Boolean(lead.financing_required), statusRows[0]?.id || null, sourceRows[0]?.id || null, lead.priority || 'Medium', agentId, teamId, actorId, lead.external_source || null, lead.external_lead_id || null, lead.idempotency_key || legacyId, receivedAt, JSON.stringify(lead)]);
-     const leadId = rows[0].id; if (lead.next_follow_up_at) await sql.query('UPDATE crm.leads SET next_follow_up_at=$1 WHERE id=$2',[timestampValue(lead.next_follow_up_at),leadId]); await insertAudit(workspace, actor, 'lead_created', 'lead', leadId, { legacy_id: legacyId, full_name: lead.full_name }); await enqueueOutbox(workspace,'lead_created','lead',leadId,{legacy_id:legacyId},`lead_created:${legacyId}`); const created = await getLead(workspace, legacyId);
+    const leadId = await repositoryTransaction(async tx => {
+      const rows = await tx.query(`INSERT INTO crm.leads (workspace_id, legacy_id, full_name, email, phone, whatsapp_number, city, area, interested_in, property_type, budget, preferred_location, purpose, buying_timeline, financing_required, status_id, source_id, priority, assigned_agent_id, assigned_team_id, created_by, external_source, external_lead_id, idempotency_key, received_at, metadata) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::timestamptz,$26::jsonb) RETURNING id`, [workspace, legacyId, lead.full_name, lead.email || null, lead.phone || null, lead.whatsapp_number || null, lead.city || null, lead.area || null, lead.interested_in || null, lead.property_type || null, lead.budget || null, lead.preferred_location || null, lead.purpose || null, lead.buying_timeline || null, Boolean(lead.financing_required), statusRows[0]?.id || null, sourceRows[0]?.id || null, lead.priority || 'Medium', agentId, teamId, actorId, lead.external_source || null, lead.external_lead_id || null, lead.idempotency_key || legacyId, receivedAt, JSON.stringify(lead)]);
+      const leadId = rows[0].id;
+      if (agentId) await insertAssignmentEpoch(tx,workspace,{leadId,agentId,teamId,actorId,eventType:'initial_assignment',source:String(lead.external_source || '').toLowerCase()==='meta' ? 'meta_intake' : 'manual'});
+      if (lead.next_follow_up_at) await tx.query('UPDATE crm.leads SET next_follow_up_at=$1 WHERE id=$2',[timestampValue(lead.next_follow_up_at),leadId]);
+      return leadId;
+    });
+     await insertAudit(workspace, actor, 'lead_created', 'lead', leadId, { legacy_id: legacyId, full_name: lead.full_name }); await enqueueOutbox(workspace,'lead_created','lead',leadId,{legacy_id:legacyId},`lead_created:${legacyId}`); const created = await getLead(workspace, legacyId);
      // New leads become customer profiles immediately unless the intake status/tag
      // explicitly closes the opportunity. Keep this server-side so imports and
      // non-browser clients follow the same rule as the lead form.
@@ -1566,14 +1696,15 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   }
 
 
-  // A first user task/note/follow-up makes a New opportunity Contacted and
-  // clears the assignment's New / No Activity state. This intentionally uses
-  // direct status/tag updates instead of the terminal transition function.
+  // Legacy workflow may transition New to Contacted for task/note/follow-up.
+  // This status behavior is separate from verified assignment response evidence.
   async function markOpportunityWorked(workspace, identifier, actor, trigger = 'activity', { transitionStatus = true } = {}) {
     const current = await getLead(workspace, identifier);
     if (!current || !canViewOwnedRecord(actor, current)) return current;
     const leadId = await resolveLeadId(workspace, current.id);
     if (!leadId) return current;
+    const actorId = await resolveUserId(workspace, actor?.id);
+    const expectedOwnerId = await resolveUserId(workspace, current.assigned_agent_id);
     await repositoryTransaction(async tx => {
       // Re-read actual stored status/tags under lock, not the derived read
       // projection (the just-inserted task may already make it Contacted).
@@ -1602,8 +1733,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
           customer_status=coalesce($1::text,customer_status),metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),'{tags}',$2::jsonb,true),updated_at=now()
           WHERE workspace_id=$3 AND id=$4 AND deleted_at IS NULL`, [clientTransition ? 'Contacted' : null, JSON.stringify(clientTags), workspace, client.id]);
       }
+      // This legacy UI marker is not response evidence and must stay bound to the current owner.
+      if (actorId && expectedOwnerId) await markLegacyTaskLifecycle(tx, workspace, leadId, actorId, trigger, expectedOwnerId);
     });
-    await markLeadAssignmentActioned(workspace, current.id, actor, trigger, { recordedWork: true });
     return getLead(workspace, current.id);
   }
 
@@ -1619,7 +1751,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         : await transitionOpportunity(workspace,identifier,actor,targetStatus,patch.closure_reason,patch);
       if (!before.lifecycle_version && !['Not Interested'].includes(result.status) && (patch.tags !== undefined || patch.next_follow_up_at !== undefined)) await syncLeadFollowUpTag(workspace,actor,result);
       await ensureTaggedLeadCustomer(workspace, identifier, actor, patch.tags !== undefined ? patch : null, result);
-      await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_status_updated');
+      
       return getLead(workspace, identifier);
     }
     const id = await resolveLeadId(workspace, identifier); if (!id) return null; const current = await getLead(workspace, identifier); const fields = []; const params = []; const assign = (column, value) => { params.push(value); fields.push(`${column} = $${params.length}`); };
@@ -1639,7 +1771,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       if (contactPatch) await tx.query(`UPDATE crm.customers SET phone=$1,whatsapp_number=$2,metadata=metadata || $3::jsonb,updated_at=now() WHERE workspace_id=$4 AND lead_id=$5 AND deleted_at IS NULL`, [Object.prototype.hasOwnProperty.call(contactPatch.columns, 'phone') ? contactPatch.columns.phone : current.phone ?? null, Object.prototype.hasOwnProperty.call(contactPatch.columns, 'whatsapp_number') ? contactPatch.columns.whatsapp_number : current.whatsapp_number ?? null, JSON.stringify(contactPatch.metadata), workspace, id]);
     });
     await pipeline.recordActivity(workspace, actor, { leadId: id, type: patch.tags !== undefined ? 'Tags updated' : 'Lead updated', description: patch.tags !== undefined ? `Tags: ${normalizeTags(patch.tags).join(', ') || 'None'}` : 'Lead details updated.' }); await insertAudit(workspace, actor, 'lead_updated', 'lead', id, patch); await enqueueOutbox(workspace,'lead_updated','lead',id,patch);
-    const updated = await getLead(workspace, identifier); if (patch.tags !== undefined) await ensureTaggedLeadCustomer(workspace, identifier, actor, patch, updated); if (patch.tags !== undefined || patch.next_follow_up_at !== undefined) await syncLeadFollowUpTag(workspace, actor, await getLead(workspace, identifier)); await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_updated'); return getLead(workspace, identifier);
+    const updated = await getLead(workspace, identifier); if (patch.tags !== undefined) await ensureTaggedLeadCustomer(workspace, identifier, actor, patch, updated); if (patch.tags !== undefined || patch.next_follow_up_at !== undefined) await syncLeadFollowUpTag(workspace, actor, await getLead(workspace, identifier)); return getLead(workspace, identifier);
   }
 
   async function deleteLead(workspace, identifier, actor) {
@@ -1836,21 +1968,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const teamId = await resolveTeamId(workspace,agent.team_id);
     const previousAgentId = await resolveUserId(workspace,lead.assigned_agent_id);
     const previousTeamId = await resolveTeamId(workspace,lead.assigned_team_id);
-    // Move the complete customer relationship in a single PostgreSQL statement.
-    await sql.query(`WITH moved_lead AS (
-      UPDATE crm.leads SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
-      WHERE id=$3 AND workspace_id=$4 RETURNING id
-    ), moved_customers AS (
-      UPDATE crm.customers SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
-      WHERE workspace_id=$4 AND lead_id IN (SELECT id FROM moved_lead) RETURNING id
-    ) UPDATE crm.follow_ups SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
-      WHERE workspace_id=$4 AND assigned_agent_id=$5 AND assigned_team_id IS NOT DISTINCT FROM $6::uuid
-        AND ((customer_id IN (SELECT id FROM moved_customers) AND (lead_id IS NULL OR lead_id=$3))
-        OR (customer_id IS NULL AND lead_id IN (SELECT id FROM moved_lead)))`, [agentId,teamId,id,workspace,previousAgentId,previousTeamId]);
-    const eventType = previousAgentId ? 'reassigned' : 'initial_assignment';
-    await sql.query(`INSERT INTO crm.lead_assignment_history
-      (lead_id, from_agent_id, to_agent_id, from_team_id, to_team_id, changed_by, event_type, reassignment_reason)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, previousAgentId, agentId, previousTeamId, teamId, await resolveUserId(workspace, actor.id), eventType, String(reassignmentReason || '').trim().slice(0, 500) || null]);
+    const moved = await moveLeadAssignment(workspace,{leadId:id,observedAgentId:previousAgentId,observedTeamId:previousTeamId,agentId,teamId,followUpAgentId:agentId,actorId:await resolveUserId(workspace,actor.id),source:'manual',reason:String(reassignmentReason || '').trim().slice(0,500) || null});
+    if (!moved) return null;
+    const {eventType} = moved;
     await pipeline.recordActivity(workspace,actor,{leadId:id,type:'Lead assigned',description:`Assigned to ${agent.full_name}.`});
     await insertAudit(workspace,actor,'lead_assigned','lead',id,{assigned_agent_id:assignedAgent});
     await enqueueOutbox(workspace,'lead_assigned','lead',id,{assigned_agent_id:assignedAgent});
@@ -1888,20 +2008,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     for (const { lead, id } of leads) {
       const previousAgentId = await resolveUserId(workspace, lead.assigned_agent_id);
       const previousTeamId = await resolveTeamId(workspace, lead.assigned_team_id);
-      await sql.query(`WITH moved_lead AS (
-        UPDATE crm.leads SET assigned_agent_id=$1,assigned_team_id=$3,updated_at=now()
-        WHERE id=$4 AND workspace_id=$5 RETURNING id
-      ), moved_customers AS (
-        UPDATE crm.customers SET assigned_agent_id=$1,assigned_team_id=$3,updated_at=now()
-        WHERE workspace_id=$5 AND lead_id IN (SELECT id FROM moved_lead) RETURNING id
-      ) UPDATE crm.follow_ups SET assigned_agent_id=$2,assigned_team_id=$3,updated_at=now()
-        WHERE workspace_id=$5 AND assigned_agent_id=$6 AND assigned_team_id IS NOT DISTINCT FROM $7::uuid
-          AND ((customer_id IN (SELECT id FROM moved_customers) AND (lead_id IS NULL OR lead_id=$4))
-          OR (customer_id IS NULL AND lead_id IN (SELECT id FROM moved_lead)))`, [assignedAgentId, followUpAgentId, targetTeam, id, workspace, previousAgentId, previousTeamId]);
-      const eventType = assignedAgentId ? (previousAgentId ? 'reassigned' : 'initial_assignment') : 'unassigned';
-      await sql.query(`INSERT INTO crm.lead_assignment_history
-        (lead_id, from_agent_id, to_agent_id, from_team_id, to_team_id, changed_by, event_type, reassignment_reason)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, previousAgentId, assignedAgentId, previousTeamId, targetTeam, await resolveUserId(workspace, actor.id), eventType, String(reassignmentReason || '').trim().slice(0, 500) || null]);
+      const moved = await moveLeadAssignment(workspace,{leadId:id,observedAgentId:previousAgentId,observedTeamId:previousTeamId,agentId:assignedAgentId,teamId:targetTeam,followUpAgentId,actorId:await resolveUserId(workspace,actor.id),source:'manual',reason:String(reassignmentReason || '').trim().slice(0,500) || null});
+      if (!moved) return null;
+      const {eventType} = moved;
       await pipeline.recordActivity(workspace, actor, { leadId: id, type: 'Lead assigned', description: targetAgent ? `Assigned to ${targetAgent.full_name}.` : targetTeamIdentifier ? 'Assigned to a team queue.' : 'Agent assignment cleared.' });
       await insertAudit(workspace, actor, 'lead_bulk_assigned', 'lead', id, { assigned_agent_id: assignedAgent || null, assigned_team_id: targetTeamIdentifier || null, bulk_count: requested.length });
       await enqueueOutbox(workspace, 'lead_assigned', 'lead', id, { assigned_agent_id: assignedAgent || null, assigned_team_id: targetTeamIdentifier || null }, `lead_assigned:${id}:${assignedAgent || 'team'}:${targetTeamIdentifier || 'none'}`);
@@ -1921,7 +2030,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if(!statusTags.isValid(status)) return null;
     const lead = await transitionOpportunity(workspace,identifier,actor,status,reason,{...(priority ? {priority} : {})});
     await ensureTaggedLeadCustomer(workspace, identifier, actor, null, lead);
-    await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_status_updated');
+    
     return getLead(workspace, identifier);
   }
 
@@ -1939,16 +2048,15 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       if (plan.terminal_status) {
         await transitionOpportunity(workspace,identifier,actor,plan.terminal_status,input.closure_reason || input.reason || 'Terminal outcome selected',{tags: plan.tags},'lead');
         const saved = await pipeline.saveNote(workspace,actor,{leadId:id,note:description,plan:{...plan,tag:undefined,tags:[],schedule:null}});
-        await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_note_added');
+        
         if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, 'lead_note_added'); return saved;
       }
       if (!closed && plan.contacted && plan.schedule) await convertLeadToCustomer(workspace,identifier,actor);
       const saved = await pipeline.saveNote(workspace,actor,{leadId:id,note:description,plan});
-      await markLeadAssignmentActioned(workspace, identifier, actor, 'lead_note_added');
+      
       if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, 'lead_note_added'); return saved;
     }
     const activity = await pipeline.recordActivity(workspace,actor,{leadId:id,type:activityType,description,metadata});
-    if (!isScheduleOnlyMeeting({ activity_type: activityType, metadata })) await markLeadAssignmentActioned(workspace, identifier, actor, activityType || 'lead_activity');
     if (shouldMarkWorked) await markOpportunityWorked(workspace, identifier, actor, activityType || 'lead_activity'); return activity;
   }
 
@@ -1975,7 +2083,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const customerId = inserted[0].id;
     await insertAudit(workspace, actor, 'lead_converted', 'lead', leadId, { customer_legacy_id: legacyId });
     await enqueueOutbox(workspace, 'customer_created', 'customer', customerId, { legacy_id: legacyId, lead_id: identifier });
-    await markLeadAssignmentActioned(workspace, identifier, actor, 'customer_created');
+    
     return getCustomer(workspace, legacyId);
   }
 
@@ -2209,7 +2317,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     // calculated over the authorized, otherwise-filtered registry before the
     // selected card is applied, so switching cards remains possible.
     const quickPredicates = {
-      needsAction: `c.assigned_agent_id IS NOT NULL AND EXISTS (
+      needsAction: `c.assigned_agent_id IS NOT NULL AND c.assigned_agent_id=l.assigned_agent_id AND EXISTS (
         SELECT 1 FROM (SELECT h.to_agent_id,h.requires_action,h.first_action_at
           FROM crm.lead_assignment_history h WHERE h.lead_id=c.lead_id
           ORDER BY h.created_at DESC,h.id DESC LIMIT 1) a
@@ -2259,7 +2367,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       const targetStatus = closureRequested(patch) || patch.customer_status;
       if (transitionContact) await transitionOpportunityWithContact(workspace, before.lead_id, actor, targetStatus, patch.closure_reason, patch, 'customer', transitionContact);
       else await transitionOpportunity(workspace,before.lead_id,actor,targetStatus,patch.closure_reason,patch,'customer');
-      await markLeadAssignmentActioned(workspace, before.lead_id, actor, 'customer_status_updated');
+      
       return getCustomer(workspace,identifier);
     }
     const id = await resolveCustomerId(workspace, identifier);
@@ -2284,7 +2392,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     });
     await pipeline.recordActivity(workspace,actor,{customerId:id,type:patch.tags !== undefined ? 'Tags updated' : 'Customer updated',description:patch.tags !== undefined ? `Tags: ${normalizeTags(patch.tags).join(', ') || 'None'}` : 'Customer details updated.'});
     await insertAudit(workspace,actor,'customer_updated','customer',id,patch);
-    await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_updated');
+    
     return getCustomer(workspace,identifier);
   }
   async function deleteCustomer(workspace, identifier, actor) { const id = await resolveCustomerId(workspace, identifier); if (!id) return null; const rows = await sql.query('UPDATE crm.customers SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, legacy_id', [id]); if (!rows[0]) return null; await insertAudit(workspace, actor, 'customer_deleted', 'customer', id, { legacy_id: rows[0].legacy_id }); return { id: rows[0].legacy_id || rows[0].id }; }
@@ -2293,7 +2401,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     const current=await getCustomer(workspace,identifier);
     if(!current || !canViewOwnedRecord(actor,current)) return null;
     await transitionOpportunity(workspace,current.lead_id,actor,status,reason);
-    await markLeadAssignmentActioned(workspace, current.lead_id, actor, 'customer_status_updated');
+    
     return getCustomer(workspace,identifier);
   }
   async function listSavedNotes(workspace, kind, identifier, actor) {
@@ -3044,6 +3152,14 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
           throw createFollowUpDomainError('FOLLOW_UP_CHANGED', 'This lead already has a task. Open its Task Centre.');
         }
         id = inserted[0].id;
+      } else {
+        // Lock the relationship lead before the follow-up. Reassignments lock
+        // the same lead before moving customer and follow-up ownership.
+        await tx.query(`SELECT l.id FROM crm.follow_ups f
+          LEFT JOIN crm.customers c ON c.id=f.customer_id AND c.workspace_id=f.workspace_id
+          JOIN crm.leads l ON l.id=coalesce(f.lead_id,c.lead_id) AND l.workspace_id=f.workspace_id
+          WHERE f.workspace_id=$1 AND f.id=$2 AND f.deleted_at IS NULL
+          FOR UPDATE OF l`, [workspace,id]);
       }
       let receipt = null;
       if (idempotencyKey) {
@@ -3165,8 +3281,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         JSON.stringify({ ...terminalDispositionMetadata, ...(terminalDispositionNote ? { notes: terminalDispositionNote } : {}), terminal_status: 'Not Interested' })]);
       }
 
+      let responseActivity = null;
       if (relationshipLeadId) {
-        await tx.query('INSERT INTO crm.lead_activities (lead_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)', [relationshipLeadId, actorId, recent.task_type, recentNote, JSON.stringify(combinedTaskMetadata)]);
+        responseActivity = (await tx.query('INSERT INTO crm.lead_activities (lead_id,actor_user_id,activity_type,description,metadata,created_at) VALUES ($1,$2,$3,$4,$5::jsonb,clock_timestamp()) RETURNING id,created_at', [relationshipLeadId, actorId, recent.task_type, recentNote, JSON.stringify(combinedTaskMetadata)]))[0];
         if (terminalDispositionMetadata) {
           await tx.query(`INSERT INTO crm.lead_activities
             (lead_id,actor_user_id,activity_type,description,metadata)
@@ -3231,36 +3348,8 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
         await tx.query(`UPDATE crm.customers c SET metadata=jsonb_set(coalesce(c.metadata,'{}'::jsonb),'{tags}',${stripSql('c')},true)
           WHERE c.workspace_id=$1 AND c.lead_id=$2 AND c.deleted_at IS NULL`, [workspace, relationshipLeadId]);
       }
-      if (initial) {
-        const firstAction = await tx.query(`UPDATE crm.lead_assignment_history
-          SET first_action_at=now()
-          WHERE id=(SELECT h.id FROM crm.lead_assignment_history h
-            JOIN crm.leads l ON l.id=h.lead_id
-            WHERE h.lead_id=$1 AND h.to_agent_id=l.assigned_agent_id
-              AND h.requires_action=true AND h.first_action_at IS NULL
-            ORDER BY h.created_at DESC,h.id DESC LIMIT 1)
-          RETURNING id`, [relationshipLeadId]);
-        if (firstAction[0]) {
-          await tx.query(`INSERT INTO crm.audit_events
-            (workspace_id,actor_user_id,action,entity_type,entity_id,after_data)
-            VALUES ($1,$2,'lead_first_action_recorded','lead',$3,$4::jsonb)`,
-          [workspace, actorId, relationshipLeadId, JSON.stringify({ assignment_history_id: firstAction[0].id, trigger: 'task_centre_created' })]);
-        }
-        const acknowledged = await tx.query(`UPDATE crm.lead_assignment_history
-          SET acknowledged_at=now()
-          WHERE id=(SELECT h.id FROM crm.lead_assignment_history h
-            JOIN crm.leads l ON l.id=h.lead_id
-            WHERE h.lead_id=$1 AND h.to_agent_id=$2 AND l.assigned_agent_id=$2
-              AND h.event_type='reassigned' AND h.acknowledged_at IS NULL
-            ORDER BY h.created_at DESC,h.id DESC LIMIT 1)
-          RETURNING id`, [relationshipLeadId, actorId]);
-        if (acknowledged[0]) {
-          await tx.query(`INSERT INTO crm.audit_events
-            (workspace_id,actor_user_id,action,entity_type,entity_id,after_data)
-            VALUES ($1,$2,'lead_reassignment_acknowledged','lead',$3,$4::jsonb)`,
-          [workspace, actorId, relationshipLeadId, JSON.stringify({ assignment_history_id: acknowledged[0].id })]);
-        }
-      }
+      if (relationshipLeadId && responseActivity) await recordAssignmentResponse(tx,workspace,relationshipLeadId,actorId,responseActivity,recent,initial ? 'task_centre_created' : 'task_centre_saved');
+      if (relationshipLeadId) await markLegacyTaskLifecycle(tx,workspace,relationshipLeadId,actorId,initial ? 'task_centre_created' : 'task_centre_saved');
       const terminalEvent = terminalStatus === 'Closed Won' ? 'opportunity_closed_won' : 'opportunity_not_interested';
       await tx.query('INSERT INTO crm.audit_events (workspace_id,actor_user_id,action,entity_type,entity_id,after_data) VALUES ($1,$2,$3,$4,$5,$6::jsonb)', [workspace, actorId, terminal ? terminalEvent : initial ? 'follow_up_task_centre_created' : 'follow_up_task_centre_saved', 'follow_up', id, JSON.stringify({ command_id: receipt?.id || null, successful_contact: successfulContact, recent: { ...recentInput, notes: recentNote }, next: terminal ? null : { ...nextInput, notes: nextNote }, terminal_disposition: terminalDispositionMetadata, temperature: temperature || null, evidence_ids: evidenceIds })]);
       await tx.query(`INSERT INTO crm.outbox_events (workspace_id,event_type,aggregate_type,aggregate_id,payload,idempotency_key) VALUES ($1,$2,$3,$4,$5::jsonb,$6) ON CONFLICT (idempotency_key) DO NOTHING`, [workspace, terminal ? terminalEvent : initial ? 'follow_up_task_centre_created' : 'follow_up_task_centre_saved', 'follow_up', id, JSON.stringify({ command_id: receipt?.id || null, terminal, terminal_status: terminalStatus, due_date: terminal ? null : dueDate, due_time: terminal ? null : dueTime }), receipt?.id ? `task-centre:${id}:${receipt.id}` : `task-centre:${id}:${crypto.randomUUID()}`]);
@@ -3380,7 +3469,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   }
 
   async function deleteFollowUp(workspace, identifier, actor) { const id=await resolveFollowUpId(workspace, identifier); if (!id) return null; const rows = await sql.query('UPDATE crm.follow_ups SET deleted_at = now(), updated_at = now() WHERE id = $1 AND deleted_at IS NULL RETURNING id, legacy_id', [id]); if (!rows[0]) return null; await insertAudit(workspace, actor, 'follow_up_deleted', 'follow_up', id, { legacy_id: rows[0].legacy_id }); return { id: rows[0].legacy_id || rows[0].id }; }
-  async function transitionFollowUp(workspace, identifier, actor, status, patch={}) { const id=await resolveFollowUpId(workspace,identifier);if(!id)return null;const actorId=await resolveUserId(workspace,actor.id);const old=await sql.query('SELECT status,assigned_agent_id FROM crm.follow_ups WHERE id=$1',[id]);await sql.query('UPDATE crm.follow_ups SET status=$1,completed_at=$2,notes=coalesce($3,notes),updated_at=now() WHERE id=$4',[status,status==='Completed'?new Date().toISOString():null,patch.completion_note||patch.note||null,id]);await sql.query('INSERT INTO crm.follow_up_status_history (follow_up_id,from_status,to_status,changed_by) VALUES ($1,$2,$3,$4)',[id,old[0]?.status||null,status,actorId]);await sql.query('INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)',[id,actorId,`Follow-up ${status.toLowerCase()}`,patch.reason||patch.note||`Follow-up marked as ${status}.`,JSON.stringify(patch)]);await enqueueOutbox(workspace,'follow_up_status_changed','follow_up',id,{status});const item = await getFollowUp(workspace,identifier); const lid=await resolveLeadId(workspace,item.lead_id); const cid=await resolveCustomerId(workspace,item.customer_id); await pipeline.recordActivity(workspace,actor,{leadId:lid,customerId:cid,type:`Follow-up ${status.toLowerCase()}`,description:patch.completion_note||patch.reason||patch.note||`Follow-up marked ${status}.`}); await pipeline.refreshNextAction(workspace,lid,cid); await sql.query("UPDATE crm.notifications SET is_read=true WHERE related_entity_id=$1 AND event_key='follow_up_overdue'",[id]); await markLeadAssignmentActioned(workspace, item.lead_id, actor, `follow_up_${status.toLowerCase()}`); const updated = await getFollowUp(workspace,identifier);if(status==='Completed') await createFollowUpNotification(workspace,id,old[0]?.assigned_agent_id,'follow_up_completed',updated);return updated; }
+  async function transitionFollowUp(workspace, identifier, actor, status, patch={}) { const id=await resolveFollowUpId(workspace,identifier);if(!id)return null;const actorId=await resolveUserId(workspace,actor.id);const old=await sql.query('SELECT status,assigned_agent_id FROM crm.follow_ups WHERE id=$1',[id]);await sql.query('UPDATE crm.follow_ups SET status=$1,completed_at=$2,notes=coalesce($3,notes),updated_at=now() WHERE id=$4',[status,status==='Completed'?new Date().toISOString():null,patch.completion_note||patch.note||null,id]);await sql.query('INSERT INTO crm.follow_up_status_history (follow_up_id,from_status,to_status,changed_by) VALUES ($1,$2,$3,$4)',[id,old[0]?.status||null,status,actorId]);await sql.query('INSERT INTO crm.follow_up_activities (follow_up_id,actor_user_id,activity_type,description,metadata) VALUES ($1,$2,$3,$4,$5::jsonb)',[id,actorId,`Follow-up ${status.toLowerCase()}`,patch.reason||patch.note||`Follow-up marked as ${status}.`,JSON.stringify(patch)]);await enqueueOutbox(workspace,'follow_up_status_changed','follow_up',id,{status});const item = await getFollowUp(workspace,identifier); const lid=await resolveLeadId(workspace,item.lead_id); const cid=await resolveCustomerId(workspace,item.customer_id); await pipeline.recordActivity(workspace,actor,{leadId:lid,customerId:cid,type:`Follow-up ${status.toLowerCase()}`,description:patch.completion_note||patch.reason||patch.note||`Follow-up marked ${status}.`}); await pipeline.refreshNextAction(workspace,lid,cid); await sql.query("UPDATE crm.notifications SET is_read=true WHERE related_entity_id=$1 AND event_key='follow_up_overdue'",[id]); const updated = await getFollowUp(workspace,identifier);if(status==='Completed') await createFollowUpNotification(workspace,id,old[0]?.assigned_agent_id,'follow_up_completed',updated);return updated; }
   async function listFollowUpActivities(workspace, identifier) {
     const id=await resolveFollowUpId(workspace,identifier);if(!id)return[];
     try {
@@ -3640,11 +3729,36 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     return getGoal(workspace, { ...actor, role: 'super_admin' }, identifier);
   }
 
-  async function listNotifications(workspace, userIdentifier) { const userId=await resolveUserId(workspace,userIdentifier);if(!userId)return[];const rows=await sql.query(`SELECT n.id,n.event_key AS event_type,n.title,n.message,n.related_entity_type,n.related_entity_id,n.dedupe_key,n.is_read,n.read_at,n.created_at FROM crm.notifications n WHERE n.user_id=$1
+  async function listNotifications(workspace, userIdentifier) {
+    const userId=await resolveUserId(workspace,userIdentifier);
+    if(!userId)return[];
+    // Accountability alerts must always pass the current assignment proof;
+    // never expose a stale durable row through the generic feed.
+    const rows=await sql.query(`SELECT n.id,n.event_key AS event_type,n.title,n.message,n.related_entity_type,n.related_entity_id,n.dedupe_key,n.is_read,n.read_at,n.created_at FROM crm.notifications n WHERE n.user_id=$1
+      AND n.related_entity_type IS DISTINCT FROM 'lead_assignment_response'
+      AND (n.event_key IS NULL OR n.event_key NOT IN ('lead_response_due_soon','lead_response_overdue'))
       AND (n.related_entity_type IS DISTINCT FROM 'follow_up' OR EXISTS (
         ${followUpSelect} WHERE f.id=n.related_entity_id AND f.workspace_id=$2 AND f.deleted_at IS NULL AND f.assigned_agent_id=$1 AND (n.event_key NOT IN ('follow_up_due','follow_up_overdue') OR (f.cancelled_by_closure=false AND f.status NOT IN ('Completed','Cancelled')))
-      )) ORDER BY n.created_at DESC`,[userId,workspace]);return rows.map(item => ['deal_closed_lost','opportunity_closed_lost'].includes(item.event_type) ? {...item,event_type:'opportunity_not_interested',title:'Lead marked Not Interested',message:String(item.message||'').replace(/closed lost/gi,'Not Interested')} : item); }
-  async function markNotificationRead(workspace,userIdentifier,identifier) { const userId=await resolveUserId(workspace,userIdentifier);await sql.query('UPDATE crm.notifications SET is_read=true,read_at=now() WHERE user_id=$1 AND (id::text=$2 OR dedupe_key=$2)',[userId,String(identifier)]);return true; }
+      )) ORDER BY n.created_at DESC`,[userId,workspace]);
+    const actionAlerts=await listOpenResponseNotifications(sql,{workspaceId:workspace,userId});
+    return [...rows,...actionAlerts].sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))
+      .map(item=>['deal_closed_lost','opportunity_closed_lost'].includes(item.event_type)?{...item,event_type:'opportunity_not_interested',title:'Lead marked Not Interested',message:String(item.message||'').replace(/closed lost/gi,'Not Interested')}:item);
+  }
+  async function markNotificationRead(workspace,userIdentifier,identifier) {
+    const userId=await resolveUserId(workspace,userIdentifier);
+    if(!userId)return false;
+    const key=String(identifier||'');
+    if(!key || key.length>512 || /[\x00-\x1f\x7f]/.test(key))return false;
+    if(await markOpenResponseNotificationRead(sql,{workspaceId:workspace,userId,identifier:key}))return true;
+    // No response alert may fall through to the legacy permissive update.
+    // Missing, non-owned and expired alerts all produce the same result.
+    const rows=await sql.query(`UPDATE crm.notifications SET is_read=true,read_at=now()
+      WHERE user_id=$1 AND (id::text=$2 OR dedupe_key=$2)
+        AND related_entity_type IS DISTINCT FROM 'lead_assignment_response'
+        AND (event_key IS NULL OR event_key NOT IN ('lead_response_due_soon','lead_response_overdue'))
+      RETURNING id`,[userId,key]);
+    return Array.isArray(rows)&&rows.length>0;
+  }
   async function markAllNotificationsRead(workspace,userIdentifier) { const userId=await resolveUserId(workspace,userIdentifier);await sql.query('UPDATE crm.notifications SET is_read=true,read_at=now() WHERE user_id=$1 AND is_read=false',[userId]);return true; }
   const webhookColumns = 'id,legacy_id,name AS connection_name,source_platform,source_type,secret_hash,status,intake_mode,field_mappings,default_lead_source,default_lead_status,default_tags,default_assigned_team_id,default_assigned_agent_id,auto_assign_lead,duplicate_check_rule,failed_attempts,unauthorized_attempts,last_received_at,created_by,created_at,updated_at';
   async function listWebhookConnections(workspace) { return sql.query(`SELECT ${webhookColumns} FROM crm.webhook_connections WHERE workspace_id=$1 ORDER BY created_at DESC`,[workspace]); }
@@ -4001,18 +4115,9 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (!assignment) return getLead(workspace, identifier);
     const lead = await getLead(workspace, identifier); if (!lead) return null;
     const id = await resolveLeadId(workspace, identifier); const previousAgentId = await resolveUserId(workspace, lead.assigned_agent_id); const previousTeamId = await resolveTeamId(workspace, lead.assigned_team_id); const followUpAgentId = assignment.agentId || await resolveUserId(workspace, actor.id);
-    await sql.query(`WITH moved_lead AS (
-      UPDATE crm.leads SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
-      WHERE id=$3 AND workspace_id=$4 RETURNING id
-    ), moved_customers AS (
-      UPDATE crm.customers SET assigned_agent_id=$1,assigned_team_id=$2,updated_at=now()
-      WHERE workspace_id=$4 AND lead_id IN (SELECT id FROM moved_lead) RETURNING id
-    ) UPDATE crm.follow_ups SET assigned_agent_id=$5,assigned_team_id=$2,updated_at=now()
-      WHERE workspace_id=$4 AND assigned_agent_id=$6 AND assigned_team_id IS NOT DISTINCT FROM $7::uuid
-        AND ((customer_id IN (SELECT id FROM moved_customers) AND (lead_id IS NULL OR lead_id=$3))
-        OR (customer_id IS NULL AND lead_id IN (SELECT id FROM moved_lead)))`, [assignment.agentId, assignment.teamId, id, workspace, followUpAgentId, previousAgentId, previousTeamId]);
-    const eventType = assignment.agentId ? (previousAgentId ? 'reassigned' : 'initial_assignment') : 'unassigned';
-    await sql.query(`INSERT INTO crm.lead_assignment_history (lead_id,from_agent_id,to_agent_id,from_team_id,to_team_id,changed_by,event_type,requires_action,assignment_source) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [id, previousAgentId, assignment.agentId, previousTeamId, assignment.teamId, await resolveUserId(workspace, actor.id), eventType, Boolean(assignment.agentId), 'meta_intake']);
+    const moved = await moveLeadAssignment(workspace,{leadId:id,observedAgentId:previousAgentId,observedTeamId:previousTeamId,agentId:assignment.agentId,teamId:assignment.teamId,followUpAgentId,actorId:await resolveUserId(workspace,actor.id),source:'meta_intake'});
+    if (!moved) return null;
+    const {eventType} = moved;
     await pipeline.recordActivity(workspace, actor, { leadId: id, type: 'Lead assigned', description: assignment.agentIdentifier ? `Assigned to ${String(lead.assigned_agent || 'the selected sales agent')}.` : 'Assigned to a team queue.' });
     await insertAudit(workspace, actor, 'lead_assigned', 'lead', id, { assigned_agent_id: assignment.agentIdentifier || null, assigned_team_id: assignment.teamIdentifier || null, source: 'meta_intake' });
     await enqueueOutbox(workspace, 'lead_assigned', 'lead', id, { assigned_agent_id: assignment.agentIdentifier || null, assigned_team_id: assignment.teamIdentifier || null }, `lead_assigned:${id}:${assignment.agentIdentifier || 'team'}:${assignment.teamIdentifier || 'none'}`);
@@ -4020,17 +4125,6 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if (eventType === 'reassigned') await createLeadReassignmentNotification(workspace, id, updated, assignment.agentId, lead.assigned_agent, actor);
     if (assignment.agentId) { await ensureTaggedLeadCustomer(workspace, identifier, actor, null, updated); await syncLeadFollowUpTag(workspace, actor, await getLead(workspace, identifier)); }
     return getLead(workspace, identifier);
-  }
-
-  async function createMetaInitialAssignment(workspace, identifier, actor, assignment) {
-    if (!assignment?.agentId) return false;
-    const leadId = await resolveLeadId(workspace, identifier);
-    if (!leadId) return false;
-    await sql.query(`INSERT INTO crm.lead_assignment_history
-      (lead_id,from_agent_id,to_agent_id,from_team_id,to_team_id,changed_by,event_type,requires_action,assignment_source)
-      VALUES ($1,NULL,$2,NULL,$3,$4,'initial_assignment',true,'meta_intake')`,
-      [leadId, assignment.agentId, assignment.teamId, await resolveUserId(workspace, actor.id)]);
-    return true;
   }
 
   async function promoteMetaLeadStaging(workspace, identifier, actor, options = {}) {
@@ -4063,7 +4157,6 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       ? await attachMetaLeadAttribution(workspace, duplicate, reviewed, actor, matchMethod)
       : await createLead({ workspaceId: workspace, actor, lead: { full_name: reviewed.full_name || 'Unnamed Meta lead', phone: reviewed.phone || '', whatsapp_number: reviewed.whatsapp_number || '', email: reviewed.email || '', city: reviewed.city, area: reviewed.area, interested_in: reviewed.interested_in || 'General enquiry', property_type: reviewed.property_type, budget: reviewed.budget, purpose: reviewed.purpose, buying_timeline: reviewed.buying_timeline, lead_source: 'Facebook', status: reviewed.outcome && statusTags.isValid(reviewed.outcome) ? reviewed.outcome : 'New', assigned_agent_id: assignment?.agentIdentifier || null, assigned_team_id: assignment?.teamIdentifier || null, external_source: 'meta', external_lead_id: reviewed.external_lead_id || null, idempotency_key: reviewed.idempotency_key, received_at: reviewed.submitted_at, metadata: { ...reviewed.raw_payload, ...metaLeadMetadata(reviewed, 'new', 'created') } } });
     if (duplicate && assignment) await assignExistingMetaLead(workspace, duplicate.id, actor, assignment);
-    if (!duplicate && assignment?.agentId) await createMetaInitialAssignment(workspace, lead.id, actor, assignment);
     const leadDbId = await resolveLeadId(workspace, lead.id); await sql.query(`UPDATE crm.meta_lead_staging SET crm_lead_id=$1,review_status='Sent to CRM',crm_sent_at=coalesce(crm_sent_at,now()),updated_at=now() WHERE id=$2`, [leadDbId, reviewed.id]); await insertAudit(workspace, actor, 'meta_staging_sent_to_crm', 'meta_lead_staging', reviewed.id, { crm_lead_id: lead.id, duplicate: Boolean(duplicate), match_method: matchMethod, assigned_agent_id: assignment?.agentIdentifier || null, assigned_team_id: assignment?.teamIdentifier || null }); return getMetaLeadStaging(workspace, identifier);
   }
   async function bulkDeleteMetaLeadStaging(workspace, identifiers, actor) {
@@ -4228,12 +4321,16 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       return { status: 422, error: 'Webhook status/source configuration is missing.' };
     }
     const legacyId = `lead_${crypto.randomUUID().slice(0, 10)}`;
-    const inserted = await sql.query(
+    const inserted = await repositoryTransaction(async tx => {
+      const inserted = await tx.query(
       `INSERT INTO crm.leads (workspace_id,legacy_id,full_name,email,phone,whatsapp_number,city,area,interested_in,property_type,budget,preferred_location,purpose,buying_timeline,financing_required,status_id,source_id,assigned_agent_id,assigned_team_id,external_source,external_lead_id,idempotency_key,received_at,metadata)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23::timestamptz,$24::jsonb)
        ON CONFLICT DO NOTHING RETURNING id`,
       [workspace, legacyId, fullName, String(raw.email || '').toLowerCase() || null, phone, whatsapp, raw.city || null, raw.area || null, raw.interested_in || raw.interest || 'General enquiry', raw.property_type || null, raw.budget || null, raw.preferred_location || null, raw.purpose || null, raw.buying_timeline || null, Boolean(raw.financing_required), statusRows[0].id, sourceRows[0].id, connection.default_assigned_agent_id || null, connection.default_assigned_team_id || null, externalId ? connection.source_platform : null, externalId || null, idempotency, leadReceivedAt(raw), JSON.stringify({ ...raw, ...(raw.tags !== undefined ? { tags: stripNewTags(raw.tags) } : {}), webhook_connection_id: connection.legacy_id, is_imported: true, lead_source: sourceName, source_form: webhookFormName(raw), source_form_name: webhookFormName(raw), source_channel: raw.source_channel || raw.channel || null, external_lead_id: externalId || null, idempotency_key: idempotency, ...(unsafeExternalId ? { external_lead_id_unsafe: unsafeExternalId } : {}) })],
     );
+      if (inserted[0] && connection.default_assigned_agent_id) await insertAssignmentEpoch(tx,workspace,{leadId:inserted[0].id,agentId:connection.default_assigned_agent_id,teamId:connection.default_assigned_team_id || null,eventType:'initial_assignment',source:'webhook'});
+      return inserted;
+    });
     if (!inserted[0]) {
       const existing = await sql.query(
         `SELECT legacy_id FROM crm.leads
@@ -4655,7 +4752,8 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     });
   }
 
-  return { loadKpiFacts: kpiRepository.loadFacts, listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, getFollowUpLeadSourceContext, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listLeadFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, saveFollowUpTaskCentre, saveFirstTaskCentre, createFollowUpEvidence, createInitialTaskEvidence, getFollowUpEvidence, claimExpiredFollowUpEvidence, purgeDeletedFollowUpEvidence, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, createLeadBankImportBatch, listSocietySourceSummary, listLeadBankImportBatches, publishLeadBankBatch, searchLeadBank, claimLeadBankRecord, assignLeadBankCount, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
+  const actionQueueRepository = createLeadActionQueueRepository(sql);
+  return { loadFollowUpWorkload: createFollowUpWorkloadRepository(sql).load, loadLeadActionQueue: actionQueueRepository.load, loadLeadActionStates: actionQueueRepository.loadStates, loadKpiFacts: kpiRepository.loadFacts, listManagerCoachingActions, createManagerCoachingAction, updateManagerCoachingAction, listSavedNotes, editSavedNote, noteHistory, resetTemporaryPassword, workspaceId, findWorkspace, findUserByEmail, findUserByIdentifier, findUser, createSession, findSession, revokeSession, loginLockStatus, recordLogin, recordLoginFailure, clearLoginFailures, updateLastLogin, updateLastActivity, updatePresenceStatus, clearPresenceStatus, listUsers, listTeams, normalizeSingleTeam, updateUser, setUserScreenAccess, deleteUser, createUser, issueUserInvite, changePassword, loginActivity, userActivity, reportActivityByHour, reportActivities, accountPreferences, updateAccountPreferences, workspaceSettings, updateWorkspaceSetting, listLeadConfiguration, createLeadConfiguration, updateLeadConfiguration, settingsActivities, auditEvents, listNotificationSettings, updateNotificationSettings, createAppRelease, listAppReleases, getAppRelease, getLatestAppRelease, publishAppRelease, unpublishAppRelease, recordAppReleaseDownload, registerMobilePushToken, removeMobilePushToken, listMobilePushTokens, registerWebPushSubscription, removeWebPushSubscription, listWebPushSubscriptions, listLeads, findLeadDuplicate, findExistingContact, getLead, listLeadActivities, acknowledgeLeadReassignment, createLead, updateLead, deleteLead, assignLead, bulkAssignLeads, changeLeadStatus, addLeadActivity, convertLeadToCustomer, cleanupUnusedLeads, reconcileTaggedLeadCustomers, reconcileLeadCustomers, createCustomerFromLead, getFollowUpLeadSourceContext, listCustomers, getCustomer, updateCustomer, deleteCustomer, changeCustomerStatus, listCustomerNotes, addCustomerNote, listCustomerActivities, listCustomerFollowUps, listCustomerFollowUpHistory, listLeadFollowUpHistory, listFollowUps, getFollowUp, createFollowUp, updateFollowUp, saveFollowUpTaskCentre, saveFirstTaskCentre, createFollowUpEvidence, createInitialTaskEvidence, getFollowUpEvidence, claimExpiredFollowUpEvidence, purgeDeletedFollowUpEvidence, deleteFollowUp, transitionFollowUp, addFollowUpNote, listFollowUpActivities, listTasks, getTask, createTask, updateTask, deleteTask, listGoals, getGoal, createGoal, updateGoal, listNotifications, markNotificationRead, markAllNotificationsRead, listWebhookConnections, getWebhookConnection, createWebhookConnection, updateWebhookConnection, updateWebhookMappings: updateWebhookConnection, listWebhookLogs, listFailedWebhookLeads, getFailedWebhookLead, resolveFailedWebhookLead, convertFailedWebhookLead, previewWebhookLead, ingestWebhookLead, createLeadBankImportBatch, listSocietySourceSummary, listLeadBankImportBatches, publishLeadBankBatch, searchLeadBank, claimLeadBankRecord, assignLeadBankCount, verifyWebhookLead: (workspace, identifier, secret, query) => verifyNeonWebhookLead(sql, workspace, identifier, secret, query), listMetaLeadStaging, getMetaLeadStaging, getMetaLeadStagingSummary, getMetaLeadStagingVersion, createMetaLeadStaging, updateMetaLeadStaging, promoteMetaLeadStaging, bulkDeleteMetaLeadStaging, search, reportRows, resolveUserId, resolveTeamId, resolveLeadId, resolveCustomerId, resolveFollowUpId };
 }
 
 async function verifyNeonWebhookLead(sql, workspace, identifier, secret, query = {}) {

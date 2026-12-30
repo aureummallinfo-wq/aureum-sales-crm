@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const ROOT = path.resolve(__dirname, '../../../..');
 const read = relative => fs.readFileSync(path.join(ROOT, relative), 'utf8');
@@ -41,11 +42,74 @@ test('All Leads exposes assignment filters', () => {
   assert.match(leads, /filters\.assignment/);
 });
 
-test('notification center is wired after the final module binding layer', () => {
+test('notification center is wired after the final module binding layer', async () => {
   const runtime = read('frontend/module9-settings-account-runtime.js');
-  assert.match(runtime, /typeof bindNotifications9 === 'function'/);
-  assert.match(runtime, /data-notification-toggle/);
-  assert.match(runtime, /data-notification-read-all/);
+  const shared = read('frontend/settings-system-enhancements.js');
+  const index = read('frontend/index.html');
+  const section = (start, end) => {
+    const from = shared.indexOf(start);
+    const to = shared.indexOf(end, from + start.length);
+    assert.ok(from >= 0 && to > from, `Expected source section ${start} through ${end}`);
+    return shared.slice(from, to);
+  };
+  const renderer = section('function renderNotificationControl9()', 'function notificationScreen9(');
+  const binder = section('function bindNotifications9(', 'function closeMobileSidebar9(');
+  const refresh = section('function refreshNotificationControl9()', 'function bindNotifications9(');
+
+  // The final layout uses the shared renderer rather than inlining controls.
+  assert.match(runtime, /class="topbar-actions">\$\{renderNotificationControl9\(\)\}/);
+  assert.match(runtime, /if \(typeof bindNotifications9 === 'function'\) bindNotifications9\(\)/);
+  assert.match(renderer, /<button[^>]+data-notification-toggle/);
+  assert.match(renderer, /state\.notificationOpen \?[\s\S]*?<button[^>]+data-notification-read-all/);
+  assert.match(refresh, /control\.outerHTML=renderNotificationControl9\(\);[\s\S]*?bindNotifications9\(next\)/);
+  const sharedScript = index.indexOf('/settings-system-enhancements.js?');
+  assert.ok(sharedScript >= 0 && index.indexOf('/module9-settings-account-runtime.js?') > sharedScript);
+
+  // Exercise the production listener installer with synthetic controls. The
+  // final binding must be idempotent and the visible controls must do work.
+  const element = () => ({ dataset: {}, disabled: false, listeners: [], addEventListener(type, listener) { this.listeners.push({type, listener}); } });
+  const controls = {
+    '[data-notification-toggle]': element(),
+    '[data-notification-read-all]': element(),
+  };
+  const root = { querySelectorAll: selector => controls[selector] ? [controls[selector]] : [] };
+  const state = {notificationOpen:false, notificationDisplayLimit:5, drawer:null};
+  let refreshes = 0, feedLoads = 0, actionLoads = 0;
+  const requests = [];
+  const bind = vm.runInNewContext(`${binder}\n;bindNotifications9`, {
+    state,
+    portalSessionKey: () => 'synthetic-session',
+    refreshNotificationControl9: () => { refreshes++; },
+    loadNotifications9: async () => { feedLoads++; },
+    loadLeadActionNotification9: async () => { actionLoads++; },
+    apiFetch: async (url, options) => { requests.push({url, options}); },
+    showToast: message => assert.fail(message),
+  });
+  bind(root);
+  bind(root);
+  for (const control of Object.values(controls)) {
+    assert.equal(control.listeners.length, 1);
+    assert.equal(control.listeners[0].type, 'click');
+  }
+  await controls['[data-notification-toggle]'].listeners[0].listener({});
+  assert.equal(state.notificationOpen, true);
+  assert.equal(state.notificationDisplayLimit, 20);
+  assert.equal(feedLoads, 1);
+  assert.equal(actionLoads, 1);
+  assert.equal(refreshes, 1);
+  await controls['[data-notification-toggle]'].listeners[0].listener({});
+  assert.equal(state.notificationOpen, false);
+  assert.equal(feedLoads, 1);
+  assert.equal(actionLoads, 1);
+  let stopped = false;
+  await controls['[data-notification-read-all]'].listeners[0].listener({stopPropagation() { stopped = true; }});
+  assert.equal(stopped, true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/api/notifications/read-all');
+  assert.equal(requests[0].options.method, 'PATCH');
+  assert.equal(requests[0].options.invalidateCache, false);
+  assert.equal(feedLoads, 2);
+  assert.equal(refreshes, 3);
 });
 
 test('final drawer router uses the feature module renderers', () => {

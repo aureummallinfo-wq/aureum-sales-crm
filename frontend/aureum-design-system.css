@@ -2296,12 +2296,33 @@ html[data-theme="light"] .app-shell .customer-status-tab.active {
   border-bottom-color: var(--gold);
 }
 
-/* Remove the legacy top-bar search and notification controls; the account
-   menu remains the single top-bar control. */
-.app-shell .topbar .top-search,
-.app-shell .topbar .notification-wrap {
+/* Keep legacy global search hidden. Restore the notification bell, with a
+   separate live assignment-alert indicator that read/dismiss cannot clear. */
+.app-shell .topbar .top-search {
   display: none !important;
 }
+.app-shell .topbar .notification-wrap { display:block; flex:0 0 auto; }
+.app-shell .topbar .notification-button { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-width:36px; width:auto; flex:0 0 auto; padding:0 8px; }
+.app-shell .notification-work-count { display:inline-flex; align-items:center; border-radius:5px; color:#ffd9d9; background:#7b2628; font-size:10px; font-weight:750; line-height:1.25; white-space:nowrap; padding:3px 5px; }
+.app-shell .notification-button .notification-count { background:#856021; color:#fff; }
+.app-shell .notification-action-center { padding:12px 14px; border-bottom:1px solid var(--line); background:var(--paper); color:var(--ink); }
+.app-shell .notification-action-title { display:flex; align-items:center; gap:8px; justify-content:space-between; margin-bottom:9px; font-size:12px; }
+.app-shell .notification-action-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+.app-shell .notification-action-stat { display:flex; flex-direction:column; gap:3px; align-items:flex-start; min-width:0; padding:9px 8px; border:1px solid var(--line); border-radius:8px; background:transparent; color:var(--ink); cursor:pointer; text-align:left; }
+.app-shell .notification-action-stat strong { font-size:19px; line-height:1.1; font-variant-numeric:tabular-nums; }
+.app-shell .notification-action-stat span { font-size:10px; color:var(--muted); }
+.app-shell .notification-action-stat.overdue { border-color:#b04e50; }
+.app-shell .notification-action-stat.overdue strong { color:#e36c6e; }
+.app-shell .notification-action-stat.due-soon { border-color:#aa7b35; }
+.app-shell .notification-action-stat.due-soon strong { color:#d5a64f; }
+html[data-theme="light"] .app-shell .notification-action-stat.overdue strong { color:#ad282a; }
+html[data-theme="light"] .app-shell .notification-action-stat.due-soon strong { color:#8e5a0c; }
+.app-shell .notification-action-stat:hover,.app-shell .notification-action-stat:focus-visible { border-color:var(--gold); outline:1px solid var(--gold); outline-offset:1px; }
+.app-shell .notification-action-status { margin:3px 0; color:var(--muted); font-size:11px; }
+.app-shell .notification-history-unknown { display:block; margin-top:9px; font-size:10px; }
+.app-shell .notification-item .notification-active-work { color:var(--gold); font-weight:700; }
+.app-shell .notification-more { display:block; width:100%; padding:12px 14px; text-align:center; }
+.app-shell .notification-head .header-actions { flex-wrap:wrap; justify-content:flex-end; }
 
 .app-shell .user-menu .user-menu-signout {
   display: block;

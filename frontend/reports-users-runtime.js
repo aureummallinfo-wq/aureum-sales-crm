@@ -321,7 +321,7 @@ async function readKpiReport(path, options, sessionKey) {
     throw error;
   }
 }
-async function requestKpiSnapshotCsv(snapshotId, sessionKey) {
+async function requestKpiSnapshotCsv(snapshotId, sessionKey, assignmentFilter = null) {
   if (!kpiReportActive(sessionKey)) throw new Error('The report session or scope changed. Refresh to continue.');
   if (typeof snapshotId !== 'string' || !snapshotId) throw new Error('Refresh the report before downloading CSV.');
   // The ordinary JSON adapter cannot read a CSV. Match its credentials,
@@ -330,10 +330,10 @@ async function requestKpiSnapshotCsv(snapshotId, sessionKey) {
   const timer = window.setTimeout(() => controller.abort(), API_REQUEST_TIMEOUT_MS);
   const sameSession = () => state.authUser && portalSessionKey() === sessionKey;
   try {
-    const response = await fetch(apiUrl('/api/reports/kpi/export'), {
+    const response = await fetch(apiUrl(assignmentFilter ? '/api/reports/kpi/assignment-responses/export' : '/api/reports/kpi/export'), {
       method: 'POST', credentials: 'include', signal: controller.signal,
       headers: { 'Content-Type': 'application/json', Accept: 'text/csv', 'X-Aureum-Portal-Scope': portalUserScope(state.authUser) },
-      body: JSON.stringify({ snapshotId })
+      body: JSON.stringify(assignmentFilter ? { snapshotId, agentId: assignmentFilter.agentId, state: assignmentFilter.state } : { snapshotId })
     });
     if (!sameSession()) throw new Error('The signed-in account changed. Please retry.');
     if (!response.ok) {
@@ -372,6 +372,7 @@ function kpiReportHost() {
     role: state.role,
     read: (path, options) => readKpiReport(path, options, sessionKey),
     export: snapshotId => requestKpiSnapshotCsv(snapshotId, sessionKey),
+    exportAssignment: (snapshotId, agentId, state) => requestKpiSnapshotCsv(snapshotId, sessionKey, { agentId, state }),
     render,
     toast: showToast,
     active: () => kpiReportActive(sessionKey)
@@ -420,8 +421,9 @@ function renderReportHeader(data, activeSection) {
     working: ['REPORTS / WORKING', 'Working Report', 'Review recorded work, follow-up progress, and actions due in your permitted scope.']
   }[activeSection] || ['REPORTS', 'Reports', 'Review sales performance.'];
   const exportButton = activeSection === 'working' ? '' : `<button class="btn btn-gold btn-sm" data-report-export data-report-export-section="${activeSection}">Download CSV</button>`;
+  const historyButton = state.role === 'HR' || activeSection === 'kpi' ? '' : '<button type="button" class="btn btn-secondary btn-sm" data-report-nav-section="kpi" title="Review historical assignment SLA evidence in the KPI report using its date and agent filters. Recorded work is a separate measure.">Assignment response history</button>';
   const freshness = state.reports?.error ? ['badge-overdue', 'Refresh failed'] : state.reports?.loading ? ['badge-neutral', 'Updating...'] : ['badge-completed', 'Fresh snapshot'];
-  return `<section class="card report-goal-header"><div><div class="eyebrow">${copy[0]}</div><h2>${copy[1]}</h2><p>${copy[2]}</p></div><div class="report-freshness"><span class="badge ${freshness[0]}">${freshness[1]}</span><small>${AureumUI.escape(state.role === 'SALES_AGENT' ? 'My report · Own data only' : data?.scope?.label || 'Permitted scope')}</small><strong>${state.reports?.error ? 'Showing snapshot from' : 'Updated'} ${reportDateText(data?.generatedAt)}</strong><span>Asia/Karachi</span></div><div class="header-actions"><button class="btn btn-secondary btn-sm" data-reload-reports>Refresh</button>${exportButton}</div></section>`;
+  return `<section class="card report-goal-header"><div><div class="eyebrow">${copy[0]}</div><h2>${copy[1]}</h2><p>${copy[2]}</p></div><div class="report-freshness"><span class="badge ${freshness[0]}">${freshness[1]}</span><small>${AureumUI.escape(state.role === 'SALES_AGENT' ? 'My report · Own data only' : data?.scope?.label || 'Permitted scope')}</small><strong>${state.reports?.error ? 'Showing snapshot from' : 'Updated'} ${reportDateText(data?.generatedAt)}</strong><span>Asia/Karachi</span></div><div class="header-actions"><button class="btn btn-secondary btn-sm" data-reload-reports>Refresh</button>${exportButton}${historyButton}</div></section>`;
 }
 function renderReportCustomDates(filters) {
   return filters.dateRange === 'custom' ? `<div class="report-custom-date-fields"><label>From<input type="date" data-report-start value="${AureumUI.escape(filters.startDate || '')}" /></label><label>To<input type="date" data-report-end value="${AureumUI.escape(filters.endDate || '')}" /></label><button class="btn btn-gold btn-sm" data-report-apply-date ${filters.startDate && filters.endDate ? '' : 'disabled'}>Apply dates</button></div>` : '';

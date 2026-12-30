@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const net = require('node:net');
 const http = require('node:http');
+const { performance } = require('node:perf_hooks');
 
 const ROOT = path.resolve(__dirname, '../../..');
 
@@ -37,27 +38,62 @@ async function startApiServer(t, { env = {} } = {}) {
 
   server.stdout.on('data', chunk => { output += chunk.toString(); });
   server.stderr.on('data', chunk => { output += chunk.toString(); });
-  t.after(() => { if (!server.killed) server.kill(); });
 
-  // Cold starts can include module loading and database-driver initialization;
-  // keep this generous enough for slower CI/Windows runners without masking a
-  // genuinely unavailable server.
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    if (output.includes('Aureum CRM local server running at')) break;
-    try {
-      // Check the listener directly while the child process is still starting.
-      await new Promise((resolve, reject) => {
-        const socket = socketPath ? net.createConnection(socketPath) : net.createConnection({ host: '127.0.0.1', port });
-        const timer = setTimeout(() => { socket.destroy(); reject(new Error('listener timeout')); }, 500);
-        socket.once('connect', () => { clearTimeout(timer); socket.end(); resolve(); });
-        socket.once('error', error => { clearTimeout(timer); socket.destroy(); reject(error); });
-      });
-      break;
-    } catch {
-      await wait(80);
+  // Child startup can be CPU/IO bound in managed Windows workspaces. Bound
+  // the complete elapsed wait (including connection attempts), rather than
+  // counting retries that may expire before a healthy cold start completes.
+  const startupTimeoutMs = process.platform === 'win32' ? 40000 : 10000;
+  const deadline = performance.now() + startupTimeoutMs;
+  let terminationReason = '';
+  let resolveTermination;
+  const terminated = new Promise(resolve => { resolveTermination = resolve; });
+  const recordTermination = reason => {
+    if (!terminationReason) {
+      terminationReason = reason;
+      resolveTermination(false);
     }
-    if (attempt === 119) throw new Error(`API server did not start. Output: ${output}`);
+  };
+  server.once('error', error => recordTermination('child process error: ' + error.message));
+  server.once('exit', (code, signal) => recordTermination(
+    'child exited before startup (code=' + code + ', signal=' + signal + ')'
+  ));
+  t.after(() => { if (!server.killed && server.exitCode === null && server.signalCode === null) server.kill(); });
+
+  const startupFailure = reason => new Error(
+    'API server did not start: ' + reason + '. Output: ' + (output || '(no child output captured)')
+  );
+  const checkListener = timeoutMs => new Promise(resolve => {
+    const socket = socketPath ? net.createConnection(socketPath) : net.createConnection({ host: '127.0.0.1', port });
+    let done = false;
+    const finish = connected => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (connected) socket.end();
+      else socket.destroy();
+      resolve(connected);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+
+  let ready = false;
+  while (performance.now() < deadline) {
+    if (terminationReason) throw startupFailure(terminationReason);
+    if (output.includes('Aureum CRM local server running at')) {
+      ready = true;
+      break;
+    }
+    const remaining = Math.max(1, Math.ceil(deadline - performance.now()));
+    ready = await Promise.race([checkListener(Math.min(500, remaining)), terminated]);
+    if (terminationReason) throw startupFailure(terminationReason);
+    if (ready) break;
+    const nextWait = Math.min(80, deadline - performance.now());
+    if (nextWait > 0) await Promise.race([wait(nextWait), terminated]);
   }
+  if (terminationReason) throw startupFailure(terminationReason);
+  if (!ready) throw startupFailure('startup deadline of ' + startupTimeoutMs + 'ms elapsed');
 
   function rawRequest(route, options = {}, callback) {
     return socketPath

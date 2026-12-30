@@ -123,3 +123,44 @@ test('KPI script and stylesheet URLs contain the current content fingerprint', (
     assert.ok(index.includes(`/${relative}?v=kpi-${fingerprint}"`), `Update the cache fingerprint for changed KPI asset: ${relative}`);
   }
 });
+
+test('Leads reserves Actions for both nine- and ten-column schemas and pins it within the laptop scroll region', () => {
+  const css = read('frontend/shared/data-grid.css');
+  const leads = read('frontend/features/leads/leads-module.js');
+  // My Leads is nine columns (selection omitted); the old seven-column
+  // sizing used all 100% before Temperature and Actions could receive width.
+  const widths = selector => [...css.matchAll(/\.app-shell \.lead-data-table([^\n]*) th:nth-child\((\d+)\) \{ width: (\d+)%; \}/g)]
+    .filter(match => match[1] === selector)
+    .map(match => [Number(match[2]), Number(match[3])]);
+  const management = widths(':has(th:nth-child(10))');
+  const personal = widths(':not(:has(th:nth-child(10)))');
+  for (const [schema, total] of [[management, 10], [personal, 9]]) {
+    assert.deepEqual(schema.map(item => item[0]), Array.from({length: total}, (_, i) => i + 1));
+    assert.equal(schema.reduce((sum, item) => sum + item[1], 0), 100);
+    assert.ok(schema[total - 1][1] >= 9, 'Actions retains enough width for a readable trigger');
+  }
+  assert.match(leads, /class="table-wrap lead-table-wrap" role="region" aria-label="Leads table, scroll horizontally if needed" tabindex="0"/);
+  assert.match(css, /\.app-shell \.lead-table-wrap\s*\{[^}]*overflow:\s*auto;[^}]*overscroll-behavior-inline:\s*contain/);
+  assert.match(css, /\.app-shell \.lead-table-wrap \.lead-data-table\s*\{[^}]*min-width:\s*1180px;[^}]*table-layout:\s*fixed/);
+  assert.match(css, /\.lead-data-table thead th:last-child,[\s\S]*?\.lead-data-table tbody td\.lead-actions-cell\s*\{[^}]*position:\s*sticky;[^}]*right:\s*0;[^}]*z-index:\s*3;[^}]*background:\s*var\(--paper\)/);
+  assert.match(css, /@container \(max-width:\s*760px\)\s*\{[\s\S]*?\.lead-table-wrap \.lead-data-table\s*\{[^}]*min-width:\s*0;[^}]*display:\s*block/);
+  assert.match(css, /\.lead-data-table tbody td\.lead-actions-cell\s*\{[^}]*position:\s*static;[^}]*grid-column:\s*1\s*\/\s*-1/);
+});
+
+test('Lead Actions use viewport-clamped popovers or usable native disclosure, and respect keyboard/role scope', () => {
+  const css = read('frontend/shared/data-grid.css');
+  const leads = read('frontend/features/leads/leads-module.js');
+  assert.match(leads, /const management = canManage\(\) \? .*data-leads-action="assign"/);
+  for (const action of ['data-leads-open=', 'data-leads-action="add-task"', 'data-leads-action="recent-task"']) {
+    assert.ok(leads.includes(action), 'required row action remains available: '+action);
+  }
+  assert.match(leads, /if \(row && event\.target === row && \(event\.key === 'Enter' \|\| event\.key === ' '\)\)/, 'nested summary and buttons keep native keyboard behavior');
+  assert.match(leads, /if \(menu\) \{ event\.preventDefault\(\); closeLeadActionMenu\(menu, true\); return; \}/);
+  assert.match(leads, /closeOtherLeadActionMenus\(event\.target\.closest\?\.\('\.lead-action-menu'\)\)/);
+  assert.match(leads, /typeof options\?\.showPopover !== 'function'\) return;/, 'browsers without Popover API retain native detail');
+  assert.match(leads, /const opensAbove = desiredHeight > below && above > below/);
+  assert.match(leads, /Math\.max\(inset, Math\.min\(anchor\.right - width, vw - width - inset\)\)/);
+  assert.match(leads, /window\.addEventListener\?\.\('resize', repositionLeadActionPopovers\)/);
+  assert.match(css, /\.lead-data-table \.lead-action-options\s*\{[^}]*position:\s*relative;[^}]*width:\s*min\(14rem, 100%\)/);
+  assert.match(css, /\.lead-action-options\[popover\]:popover-open\s*\{[^}]*position:\s*fixed;[^}]*max-height:\s*var\(--lead-actions-max-height/);
+});

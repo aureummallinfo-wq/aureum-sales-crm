@@ -1633,6 +1633,15 @@ function sendUserAccessEmail(actor, target, action = 'access_email_sent') { cons
 function settingsView() { return { company: { ...systemSettings.company }, preferences: { ...systemSettings.preferences }, security: { ...systemSettings.security }, emailAccess: { ...systemSettings.email_access } }; }
 function settingSlug(name) { return String(name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''); }
 function notificationView(item) {
+  if (item?.related_entity_type === 'lead_assignment_response' &&
+      ['lead_response_due_soon','lead_response_overdue'].includes(item.event_type)) {
+    // Explicit allowlist for the current-authorized notification projection.
+    // Never spread raw audit, customer/contact or activity details into a feed.
+    const { id,event_type,title,message,related_entity_type,related_entity_id,dedupe_key,is_read,read_at,created_at,
+      assignment_id,lead_id,deadline_at,assigned_at,response_state,action_required } = item;
+    return { id,event_type,title,message,related_entity_type,related_entity_id,dedupe_key,is_read,read_at,created_at,
+      assignment_id,lead_id,deadline_at,assigned_at,response_state,action_required:action_required===true,actor:'Aureum workspace' };
+  }
   const legacyOutcome = ['deal_closed_lost', 'opportunity_closed_lost'].includes(item?.event_type);
   if (!legacyOutcome) return { ...item, actor: users.find(user => user.id === item.actor_user_id)?.full_name || 'Aureum workspace' };
   return { ...item, event_type: 'opportunity_not_interested', title: 'Lead marked Not Interested', message: String(item.message || '').replace(/closed lost/gi, 'Not Interested'), actor: users.find(user => user.id === item.actor_user_id)?.full_name || 'Aureum workspace' };
@@ -2411,11 +2420,16 @@ async function handle(req, res) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/presence/heartbeat') {
+    // This endpoint is handled by the authoritative relational store when
+    // configured, including denied/missing sessions. Never queue a legacy
+    // compatibility snapshot sync as a side effect of a heartbeat.
+    if (NEON_REPOSITORY && NEON_WORKSPACE_ID) req.__aureumRelationalHandled = true;
     const user = requireAuth(req, res);
     if (user) {
       if (NEON_REPOSITORY && NEON_WORKSPACE_ID) {
-        const updated = await NEON_REPOSITORY.updateLastActivity(user.id);
-        const current = { ...user, ...(updated || {}) };
+        const updated = await NEON_REPOSITORY.updateLastActivity(NEON_WORKSPACE_ID, user);
+        if (!updated) { json(res, 404, { error: 'User not found.' }); return; }
+        const current = { ...user, ...updated };
         const manual = String(current.presence_status || '').trim().toLowerCase();
         const presenceStatus = ['online', 'away', 'offline'].includes(manual)
           ? `${manual.slice(0, 1).toUpperCase()}${manual.slice(1)}`
@@ -4035,6 +4049,23 @@ module.exports = { handle, requestHandler };
 
 if (require.main === module) {
   const server = http.createServer(requestHandler);
+  // The standalone production PostgreSQL service may run the independently
+  // scheduled in-app response-alert worker after explicit policy approval.
+  // No page access, Vercel invocation, preview, or local test can enable it.
+  if (IS_PRODUCTION_RUNTIME && DATABASE_DRIVER === 'postgres' && NEON_SQL?.pool &&
+      process.env.CRM_LEAD_RESPONSE_ALERTS_ENABLED === 'true') {
+    server.once('listening', () => {
+      const { startLeadResponseAlertWorker } = require('./lead-response-alerts');
+      const responseAlertWorker = startLeadResponseAlertWorker({
+        loadContext: async () => {
+          await ensureDatabaseReady();
+          return { sql: NEON_SQL, workspaceId: NEON_WORKSPACE_ID };
+        },
+        onError: error => console.error('CRM lead response alert worker failed:', { code: error.code || error.name })
+      });
+      server.once('close', () => responseAlertWorker.stop());
+    });
+  }
   const testSocket = process.env.NODE_ENV === 'test' ? String(process.env.AUREUM_TEST_SOCKET || '').trim() : '';
   if (testSocket) {
     server.listen(testSocket, () => {

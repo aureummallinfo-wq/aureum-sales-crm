@@ -474,6 +474,7 @@
   }
 
   function leadTableRows(items, my) {
+    window.AureumLeadActionCenter?.prepareAnnotations?.(my ? 'my-leads' : 'leads', items.map(lead => lead.id));
     if (!items.length) return `<tr><td colspan="${my ? 9 : 10}"><div class="lead-empty-inline"><strong>No leads match these filters.</strong><span>Try clearing a filter or search another client.</span><button class="btn btn-secondary btn-sm" data-leads-reset>Reset filters</button></div></td></tr>`;
     const selected = selectedLeadIds();
     return items.map(lead => {
@@ -490,7 +491,7 @@
       const rowState = `${rowClasses ? ` class="${rowClasses}"` : ''}${selected.has(String(lead.id)) ? ' aria-selected="true"' : ''}`;
       const actionBadge = lead.needs_action ? `<div class="lead-needs-action-badge">${lead.reassignment_pending ? 'Reassigned — Needs Action' : lead.is_new === false ? 'Needs Action' : 'New — No Activity'}</div>` : lead.reassignment_pending ? `<div class="lead-reassignment-badge">${my ? 'Reassigned to you' : 'Reassigned'}</div>` : '';
       const previousOwner = lead.reassignment_pending ? `<small class="person-meta">Previously: ${escape(lead.previous_assigned_agent || 'another advisor')}</small>` : '';
-      const status = `${actionBadge}${previousOwner}<div>${statusBadge(valueOf(lead, 'status'))}</div><div class="lead-tags">${tags}</div>`;
+      const status = `${actionBadge}${previousOwner}<div>${statusBadge(valueOf(lead, 'status'))}</div><div class="lead-tags">${tags}</div>${window.AureumLeadActionCenter?.annotation?.(lead.id) || ''}`;
       return my
         ? `<tr data-lead-module-row="${id}"${rowState} tabindex="0" aria-label="Open ${name} details">
             <td data-label="Lead"><button class="lead-name-button" data-leads-open="${id}">${person(name, escape(initials(lead)), escape(lead.email || ''))}</button></td>
@@ -656,7 +657,7 @@
     const deleteAll = '';
     const bulkToolbar = !my && canManage() && (selectedCount || deleteAll) ? `<div class="lead-bulk-toolbar" role="status">${selectedCount ? `<strong>${selectedCount} selected</strong><span>Bulk actions apply to the selected visible leads.</span><button class="btn btn-gold btn-sm" data-bulk-assignment-open>Assign selected</button>${deleteSelected}<button class="btn btn-secondary btn-sm" data-leads-clear-selection>Clear selection</button>` : `<strong>${scopeTotal} unassigned</strong><span>These leads are not owned by an advisor. The action below is reversible and keeps audit history.</span>${deleteAll}`}</div>` : '';
     const pager = state.leads?.meta ? window.AureumPagination?.render(state.leads.meta, 'leads', { busy: Boolean(state.leads?.loading) }) || '' : '';
-    const page = header + `<section class="grid lead-summary-grid lead-summary-grid-approved">${summaryCard('Total Leads', aggregateCount(state.leads?.meta?.total), scopeDetail)}${summaryCard('New leads', aggregateCount(state.leads?.meta?.newCount), 'Current filtered results')}${summaryCard('Assigned leads', aggregateCount(state.leads?.meta?.assignedCount), 'Current filtered results')}</section><section class="card table-card lead-registry-card"><div class="lead-registry-head"><div><h2>${my ? 'My leads' : 'All leads registry'}</h2><p>${items.length} records on this page · ${aggregateCount(scopeTotal)} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SALES_AGENT' ? 'Assigned only' : my ? 'Personal scope' : 'Management scope'}</span></div>${renderLeadFilters(my, items)}${renderLeadQuickFilters(my)}${renderLeadStatusTags()}${bulkToolbar}<div class="table-wrap lead-table-wrap"><table class="lead-data-table"><thead><tr>${tableHeaders}</tr></thead><tbody>${leadTableRows(items, my)}</tbody></table></div>${pager}</section>`;
+    const page = header + `<section class="grid lead-summary-grid lead-summary-grid-approved">${summaryCard('Total Leads', aggregateCount(state.leads?.meta?.total), scopeDetail)}${summaryCard('New leads', aggregateCount(state.leads?.meta?.newCount), 'Current filtered results')}${summaryCard('Assigned leads', aggregateCount(state.leads?.meta?.assignedCount), 'Current filtered results')}</section><section class="card table-card lead-registry-card"><div class="lead-registry-head"><div><h2>${my ? 'My leads' : 'All leads registry'}</h2><p>${items.length} records on this page · ${aggregateCount(scopeTotal)} matching records.</p></div><span class="badge badge-neutral">${state.role === 'SALES_AGENT' ? 'Assigned only' : my ? 'Personal scope' : 'Management scope'}</span></div>${renderLeadFilters(my, items)}${renderLeadQuickFilters(my)}${renderLeadStatusTags()}${bulkToolbar}<div class="table-wrap lead-table-wrap" role="region" aria-label="Leads table, scroll horizontally if needed" tabindex="0"><table class="lead-data-table"><thead><tr>${tableHeaders}</tr></thead><tbody>${leadTableRows(items, my)}</tbody></table></div>${pager}</section>`;
     return page + renderImportDialog() + renderBulkAssignmentDialog();
   }
 
@@ -895,7 +896,7 @@
     const close = event.target.closest('[data-lead-module-close]');
     if (close) { state.drawer = null; state.leadDetail = null; state.leadModule.editing = false; state.leadModule.creatingCustomer = null; render(); return; }
     const open = event.target.closest('[data-leads-open]');
-    if (open) { event.preventDefault(); openLead(open.dataset.leadsOpen); return; }
+    if (open) { event.preventDefault(); closeLeadActionMenu(open.closest('.lead-action-menu'), true); openLead(open.dataset.leadsOpen); return; }
     const my = state.screen === 'my-leads';
     const filterToggle = event.target.closest('[data-leads-advanced-toggle]');
     if (filterToggle) { event.preventDefault(); setAdvancedFiltersExpanded(my, !advancedFiltersExpanded(my)); render(); if (advancedFiltersExpanded(my)) document.querySelector('[data-leads-filter-close] + aside button, .lead-check-sidebar button')?.focus(); return; }
@@ -928,15 +929,36 @@
     const dateApply = event.target.closest('[data-date-apply="leads"]');
     if (dateApply) { event.preventDefault(); applyCustomLeadDates(state.screen === 'my-leads'); return; }
     const action = event.target.closest('[data-leads-action]');
-    if (action) { event.preventDefault(); leadModuleAction(action.dataset.leadsAction, action.dataset.leadId); return; }
+    if (action) { event.preventDefault(); closeLeadActionMenu(action.closest('.lead-action-menu'), true); leadModuleAction(action.dataset.leadsAction, action.dataset.leadId); return; }
     const reload = event.target.closest('[data-leads-reload]');
     if (reload) refreshLeads();
   });
 
   document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      const menu = event.target.closest?.('.lead-action-menu[open]') || document.querySelector?.('.lead-action-menu[open]');
+      if (menu) { event.preventDefault(); closeLeadActionMenu(menu, true); return; }
+    }
+    const trigger = event.target.closest?.('summary.lead-action-trigger');
+    if (trigger && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      const menu = trigger.closest('.lead-action-menu');
+      if (menu && !event.repeat) {
+        if (menu.open) closeLeadActionMenu(menu, true);
+        else { closeOtherLeadActionMenus(menu); menu.open = true; }
+      }
+      return;
+    }
     if (event.key === 'Escape' && advancedFiltersExpanded(state.screen === 'my-leads') && ['leads', 'my-leads'].includes(state.screen)) { setAdvancedFiltersExpanded(state.screen === 'my-leads', false); render(); document.querySelector('[data-leads-advanced-toggle]')?.focus(); return; }
     const row = event.target.closest('[data-lead-module-row]');
-    if (row && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openLead(row.dataset.leadModuleRow); }
+    // Only the focusable row itself opens its detail. Nested summaries,
+    // buttons, inputs and links must retain their native keyboard actions.
+    if (row && event.target === row && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openLead(row.dataset.leadModuleRow); }
+  });
+  document.addEventListener('keyup', event => {
+    // Some browsers synthesize the native summary click on Space keyup.
+    // We already toggled on keydown; never toggle twice for the same key.
+    if ((event.key === 'Enter' || event.key === ' ') && event.target.closest?.('summary.lead-action-trigger')) event.preventDefault();
   });
 
   document.addEventListener('input', event => {
@@ -1105,10 +1127,80 @@
     });
   }
 
+  function clearLeadActionPopover(menu) {
+    const options = menu?.querySelector('.lead-action-options');
+    if (!options?.hasAttribute('popover')) return;
+    if (options.matches(':popover-open')) options.hidePopover();
+    options.removeAttribute('popover');
+    for (const prop of ['--lead-actions-x', '--lead-actions-y', '--lead-actions-max-height']) options.style.removeProperty(prop);
+  }
+
+  function closeLeadActionMenu(menu, restoreFocus = false) {
+    if (!menu?.open) return;
+    clearLeadActionPopover(menu);
+    menu.open = false;
+    if (restoreFocus) menu.querySelector('summary')?.focus({ preventScroll: true });
+  }
+
+  function closeOtherLeadActionMenus(currentMenu) {
+    document.querySelectorAll?.('.lead-action-menu[open]').forEach(menu => {
+      if (menu !== currentMenu) closeLeadActionMenu(menu);
+    });
+  }
+
+  function positionLeadActionPopover(menu) {
+    const options = menu.querySelector('.lead-action-options');
+    const trigger = menu.querySelector('summary');
+    if (!menu.open || !trigger || !options?.hasAttribute('popover') || !options.matches(':popover-open')) return;
+    const anchor = trigger.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const vh = document.documentElement.clientHeight || window.innerHeight;
+    const inset = 8, gap = 4;
+    const wrap = menu.closest('.lead-table-wrap')?.getBoundingClientRect();
+    if (anchor.bottom <= inset || anchor.top >= vh - inset || anchor.right <= inset || anchor.left >= vw - inset
+      || (wrap && (anchor.right <= wrap.left || anchor.left >= wrap.right || anchor.bottom <= wrap.top || anchor.top >= wrap.bottom))) {
+      closeLeadActionMenu(menu);
+      return;
+    }
+    const below = Math.max(0, vh - inset - anchor.bottom - gap);
+    const above = Math.max(0, anchor.top - inset - gap);
+    const desiredHeight = options.scrollHeight + Math.max(0, options.offsetHeight - options.clientHeight);
+    const opensAbove = desiredHeight > below && above > below;
+    const room = opensAbove ? above : below;
+    options.style.setProperty('--lead-actions-max-height', `${room}px`);
+    const width = options.offsetWidth;
+    const left = Math.max(inset, Math.min(anchor.right - width, vw - width - inset));
+    const top = opensAbove ? anchor.top - gap - options.offsetHeight : anchor.bottom + gap;
+    options.style.setProperty('--lead-actions-x', `${left}px`);
+    options.style.setProperty('--lead-actions-y', `${Math.max(inset, top)}px`);
+  }
+
+  document.addEventListener('toggle', event => {
+    const menu = event.target;
+    if (!menu.matches?.('.lead-action-menu')) return;
+    if (!menu.open) { clearLeadActionPopover(menu); return; }
+    closeOtherLeadActionMenus(menu);
+    const options = menu.querySelector('.lead-action-options');
+    if (typeof options?.showPopover !== 'function') return;
+    options.setAttribute('popover', 'manual');
+    try { options.showPopover(); positionLeadActionPopover(menu); }
+    catch { clearLeadActionPopover(menu); }
+  }, true);
+  document.addEventListener('click', event => {
+    closeOtherLeadActionMenus(event.target.closest?.('.lead-action-menu'));
+  }, true);
+  function repositionLeadActionPopovers() {
+    document.querySelectorAll?.('.lead-action-menu[open]').forEach(positionLeadActionPopover);
+  }
+  document.addEventListener('scroll', event => {
+    if (!event.target.closest?.('.lead-action-options')) repositionLeadActionPopovers();
+  }, true);
+  window.addEventListener?.('resize', repositionLeadActionPopovers);
+
   function leadActionMenu(lead) {
     const id = escape(lead.id);
-    const management = canManage() ? `<button data-leads-action="assign" data-lead-id="${id}">Assign / reassign</button>` : '';
-    return `<details class="lead-action-menu"><summary class="table-action" aria-label="Actions for ${escape(lead.full_name)}">Actions</summary><div class="lead-action-options"><button data-leads-open="${id}">Open details</button>${management}<button data-leads-action="add-task" data-lead-id="${id}">Add task</button><button data-leads-action="recent-task" data-lead-id="${id}">Recent task</button></div></details>`;
+    const management = canManage() ? `<button type="button" data-leads-action="assign" data-lead-id="${id}">Assign / reassign</button>` : '';
+    return `<details class="lead-action-menu"><summary class="table-action lead-action-trigger" aria-label="Actions for ${escape(lead.full_name)}">Actions <span class="lead-action-chevron" aria-hidden="true">▾</span></summary><div class="lead-action-options"><button type="button" data-leads-open="${id}">Open details</button>${management}<button type="button" data-leads-action="add-task" data-lead-id="${id}">Add task</button><button type="button" data-leads-action="recent-task" data-lead-id="${id}">Recent task</button></div></details>`;
   }
 
 

@@ -209,6 +209,11 @@ async function apiFetch(path, options = {}) {
     if (method !== 'GET' && method !== 'HEAD' && invalidateCache) {
       apiInvalidateCache();
       window.invalidateDashboardCache?.();
+      // Only confirmed business mutations invalidate the live action queue.
+      // Do not include customer data in the event or infer work from the edit.
+      if (/^\/api\/(?:leads|customers|follow-ups|tasks|lead-bank|meta-intake|meta-leads|users)(?:\/|\?|$)/.test(String(path)) && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('aureum:lead-action-changed'));
+      }
       const record=body.data;
       if (record && (record.customer_status === 'Not Interested' || record.status === 'Not Interested')) {
         const customerPath=/\/customers\//.test(path);

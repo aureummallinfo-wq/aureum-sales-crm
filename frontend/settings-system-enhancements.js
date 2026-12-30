@@ -7,6 +7,13 @@ state.notificationFilter = state.notificationFilter || 'all';
 state.notificationHydrated = false;
 state.notificationPollTimer = state.notificationPollTimer || null;
 state.notificationLoading = null;
+state.notificationDisplayLimit = 20;
+let notificationFeedSession9 = null;
+let notificationFeedRequest9 = 0;
+let notificationFeedFailed9 = false;
+let notificationPollSession9 = null;
+let leadActionNotification9 = {session:null, summary:null, state:'idle', checkedAt:0, promise:null};
+let leadActionMutationTimer9 = null;
 state.mobileSidebarOpen = state.mobileSidebarOpen || false;
 let mobileSidebarPreviousBodyOverflow9 = null;
 
@@ -56,16 +63,54 @@ function renderSettings9() {
 function layout9(content) {
   const nav = renderSidebarNavigation();
   const userMenu = state.userMenu ? `<div class="user-menu"><div class="user-menu-name">${AureumUI.escape(state.authUser.full_name)}</div><div class="user-menu-role">${roleLabels[state.role]} · ${AureumUI.escape(state.authUser.email)}</div><button class="user-menu-link" type="button" data-screen="my-account">My Account</button><button class="user-menu-link" type="button" data-screen="change-password">Change Password</button><button class="user-menu-link user-menu-signout" type="button" data-logout>Sign out</button></div>` : '';
-  const notifications = [...new Map((state.notificationsData || []).map(item => [item.dedupe_key || `${item.event_type}|${item.related_entity_type}|${item.related_entity_id}|${item.title}|${item.message}`, item])).values()]; const unread = notifications.filter(item => !item.is_read).length;
-  const filteredNotifications = notifications.filter(item => state.notificationFilter === 'follow-ups' ? ['follow_up_due', 'follow_up_overdue', 'follow_up_completed'].includes(item.event_type) : state.notificationFilter === 'unread' ? !item.is_read : true).slice(0, 8);
-  const notificationPanel = state.notificationOpen ? `<div class="notification-panel"><div class="notification-head"><div><b>Notifications</b><small>${unread ? `${unread} unread` : 'All caught up'}</small></div><div class="header-actions"><button class="table-action" data-notification-read-all>Mark all read</button>${window.AureumWebPush?.canPrompt?.() ? '<button class="table-action" data-enable-web-push>Enable desktop alerts</button>' : ''}</div></div><div class="notification-filter"><label for="notification-filter-select">Show</label><select id="notification-filter-select" aria-label="Notification filter" data-notification-filter><option value="all" ${state.notificationFilter === 'all' ? 'selected' : ''}>All notifications</option><option value="follow-ups" ${state.notificationFilter === 'follow-ups' ? 'selected' : ''}>Follow-ups</option><option value="unread" ${state.notificationFilter === 'unread' ? 'selected' : ''}>Unread</option></select></div>${filteredNotifications.map(item => `<button class="notification-item ${item.is_read ? '' : 'unread'}" data-notification-read="${item.id}" data-notification-screen="${notificationScreen9(item)}"><span class="notification-dot"></span><span><b>${AureumUI.escape(item.title)}</b><small>${AureumUI.escape(item.message)}</small><time>${AureumUI.escape(window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(item.created_at) : new Date(item.created_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', hour12: true }))}</time></span></button>`).join('') || '<div class="empty-state">No notifications match this filter.</div>'}</div>` : '';
-  return `<div class="app-shell"><aside class="sidebar ${state.mobileSidebarOpen ? 'mobile-sidebar-open' : ''}"><button class="mobile-sidebar-close" type="button" aria-label="Close navigation" data-mobile-sidebar-close>×</button><div class="brand"><div class="brand-mark">A</div><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside>${state.mobileSidebarOpen ? '<div class="mobile-sidebar-backdrop" data-mobile-sidebar-close></div>' : ''}<div class="main"><header class="topbar"><button class="mobile-menu-toggle" type="button" aria-label="Open navigation" aria-expanded="${state.mobileSidebarOpen}" data-mobile-sidebar-toggle>☰</button><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions"><div class="notification-wrap"><button class="icon-btn notification-button" aria-label="Notifications" data-notification-toggle>${icons.bell}${unread ? `<span class="notification-count">${unread}</span>` : ''}</button>${notificationPanel}</div><div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast">${AureumUI.escape(state.toast)}</div>` : ''}</div>`;
+  return `<div class="app-shell"><aside class="sidebar ${state.mobileSidebarOpen ? 'mobile-sidebar-open' : ''}"><button class="mobile-sidebar-close" type="button" aria-label="Close navigation" data-mobile-sidebar-close>×</button><div class="brand"><div class="brand-mark">A</div><div class="brand-copy"><div class="brand-title">Aureum</div><div class="brand-subtitle">Sales command center</div></div></div><div class="sidebar-label">Workspace</div><nav class="nav-list">${nav}</nav></aside>${state.mobileSidebarOpen ? '<div class="mobile-sidebar-backdrop" data-mobile-sidebar-close></div>' : ''}<div class="main"><header class="topbar"><button class="mobile-menu-toggle" type="button" aria-label="Open navigation" aria-expanded="${state.mobileSidebarOpen}" data-mobile-sidebar-toggle>☰</button><div class="crumbs">Aureum Sales CRM <span> / </span> <strong>${screenLabel(state.screen)}</strong></div><div class="topbar-actions">${renderNotificationControl9()}<div class="account-wrap"><button class="avatar" aria-label="Account menu" data-user-menu>${userInitials()}</button>${userMenu}</div></div></header><main class="page">${content}</main></div>${state.drawer ? renderDrawer() : ''}${state.toast ? `<div class="toast">${AureumUI.escape(state.toast)}</div>` : ''}</div>`;
+}
+
+function notificationCount9(value) { return Number.isSafeInteger(value) && value >= 0 ? value : null; }
+function leadActionNotificationAllowed9() {
+  return Boolean(state.authUser && ['SALES_AGENT','SALES_MANAGER','SUPER_ADMIN'].includes(state.role) && canAccess('dashboard'));
+}
+function currentLeadActionNotification9() {
+  return leadActionNotificationAllowed9() && leadActionNotification9.session === portalSessionKey() ? leadActionNotification9 : null;
+}
+function currentNotificationFeed9() {
+  if (!state.authUser || notificationFeedSession9 !== portalSessionKey() || !state.notificationHydrated) return [];
+  return Array.isArray(state.notificationsData) ? state.notificationsData : [];
+}
+function notificationAccountabilityCounts9(result) {
+  const summary = result?.data?.summary || result?.summary;
+  if (!summary) return null;
+  const counts = Object.fromEntries(['assignedCount','pending','dueSoon','overdueUntouched','unknown','needsAction'].map(key => [key,notificationCount9(summary[key])]));
+  if (Object.values(counts).some(value => value === null) || counts.pending + counts.dueSoon + counts.overdueUntouched !== counts.needsAction || counts.needsAction + counts.unknown > counts.assignedCount) return null;
+  const alertCount=counts.dueSoon+counts.overdueUntouched;
+  const hotAtRisk=notificationCount9(summary.hotAtRisk);
+  return {...counts,alertCount,hotAtRisk:hotAtRisk!==null&&hotAtRisk<=alertCount?hotAtRisk:null};
+}
+function isLeadResponseAlert9(item) {
+  return ['lead_response_due_soon','lead_response_overdue'].includes(item?.event_type) && item.action_required === true && typeof item.lead_id === 'string' && item.lead_id.length > 0;
+}
+function renderNotificationControl9() {
+  const escape = AureumUI.escape;
+  const feed = currentNotificationFeed9();
+  const feedReady = state.notificationHydrated && notificationFeedSession9 === portalSessionKey() && !notificationFeedFailed9;
+  const unread = feedReady ? notificationCount9(state.notificationsUnread) : null;
+  const openWork = currentLeadActionNotification9();
+  const counts = openWork?.state === 'ready' ? openWork.summary : null;
+  const display = [...new Map(feed.filter(item=>item && item.id != null).map(item=>[item.dedupe_key || item.id,item])).values()];
+  const filtered = display.filter(item => state.notificationFilter === 'follow-ups' ? ['follow_up_due','follow_up_overdue','follow_up_completed'].includes(item.event_type) : state.notificationFilter === 'lead-response' ? ['lead_response_due_soon','lead_response_overdue'].includes(item.event_type) : state.notificationFilter === 'unread' ? !item.is_read : true);
+  const limit = Math.max(20,notificationCount9(state.notificationDisplayLimit)||20);
+  const rows = filtered.slice(0,limit);
+  const leadAction = leadActionNotificationAllowed9() ? `<section class="notification-action-center" aria-label="Outstanding lead work"><div class="notification-action-title"><b>Lead action required</b><button class="table-action" type="button" data-open-lead-action="needs_action">Open queue</button></div>${counts ? `<div class="notification-action-grid"><button type="button" class="notification-action-stat overdue" data-open-lead-action="overdue_untouched"><strong>${counts.overdueUntouched}</strong><span>Overdue</span></button><button type="button" class="notification-action-stat due-soon" data-open-lead-action="due_soon"><strong>${counts.dueSoon}</strong><span>Due soon</span></button><button type="button" class="notification-action-stat" data-open-lead-action="pending"><strong>${counts.pending}</strong><span>Pending</span></button></div>${counts.hotAtRisk ? `<button type="button" class="table-action notification-history-unknown" data-open-lead-action="hot_at_risk">${counts.hotAtRisk} Hot/Very Hot leads due or overdue</button>`:''}${counts.unknown ? `<button type="button" class="table-action notification-history-unknown" data-open-lead-action="unknown">${counts.unknown} unknown assignment histories</button>`:''}` : `<p class="notification-action-status" role="status">${openWork?.state==='unavailable'?'Lead action count unavailable.':'Checking assigned leads…'}${openWork?.state==='unavailable'?' <button type="button" class="table-action" data-notification-action-retry>Retry</button>':''}</p>`}</section>`:'';
+  const panel = state.notificationOpen ? `<div class="notification-panel" id="topbar-notifications" aria-label="Notifications"><div class="notification-head"><div><b>Notifications</b><small>${unread===null?(notificationFeedFailed9?'Notifications unavailable':'Loading notifications'):unread?`${unread} unread`:'No unread notifications'}</small></div><div class="header-actions"><button type="button" class="table-action" data-notification-read-all ${unread===null||unread===0?'disabled':''}>Mark all read</button>${window.AureumWebPush?.canPrompt?.()?'<button type="button" class="table-action" data-enable-web-push>Enable desktop alerts</button>':''}</div></div>${leadAction}<div class="notification-filter"><label for="notification-filter-select">Show</label><select id="notification-filter-select" aria-label="Notification filter" data-notification-filter>${[['all','All notifications'],['follow-ups','Follow-ups'],['lead-response','Lead response'],['unread','Unread']].map(([value,label])=>`<option value="${value}" ${state.notificationFilter===value?'selected':''}>${label}</option>`).join('')}</select></div>${rows.map(item=>`<button type="button" class="notification-item ${item.is_read?'':'unread'}" data-notification-read="${escape(item.id)}"><span class="notification-dot" aria-hidden="true"></span><span><b>${escape(item.title)}</b><small>${escape(item.message)}</small><time>${escape(window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(item.created_at) : new Date(item.created_at).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short',hour12:true}))}</time>${isLeadResponseAlert9(item)?'<small class="notification-active-work">Open response action</small>':''}</span></button>`).join('') || `<div class="empty-state">${feedReady?'No notifications match this filter.':notificationFeedFailed9?'Notification feed is unavailable.':'Loading notifications…'}</div>`}${filtered.length>rows.length?'<button type="button" class="notification-more table-action" data-notification-more>Show more</button>':''}</div>`:'';
+  const label = `Notifications${unread===null?'':`, ${unread} unread`}${counts?`, ${counts.alertCount} lead alerts`:''}`;
+  return `<div class="notification-wrap"><button type="button" class="icon-btn notification-button" aria-label="${escape(label)}" aria-expanded="${Boolean(state.notificationOpen)}" ${state.notificationOpen?'aria-controls="topbar-notifications"':''} data-notification-toggle>${icons.bell}${unread?`<span class="notification-count" aria-hidden="true">${unread>99?'99+':unread}</span>`:''}${counts?.alertCount?`<span class="notification-work-count" aria-hidden="true">${counts.alertCount} due</span>`:''}</button>${panel}</div>`;
 }
 
 function notificationScreen9(item) {
   if (item?.event_type === 'new_lead_received' && item?.related_entity_type === 'meta_lead_staging') return 'meta-inbox';
-  const routes = { follow_up_due: 'follow-ups', follow_up_overdue: 'follow-ups', follow_up_completed: 'follow-ups', task_assigned: 'tasks', new_lead_assigned: 'leads', new_lead_received: 'leads', lead_status_changed: 'leads', opportunity_not_interested: 'leads', customer_note_added: 'customers', user_added: 'agents', deal_closed_won: 'reports', deal_closed_lost: 'leads', opportunity_closed_lost: 'leads' };
-  return routes[item?.event_type] || 'dashboard';
+  const routes = { follow_up_due: 'follow-ups', follow_up_overdue: 'follow-ups', follow_up_completed: 'follow-ups', task_assigned: 'tasks', new_lead_assigned: 'leads', lead_reassigned: 'leads', new_lead_received: 'leads', lead_status_changed: 'leads', opportunity_not_interested: 'leads', customer_note_added: 'customers', user_added: 'agents', deal_closed_won: 'reports', deal_closed_lost: 'leads', opportunity_closed_lost: 'leads' };
+  const screen = routes[item?.event_type] || 'dashboard';
+  return state.role === 'SALES_AGENT' && screen === 'leads' ? 'my-leads' : screen;
 }
 
 async function loadSettings9() {
@@ -76,46 +121,113 @@ async function loadSettings9() {
 }
 
 async function loadNotifications9({ renderOnChange = true } = {}) {
-  if (!state.authUser || state.notificationLoading) return state.notificationLoading;
+  if (!state.authUser) return null;
+  const session = portalSessionKey();
+  if (notificationFeedSession9 !== session) {
+    notificationFeedSession9 = session;
+    state.notificationsData = []; state.notificationsUnread = 0; state.notificationHydrated = false; state.notificationLoading = null; notificationFeedFailed9 = false;
+  }
+  if (state.notificationLoading) return state.notificationLoading;
+  const request = ++notificationFeedRequest9;
   const previous = new Map((state.notificationsData || []).map(item => [item.id || item.dedupe_key, item]));
   const previousUnread = Number(state.notificationsUnread || 0);
   const firstLoad = !state.notificationHydrated;
   state.notificationLoading = (async () => {
     try {
-      const result = await apiFetch('/api/notifications');
-      const items = result.data || [];
+      const result = await apiFetch('/api/notifications',{cacheTtl:0,force:true});
+      if (session !== portalSessionKey() || request !== notificationFeedRequest9 || !state.authUser) return;
+      const items = Array.isArray(result.data) ? result.data.filter(item=>item && typeof item === 'object') : [];
+      const previousSignature = JSON.stringify([...previous.values()].map(item=>[item.id,item.is_read,item.action_required,item.title,item.message]));
+      const nextSignature = JSON.stringify(items.map(item=>[item.id,item.is_read,item.action_required,item.title,item.message]));
       const fresh = firstLoad ? [] : items.filter(item => !previous.has(item.id || item.dedupe_key));
       state.notificationsData = items;
-      state.notificationsUnread = result.unread || 0;
+      state.notificationsUnread = notificationCount9(result.unread);
       state.notificationHydrated = true;
+      notificationFeedFailed9 = false;
       try { await window.AureumWebPush?.sync?.(); } catch { /* Browser push is optional; the in-app feed must remain available. */ }
-      if (fresh.length && renderOnChange) showToast(`${fresh[0].title}: ${fresh[0].message}`);
-      else if (renderOnChange && (firstLoad || fresh.length || previousUnread !== state.notificationsUnread)) render();
+      if (session !== portalSessionKey() || request !== notificationFeedRequest9 || !state.authUser) return;
+      if (renderOnChange && (firstLoad || previousSignature!==nextSignature || previousUnread !== state.notificationsUnread)) refreshNotificationControl9();
+      // Avoid a full portal render while an advisor is editing a task. The bell
+      // and action count are persistent, including when no toast is shown.
+      if (fresh.length && renderOnChange && !state.drawer && !state.notificationOpen && !fresh.every(isLeadResponseAlert9)) showToast(`${fresh[0].title}: ${fresh[0].message}`);
     } catch {
-      if (firstLoad) { state.notificationsData = []; state.notificationsUnread = 0; }
-    } finally { state.notificationLoading = null; }
+      if (session === portalSessionKey() && request === notificationFeedRequest9) {
+        state.notificationsData = []; state.notificationsUnread = null; state.notificationHydrated = false; notificationFeedFailed9 = true;
+        if (renderOnChange) refreshNotificationControl9();
+      }
+    } finally { if (request === notificationFeedRequest9) state.notificationLoading = null; }
   })();
   return state.notificationLoading;
 }
 
+async function loadLeadActionNotification9({force=false}={}) {
+  if (!leadActionNotificationAllowed9()) return null;
+  const session = portalSessionKey();
+  if (leadActionNotification9.session !== session) leadActionNotification9={session,summary:null,state:'idle',checkedAt:0,promise:null};
+  const active=leadActionNotification9;
+  if (active.promise) return active.promise;
+  if (!force && active.state!=='idle' && Date.now()-active.checkedAt<60000) return active.summary;
+  const before=JSON.stringify([active.state,active.summary]);
+  active.checkedAt=Date.now();
+  if (active.state!=='ready') active.state='loading';
+  active.promise=(async()=>{
+    try {
+      const result=await apiFetch('/api/leads/action-queue?page=1&pageSize=1&state=needs_action',{cacheTtl:0,force:true});
+      if (leadActionNotification9!==active || session!==portalSessionKey() || !leadActionNotificationAllowed9()) return null;
+      active.summary=notificationAccountabilityCounts9(result);
+      active.state=active.summary?'ready':'unavailable';
+    } catch {
+      if (leadActionNotification9===active && session===portalSessionKey()) {active.summary=null;active.state='unavailable';}
+    } finally {
+      active.promise=null;
+      if (leadActionNotification9===active && session===portalSessionKey() && before!==JSON.stringify([active.state,active.summary])) refreshNotificationControl9();
+    }
+    return active.summary;
+  })();
+  return active.promise;
+}
+function leadActionChanged9() {
+  if (!leadActionNotificationAllowed9()) return;
+  const session=portalSessionKey();
+  if (leadActionMutationTimer9) window.clearTimeout(leadActionMutationTimer9);
+  leadActionMutationTimer9=window.setTimeout(async()=>{
+    leadActionMutationTimer9=null;
+    if (session!==portalSessionKey() || !leadActionNotificationAllowed9()) return;
+    await leadActionNotification9.promise;
+    if (session===portalSessionKey()) await loadLeadActionNotification9({force:true});
+  },250);
+}
+
 function stopNotificationPolling9() {
   if (state.notificationPollTimer) window.clearInterval(state.notificationPollTimer);
+  if (leadActionMutationTimer9) window.clearTimeout(leadActionMutationTimer9);
+  leadActionMutationTimer9=null;
+  notificationPollSession9=null;
   state.notificationPollTimer = null;
   state.notificationHydrated = false;
   state.notificationLoading = null;
+  notificationFeedRequest9++;
+  notificationFeedSession9=null;notificationFeedFailed9=false;
+  state.notificationsData=[];state.notificationsUnread=null;state.notificationOpen=false;
+  leadActionNotification9={session:null,summary:null,state:'idle',checkedAt:0,promise:null};
 }
 
 function ensureNotificationPolling9() {
-  if (!state.authUser || state.screen === 'login' || state.notificationPollTimer) return;
+  if (!state.authUser || state.screen === 'login') return;
   const session = portalSessionKey();
+  if (state.notificationPollTimer && notificationPollSession9===session) return;
+  if (state.notificationPollTimer) stopNotificationPolling9();
+  notificationPollSession9=session;
   loadNotifications9();
+  loadLeadActionNotification9();
   state.notificationPollTimer = window.setInterval(() => {
-    if (!document.hidden && state.authUser && session === portalSessionKey()) loadNotifications9();
+    if (!document.hidden && state.authUser && session === portalSessionKey()) {loadNotifications9();loadLeadActionNotification9();}
   }, 10000);
   if (!window.aureumNotificationEventsBound) {
     window.aureumNotificationEventsBound = true;
-    window.addEventListener('focus', () => loadNotifications9());
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) loadNotifications9(); });
+    window.addEventListener('focus', () => {loadNotifications9();loadLeadActionNotification9();});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) {loadNotifications9();loadLeadActionNotification9();} });
+    window.addEventListener('aureum:lead-action-changed',leadActionChanged9);
   }
 }
 window.aureumEnsureNotificationPolling = ensureNotificationPolling9;
@@ -133,12 +245,54 @@ async function bindSettings9() {
   document.querySelectorAll('[data-setting-edit]').forEach(el => el.addEventListener('click', async () => { const item = (state.settings[el.dataset.settingType === 'lead-statuses' ? 'statuses' : el.dataset.settingType === 'customer-statuses' ? 'customerStatuses' : el.dataset.settingType === 'lead-tags' ? 'tags' : 'sources'] || []).find(entry => entry.id === el.dataset.settingEdit); const nextName = window.prompt('Rename configuration item', item?.name || ''); if (!nextName || nextName === item?.name) return; try { await apiFetch(`/api/settings/${el.dataset.settingType}/${el.dataset.settingEdit}`, { method: 'PATCH', body: JSON.stringify({ name: nextName }) }); await loadSettings9(); showToast('Configuration item renamed'); } catch (error) { showToast(error.message); } }));
 }
 
-function bindNotifications9() {
-  document.querySelectorAll('[data-notification-toggle]').forEach(el => el.addEventListener('click', () => { state.notificationOpen = !state.notificationOpen; render(); }));
-  document.querySelectorAll('[data-notification-filter]').forEach(el => el.addEventListener('change', event => { state.notificationFilter = event.target.value; render(); }));
-  document.querySelectorAll('[data-notification-read]').forEach(el => el.addEventListener('click', async event => { event.stopPropagation(); await apiFetch(`/api/notifications/${el.dataset.notificationRead}/read`, { method: 'PATCH' }).catch(() => {}); state.notificationOpen = false; await loadNotifications9(); navigate(el.dataset.notificationScreen || 'dashboard'); }));
-  document.querySelectorAll('[data-notification-read-all]').forEach(el => el.addEventListener('click', async event => { event.stopPropagation(); await apiFetch('/api/notifications/read-all', { method: 'PATCH' }).catch(() => {}); await loadNotifications9(); render(); }));
-  document.querySelectorAll('[data-enable-web-push]').forEach(el => el.addEventListener('click', async event => { event.stopPropagation(); try { await window.AureumWebPush.requestAndSync(); showToast('Desktop notifications enabled'); render(); } catch (error) { showToast(error.message); } }));
+function refreshNotificationControl9() {
+  const control=document.querySelector('.topbar .notification-wrap');
+  if (!control) return;
+  const focus=document.activeElement;
+  const keys=['notificationToggle','notificationFilter','notificationRead','notificationReadAll','notificationMore','openLeadAction','notificationActionRetry','enableWebPush'];
+  const focusKey=control.contains(focus)?keys.find(key=>focus.dataset && Object.hasOwn(focus.dataset,key)):null;
+  const focusValue=focusKey?focus.dataset[focusKey]:null;
+  const scroll=control.querySelector('.notification-panel')?.scrollTop||0;
+  control.outerHTML=renderNotificationControl9();
+  const next=document.querySelector('.topbar .notification-wrap');
+  if (!next) return;
+  const panel=next.querySelector('.notification-panel');if(panel)panel.scrollTop=scroll;
+  bindNotifications9(next);
+  if(focusKey){const target=[...next.querySelectorAll('button,select')].find(el=>el.dataset && Object.hasOwn(el.dataset,focusKey) && el.dataset[focusKey]===focusValue);target?.focus?.({preventScroll:true});}
+}
+async function openLeadActionFromNotification9(options) {
+  if (!leadActionNotificationAllowed9() || !window.AureumLeadActionCenter?.open) return false;
+  const session=portalSessionKey();
+  try {const opened=await window.AureumLeadActionCenter.open(options);return session===portalSessionKey() && opened!==false;}
+  catch {if(session===portalSessionKey()&&!state.drawer)showToast('Unable to open this lead action. Please refresh.');return false;}
+}
+function bindNotifications9(root = document) {
+  const bindOne=(selector,type,callback)=>root.querySelectorAll(selector).forEach(el=>{if(el.dataset.notificationBound==='true')return;el.dataset.notificationBound='true';el.addEventListener(type,event=>callback(event,el));});
+  bindOne('[data-notification-toggle]','click',()=>{state.notificationOpen=!state.notificationOpen;state.notificationDisplayLimit=20;refreshNotificationControl9();if(state.notificationOpen){loadNotifications9();loadLeadActionNotification9();}});
+  bindOne('[data-notification-filter]','change',(event)=>{state.notificationFilter=['all','follow-ups','lead-response','unread'].includes(event.target.value)?event.target.value:'all';state.notificationDisplayLimit=20;refreshNotificationControl9();});
+  bindOne('[data-notification-more]','click',()=>{state.notificationDisplayLimit=(notificationCount9(state.notificationDisplayLimit)||20)+20;refreshNotificationControl9();});
+  bindOne('[data-notification-action-retry]','click',()=>loadLeadActionNotification9({force:true}));
+  bindOne('[data-open-lead-action]','click',async(event,el)=>{event.stopPropagation();const requested=el.dataset.openLeadAction;if(!['needs_action','overdue_untouched','due_soon','pending','unknown','hot_at_risk'].includes(requested))return;if(await openLeadActionFromNotification9({state:requested})){state.notificationOpen=false;refreshNotificationControl9();}});
+  bindOne('[data-notification-read]','click',async(event,el)=>{
+    event.stopPropagation();const session=portalSessionKey();const item=currentNotificationFeed9().find(entry=>String(entry.id)===el.dataset.notificationRead);if(!item)return;
+    el.disabled=true;
+    try {
+      await apiFetch(`/api/notifications/${encodeURIComponent(String(item.id))}/read`,{method:'PATCH',invalidateCache:false});
+      if(session!==portalSessionKey() || !state.authUser)return;
+      if(isLeadResponseAlert9(item)) {
+        const actionState=item.event_type==='lead_response_overdue'?'overdue_untouched':'due_soon';
+        if(!await openLeadActionFromNotification9({state:actionState,leadId:item.lead_id,assignmentId:item.assignment_id})) return;
+      } else {
+        // A resolved or superseded assignment notification is not a live lead link.
+        if (['lead_response_due_soon','lead_response_overdue'].includes(item.event_type)) return;
+        const screen=notificationScreen9(item);if(canAccess(screen))navigate(screen);
+      }
+      if(session!==portalSessionKey())return;state.notificationOpen=false;
+    } catch {if(session===portalSessionKey()&&!state.drawer)showToast('Notification unavailable. It may have changed.');}
+    finally {if(session===portalSessionKey()){el.disabled=false;await loadNotifications9();loadLeadActionNotification9({force:true});refreshNotificationControl9();}}
+  });
+  bindOne('[data-notification-read-all]','click',async(event,el)=>{event.stopPropagation();const session=portalSessionKey();el.disabled=true;try{await apiFetch('/api/notifications/read-all',{method:'PATCH',invalidateCache:false});}catch{if(session===portalSessionKey()&&!state.drawer)showToast('Unable to mark notifications as read.');}finally{if(session===portalSessionKey()){await loadNotifications9();refreshNotificationControl9();}}});
+  bindOne('[data-enable-web-push]','click',async(event)=>{event.stopPropagation();try{await window.AureumWebPush.requestAndSync();showToast('Desktop notifications enabled');refreshNotificationControl9();}catch(error){showToast(error.message);}});
 }
 
 function closeMobileSidebar9(event) {

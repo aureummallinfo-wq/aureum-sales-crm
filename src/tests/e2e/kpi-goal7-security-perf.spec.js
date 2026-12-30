@@ -157,6 +157,23 @@ test('local database-sized KPI: privacy, pagination, export, source revocation a
     assert.equal(ceiling.status,200,JSON.stringify(ceiling.body).slice(0,700));
     assert.equal(ceiling.body.data.totals.total.value,1400);
     assert.equal(ceiling.body.data.totals.calling.value,3800);
+    // Compact private evidence must still reconcile all unknown legacy epochs
+    // at the original workload ceiling and retain the exact public projection.
+    const ceilingReport=ceiling.body.data;
+    assert.equal(ceilingReport.responseAccountability.unknown,1400);
+    assert.equal(Object.hasOwn(ceilingReport,'responseEvidence'),false);
+    const unknownRoute='/api/reports/kpi/assignment-responses?snapshotId='+ceilingReport.snapshotId+'&agentId=all&state=unknown&pageSize=25';
+    const unknownPage=await request(api,admin,unknownRoute);
+    assert.equal(unknownPage.status,200,JSON.stringify(unknownPage.body));
+    assert.equal(unknownPage.body.data.total,1400);
+    assert.equal(unknownPage.body.data.records.length,25);
+    assert.ok(unknownPage.body.data.records.every(r=>r.leadId&&r.state==='unknown'&&r.assignedAt===null&&r.activeAtCutoff===null&&r.observedResponseAt===null));
+    noPrivate(JSON.stringify(unknownPage.body));
+    const agentEvidence=await request(api,admin,drill(ceilingReport.snapshotId).replace('agentId=all','agentId=agent-1'));
+    assert.equal(agentEvidence.status,200,JSON.stringify(agentEvidence.body));
+    assert.equal(agentEvidence.body.data.total,ceilingReport.rows.find(r=>r.agentId==='agent-1').metrics.calling.value);
+    assert.ok(agentEvidence.body.data.records.length===25&&agentEvidence.body.data.records.every(r=>r.agentId==='agent-1'&&(r.eventId||r.id)));
+    noPrivate(JSON.stringify(agentEvidence.body));
     await seed(1401,3648,3801,10000);
     const enlarged=await timed('4x workload: 3,648 leads / 10,000 calls',admin,summaryRoute);
     assert.equal(enlarged.status,413,JSON.stringify(enlarged.body).slice(0,700));
@@ -165,6 +182,10 @@ test('local database-sized KPI: privacy, pagination, export, source revocation a
     assert.equal(narrow.status,200,JSON.stringify(narrow.body).slice(0,700));
     assert.equal(narrow.body.data.rows.length,1);
     assert.equal(narrow.body.data.totals.total.value,228);
+    const narrowAll=await request(api,admin,drill(narrow.body.data.snapshotId));
+    const narrowAgent=await request(api,admin,drill(narrow.body.data.snapshotId).replace('agentId=all','agentId=agent-1'));
+    assert.equal(narrowAll.status,200);assert.equal(narrowAgent.status,200);
+    assert.deepEqual(narrowAgent.body.data.records,narrowAll.body.data.records,'packed references preserve exact metric evidence projection/order');
     t.diagnostic('In-process PGlite on this development machine; no network, production data, concurrency/load or VPS timing.');
   } finally { await db.close(); }
 });

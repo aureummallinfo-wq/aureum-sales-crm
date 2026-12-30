@@ -6,7 +6,7 @@ const { createVerifiedSalesTargetReportRepository } = require('./verified-sales-
 
 // Reports use a read-only projection of canonical lead facts. Follow-up and
 // customer activities are mirrors of lead activities, not extra work events.
-const LIMITS = Object.freeze({ agents: 2000, leads: 30000, history: 180000, events: 180000, pending: 30000 });
+const LIMITS = Object.freeze({ agents: 2000, leads: 30000, history: 180000, events: 180000, pending: 30000, responseAudit: 360000 });
 const OUT_OF_SCOPE_OWNER = '__outside_kpi_scope__';
 const TERMINAL = new Set(['closed won', 'closed lost', 'not interested', 'invalid']);
 const TASK_KEYS = Object.freeze([
@@ -167,20 +167,66 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
           "WHERE " + leadScope + " ORDER BY l.id LIMIT $4", base, LIMITS.leads);
         const leads = leadRows.map(row => ({
           id: text(row.id), createdAt: iso(row.created_at), receivedAt: iso(row.received_at),
-          ownerId: ownerId(row.assigned_agent_id), status: row.has_not_interested_tag ? 'Not Interested' : canonicalStatus(row.status), assignments: [], statuses: [],
+          ownerId: ownerId(row.assigned_agent_id), status: row.has_not_interested_tag ? 'Not Interested' : canonicalStatus(row.status), assignments: [], statuses: [], responseEvents: [],
           stateIncomplete: !canonicalStatus(row.status) && !row.has_not_interested_tag || Date.parse(row.updated_at) >= Date.parse(cutoff),
           terminalTagConflict: row.has_terminal_tag && !TERMINAL.has(lowered(row.has_not_interested_tag ? 'Not Interested' : canonicalStatus(row.status))),
           historyComplete: false,
         }));
         const leadMap = new Map(leads.map(lead => [lead.id, lead]));
         const leadRowMap = new Map(leadRows.map(row => [text(row.id), row]));
+        // The legacy first_action_at can be cleared by non-response actions.
+        // Independently attest new assignment starts and performed actions via
+        // the server's transactional lead audit markers. Scope the read to the
+        // same visible leads and never expose audit descriptions or raw data.
+        let responseAvailability = false;
+        const verifiedAssignments = new Map(), conflictingAssignments = new Set(), responseBindings = new Map(), conflictingBindings = new Set();
+        if (consistentSnapshot && !aggregateOnly) {
+          await query('SAVEPOINT kpi_response_accountability_read');
+          try {
+            const markers = await bounded(query,
+              "SELECT m.entity_id AS lead_id,m.actor_user_id,m.action," +
+              "m.after_data->>'assignment_history_id' AS assignment_id,m.after_data->>'activity_id' AS activity_id " +
+              "FROM crm.audit_events m JOIN crm.leads l ON l.id=m.entity_id " +
+              "WHERE " + leadScope + " AND m.workspace_id=l.workspace_id AND m.entity_type='lead' " +
+              "AND m.action IN ('lead_assignment_epoch_started','lead_assignment_response_recorded') " +
+              "AND m.created_at<$2::timestamptz ORDER BY m.id LIMIT $4", base, LIMITS.responseAudit);
+            responseAvailability = true;
+            for (const marker of markers) {
+              const leadId = text(marker.lead_id), assignmentId = text(marker.assignment_id);
+              if (!leadMap.has(leadId) || !assignmentId) { responseAvailability = 'partial'; continue; }
+              if (marker.action === 'lead_assignment_epoch_started') {
+                const existing = verifiedAssignments.get(assignmentId);
+                if (existing && existing !== leadId) { responseAvailability = 'partial'; conflictingAssignments.add(assignmentId); }
+                else if (!conflictingAssignments.has(assignmentId)) verifiedAssignments.set(assignmentId, leadId);
+              } else {
+                const activityId = text(marker.activity_id), actor = actorId(marker.actor_user_id);
+                if (!activityId) { responseAvailability = 'partial'; continue; }
+                if (!actor) continue; // only present-day permitted agents are included
+                const binding = {leadId,assignmentId,actor};
+                const existing = responseBindings.get(activityId);
+                if (existing && (existing.leadId !== leadId || existing.assignmentId !== assignmentId || existing.actor !== actor)) {
+                  conflictingBindings.add(activityId); responseAvailability = 'partial';
+                } else responseBindings.set(activityId,binding);
+              }
+            }
+          } catch {
+            await query('ROLLBACK TO SAVEPOINT kpi_response_accountability_read');
+            responseAvailability = false;
+            verifiedAssignments.clear(); responseBindings.clear(); conflictingBindings.clear();
+          }
+          await query('RELEASE SAVEPOINT kpi_response_accountability_read');
+        }
         const assignmentRows = await bounded(query,
-          "SELECT h.id,h.lead_id,h.to_agent_id,h.created_at " +
+          "SELECT h.id,h.lead_id,h.from_agent_id,h.to_agent_id,h.created_at,h.requires_action " +
           "FROM crm.lead_assignment_history h JOIN crm.leads l ON l.id=h.lead_id " +
           "WHERE " + leadScope + " AND h.created_at<$2::timestamptz " +
           "ORDER BY h.lead_id,h.created_at,h.id LIMIT $4", base, LIMITS.history);
+        const assignmentRowById = new Map(assignmentRows.map(row => [text(row.id),row]));
         for (const row of assignmentRows) {
-          leadMap.get(text(row.lead_id))?.assignments.push({ at: iso(row.created_at), ownerId: ownerId(row.to_agent_id) });
+          const id = text(row.id), leadId = text(row.lead_id);
+          leadMap.get(leadId)?.assignments.push({ id, at: iso(row.created_at), ownerId: ownerId(row.to_agent_id),
+            fromOwnerId: ownerId(row.from_agent_id), requiresAction: row.requires_action === true,
+            responseHistoryVerified: !conflictingAssignments.has(id) && verifiedAssignments.get(id) === leadId });
         }
 
         const statusRows = await bounded(query,
@@ -239,6 +285,21 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
           const leadId = text(row.lead_id);
           const at = iso(row.created_at);
           const attributedActor = actorId(row.actor_user_id);
+          const binding = responseBindings.get(id);
+          if (binding && !conflictingBindings.has(id)) {
+            const assignmentRow = assignmentRowById.get(binding.assignmentId);
+            if (!attributedActor || binding.actor !== attributedActor || binding.leadId !== leadId ||
+                !assignmentRow || text(assignmentRow.lead_id) !== leadId || ownerId(assignmentRow.to_agent_id) !== attributedActor) {
+              responseAvailability = 'partial';
+            } else {
+              // Separate the strict response source from legacy receipt
+              // deduplication. An unrelated earlier replay cannot suppress
+              // the exact audit-bound canonical activity.
+              leadMap.get(leadId)?.responseEvents.push({ id, leadId, actorId: attributedActor, at,
+                type: row.activity_type, metadata, verifiedAssignmentId: binding.assignmentId });
+            }
+            responseBindings.delete(id);
+          }
           if (agentScoped && attributedActor === null) continue;
           // Canonical lead rows are never unioned with mirrored activities.
           // A verified command receipt additionally protects task-centre
@@ -256,6 +317,7 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
             });
           }
         }
+        if (responseBindings.size) responseAvailability = responseAvailability ? 'partial' : false;
         // The pending row is mutable; never infer a historical plan lifecycle
         // from its current status / due date. It is valid only as a current
         // snapshot. The schedule facts above instead come from activity logs.
@@ -343,6 +405,7 @@ function createKpiReportRepository(sql, { enableVerifiedFinancialCandidates = fa
             // lead, even from another team or an unknown performer. Work and
             // ART use that lead-owned history, not performer attribution.
             workEvents: consistentSnapshot && !agentScoped ? true : 'partial',
+            responseAccountability: responseAvailability,
             // Old schedule actions were not all captured in immutable task
             // metadata. Count recorded plans only, never infer from due date.
             plans: 'partial', transitions: transitionPartial ? 'partial' : true,

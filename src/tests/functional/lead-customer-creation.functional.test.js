@@ -187,21 +187,70 @@ test('reconciliation routes an unassigned linked Lead and keeps the Customer own
   const lead = await repository.createLead({ workspaceId: workspace.id, actor: manager, lead: { full_name: 'Existing customer owner mismatch', phone: '+923001234799', interested_in: 'Commercial', lead_source: 'Manual Entry', assigned_agent_id: 'agent-one', assigned_team_id: 'team', tags: ['Contacted'] } });
   const customer = await repository.convertLeadToCustomer(workspace.id, lead.id, manager);
   assert.ok(customer?.id);
-  await sql.query('UPDATE crm.leads SET assigned_agent_id=NULL, assigned_team_id=NULL WHERE workspace_id=$1 AND legacy_id=$2', [workspace.id, lead.id]);
+  const [cleared] = await sql.query(`UPDATE crm.leads SET assigned_agent_id=NULL, assigned_team_id=NULL,
+      metadata=metadata || '{"assigned_team_id":"team","assigned_team_name":"Stale Team"}'::jsonb
+      WHERE workspace_id=$1 AND legacy_id=$2 RETURNING id, assigned_agent_id, assigned_team_id, metadata`, [workspace.id, lead.id]);
+  assert.equal(cleared.assigned_agent_id, null);
+  assert.equal(cleared.assigned_team_id, null);
+  assert.equal(cleared.metadata.assigned_team_id, 'team');
+  const unassigned = await repository.getLead(workspace.id, lead.id);
+  assert.equal(unassigned.assigned_agent_id, null);
+  assert.equal(unassigned.assigned_team_id, null, 'relational NULL cannot be overwritten by legacy metadata');
+  assert.equal(unassigned.assigned_team_name, '', 'a stale team name cannot appear after relational team clearance');
+  const beforeHistory = await sql.query('SELECT * FROM crm.lead_assignment_history WHERE lead_id=$1 ORDER BY created_at,id', [cleared.id]);
+  assert.equal(beforeHistory.length, 1);
   const requestedAgents = ['agent-two@example.test'];
   const preview = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all', dryRun: true, agentIdentifiers: requestedAgents });
   assert.equal(preview.eligible, 1);
   assert.equal(preview.wouldAssign.length, 1);
   assert.equal(preview.wouldAssign[0].agentId, 'agent-two');
+  assert.deepEqual(await sql.query('SELECT * FROM crm.lead_assignment_history WHERE lead_id=$1 ORDER BY created_at,id', [cleared.id]), beforeHistory, 'preview must not create an assignment epoch');
   const applied = await repository.reconcileTaggedLeadCustomers(workspace.id, manager, { mode: 'all', agentIdentifiers: requestedAgents });
   assert.equal(applied.createdCount, 0);
   assert.equal(applied.matchedCount, 1);
   assert.equal(applied.assigned.length, 1);
+  assert.equal(applied.failedCount, 0);
   const updatedLead = await repository.getLead(workspace.id, lead.id);
   const updatedCustomer = await repository.getCustomer(workspace.id, customer.id);
   assert.equal(updatedLead.assigned_agent_id, 'agent-two');
   assert.equal(updatedCustomer.assigned_agent_id, 'agent-two');
   assert.equal(updatedCustomer.lead_id, lead.id);
+  assert.equal(updatedLead.assigned_team_id, 'team');
+  assert.equal(updatedLead.assigned_team_name, 'Team');
+  assert.equal(updatedCustomer.assigned_team_id, 'team');
+  assert.equal(updatedLead.customer_id, customer.id, 'the same linked Client must remain connected');
+  const [agentTwo] = await sql.query("SELECT id FROM crm.users WHERE workspace_id=$1 AND legacy_id='agent-two'", [workspace.id]);
+  const [rawOwnership] = await sql.query(`SELECT l.assigned_agent_id AS lead_agent, l.assigned_team_id AS lead_team,
+      c.assigned_agent_id AS customer_agent, c.assigned_team_id AS customer_team, c.legacy_id AS customer_legacy_id
+      FROM crm.leads l JOIN crm.customers c ON c.lead_id=l.id AND c.workspace_id=l.workspace_id
+      WHERE l.workspace_id=$1 AND l.id=$2 AND c.deleted_at IS NULL`, [workspace.id, cleared.id]);
+  assert.deepEqual(rawOwnership, {lead_agent:agentTwo.id, lead_team:team.id, customer_agent:agentTwo.id, customer_team:team.id, customer_legacy_id:customer.id});
+  const afterHistory = await sql.query('SELECT * FROM crm.lead_assignment_history WHERE lead_id=$1 ORDER BY created_at,id', [cleared.id]);
+  assert.equal(afterHistory.length, beforeHistory.length+1);
+  assert.deepEqual(afterHistory.slice(0,-1), beforeHistory, 'prior assignment proof must remain unchanged');
+  const epoch = afterHistory.at(-1);
+  assert.equal(epoch.from_agent_id,null);assert.equal(epoch.from_team_id,null);
+  assert.equal(epoch.to_agent_id,agentTwo.id);assert.equal(epoch.to_team_id,team.id);
+  assert.equal(epoch.event_type,'initial_assignment');assert.equal(epoch.requires_action,true);assert.equal(epoch.first_action_at,null);
+  const proof = await sql.query(`SELECT after_data FROM crm.audit_events WHERE workspace_id=$1 AND entity_id=$2
+      AND action='lead_assignment_epoch_started' AND after_data->>'assignment_history_id'=$3`, [workspace.id, cleared.id, epoch.id]);
+  assert.deepEqual(proof.map(r=>r.after_data), [{assignment_history_id:epoch.id,event_type:'initial_assignment',source:'manual',requires_action:true}]);
+
+  // A valid UUID-only team has no legacy ID, while a cross-workspace team is
+  // never eligible as the Lead's visible team and must not bypass the lock.
+  const [uuidTeam] = await sql.query("INSERT INTO crm.teams(workspace_id,name) VALUES($1,'UUID-only team') RETURNING id", [workspace.id]);
+  await sql.query('UPDATE crm.leads SET assigned_team_id=$1 WHERE id=$2', [uuidTeam.id,cleared.id]);
+  const uuidOnly = await repository.getLead(workspace.id,lead.id);
+  assert.equal(uuidOnly.assigned_team_id,uuidTeam.id);
+  assert.equal(uuidOnly.assigned_team_name,'UUID-only team');
+  const [otherWorkspace] = await sql.query("INSERT INTO crm.workspaces(name,legacy_id) VALUES('Foreign workspace','foreign-consistency-test') RETURNING id");
+  const [foreignTeam] = await sql.query("INSERT INTO crm.teams(workspace_id,legacy_id,name) VALUES($1,'team','Foreign team secret') RETURNING id", [otherWorkspace.id]);
+  await sql.query('UPDATE crm.leads SET assigned_team_id=$1 WHERE id=$2', [foreignTeam.id,cleared.id]);
+  const invalidTeam = await repository.getLead(workspace.id,lead.id);
+  assert.equal(invalidTeam.assigned_team_id,null);
+  assert.equal(invalidTeam.assigned_team_name,'');
+  assert.equal(await repository.assignLead(workspace.id,lead.id,manager,'agent-one'),null,'lock must reject a foreign raw team rather than rewriting it');
+  assert.deepEqual(await sql.query('SELECT * FROM crm.lead_assignment_history WHERE lead_id=$1 ORDER BY created_at,id', [cleared.id]),afterHistory);
 });
 
 test('unused Lead cleanup previews and preserves all Meta Leads', async t => {

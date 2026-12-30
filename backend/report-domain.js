@@ -1,4 +1,5 @@
 const crypto = require('node:crypto');
+const { classifyQualifyingResponse } = require('./lead-response-accountability');
 
 const REPORT_TIMEZONE = 'Asia/Karachi';
 const RESPONSE_SLA_SECONDS = 24 * 60 * 60;
@@ -121,7 +122,7 @@ function uniqueSourceActivities(activities = []) {
 }
 
 function qualifyingContactActivity(value) {
-  return canonicalActivityKey(value) !== 'unmapped';
+  return Boolean(classifyQualifyingResponse(typeof value === 'string' ? { activity_type: value } : value));
 }
 
 function roundPercent(numerator, denominator) {
@@ -222,20 +223,40 @@ function validateReportFilters(input = {}, { leadStatuses = [], leadSources = []
 
 function activityMetrics(activities = [], leads = [], { slaSeconds = RESPONSE_SLA_SECONDS } = {}) {
   const byType = Object.fromEntries(Object.keys(ACTIVITY_KEYS).map(key => [key, 0]));
+  const leadById = new Map(leads.flatMap(lead => {
+    const id = String(lead.id || lead.lead_id || lead.leadId || '');
+    return id ? [[id, lead]] : [];
+  }));
   const qualifyingByLead = new Map();
   let lastActivityAt = null;
   for (const activity of activities) {
-    const key = canonicalActivityKey(activity.activity_type || activity.activityType);
+    // Performer activity remains independent of the current-owner cohort.
+    // Use the same recorded-work taxonomy as the hourly Working report (not
+    // legacy text matching of scheduled actions to performed categories).
+    const key = canonicalWorkingActivityKey(activity);
     byType[key] += 1;
     const occurredAt = activity.created_at || activity.createdAt || activity.occurredAt;
-    if (occurredAt && (!lastActivityAt || Date.parse(occurredAt) > Date.parse(lastActivityAt))) lastActivityAt = occurredAt;
-    if (key === 'unmapped') continue;
+    const occurredMs = Date.parse(occurredAt);
+    if (!Number.isFinite(occurredMs)) continue;
+    if (!lastActivityAt || occurredMs > Date.parse(lastActivityAt)) lastActivityAt = occurredAt;
+    if (!qualifyingContactActivity(activity)) continue;
     const leadId = String(activity.lead_id || activity.leadId || '');
-    if (!leadId) continue;
+    const lead = leadById.get(leadId);
+    if (!lead) continue;
+    // Coverage is a numerator within the current-owner intake cohort, not
+    // a performer total. A past owner's work does not establish this owner's
+    // response. Without a proven assignment event we cannot infer an epoch;
+    // these historical receipt-date metrics deliberately remain distinct
+    // from assignment-response accountability.
+    const ownerId = String(lead.assigned_agent_id || lead.assignedAgentId || '');
+    const actorId = String(activity.agent_id || activity.agentId || activity.actor_user_id || activity.actorUserId || '');
+    if (ownerId && ownerId !== actorId) continue;
+    const receivedAt = lead.received_at || lead.receivedAt || lead.created_at || lead.createdAt;
+    const receivedMs = Date.parse(receivedAt);
+    if (Number.isFinite(receivedMs) && occurredMs < receivedMs) continue;
     const current = qualifyingByLead.get(leadId);
-    if (!current || Date.parse(occurredAt) < Date.parse(current)) qualifyingByLead.set(leadId, occurredAt);
+    if (!current || occurredMs < Date.parse(current)) qualifyingByLead.set(leadId, occurredAt);
   }
-  const leadById = new Map(leads.map(lead => [String(lead.id || lead.lead_id || lead.leadId), lead]));
   const responseSeconds = [];
   for (const [leadId, firstContact] of qualifyingByLead) {
     const lead = leadById.get(leadId);
@@ -249,9 +270,14 @@ function activityMetrics(activities = [], leads = [], { slaSeconds = RESPONSE_SL
     byType,
     contactedLeadIds: [...qualifyingByLead.keys()],
     contactedLeads: qualifyingByLead.size,
-    contactCoveragePercent: roundPercent(qualifyingByLead.size, leads.length),
-    responseSlaRatePercent: roundPercent(withinSla, responseSeconds.length),
-    averageResponseSeconds: responseSeconds.length ? Math.round(responseSeconds.reduce((sum, value) => sum + value, 0) / responseSeconds.length) : 0,
+    contactCoveragePercent: roundPercent(qualifyingByLead.size, leadById.size),
+    // The legacy receipt-based SLA numerator/denominator measure only leads
+    // with an observed response. Missing samples are not zero seconds or 0%.
+    // These fields must not be used as all-assignment SLA compliance.
+    responseMeasuredCount: responseSeconds.length,
+    responseWithinSlaCount: withinSla,
+    responseSlaRatePercent: responseSeconds.length ? roundPercent(withinSla, responseSeconds.length) : null,
+    averageResponseSeconds: responseSeconds.length ? Math.round(responseSeconds.reduce((sum, value) => sum + value, 0) / responseSeconds.length) : null,
     responseSlaSeconds: slaSeconds,
     lastActivityAt
   };
@@ -332,6 +358,10 @@ function sortAgentRows(rows = [], sortBy = 'overdue', direction = 'desc') {
   const key = keyMap[sortBy] || keyMap.overdue;
   const factor = direction === 'asc' ? 1 : -1;
   return [...rows].sort((left, right) => {
+    if (key === 'responseSlaRatePercent' && (left[key] == null || right[key] == null)) {
+      if (left[key] == null && right[key] != null) return 1;
+      if (right[key] == null && left[key] != null) return -1;
+    }
     const a = left[key] ?? '';
     const b = right[key] ?? '';
     const primary = typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b));
