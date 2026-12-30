@@ -19,10 +19,12 @@ test('updated Lead Bank assets use a new cache version', () => {
   assert.match(index, /lead-bank-module\.js\?v=20261228-source-tags-2/);
   assert.match(index, /lead-bank\.css\?v=20261228-source-tags-1/);
   assert.match(index, /leads-module\.js\?v=[^"]*lead-origin=20261225-1/);
+  assert.match(index, /leads-module\.js\?v=[^"]*new-lead-copy-cleanup=20261230-1/);
 });
 
-test('new lead action prompts do not imply Meta attribution', () => {
+test('new lead indicators remain source-neutral without the redundant explanatory panel', () => {
   const leads = read('frontend/features/leads/leads-module.js');
   assert.doesNotMatch(leads, /New Meta lead — Needs Action/);
-  assert.match(leads, /New lead — Needs Action/);
+  assert.match(leads, /New [\u2014-] No Activity/);
+  assert.doesNotMatch(leads, /needs-action-panel|New lead [\u2014-] Needs Action|This stays highlighted until the assigned salesperson/);
 });

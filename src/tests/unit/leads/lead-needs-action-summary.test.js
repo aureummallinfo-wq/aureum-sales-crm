@@ -8,7 +8,7 @@ const SOURCE = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/fea
 
 function leadPage(role, items, meta) {
   const state = { role, leads: { items, meta: { page: 1, pageSize: items.length, ...meta } }, leadFilters: {} };
-  const window = {};
+  const window = { AureumFollowUpNoteUI: { closureReasonField: () => '', closureReasonHintField: () => '' } };
   const context = vm.createContext({
     state, window,
     document: { addEventListener() {}, querySelector() { return null; } },
@@ -17,7 +17,7 @@ function leadPage(role, items, meta) {
     apiFetch() { throw new Error('Rendering lead summaries must not call APIs'); }
   });
   vm.runInContext(SOURCE, context);
-  return { state, render: my => window.renderLeads(my) };
+  return { state, render: my => window.renderLeads(my), drawer: lead => { state.leadDetail = { data: lead }; return window.renderLeadDrawer(); } };
 }
 
 function fixture(id, data = {}) {
@@ -49,6 +49,7 @@ test('All Leads renders scoped server aggregates and retains first-action row in
   expectSummaries(html, '37', '9', '17');
   assert.match(row(html, 'new-unworked'), /class="needs-action"/);
   assert.match(row(html, 'new-unworked'), /New [—-] No Activity/);
+  assert.doesNotMatch(html, /needs-action-panel|New lead [\u2014-] Needs Action|This stays highlighted until the assigned salesperson/);
   assert.match(row(html, 'reassigned-unworked'), /class="needs-action"/);
   assert.match(row(html, 'reassigned-unworked'), /Reassigned [—-] Needs Action/);
   assert.match(row(html, 'reassigned-unworked'), /Previously: Previous advisor/);
@@ -65,6 +66,7 @@ test('My Leads uses scoped filtered totals across pages and preserves reassignme
   const app = leadPage('SALES_AGENT', firstPage, { total: 24, newCount: 9, assignedCount: 24 });
   let html = app.render(true);
   expectSummaries(html, '24', '9', '24');
+  assert.doesNotMatch(html, /needs-action-panel|New lead [\u2014-] Needs Action|This stays highlighted until the assigned salesperson/);
   assert.ok(html.indexOf('data-lead-module-row="fresh-priority"') < html.indexOf('data-lead-module-row="worked-recent"'));
   assert.ok(html.indexOf('data-lead-module-row="handoff-priority"') < html.indexOf('data-lead-module-row="worked-recent"'));
   app.state.leadFilters.city = 'Lahore';
@@ -101,4 +103,31 @@ test('empty results show server zeroes, and loading or errors do not show stale 
   app.state.leads.loading = false;
   app.state.leads.error = 'Unavailable';
   assert.doesNotMatch(app.render(false), /lead-summary-grid/);
+});
+
+test('first-action explanatory panels are absent from the lead table and detail drawer, without losing handoff controls', () => {
+  const fresh = fixture('fresh', { needs_action: true });
+  const reassigned = fixture('handoff', { needs_action: true, status: 'Contacted', reassignment_pending: true, previous_assigned_agent: 'Previous advisor' });
+  const app = leadPage('SALES_AGENT', [fresh, reassigned], { total: 2, newCount: 1, assignedCount: 2 });
+  app.state.authUser = { id: 'agent-1' };
+  const html = app.render(true);
+  const freshRow = row(html, 'fresh');
+  assert.match(freshRow, /class="needs-action"/);
+  assert.match(freshRow, /lead-needs-action-badge">New [\u2014-] No Activity/);
+  assert.match(freshRow, /badge-neutral">New/);
+  assert.match(freshRow, /data-leads-action="add-task"/);
+  const handoffRow = row(html, 'handoff');
+  assert.match(handoffRow, /lead-needs-action-badge">Reassigned [\u2014-] Needs Action/);
+  assert.match(handoffRow, /Previously: Previous advisor/);
+  assert.match(handoffRow, /data-lead-reassignment-ack/);
+  const freshDrawer = app.drawer(fresh);
+  assert.match(freshDrawer, /badge-neutral">New/);
+  assert.match(freshDrawer, /data-leads-action="add-task"/);
+  const handoffDrawer = app.drawer(reassigned);
+  assert.match(handoffDrawer, /Reassigned to you/);
+  assert.match(handoffDrawer, /Previously: Previous advisor/);
+  assert.match(handoffDrawer, /data-lead-reassignment-ack/);
+  for (const markup of [html, freshDrawer, handoffDrawer]) {
+    assert.doesNotMatch(markup, /needs-action-panel|New lead [\u2014-] Needs Action|This stays highlighted until the assigned salesperson/);
+  }
 });
