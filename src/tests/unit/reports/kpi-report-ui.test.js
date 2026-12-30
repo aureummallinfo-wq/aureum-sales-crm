@@ -350,21 +350,40 @@ function interactiveFixture({url='https://example.test/reports/kpi',role='SALES_
 }
 const flushInteractions=()=>new Promise(resolve=>setImmediate(resolve));
 
-test('Sales Agent KPI clears foreign deep links and keeps chart and table filters self scoped',async()=>{
-  const b=interactiveFixture({role:'SALES_AGENT',url:'https://example.test/reports/kpi?report_agentIds=agent-other&report_agentId=agent-other'});
+test('Sales Agent KPI locks the same table and chart controls after a role switch and rejects hostile changes',async()=>{
+  const company=fixture();
+  company.agents.push({id:'agent-other',name:'Private Peer',teamId:'other-team'});
+  let result=company;
+  const b=interactiveFixture({role:'SUPER_ADMIN',read:async()=>({data:result})});
   await b.module.load(b.host);
-  assert.equal(b.requests[0].query.has('agentIds'),false);
+  assert.match(b.markup,/data-kpi-picker[^>]*aria-expanded="false"[^>]*>/);
+  assert.match(b.markup,/data-kpi-agent-option="agent-other"/);
+  assert.match(b.markup,/data-kpi-chart-agent="comparison"><option value="">All sales agents/);
+  // Reuse the runtime across an actual account/session change: prior filter
+  // options must not survive into the Sales Agent's markup or request.
+  b.host.role='SALES_AGENT';
+  b.host.sessionKey='interactive-agent';
+  b.window.location=new URL('https://example.test/reports/kpi?report_agentIds=agent-other&report_agentId=agent-other');
+  result=fixture();
+  await b.module.load(b.host);
+  assert.equal(b.requests.at(-1).query.has('agentIds'),false);
   assert.doesNotMatch(b.window.location.href,/agent-other/);
   assert.match(b.markup,/My report · Own data only/);
-  assert.doesNotMatch(b.markup,/data-kpi-picker|data-kpi-agent-option|data-kpi-chart-agent/);
+  assert.match(b.markup,/data-kpi-picker[^>]*aria-expanded="false"[^>]*disabled><span id="akpi-agent-summary">Only me/);
+  assert.match(b.markup,/data-kpi-chart-agent="comparison" disabled><option value="" selected>Only me<\/option><\/select>/);
+  assert.doesNotMatch(b.markup,/data-kpi-agent-option|Private Peer|agent-other|other-team|All sales agents|All permitted agents/);
   assert.match(b.markup,/data-kpi-chart-period="comparison"/);
+  const count=b.requests.length;
+  b.click('data-kpi-picker');
+  b.change(b.el('data-kpi-agent-option',{kpiAgentOption:'agent-other'},{checked:true}));
+  b.change(b.el('data-kpi-chart-agent',{kpiChartAgent:'comparison'},{value:'agent-other'}));
+  await flushInteractions();
+  assert.equal(b.requests.length,count);
+  assert.doesNotMatch(b.markup,/data-kpi-agent-option|Private Peer|agent-other/);
   b.change(b.el('data-kpi-chart-period',{kpiChartPeriod:'comparison'},{value:'last_month'}));
   await flushInteractions();
   assert.equal(b.requests.at(-1).query.has('agentIds'),false);
-  const count=b.requests.length;
-  b.change(b.el('data-kpi-chart-agent',{kpiChartAgent:'comparison'},{value:'agent1'}));
-  await flushInteractions();
-  assert.equal(b.requests.length,count);
+  assert.equal(b.requests.length,count+1);
 });
 const delayed=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};};
 const groupExpansion=markup=>Object.fromEntries([...markup.matchAll(/data-kpi-group="([a-z]+)"\s+aria-expanded="(true|false)"/g)].map(match=>[match[1],match[2]==='true']));

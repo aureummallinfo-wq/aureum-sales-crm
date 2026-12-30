@@ -78,6 +78,10 @@
     state.followupModule = state.followupModule || {};
     const defaults = { date: 'all', customStart: '', customEnd: '', selectedDate: '', temperature: '', search: '', agentId: '', type: '', taskType: '', taskGroup: '', workflowStatus: '', overdueType: '', city: '', historyTask: 'All', sortKey: 'dueDate', sortDirection: 'asc', drawerView: 'task', drawerFocus: '', taskAnchor: '', taskCommandKey: '', taskCommandFingerprint: '', taskEvidenceFingerprint: '', taskEvidenceIds: [], calendarMonth: currentDate().slice(0, 7), tab: 'overview', form: '', pagination: { page: 1, pageSize: 25 } };
     for (const [key, initial] of Object.entries(defaults)) if (state.followupModule[key] === undefined) state.followupModule[key] = initial;
+    const user = state.authUser;
+    const agentScope = JSON.stringify([user?.workspace_id || user?.workspaceId || '', user?.id || user?.db_id || '', role()]);
+    if (role() === 'SALES_AGENT' || (state.followupModule.agentFilterScope !== undefined && state.followupModule.agentFilterScope !== agentScope)) state.followupModule.agentId = '';
+    state.followupModule.agentFilterScope = agentScope;
     // Retired list filters must not keep limiting the schedule after a client upgrade.
     delete state.followupModule.status;
     delete state.followupModule.priority;
@@ -463,7 +467,11 @@
       ? `<div class="followup-stale-banner" role="alert"><div><strong>Could not refresh Follow-ups.</strong><span>Showing results last updated ${esc(lastUpdated)}.</span><small>${esc(state.followups.error)}</small></div><button type="button" class="btn btn-secondary btn-sm" data-followup-module-reload>Retry</button></div>`
       : '';
     const cityFilter = select('followup_city', [['', 'All cities'], ...cityValues.map(city => [city, city])], moduleState.city).replace('name="followup_city"', 'name="followup_city" aria-label="Filter by city" data-followup-module-city');
-    const agentFilter = role() !== 'SALES_AGENT' ? select('followup_agent', [['', 'All agents'], ...agents], moduleState.agentId).replace('name="followup_agent"', 'name="followup_agent" aria-label="Filter by agent" data-followup-module-agent') : '';
+    // Use the same control in each portal. Personal ownership is enforced by
+    // authentication, so the locked filter must not include any owner IDs.
+    const agentFilter = role() === 'SALES_AGENT'
+      ? '<select name="followup_agent" aria-label="Filter by agent" data-followup-module-agent disabled><option value="">My assigned records</option></select>'
+      : select('followup_agent', [['', 'All agents'], ...agents], moduleState.agentId).replace('name="followup_agent"', 'name="followup_agent" aria-label="Filter by agent" data-followup-module-agent');
     const temperatureChips = [['', 'All temperatures'], ...temperatures].map(([value, label]) =>
       `<button type="button" class="followup-choice-chip${value ? ` temperature-${value.replace(/_/g, '-')}` : ''}${moduleState.temperature === value ? ' is-selected' : ''}" data-followup-module-temperature-chip="${value}" aria-pressed="${moduleState.temperature === value}">${label}</button>`
     ).join('');

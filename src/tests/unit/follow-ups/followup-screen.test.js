@@ -338,6 +338,10 @@ function screen(now = '2026-10-19T12:00:00Z', items = []) {
       const select = { value, matches: selector => selector === '[data-followup-module-workflow-status]' };
       for (const listener of listeners.change) listener({ target: select });
     },
+    changeAgent(value) {
+      const select = { value, matches: selector => selector === '[data-followup-module-agent]' };
+      for (const listener of listeners.change) listener({ target: select });
+    },
     clickTemperature(value) {
       const button = { dataset: { followupModuleTemperatureChip: value } };
       for (const listener of listeners.click) listener({ preventDefault() {}, target: { closest: selector => selector === '[data-followup-module-temperature-chip]' ? button : null } });
@@ -843,6 +847,41 @@ test('Follow-ups command center has one accessible title and preserves scoped da
       ['all', 'false', '19'], ['overdue', 'false', '7'], ['today', 'true', '3'], ['tomorrow', 'false', '5']
     ]);
   }
+});
+
+test('Follow-ups owner filter is in the same position across roles while personal ownership is locked', () => {
+  const app = screen(undefined, [
+    { ...reminder('Assigned reminder', '2026-10-20'), assigned_agent_id: 'peer-id', agent: 'Peer agent' }
+  ]);
+  const ownerMarkup = html => html.match(/<select[^>]*data-followup-module-agent[^>]*>[\s\S]*?<\/select>/)?.[0];
+  for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER']) {
+    app.state.role = role;
+    app.state.authUser = { id: role, workspace_id: 'workspace-1' };
+    const html = app.render();
+    const owner = ownerMarkup(html);
+    assert.ok(owner, role);
+    assert.ok(html.indexOf('data-followup-module-search') < html.indexOf('data-followup-module-agent'));
+    assert.ok(html.indexOf('data-followup-module-agent') < html.indexOf('data-followup-module-workflow-status'));
+    assert.doesNotMatch(owner, /\bdisabled\b/);
+    assert.match(owner, /value="peer-id"[^>]*>Peer agent<\/option>/);
+    app.changeAgent('peer-id');
+    assert.equal(app.state.followupModule.agentId, 'peer-id');
+    assert.match(ownerMarkup(app.render()), /value="peer-id" selected/);
+  }
+  app.state.role = 'SALES_AGENT';
+  app.state.authUser = { id: 'self', workspace_id: 'workspace-1' };
+  const personalHTML = app.render();
+  const owner = ownerMarkup(personalHTML);
+  assert.ok(personalHTML.indexOf('data-followup-module-search') < personalHTML.indexOf('data-followup-module-agent'));
+  assert.ok(personalHTML.indexOf('data-followup-module-agent') < personalHTML.indexOf('data-followup-module-workflow-status'));
+  assert.match(owner, /\bdisabled\b[^>]*><option value="">My assigned records<\/option>/);
+  assert.doesNotMatch(owner, /peer-id|Peer agent|All agents/);
+  assert.equal(app.state.followupModule.agentId, '');
+  app.state.followupModule.agentId = 'peer-id';
+  app.changeAgent('peer-id');
+  assert.equal(app.state.followupModule.agentId, '');
+  app.render();
+  assert.equal(app.state.followupModule.agentId, '');
 });
 
 test('unified Status filters current workflow stage without conflating recorded activity, and reset the page', () => {

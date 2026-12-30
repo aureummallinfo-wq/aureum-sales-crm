@@ -42,6 +42,7 @@
 
   // One query contract for paginated registry and existing full scoped export.
   function buildCustomerFilterQuery(filters = {}, paging = null) {
+    syncCustomerAgentFilterScope();
     const query = new URLSearchParams();
     const fields = { search: 'q', status: 'status', temperature: 'temperature', source: 'source', city: 'city', clientType: 'clientType', interestedIn: 'interest', agentId: 'agentId' };
     for (const [fieldName, queryKey] of Object.entries(fields)) {
@@ -245,13 +246,26 @@
     });
   }
 
-  function customerAgentFilterOptions(all) {
-    if (state.role === 'SALES_AGENT') return '';
-    const scope = customerPreferenceScope();
+  function syncCustomerAgentFilterScope() {
+    const scope = JSON.stringify([customerPreferenceScope(), state.role || '']);
     if (state.customerModule.agentOptionsScope !== scope) {
+      // A selection or cached owner label from another account/role must not
+      // become part of the new account's filter or option list.
+      if (state.customerModule.agentOptionsScope !== undefined) state.customerModule.filters.agentId = '';
       state.customerModule.agentOptionsScope = scope;
       state.customerModule.agentOptions = new Map();
     }
+    if (state.role === 'SALES_AGENT') {
+      state.customerModule.filters.agentId = '';
+      state.customerModule.agentOptions.clear();
+    }
+  }
+
+  function customerAgentFilterOptions(all) {
+    syncCustomerAgentFilterScope();
+    // The personal portal has the same filter position, but ownership is fixed by
+    // the authenticated account. Never render other owners or send an agent ID.
+    if (state.role === 'SALES_AGENT') return '<select class="select" data-customer-module-agent aria-label="Filter by assigned agent" disabled><option value="">My assigned records</option></select>';
     const selected = String(state.customerModule.filters?.agentId || '');
     let map = state.customerModule.agentOptions || (state.customerModule.agentOptions = new Map());
     const previousSelectedName = map.get(selected);
@@ -709,7 +723,10 @@
     }
     if (input.matches('[data-date-start="customers"]')) { ensureCustomerDateDraft().startDate = input.value; return; }
     if (input.matches('[data-date-end="customers"]')) { ensureCustomerDateDraft().endDate = input.value; return; }
-    if (input.matches('[data-customer-module-agent]') && state.role === 'SALES_AGENT') return;
+    if (input.matches('[data-customer-module-agent]')) {
+      syncCustomerAgentFilterScope();
+      if (state.role === 'SALES_AGENT') return;
+    }
     if (input.matches('[data-customer-module-recent-task-type]')) {
       if (input.value && !recentTaskGroups.some(group => group.type === input.value)) return;
       if ((filters.recentTaskType || '') === input.value) return;

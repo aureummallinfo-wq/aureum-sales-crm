@@ -30,7 +30,7 @@ function app(kind, role = 'SALES_MANAGER') {
   const fixture = { id: 'server-row', full_name: 'Server selected match', city: 'Lahore', status: 'New', customer_status: 'New', assigned_agent_id: 'agent-known', assigned_agent: 'Known agent', lead_temperature: 'moderate' };
   const page = { items: [fixture], meta: { page: 3, pageSize: 25, total: 75, filters: { cities: ['Lahore', 'Karachi'], societySources: [{ key: 'bahria_town_lahore', label: 'Bahria Town Lahore' }, { key: 'sui_gas_housing_society', label: 'Sui Gas Housing Society' }] } } };
   const state = {
-    role, screen: scope, authUser: { id: 'person-1', role, workspace_id: 'workspace-1' },
+    role, screen: scope, authUser: { id: 'person-1', full_name: 'Signed In Advisor', role, workspace_id: 'workspace-1' },
     leads: { ...page }, customers: { ...page }, leadFilters: { dateRange: 'all' },
     leadModule: { agentsLoaded: true, agents: [{ id: 'agent-known', full_name: 'Known agent' }], selectedLeadIds: ['server-row'], pagination: { page: 3, pageSize: 25 } },
     customerModule: { statusesLoaded: true, pagination: { page: 3, pageSize: 25 } }
@@ -157,12 +157,12 @@ test('Lead Source starts collapsed, keeps selected count, expands and Clear adva
 
 test('Leads drawer removes lifecycle status and status tag groups and combines sources; quick tags remain unchanged in both scopes', async () => {
   const expectedTags = ['', 'New', 'Contacted', 'Qualified', 'Cold', 'Follow-up', 'Visit Scheduled', 'Negotiation', 'Closed Won', 'No Response', 'Not Interested', 'Invalid'];
-  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
+  for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT']) {
     const a = app('leads', role);
     a.toggle();
     const html = a.render();
     const groups = [...html.matchAll(/data-filter-group="([^"]+)"/g)].map(([, id]) => id);
-    assert.deepEqual(groups, ['temperature', 'tasks', 'assignment', ...(role === 'SALES_MANAGER' ? ['agentId'] : []), 'origin', 'clientType', 'city', 'interest', 'dateRange']);
+    assert.deepEqual(groups, ['temperature', 'tasks', 'assignment', 'agentId', 'origin', 'clientType', 'city', 'interest', 'dateRange']);
     assert.doesNotMatch(html, /data-filter-key="status(?:Tag)?"/);
     assert.deepEqual([...html.matchAll(/data-leads-status-facet="([^"]*)"/g)].map(([, tag]) => tag), expectedTags);
     const priorRequests = a.requests.length;
@@ -305,7 +305,7 @@ test('Leads summary, quick controls and tag strip share server-backed filter sta
   assert.match(html, /Assigned leads<\/div><div class="kpi-value">—<\/div>/);
   assert.match(html, /data-leads-status-facet="New" aria-pressed="false">New <span>—<\/span>/);
   const agent = app('leads', 'SALES_AGENT');
-  assert.doesNotMatch(agent.render(), /data-leads-quick-assignment/);
+  assert.match(agent.render(), /data-leads-quick-assignment/);
   assert.match(agent.render(), /data-leads-quick-temperature/);
 });
 
@@ -401,21 +401,87 @@ test('Lead recent task checkboxes preserve only subtypes valid for selected main
   }
 });
 
-test('My Leads omits team filters and protects agent scope', async () => {
-  const a=app('leads','SALES_AGENT');
+test('All Leads and My Leads have the same filter order with personal ownership locked and meaningful assignments', async () => {
+  const groupIds = ['temperature', 'tasks', 'assignment', 'agentId', 'origin', 'clientType', 'city', 'interest', 'dateRange'];
+  for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('leads', role);
+    a.toggle();
+    const personal = role === 'SALES_AGENT';
+    const html = a.render();
+    assert.deepEqual([...html.matchAll(/data-filter-group="([^"]+)"/g)].map(([, id]) => id), groupIds);
+    assert.deepEqual([...html.matchAll(/data-leads-quick-(assignment|temperature)/g)].map(([, id]) => id), ['assignment', 'temperature']);
+    const ownerGroup = html.match(/data-filter-group="agentId"[\s\S]*?<\/section>/)[0];
+    if (personal) {
+      assert.match(ownerGroup, /checked disabled aria-label="Assigned to your account"/);
+      assert.match(ownerGroup, /Signed In Advisor \(you\)/);
+      assert.doesNotMatch(ownerGroup, /agent-known|Known agent|person-1|data-filter-key="agentId"/);
+    } else {
+      assert.match(ownerGroup, /data-filter-key="agentId" value="agent-known"/);
+    }
+    for (const value of ['assigned', 'unassigned']) {
+      assert.match(html, new RegExp('data-filter-key="assignment" value="' + value + '" ' + (personal ? 'disabled' : '>')));
+      const quickAssignment = html.match(/data-leads-quick-assignment[\s\S]*?<\/select>/)[0];
+      assert.match(quickAssignment, new RegExp('value="' + value + '" ' + (personal ? ' disabled' : '>')));
+    }
+    a.change('[data-leads-quick-assignment]', 'needs-action');
+    await flush();
+    assert.equal(a.query().get('assignment'), 'needs-action');
+    assert.match(a.render(), /<option value="needs-action" selected>Needs action<\/option>/);
+    assert.match(a.render(), /data-filter-key="assignment" value="needs-action" checked/);
+    a.check('assignment', 'reassigned');
+    await flush();
+    assert.deepEqual(a.query().getAll('assignment'), ['needs-action', 'reassigned']);
+    assert.match(a.render(), /Multiple selected/);
+    assert.match(a.requests.at(-1).endpoint, personal ? /^\/api\/leads\/my\?/ : /^\/api\/leads\?/);
+    a.change('[data-leads-quick-assignment]', 'reassigned');
+    await flush();
+    assert.equal(a.query().get('assignment'), 'reassigned');
+    assert.match(a.render(), /<option value="reassigned" selected>Reassigned<\/option>/);
+    a.change('[data-leads-quick-assignment]', '');
+    await flush();
+    assert.equal(a.query().has('assignment'), false);
+  }
+});
+
+test('Personal Leads never applies a stale or tampered agent/assignment predicate, including after a role switch', async () => {
+  const a = app('leads', 'SALES_MANAGER');
   a.toggle();
-  const html=a.render();
-  assert.doesNotMatch(html,/data-filter-key="agentId"|value="unassigned"|value="assigned"/);
-  assert.match(html,/value="needs-action"/);
-  a.check('agentId','someone-else');
-  a.check('assignment','assigned');
-  assert.equal(a.requests.length,0);
-  a.state.leadFilters.agentId=['stale-team-agent'];
-  a.check('assignment','reassigned');
+  a.check('agentId', 'agent-known');
+  a.check('assignment', 'assigned');
+  a.check('assignment', 'reassigned');
   await flush();
-  assert.match(a.requests[0].endpoint,/^\/api\/leads\/my\?/);
-  assert.equal(a.query().has('agentId'),false);
-  assert.equal(a.query().get('assignment'),'reassigned');
+  assert.equal(a.query().get('agentId'), 'agent-known');
+  assert.deepEqual(a.query().getAll('assignment'), ['assigned', 'reassigned']);
+  a.state.role = 'SALES_AGENT';
+  a.state.authUser = { id: 'person-2', full_name: 'New Personal Advisor', role: 'SALES_AGENT', workspace_id: 'workspace-1' };
+  a.state.screen = 'my-leads';
+  assert.match(a.render(), /data-leads-advanced-toggle="my-leads" aria-expanded="false"/);
+  a.click('[data-leads-advanced-toggle]', { leadsAdvancedToggle: 'my-leads' });
+  const html = a.render();
+  const ownerGroup = html.match(/data-filter-group="agentId"[\s\S]*?<\/section>/)[0];
+  assert.match(ownerGroup, /New Personal Advisor \(you\)/);
+  assert.doesNotMatch(ownerGroup, /agent-known|Known agent|person-1|person-2|Signed In Advisor/);
+  assert.doesNotMatch(html, /Assigned agent:|Assignment: Assigned|data-filter-value="agent-known"/);
+  assert.equal(a.state.leadFilters.agentId, undefined);
+  assert.deepEqual(Array.from(a.state.leadFilters.assignment), ['reassigned']);
+
+  const before = a.requests.length;
+  a.check('agentId', 'someone-else');
+  a.change('[data-leads-agent]', 'someone-else');
+  a.check('assignment', 'assigned');
+  a.check('assignment', 'unassigned');
+  a.change('[data-leads-quick-assignment]', 'assigned');
+  a.change('[data-leads-quick-assignment]', 'unassigned');
+  assert.equal(a.requests.length, before);
+  a.state.leadFilters.agentId = ['tampered-agent'];
+  a.state.leadFilters.assignment = ['unassigned', 'needs-action', 'invalid'];
+  a.change('[data-leads-quick-temperature]', 'hot');
+  await flush();
+  assert.match(a.requests.at(-1).endpoint, /^\/api\/leads\/my\?/);
+  assert.equal(a.query().has('agentId'), false);
+  assert.deepEqual(a.query().getAll('assignment'), ['needs-action']);
+  assert.equal(a.state.leadFilters.agentId, undefined);
+  assert.doesNotMatch(a.render(), /tampered-agent|Assignment: Unassigned|Assignment: invalid/);
 });
 
 test('Dormant unassigned bulk deletion is guarded and reports protected API failures', async () => {
@@ -560,9 +626,13 @@ test('Clients disclosure is UI-only; selected values persist with server pages a
   assert.deepEqual(Object.fromEntries(a.query()), { page: '1', pageSize: '50' });
 });
 
-test('Client lifecycle tab keyboard navigation keeps full labels and activates once; agent is role gated', async () => {
+test('Client lifecycle tab keyboard navigation keeps full labels and activates once; personal agent filter is locked', async () => {
   const a = app('customers', 'SALES_AGENT');
-  assert.doesNotMatch(a.render(), /data-customer-module-agent(?:\s|>)/);
+  const agent = a.render().match(/<select[^>]*data-customer-module-agent[^>]*>[\s\S]*?<\/select>/)?.[0];
+  assert.ok(agent);
+  assert.match(agent, /\bdisabled\b/);
+  assert.match(agent, /<option value="">My assigned records<\/option>/);
+  assert.doesNotMatch(agent, /agent-known|Known agent|All agents/);
   assert.match(a.render(), /role="tablist"/);
   assert.match(a.render(), /data-customer-module-tab="Meeting Scheduled"[^>]*>Meeting Scheduled/);
   assert.match(a.render(), /data-customer-module-tab=""[^>]*aria-selected="true"/);
@@ -594,10 +664,48 @@ test('Client lifecycle tab keyboard navigation keeps full labels and activates o
   assert.equal(a.query().has('agentId'), false);
   assert.match(a.requests[0].endpoint, /^\/api\/customers\/my\?/);
   assert.match(a.render(), /data-customer-module-tab="Hot"[^>]*aria-selected="true"/);
+  assert.equal(a.state.customerModule.filters.agentId, '');
+});
+
+test('Client ownership filter occupies the same position in all sales portals and drops stale account selections', async () => {
+  for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT']) {
+    const a = app('customers', role);
+    a.state.customers.meta.facets = { agents: [{ id: 'peer-id', name: 'Peer agent' }] };
+    const html = a.render();
+    const owner = html.match(/<select[^>]*data-customer-module-agent[^>]*>[\s\S]*?<\/select>/)?.[0];
+    assert.ok(owner, role);
+    assert.ok(html.indexOf('data-customer-module-search') < html.indexOf('data-customer-module-agent'));
+    assert.ok(html.indexOf('data-customer-module-agent') < html.indexOf('data-customer-module-advanced-toggle'));
+    if (role === 'SALES_AGENT') {
+      assert.match(owner, /\bdisabled\b[^>]*><option value="">My assigned records<\/option>/);
+      assert.doesNotMatch(owner, /peer-id|Peer agent/);
+      a.change('[data-customer-module-agent]', 'peer-id');
+      assert.equal(a.requests.length, 0);
+      continue;
+    }
+    assert.doesNotMatch(owner, /\bdisabled\b/);
+    assert.match(owner, /value="peer-id"[^>]*>Peer agent<\/option>/);
+    a.change('[data-customer-module-agent]', 'peer-id');
+    await flush();
+    assert.equal(a.query().get('agentId'), 'peer-id');
+    // Simulate switching to a personal session before a fresh owner facet arrives.
+    a.state.role = 'SALES_AGENT';
+    a.state.authUser = { id: 'self', role: 'SALES_AGENT', workspace_id: 'workspace-1' };
+    const personal = a.render().match(/<select[^>]*data-customer-module-agent[^>]*>[\s\S]*?<\/select>/)?.[0];
+    assert.match(personal, /My assigned records/);
+    assert.doesNotMatch(personal, /peer-id|Peer agent/);
+    assert.equal(a.state.customerModule.filters.agentId, '');
+    a.state.customerModule.filters.agentId = 'peer-id';
+    a.change('[data-customer-module-city]', 'Karachi');
+    await flush();
+    assert.match(a.requests.at(-1).endpoint, /^\/api\/customers\/my\?/);
+    assert.equal(a.query().has('agentId'), false);
+    assert.equal(a.query().get('city'), 'Karachi');
+  }
 });
 
 test('Clients share lead temperature and recent Task Centre main/sub-task filters across manager and personal scopes', async () => {
-  for (const role of ['SALES_MANAGER', 'SALES_AGENT']) {
+  for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'SALES_AGENT']) {
     const a = app('customers', role);
     const html = a.render();
     const chipValues = [...html.matchAll(/data-customer-module-temperature-chip="([^"]*)" aria-pressed="([^"]*)"/g)].map(([, value, pressed]) => [value, pressed]);
@@ -801,7 +909,7 @@ test('Lead filter groups and choices render once and closing the drawer preserve
     const html = a.render();
     const groups = [...html.matchAll(/data-filter-group="([^"]+)"/g)].map(([, id]) => id);
     assert.equal(new Set(groups).size, groups.length);
-    assert.equal(groups.includes('agentId'), role === 'SALES_MANAGER');
+    assert.equal(groups.includes('agentId'), true);
     assert.equal((html.match(/data-filter-key="city" value="Lahore"/g) || []).length, 1);
     const count = a.requests.length;
     a.click('[data-leads-filter-close]');
