@@ -3618,14 +3618,40 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     LEFT JOIN crm.teams t ON t.id=l.assigned_team_id
     LEFT JOIN crm.leads dl ON dl.id=m.duplicate_of_lead_id AND dl.workspace_id=m.workspace_id AND dl.deleted_at IS NULL
     LEFT JOIN crm.meta_lead_staging ds ON ds.id=m.duplicate_of_staging_id AND ds.workspace_id=m.workspace_id`;
+  // The same predicates drive the four cards, their prospective counts, and
+  // the selected table. Manual duplicate decisions are authoritative, just as
+  // they are in the row's duplicate badge; a cleared false positive is not a
+  // duplicate even when the original detection still says Duplicate.
+  const metaCardPredicates = Object.freeze({
+    pending: "m.review_status='Pending review'",
+    sent: "(m.review_status='Sent to CRM' OR m.crm_lead_id IS NOT NULL)",
+    ready: "m.feedback_status IN ('Ready for Meta','Queued')",
+    duplicate: "(m.duplicate_review_status <> 'Not a duplicate' AND (m.duplicate_status='Duplicate' OR m.duplicate_review_status IN ('Confirmed duplicate','Merged')))"
+  });
+  function metaCardPredicate(card) {
+    if (!card) return '';
+    if (!Object.hasOwn(metaCardPredicates, card)) throw new Error('Invalid Meta Intake card filter.');
+    return metaCardPredicates[card];
+  }
+  function metaQualityPredicate(quality) {
+    // Keep other legacy quality filters on their existing classifier values.
+    if (quality === 'duplicate') return metaCardPredicates.duplicate;
+    if (quality === 'possible_duplicate') return "m.duplicate_status='Possible duplicate' AND m.duplicate_review_status <> 'Not a duplicate'";
+    if (quality === 'invalid_phone') return "m.phone_validation_status IN ('incomplete','too_long','invalid_format')";
+    if (quality === 'unique') return "m.duplicate_status='Unique' AND m.phone_validation_status='valid'";
+    return '';
+  }
   function metaStagingFilter(filters = {}) {
     const clauses = ['m.workspace_id=$1']; const params = [filters.workspace || null];
     const add = (value, sqlPart) => { if (value) { params.push(value); clauses.push(sqlPart.replace('?', `$${params.length}`)); } };
-    add(filters.status, 'm.review_status=?'); add(filters.formId, 'm.form_id=?'); add(filters.dateFrom, 'm.submitted_at >= ?::date');
-    if (filters.quality === 'duplicate') clauses.push(`m.duplicate_status='Duplicate' AND m.duplicate_review_status <> 'Not a duplicate'`);
-    if (filters.quality === 'possible_duplicate') clauses.push(`m.duplicate_status='Possible duplicate' AND m.duplicate_review_status <> 'Not a duplicate'`);
-    if (filters.quality === 'invalid_phone') clauses.push(`m.phone_validation_status IN ('incomplete','too_long','invalid_format')`);
-    if (filters.quality === 'unique') clauses.push(`m.duplicate_status='Unique' AND m.phone_validation_status='valid'`);
+    const card = metaCardPredicate(filters.cardFilter);
+    // A card replaces its conflicting dropdown, rather than creating an
+    // impossible intersection. Enforce this on the server as well as the UI.
+    if (!['pending', 'sent'].includes(filters.cardFilter)) add(filters.status, 'm.review_status=?');
+    add(filters.formId, 'm.form_id=?'); add(filters.dateFrom, 'm.submitted_at >= ?::date');
+    const quality = filters.cardFilter === 'duplicate' ? '' : metaQualityPredicate(filters.quality);
+    if (quality) clauses.push(quality);
+    if (card) clauses.push(card);
     if (filters.source) { params.push(filters.source); clauses.push(`lower(coalesce(m.source_channel,''))=lower($${params.length})`); }
     if (filters.interest) { params.push(`%${String(filters.interest).toLowerCase()}%`); clauses.push(`(lower(coalesce(m.interested_in,'')) LIKE $${params.length} OR lower(coalesce(m.property_type,'')) LIKE $${params.length} OR lower(coalesce(m.interest_category,'')) LIKE $${params.length})`); }
     if (filters.clientType && ['local', 'international', 'unknown'].includes(String(filters.clientType).toLowerCase())) { params.push(String(filters.clientType).toLowerCase()); clauses.push(`${clientTypeSqlExpression('m')} = $${params.length}`); }
@@ -3643,22 +3669,61 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
   async function listMetaLeadStaging(workspace, filters = {}) {
     const { clauses, params } = metaStagingFilter({ ...filters, workspace }); const { pageSize, offset } = metaStagingPage(filters);
     params.push(pageSize, offset);
-    const rows = await sql.query(`SELECT ${metaStagingListColumns} ${metaStagingFrom} WHERE ${clauses.join(' AND ')} ORDER BY m.submitted_at DESC NULLS LAST, m.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+    const rows = await sql.query(`SELECT ${metaStagingListColumns} ${metaStagingFrom} WHERE ${clauses.join(' AND ')} ORDER BY m.submitted_at DESC NULLS LAST, m.created_at DESC, m.id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
     return rows.map(metaStagingRecord);
   }
+  async function getMetaLeadStagingMetrics(workspace, filters = {}) {
+    // Aggregate every prospective card in one workspace-scoped scan. Pending
+    // and Sent replace status; Duplicate replaces quality; Ready keeps both.
+    // All other filters apply identically to every count and the table.
+    metaCardPredicate(filters.cardFilter);
+    const { clauses, params } = metaStagingFilter({ ...filters, workspace, cardFilter: '', status: '', quality: '' });
+    const status = filters.status ? `m.review_status=$${params.push(filters.status)}` : 'TRUE';
+    const quality = metaQualityPredicate(filters.quality) || 'TRUE';
+    const baseline = `(${status}) AND (${quality})`;
+    const prospective = {
+      pending: `(${quality}) AND (${metaCardPredicates.pending})`,
+      sent: `(${quality}) AND (${metaCardPredicates.sent})`,
+      ready: `(${baseline}) AND (${metaCardPredicates.ready})`,
+      duplicate: `(${status}) AND (${metaCardPredicates.duplicate})`
+    };
+    const matching = filters.cardFilter ? prospective[filters.cardFilter] : baseline;
+    const rows = await sql.query(`SELECT
+      count(*) FILTER (WHERE ${baseline})::int AS total,
+      max(m.updated_at) FILTER (WHERE ${baseline}) AS latest_updated_at,
+      count(*) FILTER (WHERE ${matching})::int AS matching_total,
+      max(m.updated_at) FILTER (WHERE ${matching}) AS matching_updated_at,
+      max(m.updated_at) AS scope_updated_at,
+      count(*) FILTER (WHERE ${prospective.pending})::int AS pending_review,
+      count(*) FILTER (WHERE ${prospective.sent})::int AS sent_to_crm,
+      count(*) FILTER (WHERE ${prospective.ready})::int AS ready_for_meta,
+      count(*) FILTER (WHERE ${prospective.duplicate})::int AS duplicate_count,
+      count(*) FILTER (WHERE (${baseline}) AND m.phone_validation_status IN ('incomplete','too_long','invalid_format'))::int AS invalid_phone_count
+      FROM crm.meta_lead_staging m WHERE ${clauses.join(' AND ')}`, params);
+    const row = rows[0] || {};
+    const iso = value => value ? new Date(value).toISOString() : '';
+    const total = Number(row.total || 0); const updatedAt = iso(row.latest_updated_at);
+    const matchingTotal = Number(row.matching_total || 0); const matchingUpdatedAt = iso(row.matching_updated_at);
+    const pendingReview = Number(row.pending_review || 0); const sentToCrm = Number(row.sent_to_crm || 0);
+    const readyForMeta = Number(row.ready_for_meta || 0); const duplicateCount = Number(row.duplicate_count || 0);
+    const invalidPhoneCount = Number(row.invalid_phone_count || 0);
+    // Include the base scope timestamp and all prospective counts when a card
+    // or conflicting dropdown is active, so changes outside the selected list
+    // refresh its neighbouring cards too. Retain the previous unfiltered token.
+    const baseVersion = `${total}:${updatedAt}`;
+    const version = filters.cardFilter || filters.status || filters.quality
+      ? `${baseVersion}|${matchingTotal}:${matchingUpdatedAt}|${iso(row.scope_updated_at)}|${pendingReview}:${sentToCrm}:${readyForMeta}:${duplicateCount}:${invalidPhoneCount}`
+      : baseVersion;
+    return { total, matchingTotal, updatedAt, matchingUpdatedAt, pendingReview, sentToCrm, readyForMeta, duplicateCount, invalidPhoneCount, version };
+  }
   async function getMetaLeadStagingSummary(workspace, filters = {}) {
-    const { clauses, params } = metaStagingFilter({ ...filters, workspace });
-    const rows = await sql.query(`SELECT count(*)::int AS total, max(m.updated_at) AS latest_updated_at, count(*) FILTER (WHERE m.review_status='Pending review')::int AS pending_review, count(*) FILTER (WHERE m.review_status='Sent to CRM' OR m.crm_lead_id IS NOT NULL)::int AS sent_to_crm, count(*) FILTER (WHERE m.feedback_status IN ('Ready for Meta','Queued'))::int AS ready_for_meta, count(*) FILTER (WHERE m.duplicate_status='Duplicate' AND m.duplicate_review_status <> 'Not a duplicate')::int AS duplicate_count, count(*) FILTER (WHERE m.phone_validation_status IN ('incomplete','too_long','invalid_format'))::int AS invalid_phone_count FROM crm.meta_lead_staging m WHERE ${clauses.join(' AND ')}`, params);
-    const summary = rows[0] || {};
+    const summary = await getMetaLeadStagingMetrics(workspace, filters);
     const cityRows = await sql.query(`SELECT DISTINCT NULLIF(BTRIM(m.city),'') AS city FROM crm.meta_lead_staging m WHERE m.workspace_id=$1 ORDER BY city NULLS LAST`, [workspace]);
-    const total = Number(summary.total || 0); const updatedAt = summary.latest_updated_at ? new Date(summary.latest_updated_at).toISOString() : '';
-    return { total, pendingReview: Number(summary.pending_review || 0), sentToCrm: Number(summary.sent_to_crm || 0), readyForMeta: Number(summary.ready_for_meta || 0), duplicateCount: Number(summary.duplicate_count || 0), invalidPhoneCount: Number(summary.invalid_phone_count || 0), cities: cityRows.map(row => row.city).filter(Boolean), clientTypes: ['local', 'international', 'unknown'], updatedAt, version: `${total}:${updatedAt}` };
+    return { ...summary, cities: cityRows.map(row => row.city).filter(Boolean), clientTypes: ['local', 'international', 'unknown'] };
   }
   async function getMetaLeadStagingVersion(workspace, filters = {}) {
-    const { clauses, params } = metaStagingFilter({ ...filters, workspace });
-    const rows = await sql.query(`SELECT count(*)::int AS total, max(m.updated_at) AS latest_updated_at FROM crm.meta_lead_staging m WHERE ${clauses.join(' AND ')}`, params);
-    const row = rows[0] || {}; const total = Number(row.total || 0); const updatedAt = row.latest_updated_at ? new Date(row.latest_updated_at).toISOString() : '';
-    return { total, updatedAt, version: `${total}:${updatedAt}` };
+    const metrics = await getMetaLeadStagingMetrics(workspace, filters);
+    return { total: metrics.matchingTotal, updatedAt: metrics.matchingUpdatedAt, version: metrics.version };
   }
   async function getMetaLeadStaging(workspace, identifier) { const rows = await sql.query(`SELECT ${metaStagingColumns} ${metaStagingFrom} WHERE m.workspace_id=$1 AND m.id::text=$2 LIMIT 1`, [workspace, String(identifier)]); return metaStagingRecord(rows[0]); }
   async function refreshMetaLeadQuality(workspace, identifier, { preserveManualReview = true } = {}) {
