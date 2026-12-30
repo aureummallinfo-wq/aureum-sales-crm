@@ -74,6 +74,22 @@ test('sidebar counts overdue follow-ups and today\'s new leads on every screen',
   assert.equal(app.requests.some(request => request.url === '/api/leads'), false);
 });
 
+test('Meta Intake filtered card responses cannot overwrite the full pending-review sidebar badge', async () => {
+  const app = portal('SUPER_ADMIN');
+  await app.refresh();
+  assert.equal(app.state.sidebarCounts['meta-inbox'],5);
+  const observe=app.context.window.AureumSidebarBadges.observeResponse;
+  const filtered={summary:{pendingReview:0},meta:{total:0},data:[]};
+  for(const query of ['cardFilter=pending','cardFilter=sent&source=meta_lead_ads','cardFilter=ready&q=missing','cardFilter=duplicate&quality=invalid_phone','status=Pending%20review&city=Lahore','status=Reviewed','formId=form-a','dateFrom=2026-12-01']) {
+    observe(`/api/meta/staging?${query}&page=1&pageSize=10`,'GET',filtered);
+    assert.equal(app.state.sidebarCounts['meta-inbox'],5,`ignores scoped result ${query}`);
+  }
+  observe('/api/meta/staging?page=1&pageSize=10','GET',{summary:{pendingReview:9},meta:{total:30},data:[]});
+  assert.equal(app.state.sidebarCounts['meta-inbox'],9,'unfiltered list updates the authoritative count');
+  observe('/api/meta/staging?status=Pending%20review&page=1&pageSize=10','GET',{summary:{pendingReview:7},meta:{total:7},data:[]});
+  assert.equal(app.state.sidebarCounts['meta-inbox'],7,'dedicated pending-only request also updates the badge');
+});
+
 test('sidebar groups the primary sales screens as Clients, Leads, then Follow-up', () => {
   const app = portal('SALES_MANAGER');
   const navigation = app.context.renderSidebarNavigation();

@@ -316,7 +316,7 @@ const state = {
   drawer: null,
   followupPrefill: null,
   reportMenuOpen: null,
-  metaInbox: { loading: false, refreshing: false, checking: false, retrying: false, retryToken: 0, requestToken: 0, lastLoadedAt: 0, lastCheckedAt: 0, version: '', error: '', items: [], selected: null, selectedIds: [], summary: null, meta: { page: 1, pageSize: 25, total: 0, totalPages: 0 }, pagination: { page: 1, pageSize: 25 }, filters: { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', formId: '', dateFrom: '', dateTo: '' } },
+  metaInbox: { loading: false, refreshing: false, checking: false, retrying: false, retryToken: 0, requestToken: 0, lastLoadedAt: 0, lastCheckedAt: 0, version: '', error: '', items: [], selected: null, selectedIds: [], summary: null, meta: { page: 1, pageSize: 25, total: 0, totalPages: 0 }, pagination: { page: 1, pageSize: 25 }, filters: { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', formId: '', dateFrom: '', dateTo: '', cardFilter: '' } },
   toast: ''
 };
 
@@ -805,7 +805,17 @@ function observeSidebarResponse(path, method, body) {
   const id = routes[pathKey] || (pathKey.startsWith('/api/meta/staging?') ? 'meta-inbox' : undefined);
   // Filtered lists must never replace the full navigation count.
   if (method === 'GET' && id && canAccess(id)) {
-    if (id === 'meta-inbox') state.sidebarCounts[id] = Number(body.summary?.pendingReview ?? body.meta?.total ?? 0);
+    if (id === 'meta-inbox') {
+      const query = new URLSearchParams(pathKey.split('?')[1] || '');
+      const pendingOnly = query.get('status') === 'Pending review';
+      const scoped = [...query.entries()].some(([key, value]) => value && !['page', 'pageSize'].includes(key) && !(key === 'status' && value === 'Pending review'));
+      // Card KPI counts are prospective results within the screen's ordinary
+      // filters. Only the unfiltered list or pending-only badge request can
+      // update the authoritative navigation badge.
+      const pending = body.summary?.pendingReview ?? (pendingOnly ? body.meta?.total : undefined);
+      if (scoped || pending == null || !Number.isSafeInteger(Number(pending)) || Number(pending) < 0) return;
+      state.sidebarCounts[id] = Number(pending);
+    }
     else if (Array.isArray(body.data)) {
       if (id === 'leads' || id === 'my-leads') {
         loadSidebarSeenLeads();
