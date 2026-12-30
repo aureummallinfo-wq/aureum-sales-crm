@@ -24,7 +24,7 @@
     if (match) return match[1];
     return '';
   };
-  const statusTone = value => ({ 'Pending review': 'warning', Reviewed: 'neutral', 'Sent to CRM': 'success', Rejected: 'danger', Failed: 'danger', Sent: 'success', 'Ready for Meta': 'warning' }[value] || 'neutral');
+  const statusTone = value => ({ 'Pending review': 'warning', Reviewed: 'neutral', 'Sent to CRM': 'success', Rejected: 'danger', Failed: 'danger', Sent: 'success', 'Ready for Meta': 'warning', Queued: 'warning' }[value] || 'neutral');
   const metaStatus = value => `<span class="badge badge-${statusTone(value)}">${esc(value || 'Pending review')}</span>`;
   const phoneQualityLabel = value => ({ too_long: 'Phone Too Long', incomplete: 'Incomplete Phone', invalid_format: 'Invalid Phone', missing: 'Phone Missing', valid: 'Valid Phone' }[value] || 'Phone Not Checked');
   const qualityBadges = item => {
@@ -68,6 +68,16 @@
     ? `${metaStatus(item.crm_status || 'CRM record')}<div class="person-meta">${display(item.crm_priority || 'Priority not set')}</div>${crmTagsMarkup(item)}`
     : '<span class="badge badge-neutral">Not in CRM</span><div class="person-meta">Approve and send to create the CRM record</div>';
   const statusOptions = ['Pending review', 'Reviewed', 'Sent to CRM', 'Rejected', 'Failed'];
+  const metaCards = {
+    pending: { label: 'Pending review', count: 'pendingReview', description: 'Needs a decision', tone: 'down' },
+    sent: { label: 'Sent to CRM', count: 'sentToCrm', description: 'Linked or sent records', tone: 'up' },
+    ready: { label: 'Ready for Meta', count: 'readyForMeta', description: 'Ready or queued for feedback', tone: 'up' },
+    duplicate: { label: 'Duplicate leads', count: 'duplicateCount', description: 'Detected or confirmed matches', tone: 'down' }
+  };
+  const validMetaCard = key => Object.prototype.hasOwnProperty.call(metaCards, key);
+  const activeMetaCard = () => validMetaCard(state.metaInbox.filters?.cardFilter) ? state.metaInbox.filters.cardFilter : '';
+  const hasMetaFilters = () => Object.values(state.metaInbox.filters || {}).some(value => String(value || '').trim());
+  const countLabel = value => Number.isSafeInteger(value) && value >= 0 ? value : '—';
   const sourceOptions = ['meta_lead_ads', 'meta_messenger', 'meta_instagram', 'website_form', 'website_chat', 'whatsapp', 'referral_partner', 'manual_entry', 'import', 'event_qr'];
   const sourceOptionLabel = value => ({ meta_lead_ads: 'Meta - Lead Ads', meta_messenger: 'Meta - Messenger', meta_instagram: 'Meta - Instagram', website_form: 'Website - Form', website_chat: 'Website - Chat', whatsapp: 'WhatsApp - Organic', referral_partner: 'Referral - Partner', manual_entry: 'Manual - Staff Entry', import: 'Import - CSV/Excel', event_qr: 'Event - QR Code' }[value] || value);
   const selectedMetaIds = () => new Set(Array.isArray(state.metaInbox.selectedIds) ? state.metaInbox.selectedIds.map(String) : []);
@@ -109,13 +119,16 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
   }
 
   function metaTable(items) {
-    if (!items.length) return '<div class="empty-state"><strong>No Meta leads are waiting here</strong><br/>Once the Meta connection is switched to Staging inbox, new leads will appear here before CRM delivery.</div>';
+    if (!items.length) return hasMetaFilters()
+      ? '<div class="empty-state" role="status"><strong>No Meta leads match these filters</strong><br/>Clear the selected card or adjust the other filters to see more records.</div>'
+      : '<div class="empty-state" role="status"><strong>No Meta lead records yet</strong><br/>New staging records will appear here before CRM delivery.</div>';
     const selected = selectedMetaIds();
     const selectableItems = items.filter(canBulkSelect);
     const allSelectableSelected = selectableItems.length > 0 && selectableItems.every(item => selected.has(String(item.id)));
     return `<div class="table-wrap meta-table-scroll"><table class="meta-intake-table"><thead><tr><th class="meta-select-column"><input type="checkbox" data-meta-intake-select-all aria-label="Select all unsent Meta leads" ${allSelectableSelected ? 'checked' : ''} ${selectableItems.length ? '' : 'disabled'} /></th><th>Lead ID</th><th>Received</th><th class="meta-contact-column">Lead / Contact</th><th>Source</th><th>Interested property</th><th>Purpose</th><th>Budget</th><th>Payment</th><th class="meta-attribution-column">Attribution</th><th>CRM owner</th><th>CRM status / tags</th><th>Review status</th><th>Action</th></tr></thead><tbody>${items.map(item => {
       const id = item.id;
       const deliveryStatus = item.crm_lead_id ? metaStatus('Sent to CRM') : '<span class="badge badge-neutral">Not sent</span>';
+      const feedbackStatus = ['Ready for Meta', 'Queued'].includes(item.feedback_status) ? `<div class="meta-table-substatus" title="Meta feedback status">${metaStatus(item.feedback_status)}</div>` : '';
       const selectable = canBulkSelect(item);
       const rowState = selected.has(String(id)) ? ' class="is-selected" aria-selected="true"' : '';
       return `<tr data-meta-staging-open="${esc(id)}"${rowState}>
@@ -131,31 +144,33 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
         <td class="meta-attribution-column" data-label="Attribution">${attributionLabel(item)}</td>
         <td class="meta-crm-owner-column" data-label="CRM owner">${crmOwnerMarkup(item)}</td>
         <td class="meta-crm-status-column" data-label="CRM status / tags">${crmStatusMarkup(item)}</td>
-        <td data-label="Review status">${metaStatus(item.review_status)}<div class="meta-table-substatus">${deliveryStatus}</div></td>
+        <td data-label="Review status">${metaStatus(item.review_status)}<div class="meta-table-substatus">${deliveryStatus}</div>${feedbackStatus}</td>
         <td data-label="Action"><button class="table-action" data-meta-staging-open-button="${esc(id)}">View details</button></td>
       </tr>`;
     }).join('')}</tbody></table></div>`;
   }
 
   function renderMetaIntake() {
-    const data = state.metaInbox; const items = data.items || []; const summary = data.summary || {};
+    const data = state.metaInbox; const items = data.items || [];
     const busy = Boolean(data.loading || data.retrying);
-    const pending = summary.pendingReview ?? items.filter(item => item.review_status === 'Pending review').length;
-    const sent = summary.sentToCrm ?? items.filter(item => item.review_status === 'Sent to CRM').length;
-    const ready = summary.readyForMeta ?? items.filter(item => ['Ready for Meta', 'Queued'].includes(item.feedback_status)).length;
-    const dataQualitySummary = `<span class="badge badge-danger">${Number(summary.duplicateCount ?? items.filter(item => item.duplicate_status === 'Duplicate' && item.duplicate_review_status !== 'Not a duplicate').length)} duplicates</span><span class="badge badge-warning">${Number(summary.invalidPhoneCount ?? items.filter(item => ['too_long', 'incomplete', 'invalid_format'].includes(item.phone_validation_status)).length)} phone issues</span>`;
-    const duplicates = summary.duplicateCount ?? items.filter(item => item.is_duplicate || item.duplicate_status === 'Duplicate').length;
-    const pager = !busy && !data.error && window.AureumPagination?.render(data.meta || data.pagination, 'meta-intake', { busy }) || '';
-    const body = busy ? '<div class="empty-state">Checking for Meta intake records…</div>' : data.error ? `<div class="empty-state"><strong>Meta intake could not be loaded</strong><br/>${esc(data.error)}<br/><button class="btn btn-secondary btn-sm" data-meta-intake-reload>Retry</button></div>` : `${metaTable(items)}${pager}`;
+    // Counts are server totals, never estimates from the current 25-row page.
+    const summary = busy || data.error ? {} : (data.summary || {});
+    const total = countLabel(data.meta?.total);
+    const dataQualitySummary = `<span class="badge badge-danger">${esc(countLabel(summary.duplicateCount))} duplicate matches</span><span class="badge badge-warning">${esc(countLabel(summary.invalidPhoneCount))} phone issues</span>`;
+    const pager = !busy && !data.error && data.summary && total !== '—' && window.AureumPagination?.render(data.meta, 'meta-intake', { busy }) || '';
+    const body = busy ? '<div class="empty-state" role="status">Checking for Meta intake records…</div>' : data.error ? `<div class="empty-state" role="alert"><strong>Meta intake could not be loaded</strong><br/>${esc(data.error)}<br/><button class="btn btn-secondary btn-sm" data-meta-intake-reload>Retry</button></div>` : `${metaTable(items)}${pager}`;
     ensureMetaAssignees();
     const selectedCount = selectedMetaIds().size;
     const deletableSelectedCount = [...selectedMetaIds()].filter(id => (items || []).some(item => String(item.id) === String(id) && canBulkDelete(item))).length;
     const deleteSelected = state.role === 'SUPER_ADMIN' && deletableSelectedCount ? `<button class="btn btn-danger btn-sm" data-meta-bulk-delete>Delete ${deletableSelectedCount} confirmed duplicate${deletableSelectedCount === 1 ? '' : 's'}</button>` : '';
-    const bulkToolbar = selectedCount ? `<div class="meta-bulk-toolbar" role="status"><strong>${selectedCount} selected</strong><label class="meta-bulk-assignment"><span>Assign to</span><select data-meta-bulk-agent aria-label="Assign selected Meta leads">${metaAssigneeOptions()}</select></label><span class="meta-bulk-help">Selected leads will appear in All Leads. Choose an agent to place them directly in that agent’s My Leads.</span><button class="btn btn-gold btn-sm" data-meta-bulk-send>Send to All Leads</button>${deleteSelected}<button class="btn btn-secondary btn-sm" data-meta-clear-selection>Clear selection</button></div>` : '';
-    const metricValue = value => busy ? '<span class="kpi-loading" aria-label="Loading">…</span>' : value;
-    const loadLabel = busy ? 'Loading' : data.refreshing ? 'Refreshing' : `${items.length} visible`;
+    const bulkToolbar = selectedCount && !busy && !data.error ? `<div class="meta-bulk-toolbar" role="status"><strong>${selectedCount} selected</strong><label class="meta-bulk-assignment"><span>Assign to</span><select data-meta-bulk-agent aria-label="Assign selected Meta leads">${metaAssigneeOptions()}</select></label><span class="meta-bulk-help">Selected leads will appear in All Leads. Choose an agent to place them directly in that agent’s My Leads.</span><button class="btn btn-gold btn-sm" data-meta-bulk-send>Send to All Leads</button>${deleteSelected}<button class="btn btn-secondary btn-sm" data-meta-clear-selection>Clear selection</button></div>` : '';
+    const selectedCard = activeMetaCard();
+    const metricValue = value => busy ? '<span class="kpi-loading" aria-label="Loading">…</span>' : esc(countLabel(value));
+    const card = (key, { label, count, description, tone }) => `<button type="button" class="card kpi-card meta-intake-kpi${selectedCard === key ? ' is-active' : ''}" data-meta-card="${key}" aria-pressed="${selectedCard === key}" aria-busy="${busy}"><span class="kpi-label">${esc(label)}</span><span class="kpi-value">${metricValue(summary[count])}</span><span class="kpi-foot"><span class="trend-${tone}">${esc(description)}</span></span></button>`;
+    const loadLabel = busy ? 'Loading matching leads…' : data.error ? 'Matching count unavailable' : total === '—' || !data.summary ? 'Matching count pending' : `${total} matching ${total === 1 ? 'lead' : 'leads'} · ${items.length} visible${data.refreshing ? ' · Refreshing' : ''}`;
+    const resultsSummary = `<div class="meta-intake-filter-results"><span class="meta-intake-result-count" data-meta-intake-matches role="status" aria-live="polite">${selectedCard ? `${esc(metaCards[selectedCard].label)} · ` : ''}${esc(loadLabel)}</span>${selectedCard ? `<button type="button" class="btn btn-secondary btn-sm" data-meta-card-clear aria-label="Clear ${esc(metaCards[selectedCard].label)} card filter">Clear card</button>` : ''}</div>`;
     const importAction = canImportHistoricalMeta() ? '<button class="btn btn-gold" data-meta-historical-import>Import historical leads</button>' : '';
-    return pageHeader('Pre-CRM review queue', 'Meta Intake', 'Review Meta leads, add the business outcome, and send approved records into the CRM.', `${importAction}<button class="btn btn-secondary" data-meta-intake-reload>Refresh</button>`) + `<section class="grid grid-4 meta-intake-kpis">${kpi('Pending review', metricValue(pending), 'Needs a decision', 'down')}${kpi('Sent to CRM', metricValue(sent), 'Approved records')}${kpi('Ready for Meta', metricValue(ready), 'Outcome captured')}${kpi('Duplicate leads', metricValue(duplicates), 'Existing CRM matches', 'down')}</section><section class="card table-card meta-intake-card" style="margin-top:18px"><div class="section-title"><div><div class="eyebrow">Meta lead staging</div><h3>Review before CRM</h3><p>Raw Meta data is retained for reconciliation. Internal notes stay in the CRM; Meta receives only approved outcome signals through the later Conversions API step.</p></div><div class="meta-quality-summary">${dataQualitySummary}<span class="badge badge-neutral">${loadLabel}</span></div></div>${metaFilters()}${bulkToolbar}${body}</section>${renderMetaHistoricalImportDialog()}`;
+    return pageHeader('Pre-CRM review queue', 'Meta Intake', 'Review Meta leads, add the business outcome, and send approved records into the CRM.', `${importAction}<button class="btn btn-secondary" data-meta-intake-reload>Refresh</button>`) + `<section class="grid grid-4 meta-intake-kpis" aria-label="Meta Intake card filters">${Object.entries(metaCards).map(([key, definition]) => card(key, definition)).join('')}</section><section class="card table-card meta-intake-card" style="margin-top:18px"><div class="section-title"><div><div class="eyebrow">Meta lead staging</div><h3>Review before CRM</h3><p>Raw Meta data is retained for reconciliation. Internal notes stay in the CRM; Meta receives only approved outcome signals through the later Conversions API step.</p></div><div class="meta-quality-summary">${dataQualitySummary}</div></div>${metaFilters()}${resultsSummary}${bulkToolbar}${body}</section>${renderMetaHistoricalImportDialog()}`;
   }
 
   function renderMetaHistoricalImportDialog() {
@@ -252,11 +267,12 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
   }
 
   function renderMetaIntakeState() {
+    const focusedCard = document.activeElement?.closest?.('[data-meta-card]')?.dataset.metaCard;
     if (typeof window.renderWithSearchFocus === 'function') {
       window.renderWithSearchFocus('[data-meta-intake-search]');
-      return;
-    }
-    render();
+    } else render();
+    // Loading recreates the card buttons; keep keyboard navigation on the same card.
+    if (validMetaCard(focusedCard)) document.querySelector(`[data-meta-card="${focusedCard}"]`)?.focus?.({ preventScroll: true });
   }
 
   function currentMetaRequestSignature() {
@@ -267,6 +283,8 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
 
   async function loadMetaIntake(force = false, retryAttempt = 0, options = {}) {
     if (!state.authUser || state.screen !== 'meta-inbox') return;
+    window.clearTimeout?.(state.metaInbox.searchTimer);
+    state.metaInbox.searchTimer = null;
     const silent = Boolean(options?.silent);
     state.metaInbox.startupLoadTriggered = true;
     const requestToken = (state.metaInbox.requestToken || 0) + 1;
@@ -276,12 +294,12 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
     state.metaInbox.refreshing = true;
     state.metaInbox.loading = !silent;
     state.metaInbox.error = '';
+    const filters = state.metaInbox.filters || {};
+    const hasFilters = hasMetaFilters();
+    const pagination = state.metaInbox.pagination = { page: 1, pageSize: 25, ...(state.metaInbox.pagination || {}) };
+    const requestSignature = currentMetaRequestSignature();
     if (!silent) renderMetaIntakeState();
     try {
-      const filters = state.metaInbox.filters || {};
-      const hasFilters = Object.values(filters).some(value => String(value || '').trim());
-      const pagination = state.metaInbox.pagination = { page: 1, pageSize: 25, ...(state.metaInbox.pagination || {}) };
-      const requestSignature = currentMetaRequestSignature();
       const query = new URLSearchParams(Object.fromEntries(Object.entries({ ...filters, page: pagination.page, pageSize: pagination.pageSize }).filter(([, value]) => value)));
       // Meta Intake is a live staging queue. It must not cache an empty response
       // while Zapier/Meta is writing or committing a new record.
@@ -289,7 +307,7 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
       if (requestToken !== state.metaInbox.requestToken || state.screen !== 'meta-inbox' || requestSignature !== currentMetaRequestSignature()) return;
       state.metaInbox.items = result.data || [];
       state.metaInbox.summary = result.summary || {};
-      state.metaInbox.meta = result.meta || { page: pagination.page, pageSize: pagination.pageSize, total: state.metaInbox.items.length, totalPages: Math.ceil(state.metaInbox.items.length / pagination.pageSize) };
+      state.metaInbox.meta = result.meta || { page: pagination.page, pageSize: pagination.pageSize };
       state.metaInbox.lastLoadedAt = Date.now();
       state.metaInbox.lastCheckedAt = state.metaInbox.lastLoadedAt;
       state.metaInbox.version = String(result.meta?.version || result.summary?.version || '');
@@ -306,17 +324,38 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
         state.metaInbox.retrying = false;
       }
     } catch (error) {
-      if (requestToken === state.metaInbox.requestToken) {
+      if (requestToken === state.metaInbox.requestToken && requestSignature === currentMetaRequestSignature() && state.screen === 'meta-inbox') {
         state.metaInbox.error = error.message;
         state.metaInbox.retrying = false;
       }
     } finally {
-      if (requestToken === state.metaInbox.requestToken) {
+      if (requestToken === state.metaInbox.requestToken && requestSignature === currentMetaRequestSignature()) {
         state.metaInbox.loading = false;
         state.metaInbox.refreshing = false;
         if (state.screen === 'meta-inbox') renderMetaIntakeState();
       }
     }
+  }
+
+  function resetMetaFilterPage() {
+    window.clearTimeout(state.metaInbox.searchTimer);
+    state.metaInbox.searchTimer = null;
+    state.metaInbox.pagination = { pageSize: 25, ...(state.metaInbox.pagination || {}), page: 1 };
+    state.metaInbox.selectedIds = [];
+    state.metaInbox.bulkAgentId = '';
+  }
+
+  function changeMetaCard(key) {
+    if (key && !validMetaCard(key)) return;
+    const filters = state.metaInbox.filters || (state.metaInbox.filters = {});
+    const next = filters.cardFilter === key ? '' : key;
+    // These two card dimensions replace conflicting ordinary controls. All
+    // other filters (including form, search, source and date) remain intact.
+    if (next === 'pending' || next === 'sent') filters.status = '';
+    if (next === 'duplicate') filters.quality = '';
+    filters.cardFilter = next;
+    resetMetaFilterPage();
+    loadMetaIntake();
   }
 
   async function openMetaStaging(id) {
@@ -359,6 +398,12 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
   }
 
   function bindMetaIntakeEvents() {
+    document.querySelectorAll('[data-meta-card]').forEach(element => element.addEventListener('click', () => changeMetaCard(element.dataset.metaCard)));
+    document.querySelectorAll('[data-meta-card-clear]').forEach(element => element.addEventListener('click', () => {
+      const previous = activeMetaCard();
+      changeMetaCard('');
+      if (previous) document.querySelector(`[data-meta-card="${previous}"]`)?.focus?.({ preventScroll: true });
+    }));
     document.querySelectorAll('[data-meta-historical-import]').forEach(element => element.addEventListener('click', chooseHistoricalMetaFile));
     document.querySelectorAll('[data-meta-import-choose]').forEach(element => element.addEventListener('click', chooseHistoricalMetaFile));
     document.querySelectorAll('[data-meta-import-start]').forEach(element => element.addEventListener('click', importHistoricalMetaLeads));
@@ -372,9 +417,27 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
     document.querySelectorAll('[data-meta-bulk-delete]').forEach(element => element.addEventListener('click', bulkDeleteMetaLeads));
     document.querySelectorAll('[data-meta-clear-selection]').forEach(element => element.addEventListener('click', () => { state.metaInbox.selectedIds = []; render(); }));
     document.querySelectorAll('[data-meta-intake-reload]').forEach(element => element.addEventListener('click', () => loadMetaIntake(true)));
-    document.querySelectorAll('[data-meta-intake-clear]').forEach(element => element.addEventListener('click', () => { state.metaInbox.filters = { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', dateFrom: '', dateTo: '' }; state.metaInbox.pagination.page = 1; loadMetaIntake(); }));
-    const search = document.querySelector('[data-meta-intake-search]'); if (search) search.addEventListener('input', event => { const snapshot = window.AureumSearch?.capture?.(event.target); state.metaInbox.filters.q = event.target.value; state.metaInbox.pagination.page = 1; render(); window.AureumSearch?.restore?.('[data-meta-intake-search]', snapshot); window.clearTimeout(state.metaInbox.searchTimer); state.metaInbox.searchTimer = window.setTimeout(() => loadMetaIntake(), 300); });
-    const bindFilter = (selector, key) => { const element = document.querySelector(selector); if (element) element.addEventListener('change', event => { state.metaInbox.filters[key] = event.target.value; state.metaInbox.pagination.page = 1; loadMetaIntake(); }); };
+    document.querySelectorAll('[data-meta-intake-clear]').forEach(element => element.addEventListener('click', () => { state.metaInbox.filters = { q: '', status: '', source: '', interest: '', quality: '', clientType: '', city: '', formId: '', dateFrom: '', dateTo: '', cardFilter: '' }; resetMetaFilterPage(); loadMetaIntake(); }));
+    const search = document.querySelector('[data-meta-intake-search]'); if (search) search.addEventListener('input', event => {
+      const snapshot = window.AureumSearch?.capture?.(event.target);
+      state.metaInbox.filters.q = event.target.value;
+      resetMetaFilterPage();
+      // Immediately invalidate older requests and their retries while typing.
+      // Otherwise an older response may display wrong counts during debounce.
+      state.metaInbox.requestToken = (state.metaInbox.requestToken || 0) + 1;
+      state.metaInbox.retryToken = state.metaInbox.requestToken;
+      state.metaInbox.loading = true;
+      state.metaInbox.retrying = false;
+      state.metaInbox.error = '';
+      render(); window.AureumSearch?.restore?.('[data-meta-intake-search]', snapshot);
+      state.metaInbox.searchTimer = window.setTimeout(() => loadMetaIntake(), 300);
+    });
+    const bindFilter = (selector, key) => { const element = document.querySelector(selector); if (element) element.addEventListener('change', event => {
+      const filters = state.metaInbox.filters;
+      filters[key] = event.target.value;
+      if ((key === 'status' && ['pending', 'sent'].includes(filters.cardFilter)) || (key === 'quality' && filters.cardFilter === 'duplicate')) filters.cardFilter = '';
+      resetMetaFilterPage(); loadMetaIntake();
+    }); };
     bindFilter('[data-meta-intake-source]', 'source'); bindFilter('[data-meta-intake-status]', 'status'); bindFilter('[data-meta-intake-quality]', 'quality'); bindFilter('[data-meta-intake-interest]', 'interest'); bindFilter('[data-meta-intake-client-type]', 'clientType'); bindFilter('[data-meta-intake-city]', 'city'); bindFilter('[data-meta-intake-from]', 'dateFrom'); bindFilter('[data-meta-intake-to]', 'dateTo');
     const form = document.querySelector('#meta-staging-review-form'); if (form) form.addEventListener('submit', async event => { event.preventDefault(); try { const data = Object.fromEntries(new FormData(form).entries()); if (data.outcome) data.feedback_status = 'Ready for Meta'; const result = await apiFetch(`/api/meta/staging/${encodeURIComponent(state.metaInbox.selected.id)}`, { method: 'PATCH', body: JSON.stringify(data) }); state.metaInbox.selected = result.data; showToast('Meta intake review saved'); await loadMetaIntake(); } catch (error) { showToast(error.message); } });
     document.querySelectorAll('[data-meta-duplicate-decision]').forEach(button => button.addEventListener('click', async () => { try { const result = await apiFetch(`/api/meta/staging/${encodeURIComponent(state.metaInbox.selected.id)}`, { method: 'PATCH', body: JSON.stringify({ duplicate_review_status: button.dataset.metaDuplicateDecision }) }); state.metaInbox.selected = result.data; showToast(button.dataset.metaDuplicateDecision === 'Not a duplicate' ? 'Marked as a separate lead' : 'Duplicate confirmed'); await loadMetaIntake(); } catch (error) { showToast(error.message); } }));
@@ -392,7 +455,7 @@ const canImportHistoricalMeta = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_
   if (window.AureumPagination && !window.__aureumMetaPagerBound) {
     window.__aureumMetaPagerBound = true;
     window.AureumPagination.attach(document, 'meta-intake', () => state.metaInbox.meta || state.metaInbox.pagination, ({ page, pageSize }) => {
-      state.metaInbox.pagination = { page, pageSize }; state.metaInbox.selectedIds = []; loadMetaIntake();
+      resetMetaFilterPage(); state.metaInbox.pagination = { page, pageSize }; loadMetaIntake();
     });
   }
   window.setTimeout(() => { if (state.authUser && state.ready && state.screen === 'meta-inbox' && !state.metaInbox.startupLoadTriggered) { state.metaInbox.startupLoadTriggered = true; loadMetaIntake(); } }, 1000);
