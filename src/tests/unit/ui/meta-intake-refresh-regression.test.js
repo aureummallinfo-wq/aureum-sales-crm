@@ -35,23 +35,26 @@ test('Meta Intake revalidates automatically when visible and while left open', (
 });
 
 test('browser receives the final refresh runtime instead of a cached older script', () => {
-  assert.match(entry, /meta-intake-runtime\.js\?v=20261205-duplicate-kpi/);
+  assert.match(entry, /meta-intake-runtime\.js\?[^"\n]*meta-card-filters=20261230/);
+  assert.match(entry, /aureum-design-system\.css\?[^"\n]*meta-card-filters=20261230/);
 });
 
 test('server and database layers keep the Meta Intake response fresh and fast', () => {
   assert.match(server, /'Cache-Control': 'no-store'/);
   assert.match(relationalApi, /pathname === '\/api\/meta\/staging\/version'/);
   assert.match(repository, /async function getMetaLeadStagingVersion/);
-  assert.match(repository, /count\(\*\)::int AS total, max\(m\.updated_at\) AS latest_updated_at/);
+  assert.match(repository, /count\(\*\) FILTER \(WHERE \$\{matching\}\)::int AS matching_total/);
+  assert.match(repository, /max\(m\.updated_at\) FILTER \(WHERE \$\{matching\}\) AS matching_updated_at/);
   assert.match(listMigration, /workspace_id, submitted_at DESC NULLS LAST, created_at DESC/);
   assert.match(versionMigration, /workspace_id, updated_at DESC/);
 });
 
 test('Meta Intake exposes a server-backed duplicate-lead KPI card', () => {
-  assert.match(runtime, /const duplicates = summary\.duplicateCount/);
+  assert.match(runtime, /duplicate:\s*\{\s*label: 'Duplicate leads',\s*count: 'duplicateCount'/);
   assert.match(runtime, /grid grid-4 meta-intake-kpis/);
-  assert.match(runtime, /kpi\('Duplicate leads', metricValue\(duplicates\), 'Existing CRM matches'/);
+  assert.match(runtime, /<button type="button"[^>]+data-meta-card="\$\{key\}"[^>]+aria-pressed=/);
+  assert.match(runtime, /metricValue\(summary\[count\]\)/);
   assert.match(repository, /duplicate_count/);
-  assert.match(repository, /m\.duplicate_status='Duplicate'/);
+  assert.match(repository, /m\.duplicate_status='Duplicate' OR m\.duplicate_review_status IN \('Confirmed duplicate','Merged'\)/);
   assert.match(repository, /invalid_phone_count/);
 });
