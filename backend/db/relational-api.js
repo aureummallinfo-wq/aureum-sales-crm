@@ -275,7 +275,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
   async function reportData(user, params = {}, { dashboard = false } = {}) {
     const bounds = dateBounds(params); const leadStatus = params.leadStatus && params.leadStatus !== 'all' ? params.leadStatus : ''; const leadSource = params.leadSource && params.leadSource !== 'all' ? params.leadSource : ''; const followUpStatus = params.followUpStatus && params.followUpStatus !== 'all' ? params.followUpStatus : ''; const requestedAgent = params.agentId && params.agentId !== 'all' ? params.agentId : ''; const requestedTeam = params.teamId && params.teamId !== 'all' ? params.teamId : '';
     const reportUser = reportAggregateScopeUser(user);
-    const [users, rawLeads, rawCustomers, rawFollowUps] = await Promise.all([repository.listUsers(workspaceId, reportUser), repository.listLeads({ workspaceId, user: reportUser, status: leadStatus, source: leadSource, agentId: requestedAgent }), repository.listCustomers({ workspaceId, user: reportUser }), repository.listFollowUps({ workspaceId, user: reportUser })]);
+    const [users, rawLeads, rawCustomers, rawFollowUps] = await Promise.all([repository.listUsers(workspaceId, reportUser), repository.listLeads({ workspaceId, user: reportUser, status: leadStatus, source: leadSource, agentId: requestedAgent }), repository.listCustomers({ workspaceId, user: reportUser }), repository.listFollowUps({ workspaceId, user: reportUser, notify: false })]);
     const scopedUsers = users.filter(item => (user.role !== 'sales_agent' || String(item.id) === String(user.id)) && ['sales_agent', 'sales_manager'].includes(item.role) && (!requestedAgent || item.id === requestedAgent) && (!requestedTeam || item.team_id === requestedTeam)); const visibleAgentIds = new Set(scopedUsers.map(item => item.id)); const teamLabels = Object.fromEntries([...new Set(scopedUsers.map(item => item.team_id).filter(Boolean))].map(teamId => [teamId, scopedUsers.find(item => item.team_id === teamId)?.team_name || teamId]));
     const hourlyActivityRows = typeof repository.reportActivityByHour === 'function'
       ? await repository.reportActivityByHour(workspaceId, { startDate: bounds.start, endDate: bounds.end, timezone: crmTimezone, agentIds: scopedUsers.map(item => item.id) })
@@ -339,7 +339,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
         ? repository.listLeads({ workspaceId, user: reportUser, status: leadStatus, source: leadSource, clientType, city })
         : Promise.resolve(null),
       repository.listCustomers({ workspaceId, user: reportUser }),
-      repository.listFollowUps({ workspaceId, user: reportUser })
+      repository.listFollowUps({ workspaceId, user: reportUser, notify: false })
     ]);
     const scopedAgents = users.filter(agent => (user.role !== 'sales_agent' || String(agent.id) === String(user.id)) && ['sales_agent', 'sales_manager'].includes(agent.role)
       && (!requestedAgent || String(agent.id) === requestedAgent)
@@ -501,7 +501,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
     const [rawLeads, rawCustomers, rawFollowUps, rawActivities] = await Promise.all([
       repository.listLeads({ workspaceId, user: reportUser, agentId: target.id, status: report.filters.leadStatus === 'all' ? '' : report.filters.leadStatus, source: report.filters.leadSource === 'all' ? '' : report.filters.leadSource, clientType: report.filters.clientType === 'all' ? '' : report.filters.clientType, city: report.filters.city === 'all' ? '' : report.filters.city }),
       repository.listCustomers({ workspaceId, user: reportUser }),
-      repository.listFollowUps({ workspaceId, user: reportUser }),
+      repository.listFollowUps({ workspaceId, user: reportUser, notify: false }),
       typeof repository.reportActivities === 'function' ? repository.reportActivities(workspaceId, { startDate: report.filters.startDate, endDate: report.filters.endDate, timezone: crmTimezone, agentIds: [target.id] }) : []
     ]);
     const eligibleAgentLeads = rawLeads.filter(item => String(item.assigned_agent_id) === String(target.id));
@@ -1453,7 +1453,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (isSalesManagerScopeRole(user.role) && (!user.team_id || target.team_id !== user.team_id || target.role !== 'sales_agent')) return deny(res, 'Managers can only view sales agents in their own team.');
       const tab = managedRead[3];
       if (tab === 'leads') return json(res, 200, { data: (await repository.listLeads({ workspaceId, user: { role: 'super_admin' } })).filter(item => item.assigned_agent_id === target.id).map(leadView) });
-      if (tab === 'follow-ups') return json(res, 200, { data: (await repository.listFollowUps({ workspaceId, user: { role: 'super_admin' } })).filter(item => item.assigned_agent_id === target.id).map(followUpView) });
+      if (tab === 'follow-ups') return json(res, 200, { data: (await repository.listFollowUps({ workspaceId, user: { role: 'super_admin' }, notify: false })).filter(item => item.assigned_agent_id === target.id).map(followUpView) });
       if (tab === 'customers') return json(res, 200, { data: (await repository.listCustomers({ workspaceId, user: { role: 'super_admin' } })).filter(item => item.assigned_agent_id === target.id).map(customerView) });
       const activity = await repository.userActivity(workspaceId, target.id);
       if (tab === 'activity') return json(res, 200, { data: activity });
@@ -1562,7 +1562,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const report = await reportData(user, params, { dashboard: true });
       const reportUser = user;
       const recentAgentId = String(url.searchParams.get('assignedAgentId') || '');
-      const recent = await repository.listLeads({ workspaceId, user: reportUser, agentId: recentAgentId || undefined, pagination: { page: 1, pageSize: 8, offset: 0 } });
+      const recent = await repository.listLeads({ workspaceId, user: reportUser, agentId: recentAgentId || undefined, pagination: { page: 1, pageSize: 8, offset: 0 }, includeMeta: false });
       const recentRows = Array.isArray(recent) ? recent : recent.rows;
       return json(res, 200, { scope: report.scope, data: {
         summary: report.summary,

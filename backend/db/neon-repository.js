@@ -1199,6 +1199,20 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     }
     return taskEvidenceSchema;
   }
+  const leadSelectFrom = `FROM crm.leads l LEFT JOIN crm.lead_statuses ls ON ls.id = l.status_id
+    LEFT JOIN crm.lead_sources src ON src.id = l.source_id LEFT JOIN crm.users au ON au.id = l.assigned_agent_id
+    LEFT JOIN crm.teams t ON t.id = l.assigned_team_id AND t.workspace_id = l.workspace_id LEFT JOIN crm.users cu ON cu.id = l.created_by
+    LEFT JOIN LATERAL (
+      SELECT h.event_type, h.acknowledged_at, h.requires_action,
+        h.first_action_at, h.assignment_source, h.created_at, h.from_agent_id,
+        h.to_agent_id, h.changed_by, h.reassignment_reason
+      FROM crm.lead_assignment_history h
+      WHERE h.lead_id = l.id
+      ORDER BY h.created_at DESC, h.id DESC
+      LIMIT 1
+    ) assignment ON true
+    LEFT JOIN crm.users previous_agent ON previous_agent.id = assignment.from_agent_id
+    LEFT JOIN crm.users changed_by ON changed_by.id = assignment.changed_by`;
   const leadSelectFor = options => `SELECT l.*, ls.name AS raw_status, ${sqlLeadProjectedStatus('l','ls.name',options)} AS status,
     ${sqlLeadIsNew('l','ls.name',options)} AS is_new, src.name AS lead_source,
     (SELECT coalesce(c.legacy_id,c.id::text) FROM crm.customers c WHERE c.lead_id=l.id AND c.workspace_id=l.workspace_id AND c.deleted_at IS NULL
@@ -1217,20 +1231,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     changed_by.legacy_id AS assignment_changed_by_id,
     changed_by.full_name AS assignment_changed_by,
     assignment.reassignment_reason
-    FROM crm.leads l LEFT JOIN crm.lead_statuses ls ON ls.id = l.status_id
-    LEFT JOIN crm.lead_sources src ON src.id = l.source_id LEFT JOIN crm.users au ON au.id = l.assigned_agent_id
-    LEFT JOIN crm.teams t ON t.id = l.assigned_team_id AND t.workspace_id = l.workspace_id LEFT JOIN crm.users cu ON cu.id = l.created_by
-    LEFT JOIN LATERAL (
-      SELECT h.event_type, h.acknowledged_at, h.requires_action,
-        h.first_action_at, h.assignment_source, h.created_at, h.from_agent_id,
-        h.to_agent_id, h.changed_by, h.reassignment_reason
-      FROM crm.lead_assignment_history h
-      WHERE h.lead_id = l.id
-      ORDER BY h.created_at DESC, h.id DESC
-      LIMIT 1
-    ) assignment ON true
-    LEFT JOIN crm.users previous_agent ON previous_agent.id = assignment.from_agent_id
-    LEFT JOIN crm.users changed_by ON changed_by.id = assignment.changed_by`;
+    ${leadSelectFrom}`;
 
   function addDateBounds(conditions, params, expression, dateFrom, dateTo) {
     const valid = value => /^\d{4}-\d{2}-\d{2}$/.test(String(value || ''));
@@ -1310,7 +1311,7 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     return rows.map(row => leadRecord({ ...row, society_source_tag: byLead.get(row.id)?.display_name || null, society_source_tag_key: byLead.get(row.id)?.tag_key || null }));
   }
 
-  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, societySource = '', interest, priority, temperature, statusTag = '', recentTaskType = '', recentTaskSubtype = '', assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, prioritizeNeedsAction = false, pagination = null }) {
+  async function listLeads({ workspaceId: workspace, user, status, search, source, origin, societySource = '', interest, priority, temperature, statusTag = '', recentTaskType = '', recentTaskSubtype = '', assignment, agentId, clientType, city, imported, dateFrom = '', dateTo = '', allSalesManagerLeads = false, prioritizeNeedsAction = false, pagination = null, includeMeta = true }) {
     const scoped = await scope(workspace, user, 'l', { allSalesManagerLeads }); const conditions = [...scoped.conditions]; const params = [...scoped.params];
     const lifecycleOptions = { includeTasks: await hasTaskEvidenceSchema() };
     const leadSelect = leadSelectFor(lifecycleOptions);
@@ -1411,6 +1412,14 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     // Legacy callers keep the deterministic created_at/id fallback while Meta
     // rows use received_at so the list reflects actual form submission time.
     const leadOrder = `${prioritizeNeedsAction ? '(CASE WHEN assignment.requires_action = true AND assignment.first_action_at IS NULL AND l.assigned_agent_id IS NOT NULL AND assignment.to_agent_id IS NOT DISTINCT FROM l.assigned_agent_id THEN 0 ELSE 1 END) ASC, ' : ''}COALESCE(l.received_at, l.created_at) DESC, l.id DESC`; // Legacy shape: ORDER BY l.created_at DESC, l.id DESC
+    // The dashboard recent-leads card requests only bounded rows and never
+    // consumes registry totals or filter facets. Keep authorization, filters,
+    // ordering and enrichment identical while avoiding unnecessary queries.
+    if (pagination && !includeMeta) {
+      const limit = params.length + 1; const offset = params.length + 2;
+      const rows = await sql.query(`${leadSelect} WHERE ${where} ORDER BY ${leadOrder} LIMIT $${limit} OFFSET $${offset}`, [...params,pagination.pageSize,pagination.offset]);
+      return { rows: await enrichLeadSocietySources(workspace, rows, societySchemaAvailable) };
+    }
     if (pagination) {
       const totalRows = await sql.query(`SELECT COUNT(*)::bigint AS total,
         COUNT(*) FILTER (WHERE is_new)::bigint AS new_count,
@@ -1421,7 +1430,12 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
       meta.assignedCount = Number(totalRows[0]?.assigned_count || 0);
       // Tags are faceted after every other selected filter and before the
       // tag predicate; one lead counts once per tag even if tags repeat.
-      const tagRows = await sql.query(`WITH scoped_leads AS (${leadSelect} WHERE ${nonTagWhere})
+      // The CTE is read twice; materializing every row field and the full
+      // projectedStatus expression needlessly expands work (including JIT
+      // compilation). Tag counts require only these three values. Retain
+      // the exact shared FROM clause and non-tag predicates.
+      const tagRows = await sql.query(`WITH scoped_leads AS (
+        SELECT l.id,l.metadata,${newPredicate} AS is_new ${leadSelectFrom} WHERE ${nonTagWhere})
         SELECT CASE replace(lower(btrim(tag.value)), '_', ' ')
           WHEN 'closed lost' THEN 'not interested' WHEN 'follow-up needed' THEN 'follow-up' ELSE lower(btrim(tag.value)) END AS tag,
           COUNT(DISTINCT scoped_leads.id)::bigint AS count

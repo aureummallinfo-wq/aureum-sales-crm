@@ -111,7 +111,7 @@ test('standalone relational heartbeat never enqueues the legacy snapshot sync, i
   const inProcess=(strings,...values)=>{let statement='';for(let i=0;i<strings.length;i++){statement+=strings[i];if(i<values.length)statement+='$'+(i+1);}return sql.query(statement,values);};
   inProcess.query=sql.query;
   inProcess.pool={connect:async()=>({query:q,release(){}})};
-  require.cache[clientPath].exports={...originalClient,createPostgresSql(url){assert.equal(url,fixtureUrl);return inProcess;}};
+  require.cache[clientPath].exports={...originalClient,createPostgresSql(url,options){assert.equal(url,fixtureUrl);assert.deepEqual(options,{workload:'crm-oltp'});return inProcess;}};
   require.cache[syncPath].exports={...originalSync,syncCrmSnapshot(){compatibilitySyncs++;throw new Error('Heartbeat must not invoke a compatibility sync.');}};
   delete require.cache[apiPath];
   t.after(()=>{

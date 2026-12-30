@@ -209,7 +209,7 @@ async function apiFetch(path, options = {}) {
     if (method !== 'GET' && method !== 'HEAD' && invalidateCache) {
       apiInvalidateCache();
       window.invalidateDashboardCache?.();
-      // Only confirmed business mutations invalidate the live action queue.
+      // Confirmed business mutations may change the scoped notification feed.
       // Do not include customer data in the event or infer work from the edit.
       if (/^\/api\/(?:leads|customers|follow-ups|tasks|lead-bank|meta-intake|meta-leads|users)(?:\/|\?|$)/.test(String(path)) && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
         window.dispatchEvent(new CustomEvent('aureum:lead-action-changed'));
@@ -914,16 +914,20 @@ document.addEventListener('click', event => {
 
 // The lead record decides whether the drawer opens; activity or notes failing
 // only marks that tab, so one broken sub-request cannot block the profile.
-async function openLead(id) {
-  window.AureumSidebarBadges?.markLeadSeen((state.leads?.items || []).find(item => String(item.id) === String(id)) || id);
+async function openLead(id, { force = false } = {}) {
+  const session = portalSessionKey();
+  if (!force) window.AureumSidebarBadges?.markLeadSeen((state.leads?.items || []).find(item => String(item.id) === String(id)) || id);
   const request = state.leadDetailRequest = (state.leadDetailRequest || 0) + 1;
   state.drawer = 'lead'; state.leadDetail = null; render();
-  const [detail] = await Promise.allSettled([apiFetch(`/api/leads/${id}`)]);
-  if (request !== state.leadDetailRequest) return;
-  state.leadDetail = detail.status === 'rejected' ? profileLoadError(detail.reason, id) : {
+  const [detail] = await Promise.allSettled([apiFetch(`/api/leads/${encodeURIComponent(String(id))}`, force ? { cacheTtl: 0, force: true } : {})]);
+  if (request !== state.leadDetailRequest || session !== portalSessionKey() || state.drawer !== 'lead') return false;
+  const exact = detail.status === 'fulfilled' && String(detail.value?.data?.id) === String(id);
+  state.leadDetail = detail.status === 'rejected' ? profileLoadError(detail.reason, id) : force && !exact ? profileLoadError({ status: 404, message: 'Lead not found.' }, id) : {
     data: detail.value.data
   };
+  if (force && exact) window.AureumSidebarBadges?.markLeadSeen(detail.value.data);
   render();
+  return exact;
 }
 
 function bind() {

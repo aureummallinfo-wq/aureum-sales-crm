@@ -9,67 +9,99 @@ const read=file=>fs.readFileSync(path.join(root,file),'utf8');
 const source=read('frontend/settings-system-enhancements.js');
 const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
 const implementation=section('function notificationCount9(','async function loadSettings9(')+section('async function loadNotifications9(','async function saveSettingsForm(')+section('function refreshNotificationControl9(','function closeMobileSidebar9(');
-const actionCounts=(overdueUntouched=2,dueSoon=3,pending=5)=>({assignedCount:20,pending,dueSoon,overdueUntouched,unknown:1,needsAction:overdueUntouched+dueSoon+pending,hotAtRisk:2});
 const alert={id:'alert-1',event_type:'lead_response_overdue',title:'Overdue <script>',message:'Response required',created_at:'2026-12-30T10:00:00Z',is_read:false,lead_id:'lead-1',assignment_id:'epoch-1',action_required:true};
 function fixture(){
-  let session='account-a',summary=actionCounts(),feed=[{...alert}],unread=7,failQueue=false,failRead=false,queueCalls=0,reads=0;
-  const calls=[],opens=[],nav=[],toasts=[];
-  const ctx={state:{role:'SALES_AGENT',authUser:{id:'user-a'},notificationOpen:true,notificationFilter:'all',notificationHydrated:false,notificationDisplayLimit:20,notificationsData:[],notificationsUnread:0},
-    notificationFeedSession9:null,notificationFeedRequest9:0,notificationFeedFailed9:false,notificationPollSession9:null,leadActionNotification9:{session:null,summary:null,state:'idle',checkedAt:0,promise:null},leadActionMutationTimer9:null,
-    portalSessionKey:()=>session,canAccess:()=>true,AureumUI:{escape:v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')},icons:{bell:'<svg></svg>'},
-    document:{querySelector:()=>null},window:{AureumLeadActionCenter:{open:async o=>{opens.push(o);return true;}},clearInterval(){},clearTimeout(){},setInterval(){return 1;},setTimeout,addEventListener(){}},navigate:s=>nav.push(s),showToast:s=>toasts.push(s),
-    apiFetch:async(p,o)=>{calls.push([p,o]);if(p.startsWith('/api/leads/action-queue')){queueCalls++;if(failQueue)throw Error('offline');return {data:{summary}};}if(p==='/api/notifications/read-all'){unread=0;feed=feed.map(x=>({...x,is_read:true}));return{};}if(p.endsWith('/read')){reads++;if(failRead)throw Error('superseded');return{};}if(p==='/api/notifications')return{data:feed,unread};throw Error('unexpected route '+p);}};
-  const api=vm.runInNewContext(implementation+'\n({renderNotificationControl9,loadLeadActionNotification9,loadNotifications9,bindNotifications9,notificationScreen9,notificationAccountabilityCounts9,stopNotificationPolling9})',ctx);
+  let session='account-a',feed=[{...alert}],unread=7,failFeed=false,failRead=false,reads=0,allowLead=true,canOpen=true;
+  let interval;
+  const calls=[],opens=[],nav=[],toasts=[],events=new Map();
+  const state={role:'SALES_AGENT',authUser:{id:'user-a'},screen:'dashboard',drawer:null,notificationOpen:true,notificationFilter:'all',notificationHydrated:false,notificationDisplayLimit:20,notificationsData:[],notificationsUnread:0};
+  const ctx={state,notificationFeedSession9:null,notificationFeedRequest9:0,notificationFeedFailed9:false,notificationPollSession9:null,notificationMutationTimer9:null,
+    portalSessionKey:()=>session,canAccess:s=>allowLead||s!=='my-leads',AureumUI:{escape:v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')},icons:{bell:'<svg></svg>'},
+    document:{querySelector:()=>null,hidden:false,addEventListener:(key,cb)=>events.set(key,cb)},window:{clearInterval(){},clearTimeout, setInterval(cb){interval=cb;return 1;},setTimeout,addEventListener:(key,cb)=>events.set(key,cb)},
+    navigate:s=>{nav.push(s);state.screen=s;state.drawer=null;},openLead:async(id,opts)=>{opens.push({id,opts});return canOpen;},showToast:s=>toasts.push(s),
+    apiFetch:async(p,o)=>{calls.push([p,o]);if(p==='/api/notifications/read-all'){unread=0;feed=feed.map(x=>({...x,is_read:true}));return{};}if(p.endsWith('/read')){reads++;if(failRead)throw Error('superseded');return{};}if(p==='/api/notifications'){if(failFeed)throw Error('offline');return{data:feed,unread};}throw Error('unexpected route '+p);}};
+  const api=vm.runInNewContext(implementation+'\n({renderNotificationControl9,loadNotifications9,bindNotifications9,notificationScreen9,stopNotificationPolling9,ensureNotificationPolling9})',ctx);
   const button=(selector,dataset)=>{const el={dataset,disabled:false,addEventListener(type,cb){this.callback=cb;}};api.bindNotifications9({querySelectorAll:q=>q===selector?[el]:[]});return el;};
-  return {api,ctx,calls,opens,nav,toasts,button,get queueCalls(){return queueCalls;},get reads(){return reads;},set summary(v){summary=v;},set feed(v){feed=v;},set failQueue(v){failQueue=v;},set failRead(v){failRead=v;},set session(v){session=v;}};
+  return {api,ctx,calls,opens,nav,toasts,button,events,poll:()=>interval?.(),get reads(){return reads;},set feed(v){feed=v;},set failFeed(v){failFeed=v;},set failRead(v){failRead=v;},set session(v){session=v;},set allowLead(v){allowLead=v;},set canOpen(v){canOpen=v;}};
 }
-test('visible bell distinguishes backend unread and due alert count; read-all never clears work',async()=>{
-  const f=fixture();await f.api.loadNotifications9();await f.api.loadLeadActionNotification9();
+const actionUI=/Lead action required|Open queue|unknown assignment histories|lead alerts|notification-work-count|notification-action-center/;
+test('ordinary bell shows unread feed and a read reminder remains available without an ART queue',async()=>{
+  const f=fixture();await f.api.loadNotifications9();
   let html=f.api.renderNotificationControl9();
-  assert.match(html,/7 unread, 5 lead alerts/); assert.match(html,/>5 due</);assert.match(html,/>2<\/strong><span>Overdue/); assert.match(html,/>3<\/strong><span>Due soon/);
-  assert.match(html,/2 Hot\/Very Hot leads due or overdue/);
+  assert.match(html,/7 unread/);assert.match(html,/Open lead/);assert.doesNotMatch(html,actionUI);
   assert.match(html,/Overdue &lt;script&gt;/);assert.doesNotMatch(html,/<script>/);
   const readAll=f.button('[data-notification-read-all]',{});await readAll.callback({stopPropagation(){}});
-  html=f.api.renderNotificationControl9();assert.match(html,/0 unread, 5 lead alerts/);assert.match(html,/>5 due</);
-  assert.equal(f.queueCalls,1,'read-all must not fetch or reset the separate work counter');
+  html=f.api.renderNotificationControl9();assert.match(html,/0 unread/);assert.match(html,/Open lead/);assert.doesNotMatch(html,actionUI);
+  assert.deepEqual(f.calls.map(([url])=>url),['/api/notifications','/api/notifications/read-all','/api/notifications']);
 });
-test('invalid/partial queue response and failed source are unavailable, never invented zero',async()=>{
-  const f=fixture();f.summary={...actionCounts(),needsAction:99};await f.api.loadLeadActionNotification9();
-  let html=f.api.renderNotificationControl9();assert.match(html,/Lead action count unavailable/);assert.doesNotMatch(html,/0 lead alerts/);
-  f.summary=actionCounts();await f.api.loadLeadActionNotification9({force:true});assert.match(f.api.renderNotificationControl9(),/5 lead alerts/);
-  f.failQueue=true;await f.api.loadLeadActionNotification9({force:true});html=f.api.renderNotificationControl9();assert.match(html,/Lead action count unavailable/);assert.doesNotMatch(html,/>5 due</);
+test('failed feed is explicitly unavailable and cannot show invented zero or old account content',async()=>{
+  const f=fixture();await f.api.loadNotifications9();f.failFeed=true;await f.api.loadNotifications9();
+  const html=f.api.renderNotificationControl9();assert.match(html,/Notifications unavailable/);assert.doesNotMatch(html,/0 unread|Overdue &lt;script&gt;/);
 });
-test('queue polling is throttled; changed session and non-sales role cannot see old account details',async()=>{
-  const f=fixture();await f.api.loadLeadActionNotification9();await f.api.loadLeadActionNotification9();assert.equal(f.queueCalls,1);
-  await f.api.loadNotifications9();f.session='account-b';f.ctx.state.authUser={id:'user-b'};
-  assert.doesNotMatch(f.api.renderNotificationControl9(),/5 lead alerts|Overdue &lt;script&gt;|7 unread/);
-  f.ctx.state.role='HR';await f.api.loadLeadActionNotification9();assert.equal(f.queueCalls,1);assert.doesNotMatch(f.api.renderNotificationControl9(),/Lead action required/);
+test('polling, focus and successful CRM mutations refresh only the scoped notification feed',async()=>{
+  const f=fixture();f.api.ensureNotificationPolling9();await f.ctx.state.notificationLoading;
+  f.poll();await f.ctx.state.notificationLoading;
+  f.events.get('focus')();await f.ctx.state.notificationLoading;
+  f.events.get('visibilitychange')();await f.ctx.state.notificationLoading;
+  f.events.get('aureum:lead-action-changed')();await new Promise(resolve=>setTimeout(resolve,300));
+  assert.equal(f.calls.length,5);assert.ok(f.calls.every(([url])=>url==='/api/notifications'));
+  f.api.stopNotificationPolling9();assert.doesNotMatch(f.api.renderNotificationControl9(),/Overdue &lt;script&gt;/);
 });
-test('late queue response from a previous signed-in account cannot replace the current count',async()=>{
+test('late notification feed from a previous signed-in account cannot replace current notifications',async()=>{
   const f=fixture();let resolveOld;const oldPromise=new Promise(resolve=>{resolveOld=resolve;});let request=0;
-  f.ctx.apiFetch=async()=>++request===1?oldPromise:{data:{summary:actionCounts(7,3,2)}};
-  const old=f.api.loadLeadActionNotification9();f.session='account-b';f.ctx.state.authUser={id:'user-b'};
-  await f.api.loadLeadActionNotification9();assert.match(f.api.renderNotificationControl9(),/10 lead alerts/);
-  resolveOld({data:{summary:actionCounts(2,3,5)}});await old;
-  assert.match(f.api.renderNotificationControl9(),/10 lead alerts/);assert.doesNotMatch(f.api.renderNotificationControl9(),/5 lead alerts/);
+  f.ctx.apiFetch=async()=>++request===1?oldPromise:{data:[{...alert,id:'account-b-alert',title:'Current account'}],unread:1};
+  const old=f.api.loadNotifications9();f.session='account-b';f.ctx.state.authUser={id:'user-b'};
+  await f.api.loadNotifications9();assert.match(f.api.renderNotificationControl9(),/Current account/);
+  resolveOld({data:[alert],unread:7});await old;
+  assert.match(f.api.renderNotificationControl9(),/Current account/);assert.doesNotMatch(f.api.renderNotificationControl9(),/Overdue &lt;script&gt;|7 unread/);
 });
-test('durable actionable alert opens exact authorized lead only after read succeeds',async()=>{
+test('durable reminder opens exact lead in My Leads only after read succeeds and forces authorization',async()=>{
   const f=fixture();await f.api.loadNotifications9();
   const btn=f.button('[data-notification-read]',{notificationRead:'alert-1'});await btn.callback({stopPropagation(){}});
-  assert.equal(f.reads,1);assert.equal(f.opens.length,1);assert.equal(f.opens[0].leadId,'lead-1');assert.equal(f.opens[0].assignmentId,'epoch-1');assert.equal(f.opens[0].state,'overdue_untouched');assert.equal(f.nav.length,0);
+  assert.equal(f.reads,1);assert.equal(f.opens.length,1);assert.equal(f.opens[0].id,'lead-1');assert.equal(f.opens[0].opts.force,true);assert.deepEqual(f.nav,['my-leads']);
+  assert.equal(f.ctx.state.notificationOpen,false);
   const stale=fixture();await stale.api.loadNotifications9();stale.failRead=true;await stale.button('[data-notification-read]',{notificationRead:'alert-1'}).callback({stopPropagation(){}});
   assert.equal(stale.opens.length,0);assert.equal(stale.nav.length,0);
+  const denied=fixture();denied.allowLead=false;await denied.api.loadNotifications9();await denied.button('[data-notification-read]',{notificationRead:'alert-1'}).callback({stopPropagation(){}});
+  assert.equal(denied.opens.length,0);assert.equal(denied.nav.length,0);
+  const noLongerOwned=fixture();noLongerOwned.canOpen=false;await noLongerOwned.api.loadNotifications9();await noLongerOwned.button('[data-notification-read]',{notificationRead:'alert-1'}).callback({stopPropagation(){}});
+  assert.ok(noLongerOwned.ctx.state.notificationOpen,'server-denied detail does not imply a successful link');
 });
-test('no action link for resolved alert; legacy lead notification targets My Leads for sales agent',async()=>{
-  const f=fixture();f.feed=[{...alert,action_required:false}];await f.api.loadNotifications9();await f.button('[data-notification-read]',{notificationRead:'alert-1'}).callback({stopPropagation(){}});
+test('resolved reminder is not a link; ordinary lead notifications preserve role navigation',async()=>{
+  const f=fixture();f.feed=[{...alert,action_required:false}];await f.api.loadNotifications9();assert.doesNotMatch(f.api.renderNotificationControl9(),/Open lead/);await f.button('[data-notification-read]',{notificationRead:'alert-1'}).callback({stopPropagation(){}});
   assert.equal(f.opens.length,0);assert.equal(f.nav.length,0);
   assert.equal(f.api.notificationScreen9({event_type:'new_lead_assigned'}),'my-leads');
-  f.ctx.state.role='SALES_MANAGER';assert.equal(f.api.notificationScreen9({event_type:'new_lead_assigned'}),'leads');
+  f.ctx.state.role='SALES_MANAGER';assert.equal(f.api.notificationScreen9({event_type:'new_lead_assigned'}),'leads');assert.equal(f.api.notificationScreen9(alert),'leads');
 });
-test('both runtime layouts render shared restored bell and successful business mutations invalidate action queue',()=>{
+test('fresh durable reminders can toast while the user is not editing or viewing the bell',async()=>{
+  const f=fixture();f.feed=[];f.ctx.state.notificationOpen=false;await f.api.loadNotifications9();
+  f.feed=[alert];await f.api.loadNotifications9();assert.deepEqual(f.toasts,['Overdue <script>: Response required']);
+  f.ctx.state.drawer='lead';f.feed=[alert,{...alert,id:'alert-2',title:'New reminder'}];await f.api.loadNotifications9();assert.equal(f.toasts.length,1);
+});
+test('both layouts retain shared bell; no non-report registries or bell use the ART action queue',()=>{
   assert.match(source,/\$\{renderNotificationControl9\(\)\}/);
   assert.match(read('frontend/module9-settings-account-runtime.js'),/\$\{renderNotificationControl9\(\)\}/);
   const css=read('frontend/aureum-design-system.css');assert.match(css,/\.app-shell \.topbar \.notification-wrap\s*\{\s*display:block/);assert.doesNotMatch(css,/\.app-shell \.topbar \.notification-wrap\s*\{\s*display:\s*none/);
-  assert.match(read('frontend/app-shell.js'),/new CustomEvent\('aureum:lead-action-changed'\)/);
-  assert.match(read('frontend/index.html'),/lead-action-center\.css\?v=20261230-2/);
+  for(const file of ['frontend/settings-system-enhancements.js','frontend/features/leads/leads-module.js','frontend/features/customers/customers-module.js','frontend/features/follow-ups/followups-module.js']){
+    assert.doesNotMatch(read(file),/AureumLeadActionCenter|\/api\/leads\/action-(?:queue|states)|\/api\/follow-ups\/workload-exceptions/);
+  }
+  const shell=read('frontend/app-shell.js');assert.match(shell,/new CustomEvent\('aureum:lead-action-changed'\)/);
+  assert.match(shell,/async function openLead\(id, \{ force = false \} = \{\}\)/);
+  assert.match(shell,/apiFetch\(`\/api\/leads\/\$\{encodeURIComponent\(String\(id\)\)\}`, force \? \{ cacheTtl: 0, force: true \}/);
+});
+
+test('forced lead drawer rejects denied, wrong-identity and stale-session responses without marking them seen',async()=>{
+  const shell=read('frontend/app-shell.js');
+  const start=shell.indexOf('async function openLead('),end=shell.indexOf('function bind()',start);
+  const build=reply=>{
+    let session='user-a';const marks=[],calls=[];const state={leads:{items:[]},drawer:null};
+    const ctx={state,window:{AureumSidebarBadges:{markLeadSeen:lead=>marks.push(lead)}},portalSessionKey:()=>session,render(){},profileLoadError:(error,id)=>({error:error.message,status:error.status,id}),apiFetch:(url,options)=>{calls.push({url,options});return reply();}};
+    return {open:vm.runInNewContext(shell.slice(start,end)+'\nopenLead',ctx),state,marks,calls,set session(v){session=v;}};
+  };
+  const allowed=build(async()=>({data:{id:'mine/1',full_name:'Mine'}}));
+  assert.equal(await allowed.open('mine/1',{force:true}),true);assert.equal(allowed.state.leadDetail.data.id,'mine/1');assert.equal(allowed.calls[0].url,'/api/leads/mine%2F1');assert.equal(allowed.calls[0].options.cacheTtl,0);assert.equal(allowed.calls[0].options.force,true);assert.equal(allowed.marks.length,1);
+  const denied=build(async()=>{throw {status:403,message:'Forbidden'};});assert.equal(await denied.open('other',{force:true}),false);assert.equal(denied.state.leadDetail.status,403);assert.equal(denied.marks.length,0);
+  const wrong=build(async()=>({data:{id:'other',full_name:'Wrong'}}));assert.equal(await wrong.open('mine',{force:true}),false);assert.equal(wrong.state.leadDetail.status,404);assert.equal(wrong.state.leadDetail.error,'Lead not found.');assert.equal(wrong.marks.length,0);assert.equal(wrong.state.leadDetail.data,undefined);
+  let resolve;const pending=new Promise(r=>{resolve=r;});const stale=build(()=>pending);
+  const opening=stale.open('mine',{force:true});stale.session='user-b';resolve({data:{id:'mine'}});assert.equal(await opening,false);assert.equal(stale.state.leadDetail,null);assert.equal(stale.marks.length,0);
 });

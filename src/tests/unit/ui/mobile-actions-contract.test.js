@@ -95,12 +95,12 @@ test('notification center is wired after the final module binding layer', async 
   assert.equal(state.notificationOpen, true);
   assert.equal(state.notificationDisplayLimit, 20);
   assert.equal(feedLoads, 1);
-  assert.equal(actionLoads, 1);
+  assert.equal(actionLoads, 0);
   assert.equal(refreshes, 1);
   await controls['[data-notification-toggle]'].listeners[0].listener({});
   assert.equal(state.notificationOpen, false);
   assert.equal(feedLoads, 1);
-  assert.equal(actionLoads, 1);
+  assert.equal(actionLoads, 0);
   let stopped = false;
   await controls['[data-notification-read-all]'].listeners[0].listener({stopPropagation() { stopped = true; }});
   assert.equal(stopped, true);

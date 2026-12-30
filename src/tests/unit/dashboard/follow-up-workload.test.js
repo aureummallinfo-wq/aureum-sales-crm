@@ -1,69 +1,91 @@
-'use strict';
-const test=require('node:test');
-const assert=require('node:assert/strict');
-const fs=require('node:fs');
-const path=require('node:path');
-const vm=require('node:vm');
-const source=fs.readFileSync(path.resolve(__dirname,'../../../../frontend/features/dashboard/dashboard-module.js'),'utf8');
-const date='2026-12-30T10:00:00Z';
-const counts={assignedLeads:20,scheduledUpcoming:3,overdueOpen:6,recordedMissed:2,exceptions:8,unknownScheduleRecords:1,workedActiveLeads:5,workedWithNextAction:4,workedNextActionUnknown:1,unverifiedNextAction:1};
-const zero=Object.fromEntries(Object.keys(counts).map(key=>[key,0]));
-const row={leadId:'lead-a',leadName:'Synthetic lead <script>',agentId:'agent-a',agentName:'Staff A',teamId:'team-a',teamName:'Team A',followUpId:'task-a',taskType:'Call',dueAt:date,persistedStatus:'Pending',state:'overdue_open',nextScheduleState:null};
-const data=(manager=true)=>({asOf:date,summary:{...counts,activeStaff:manager?2:1,zeroAssignedStaff:manager?1:0,leadScopeDrift:manager?1:0,scheduleScopeDrift:manager?1:0},
-  roster:[{...counts,agentId:'agent-a',agentName:'Staff A',teamId:'team-a',teamName:'Team A',role:'sales_agent'},...(manager?[{...zero,agentId:'agent-b',agentName:'Unassigned Staff',teamId:'team-a',teamName:'Team A',role:'sales_agent'}]:[])],
-  items:[row],pagination:{page:1,pageSize:15,total:8,pages:1}});
-function harness(role='SALES_MANAGER'){
-  let key='account-a',handler=async()=>data(role!=='SALES_AGENT'),allowed=true;
-  const requests=[],opened=[],events={},toasts=[];
-  const state={role,authUser:{id:'agent-a',workspace_id:'w',team_id:'team-a'},screen:'dashboard',drawer:null,dashboard:{}};
-  const window={aureumPortalSessionKey:()=>key,openFollowup:async id=>{opened.push(id);},addEventListener(name,fn){events[name]=fn;}};
-  const c={state,window,document:{addEventListener(name,fn){(events[name]||=[]).push(fn);},querySelector(){return null;},hidden:false},
-    icons:{arrow:''},URLSearchParams,Intl,canAccess:()=>allowed,navigate:s=>{state.screen=s;},showToast:m=>toasts.push(m),openLead:async()=>{},
-    apiFetch:async(url,options)=>{requests.push({url,options});return handler(url,options);}};
-  vm.runInNewContext(source,c,{filename:'dashboard-module.js'});
-  return {c,state,requests,opened,events,toasts,reply:fn=>{handler=fn;},switchAccount:k=>{key=k;},allow:v=>{allowed=v;}};
-}
-test('management renders actual schedule counts, zero-assignment roster, scoped quality flags and escaped data',async()=>{
-  const app=harness();
-  assert.equal(await app.c.loadFollowUpWorkload(),true);
-  const html=app.c.renderFollowUpWorkload();
-  assert.equal(app.requests[0].url,'/api/follow-ups/workload-exceptions?state=all&page=1&pageSize=15');
-  assert.equal(app.requests[0].options.cacheTtl,0);
-  assert.match(html,/Due \/ recorded missed<\/span><strong>8/);
-  assert.match(html,/Open overdue<\/span><strong>6/);
-  assert.match(html,/Recorded missed<\/span><strong>2/);
-  assert.match(html,/2 staff · 1 with zero assigned leads/);
-  assert.match(html,/Unassigned Staff/);
-  assert.match(html,/1 assigned lead record\(s\) and 1 open reminder record\(s\) have team ownership mismatch/);
-  assert.match(html,/data-quality exception, not proof of missed work/);
-  assert.match(html,/Synthetic lead &lt;script&gt;/);
-  assert.doesNotMatch(html,/<script>/);
-  const session=app.c.workloadContext();session.filters.agentId='agent-b';session.filters.state='worked_next_action_unknown';
-  await app.c.loadFollowUpWorkload();
-  const url=new URL(app.requests.at(-1).url,'https://test.invalid');assert.equal(url.searchParams.get('agentId'),'agent-b');assert.equal(url.searchParams.get('state'),'worked_next_action_unknown');
-});
-test('agent sees only own server snapshot; stale role/session or malformed data cannot display false zero',async()=>{
-  const app=harness('SALES_AGENT');
-  await app.c.loadFollowUpWorkload();
-  assert.doesNotMatch(app.c.renderFollowUpWorkload(),/Active sales staff|Staff A|Unassigned Staff/);
-  app.reply(async()=>({items:[]}));assert.equal(await app.c.loadFollowUpWorkload({force:true}),false);
-  assert.match(app.c.renderFollowUpWorkload(),/Unable to load scheduled workload/);
-  assert.doesNotMatch(app.c.renderFollowUpWorkload(),/Open overdue<\/span><strong>0/);
-  let resolve;app.reply(()=>new Promise(done=>{resolve=done;}));const pending=app.c.loadFollowUpWorkload({force:true});
-  app.switchAccount('account-b');resolve(data(false));assert.equal(await pending,false);assert.match(app.c.renderFollowUpWorkload(),/Loading verified scheduled workload/);
-  app.allow(false);assert.equal(app.c.renderFollowUpWorkload(),'');
-  const hr=harness('HR');assert.equal(hr.c.renderFollowUpWorkload(),'');
-});
-test('scheduled follow-up action reauthorizes exact current record before opening; mismatches never navigate',async()=>{
-  const app=harness();
-  app.reply(async()=>({data:{id:'task-a',lead_id:'lead-a'}}));assert.equal(await app.c.openWorkloadFollowUp('task-a','lead-a'),true);
-  assert.deepEqual(app.opened,['task-a']);assert.equal(app.requests.at(-1).url,'/api/follow-ups/task-a');
-  app.reply(async()=>({data:{id:'task-a',lead_id:'other-lead'}}));assert.equal(await app.c.openWorkloadFollowUp('task-a','lead-a'),false);
-  assert.deepEqual(app.opened,['task-a']);assert.ok(app.toasts.length);
-});
-test('worked lead without verified current schedule displays unknown rather than overdue or missed',async()=>{
-  const app=harness();app.reply(async()=>({...data(),items:[{...row,followUpId:null,taskType:null,dueAt:null,state:'worked_next_action_unknown'}],pagination:{page:1,pageSize:15,total:1,pages:1}}));
-  assert.equal(await app.c.loadFollowUpWorkload(),true);
-  const html=app.c.renderFollowUpWorkload();assert.match(html,/Next action unverified/);assert.match(html,/Review lead/);assert.doesNotMatch(html,/data-workload-task="task-a"/);
-});
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 
+const source = fs.readFileSync(path.resolve(__dirname, '../../../../frontend/features/dashboard/dashboard-module.js'), 'utf8');
+
+function harness(role) {
+  const calls = [], intervals = [];
+  let renders = 0;
+  const state = {
+    role,
+    screen: 'dashboard',
+    authUser: { id: 'agent-1', workspace_id: 'workspace-1', team_id: 'team-1' },
+    dashboardDateRange: 'custom',
+    dashboardCustomStart: '2026-12-01',
+    dashboardCustomEnd: '2026-12-30',
+    dashboardRecentLeadAgentId: 'agent-2',
+    dashboardAgentFilter: ['agent-2'],
+    dashboard: {}
+  };
+  const context = {
+    state,
+    window: {
+      aureumPortalSessionKey: () => 'active-session',
+      setInterval: (callback, delay) => { intervals.push({ callback, delay }); return intervals.length; },
+      clearInterval() {}
+    },
+    document: { addEventListener() {} },
+    URLSearchParams, Intl,
+    render: () => { renders += 1; },
+    apiFetch: async (url, options) => {
+      calls.push({ url, options });
+      return { summary: { totalLeads: 12 }, agentPerformance: [{ agentId: 'agent-2', agentName: 'Another Advisor' }] };
+    }
+  };
+  vm.runInNewContext(source, context, { filename: 'dashboard-module.js' });
+  return { context, state, calls, intervals, renders: () => renders };
+}
+
+for (const [role, apiRole, scope] of [
+  ['SUPER_ADMIN', 'super_admin', 'company'],
+  ['SALES_MANAGER', 'sales_manager', 'team'],
+  ['SALES_AGENT', 'sales_agent', 'own']
+]) {
+  test(`${role}: dashboard loads only its original scoped metrics and presence`, async () => {
+    const app = harness(role);
+    await app.context.loadDashboard();
+    const [presence, initial] = app.calls;
+    assert.equal(app.calls.length, 2);
+    assert.equal(presence.url, '/api/presence/heartbeat');
+    assert.equal(presence.options.method, 'POST');
+    assert.equal(presence.options.invalidateCache, false);
+    const url = new URL(initial.url, 'https://crm.test');
+    assert.equal(url.pathname, '/api/dashboard/initial');
+    assert.equal(url.searchParams.get('role'), apiRole);
+    assert.equal(url.searchParams.get('scope'), scope);
+    assert.equal(url.searchParams.get('dateRange'), 'custom');
+    assert.equal(url.searchParams.get('startDate'), '2026-12-01');
+    assert.equal(url.searchParams.get('endDate'), '2026-12-30');
+    assert.equal(url.searchParams.get('assignedAgentId'), role === 'SALES_AGENT' ? null : 'agent-2');
+    const data = app.state.dashboard.data;
+    assert.equal(data.agentPerformance.length, role === 'SALES_AGENT' ? 0 : 1);
+    if (role === 'SALES_AGENT') {
+      assert.equal(app.state.dashboardRecentLeadAgentId, '');
+      assert.equal(app.state.dashboardAgentFilter.length, 0);
+    }
+    assert.equal(app.state.dashboard.loading, false);
+    assert.equal(app.renders(), 2);
+    assert.equal(app.intervals.length, 1);
+    assert.equal(app.intervals[0].delay, 30000);
+
+    await app.context.loadDashboard({ force: true });
+    assert.equal(app.calls.length, 3);
+    assert.equal(app.calls[2].url, initial.url, 'refresh only requests the original dashboard endpoint');
+    assert.equal(app.intervals.length, 1, 'refresh never installs additional polling');
+    await app.intervals[0].callback();
+    assert.equal(app.calls.length, 4);
+    assert.equal(app.calls[3].url, '/api/presence/heartbeat', 'original heartbeat must not fetch report-only response or workload data');
+  });
+}
+
+test('a signed-out dashboard does not make background requests or install polling', async () => {
+  const app = harness('SALES_AGENT');
+  app.state.authUser = null;
+  await app.context.loadDashboard();
+  assert.equal(app.calls.length, 0);
+  assert.equal(app.intervals.length, 0);
+  assert.equal(app.renders(), 0);
+});

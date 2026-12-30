@@ -214,6 +214,9 @@ test('relational API uses repeated filters before scoped counts and pagination',
   await sql.query("INSERT INTO crm.lead_assignment_history(lead_id,to_agent_id,event_type,requires_action,assignment_source) VALUES($1,$2,'initial_assignment',true,'meta_intake')", [meeting.dbId, owner.id]);
   const needsAction = await get(`/api/leads/my?${filters}&assignment=needs-action`);
   assert.deepEqual(needsAction.data.map(item => item.id), [meeting.id]);
+  const pagedNeedsAction=await get(`/api/leads/my?${filters}&assignment=needs-action&page=1&pageSize=10`);
+  assert.equal(pagedNeedsAction.meta.total,1);
+  assert.equal(pagedNeedsAction.meta.statusTagCounts.Cold,1,'tag CTE retains the latest-assignment predicate');
   const assignmentOverlap = await get(`/api/leads/my?${filters}&assignment=needs-action&assignment=assigned`);
   assert.deepEqual(new Set(assignmentOverlap.data.map(item => item.id)), new Set([answered.id, meeting.id, cold.id, ...moreAnswered]));
   await sql.query('UPDATE crm.lead_assignment_history SET first_action_at=now() WHERE lead_id=$1', [meeting.dbId]);

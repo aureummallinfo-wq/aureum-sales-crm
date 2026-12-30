@@ -23,10 +23,31 @@ function taggedQuery(pool, strings, values) {
   return pool.query(text, values).then(result => result.rows);
 }
 
-function createPostgresSql(connectionString) {
+// Restrict the interactive API's JIT policy to its own PostgreSQL sessions.
+// LLVM compilation can dwarf CRM OLTP query execution and compete with
+// concurrent requests. Migrations and offline clients keep server defaults.
+function postgresConnectionOptions(connectionString, workload) {
+  if (workload !== 'crm-oltp') return { connectionString };
+  const jit = String(process.env.AUREUM_DATABASE_JIT || 'off').trim().toLowerCase();
+  if (!['on','off'].includes(jit)) throw new Error('AUREUM_DATABASE_JIT must be on or off.');
+  const jitOption = '-c jit=' + jit;
+  // node-postgres merges URI options over the Pool config. Preserve any
+  // existing startup options and append the explicit application policy.
+  let url;
+  try { url = new URL(connectionString); } catch { /* driver validates the connection string */ }
+  if (url?.searchParams.has('options')) {
+    const existing = url.searchParams.getAll('options').at(-1) || '';
+    url.searchParams.set('options', [existing.trim(),jitOption].filter(Boolean).join(' '));
+    return { connectionString: url.toString() };
+  }
+  const inherited = String(process.env.PGOPTIONS || '').trim();
+  return { connectionString, options: [inherited,jitOption].filter(Boolean).join(' ') };
+}
+
+function createPostgresSql(connectionString, { workload } = {}) {
   if (!connectionString) throw new Error('A PostgreSQL connection string is required.');
   const pool = new Pool({
-    connectionString,
+    ...postgresConnectionOptions(connectionString, workload),
     max: Number(process.env.AUREUM_DATABASE_POOL_SIZE || 10),
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000

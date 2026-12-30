@@ -474,7 +474,6 @@
   }
 
   function leadTableRows(items, my) {
-    window.AureumLeadActionCenter?.prepareAnnotations?.(my ? 'my-leads' : 'leads', items.map(lead => lead.id));
     if (!items.length) return `<tr><td colspan="${my ? 9 : 10}"><div class="lead-empty-inline"><strong>No leads match these filters.</strong><span>Try clearing a filter or search another client.</span><button class="btn btn-secondary btn-sm" data-leads-reset>Reset filters</button></div></td></tr>`;
     const selected = selectedLeadIds();
     return items.map(lead => {
@@ -491,7 +490,7 @@
       const rowState = `${rowClasses ? ` class="${rowClasses}"` : ''}${selected.has(String(lead.id)) ? ' aria-selected="true"' : ''}`;
       const actionBadge = lead.needs_action ? `<div class="lead-needs-action-badge">${lead.reassignment_pending ? 'Reassigned — Needs Action' : lead.is_new === false ? 'Needs Action' : 'New — No Activity'}</div>` : lead.reassignment_pending ? `<div class="lead-reassignment-badge">${my ? 'Reassigned to you' : 'Reassigned'}</div>` : '';
       const previousOwner = lead.reassignment_pending ? `<small class="person-meta">Previously: ${escape(lead.previous_assigned_agent || 'another advisor')}</small>` : '';
-      const status = `${actionBadge}${previousOwner}<div>${statusBadge(valueOf(lead, 'status'))}</div><div class="lead-tags">${tags}</div>${window.AureumLeadActionCenter?.annotation?.(lead.id) || ''}`;
+      const status = `${actionBadge}${previousOwner}<div>${statusBadge(valueOf(lead, 'status'))}</div><div class="lead-tags">${tags}</div>`;
       return my
         ? `<tr data-lead-module-row="${id}"${rowState} tabindex="0" aria-label="Open ${name} details">
             <td data-label="Lead"><button class="lead-name-button" data-leads-open="${id}">${person(name, escape(initials(lead)), escape(lead.email || ''))}</button></td>

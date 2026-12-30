@@ -51,11 +51,29 @@ test('relational New is lifetime-work-derived, scoped, paged and not a writable 
   await sql.query("INSERT INTO crm.follow_up_activities(follow_up_id,actor_user_id,activity_type,description) VALUES($1,$2,'Call','Not answered')",[followup.id,agent.id]);
   const taskLead = await lead('old-generic-task'); await sql.query("INSERT INTO crm.tasks(workspace_id,legacy_id,title,created_by,lead_id,deleted_at) VALUES($1,'task','Saved task',$2,$3,now())",[ws.id,agent.id,taskLead.id]);
   await lead('other-agent-new',{owner:other}); await lead('other-workspace-new',{workspace:outside.id});
+  const [otherTeam]=await sql.query("INSERT INTO crm.teams(workspace_id,legacy_id,name) VALUES($1,'other-team','Other Team') RETURNING id",[ws.id]);
+  const [otherTeamAgent]=await sql.query("INSERT INTO crm.users(workspace_id,legacy_id,email,full_name,password_hash,role_key,team_id) VALUES($1,'other-team-agent','other-team-agent@test.invalid','Other Team Agent','test','sales_agent',$2) RETURNING id",[ws.id,otherTeam.id]);
+  const otherTeamLead=await lead('other-team-new',{owner:otherTeamAgent,tags:['Cold','Cold']});
+  await sql.query('UPDATE crm.leads SET assigned_team_id=$2 WHERE id=$1',[otherTeamLead.id,otherTeam.id]);
   // A foreign workspace referencing an ID must not contribute work evidence.
   const foreignClient = await customer(freshBank,'foreign-client',{workspace:outside.id,status:'Not Interested'});
   await sql.query("INSERT INTO crm.customer_activities(customer_id,activity_type,description) VALUES($1,'Call','Other workspace')",[foreignClient.id]);
   const list = (options={}) => repo.listLeads({workspaceId:ws.id,user:actor,pagination:{page:1,pageSize:50,offset:0},...options});
   const unfiltered = await list(); assert.equal(unfiltered.meta.newCount,3); assert.equal(unfiltered.meta.statusTagCounts.New,3);
+  const managerRegistry=await list({user:{...actor,role:'sales_manager'}});
+  const adminRegistry=await list({user:{...actor,role:'super_admin'}});
+  assert.equal(managerRegistry.meta.statusTagCounts.New,4);
+  assert.equal(managerRegistry.meta.statusTagCounts.Cold,0);
+  assert.equal(adminRegistry.meta.statusTagCounts.New,5);
+  assert.equal(adminRegistry.meta.statusTagCounts.Cold,1,'duplicate tag stays one lead');
+  assert.ok(!managerRegistry.rows.some(row=>row.id==='other-team-new'));
+  assert.ok(adminRegistry.rows.some(row=>row.id==='other-team-new'));
+  assert.ok(!adminRegistry.rows.some(row=>row.id==='other-workspace-new'));
+  // The extra fixture is isolated to these role/facet assertions.
+  await sql.query('DELETE FROM crm.leads WHERE id=$1',[otherTeamLead.id]);
+  const preTag=await list({search:'fresh',statusTag:'Qualified'});
+  assert.equal(preTag.meta.total,1);
+  assert.equal(preTag.meta.statusTagCounts.New,3,'separate tag filter must not narrow pre-tag facet counts');
   const filtered = await list({statusTag:'New',pagination:{page:1,pageSize:2,offset:0}});
   assert.equal(filtered.meta.total,3); assert.equal(filtered.meta.newCount,3); assert.equal(filtered.meta.statusTagCounts.New,3); assert.equal(filtered.rows.length,2);
   const ids = rows => rows.map(item=>item.id).sort();

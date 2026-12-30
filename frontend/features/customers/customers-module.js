@@ -421,7 +421,6 @@
   window.addEventListener?.('resize', repositionCustomerActionPopovers);
 
   function tableRows(items) {
-    if (!state.customers?.loading && !state.customerModule?.searchPending && !state.customers?.error) window.AureumLeadActionCenter?.prepareAnnotations?.('customers', items.map(customer => customer.lead_id || customer.leadId));
     if (!items.length) return `<tr><td colspan="11"><div class="customer-empty-inline"><strong>No clients found.</strong><span>Try clearing a filter or searching another client.</span><button class="btn btn-secondary btn-sm" data-customer-module-reset>Reset filters</button></div></td></tr>`;
     return items.map(customer => `<tr data-customer-module-row="${escape(customer.id)}" tabindex="0" aria-label="Open ${escape(customerName(customer))} profile">
       <td data-label="Client name"><button class="customer-name-button" data-customer-module-open="${escape(customer.id)}">${person(escape(customerName(customer)), escape(initials(customer)))}</button></td>
@@ -431,7 +430,7 @@
       <td data-label="Interested in">${escape(customerInterest(customer))}</td>
       <td data-label="Budget"><b>${escape(field(customer, 'budget'))}</b></td>
       <td data-label="Assigned agent">${escape(customerAgent(customer))}</td>
-      <td data-label="Status / tags">${statusBadge(customerStatus(customer))}<div class="customer-tags">${tags(customer)}</div>${!state.customers?.loading && !state.customerModule?.searchPending && !state.customers?.error ? window.AureumLeadActionCenter?.annotation?.(customer.lead_id || customer.leadId) || '' : ''}</td>
+      <td data-label="Status / tags">${statusBadge(customerStatus(customer))}<div class="customer-tags">${tags(customer)}</div></td>
       <td data-label="Last activity">${window.AureumFollowUpNoteUI.activity(customer)}</td>
       <td data-label="Next follow-up">${escape(field(customer, 'next'))}</td>
       <td data-label="Actions">${actionMenu(customer)}</td>

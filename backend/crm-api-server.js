@@ -82,7 +82,7 @@ const NEON_SQL = (() => {
   try {
     if (databaseConnectionError) return null;
     if (!DATABASE_URL) return null;
-    return USING_NEON ? neon(DATABASE_URL) : createPostgresSql(DATABASE_URL);
+    return USING_NEON ? neon(DATABASE_URL) : createPostgresSql(DATABASE_URL, { workload: 'crm-oltp' });
   } catch (error) {
     databaseConnectionError = error;
     return null;
