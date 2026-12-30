@@ -947,6 +947,7 @@ const USER_SCREEN_OPTIONS = [
   ['dashboard', 'Dashboard', 'Daily CRM overview and alerts'],
   ['leads', 'All Leads', 'Company lead list and lead records'],
   ['my-leads', 'My Leads', 'Assigned lead workspace'],
+  ['lead-bank', 'Lead Bank', 'Search and claim available Lead Bank records'],
   ['meta-inbox', 'Meta Intake', 'Meta lead review and intake'],
   ['add-lead', 'Add New Lead', 'Create manual CRM leads'],
   ['customers', 'Clients', 'Client records and activity'],
@@ -981,11 +982,12 @@ const USER_MANAGEMENT_ROLES = Object.freeze(['super_admin', 'sales_manager', 'pr
 function canGrantUsersScreen(item) { return USER_MANAGEMENT_ROLES.includes(String(item?.role || '').toLowerCase()); }
 function renderUserScreenOption(id, label, copy, selected, item, group = '') {
   const roleProtected = id === 'users';
+  const leadBankUnavailable = id === 'lead-bank' && !['super_admin', 'sales_manager', 'sales_agent', 'project_manager'].includes(String(item?.role || '').toLowerCase());
   const includedReport = id === 'reports' && String(item?.role || '').toLowerCase() === 'sales_agent';
-  const enabled = !roleProtected && !includedReport;
+  const enabled = !roleProtected && !includedReport && !leadBankUnavailable;
   const checked = includedReport || (roleProtected ? canGrantUsersScreen(item) : selected.has(id));
   const hint = roleProtected && !enabled ? ' title="Only authorized managers can access Users"' : '';
-  return `<label class="user-check full${enabled ? '' : ' is-disabled'}"><input type="checkbox" name="screenAccess" value="${id}" ${checked ? 'checked' : ''}${enabled ? '' : ' disabled'}${hint}${group ? ` data-screen-access-group="${group}"` : ''} /><span><b>${userText(label)}</b><small>${userText(copy)}${includedReport ? ' Included for Sales Agents; own data only.' : ''}${roleProtected ? ` ${enabled ? 'Access follows the user-management role.' : 'This user role cannot access this screen.'}` : ''}</small></span></label>`;
+  return `<label class="user-check full${enabled ? '' : ' is-disabled'}"><input type="checkbox" name="screenAccess" value="${id}" ${checked ? 'checked' : ''}${enabled ? '' : ' disabled'}${hint}${group ? ` data-screen-access-group="${group}"` : ''} /><span><b>${userText(label)}</b><small>${userText(copy)}${includedReport ? ' Included for Sales Agents; own data only.' : ''}${roleProtected ? ` ${enabled ? 'Access follows the user-management role.' : 'This user role cannot access this screen.'}` : ''}${leadBankUnavailable ? ' This user role cannot access Lead Bank.' : ''}</small></span></label>`;
 }
 state.goals = state.goals || { loading: false, loaded: false, error: '', items: [], people: [], peopleLoaded: false, editing: null };
 function configuredScreens(item) { const screens = Array.isArray(item?.screenAccess) ? item.screenAccess : Array.isArray(item?.screen_access) ? item.screen_access : []; return String(item?.role || '').toLowerCase() === 'sales_agent' ? [...new Set([...screens, 'reports'])] : screens; }
