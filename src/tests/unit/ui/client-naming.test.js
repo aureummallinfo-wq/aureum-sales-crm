@@ -31,7 +31,9 @@ test('Clients registry shows one consistent heading and accessible row actions f
   for (const role of ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER', 'SALES_AGENT']) {
     const html = clientPage(role).render();
     assert.match(html, /<h1>Clients<\/h1>/);
-    assert.match(html, /Matching Clients/);
+    assert.match(html, /class="kpi-label">Total Clients<\/span>/);
+    assert.match(html, /aria-label="Total Clients"/);
+    assert.doesNotMatch(html, /Matching Clients/);
     assert.match(html, /Client registry/);
     assert.match(html, /All Clients/);
     assert.match(html, />Edit client<\/button>/);
