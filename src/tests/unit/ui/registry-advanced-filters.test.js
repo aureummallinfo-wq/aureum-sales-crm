@@ -271,7 +271,7 @@ test('Leads summary, quick controls and tag strip share server-backed filter sta
   Object.assign(a.state.leads.meta, { total: 75, newCount: 12, assignedCount: 41, statusTagCounts: { New: 8, Contacted: 4 } });
   let html = a.render();
   assert.equal((html.match(/class="kpi-label"/g) || []).length, 3);
-  assert.match(html, /Matching leads[\s\S]*?75/);
+  assert.match(html, /Total Leads[\s\S]*?75/);
   assert.match(html, /New leads[\s\S]*?12/);
   assert.match(html, /Assigned leads[\s\S]*?41/);
   assert.match(html, /data-leads-status-facet="New" aria-pressed="false">New <span>8<\/span>/);

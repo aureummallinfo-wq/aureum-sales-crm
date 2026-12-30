@@ -29,7 +29,7 @@ function summaries(html) {
 }
 
 function expectSummaries(html, matching, fresh, assigned) {
-  assert.deepEqual(summaries(html), [['Matching leads', matching], ['New leads', fresh], ['Assigned leads', assigned]]);
+  assert.deepEqual(summaries(html), [['Total Leads', matching], ['New leads', fresh], ['Assigned leads', assigned]]);
 }
 
 function row(html, id) {
