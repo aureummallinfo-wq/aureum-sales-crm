@@ -1198,7 +1198,7 @@ async function loadFollowups(force = false) {
     if (moduleState.customStart) query.set('customStart', moduleState.customStart);
     if (moduleState.customEnd) query.set('customEnd', moduleState.customEnd);
     if (moduleState.selectedDate) query.set('selectedDate', moduleState.selectedDate);
-    if (moduleState.agentId) query.set('agentId', moduleState.agentId);
+    if (state.role !== 'SALES_AGENT' && moduleState.agentId) query.set('agentId', moduleState.agentId);
     if (moduleState.workflowStatus) query.set('workflowStatus', moduleState.workflowStatus);
     else {
       // Preserve legacy callers' explicit filters only outside the unified Status view.

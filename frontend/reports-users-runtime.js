@@ -429,8 +429,8 @@ function renderReportCustomDates(filters) {
 function renderActivityReportFilters(data, filters, dateOptions, teamOptions, agentOptions, section = 'activity') {
   const ownOnly = state.role === 'SALES_AGENT';
   const working = section === 'working';
-  const scopeFilters = ownOnly ? `<span class="report-scope-label">My ${working ? 'work' : 'activity'} · Own data only</span>` : `<label>Team<select data-report-team><option value="all">All teams</option>${teamOptions.map(team => `<option value="${AureumUI.escape(team)}" ${filters.teamId === team ? 'selected' : ''}>${AureumUI.escape(reportTeamLabel(team, data))}</option>`).join('')}</select></label><label>Agent<select data-report-agent-filter><option value="all">All agents</option>${agentOptions.map(agent => `<option value="${AureumUI.escape(agent.id)}" ${filters.agentId === agent.id ? 'selected' : ''}>${AureumUI.escape(agent.name)}</option>`).join('')}</select></label>`;
-  return `<section class="report-filter-bar card report-activity-filters"><div class="report-filter-grid"><label>Date range<select data-report-date-range>${reportFilterOptions(dateOptions, filters.dateRange)}</select></label>${scopeFilters}${renderReportCustomDates(filters)}</div><div class="report-filter-footer"><span>${ownOnly ? 'Date filters apply to your own recorded work.' : working ? 'Working uses Date, Team, and Agent only.' : 'Activity uses Date, Team, and Agent only.'}</span><button class="btn btn-secondary btn-sm" data-report-clear-filters>Clear ${working ? 'working' : 'activity'} filters</button></div></section>`;
+  const scopeFilters = ownOnly ? `<label>Team<select data-report-team disabled><option value="" selected>My team</option></select></label><label>Agent<select data-report-agent-filter disabled><option value="" selected>Only me</option></select></label>` : `<label>Team<select data-report-team><option value="all">All teams</option>${teamOptions.map(team => `<option value="${AureumUI.escape(team)}" ${filters.teamId === team ? 'selected' : ''}>${AureumUI.escape(reportTeamLabel(team, data))}</option>`).join('')}</select></label><label>Agent<select data-report-agent-filter><option value="all">All agents</option>${agentOptions.map(agent => `<option value="${AureumUI.escape(agent.id)}" ${filters.agentId === agent.id ? 'selected' : ''}>${AureumUI.escape(agent.name)}</option>`).join('')}</select></label>`;
+  return `<section class="report-filter-bar card report-activity-filters"><div class="report-filter-grid"><label>Date range<select data-report-date-range>${reportFilterOptions(dateOptions, filters.dateRange)}</select></label>${scopeFilters}${renderReportCustomDates(filters)}</div><div class="report-filter-footer"><span>${ownOnly ? 'Own data only · Date filters apply to your own recorded work.' : working ? 'Working uses Date, Team, and Agent only.' : 'Activity uses Date, Team, and Agent only.'}</span><button class="btn btn-secondary btn-sm" data-report-clear-filters>Clear ${working ? 'working' : 'activity'} filters</button></div></section>`;
 }
 function renderWorkingReport(data, filters, dateOptions, teamOptions, agentOptions) {
   const rows = data.agents || [];
@@ -607,6 +607,7 @@ function ensureEnhancedReportEvents() {
     }
     const target = event.target;
     if (!(target instanceof Element)) return;
+    if (state.role === 'SALES_AGENT' && target.matches('[data-report-team], [data-report-agent-filter]')) return;
     const filters = state.reports.filters;
     if (target.matches('[data-report-drawer-date-range]')) {
       filters.dateRange = target.value;

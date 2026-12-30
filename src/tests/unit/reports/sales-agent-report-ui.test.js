@@ -11,15 +11,21 @@ const detailTable = source.slice(source.indexOf('function reportDetailTable('), 
 function portal(section = 'activity', role = 'SALES_AGENT') {
   const state = { role, authUser: { id: 'agent-self' }, screen: 'reports', reports: { activeSection: section, filters: {} } };
   const requests = [];
+  const listeners = {};
+  class FilterElement {
+    constructor(attr, value) { this.attr = attr; this.value = value; }
+    matches(selector) { return selector.split(',').some(part => part.trim() === `[${this.attr}]`); }
+    closest(selector) { return this.matches(selector) ? this : null; }
+  }
   const window = { location: new URL(`https://example.test/reports/${section}?report_agentId=agent-other&report_teamId=other-team`), history: { replaceState(_a, _b, url) { window.location = new URL(url); } } };
-  const context = vm.createContext({ state, window, URL, URLSearchParams, Intl, portalSessionKey: () => `${state.authUser?.id}:${state.role}`, portalUserScope: user => user.id, apiUrl: path => path, document: { addEventListener() {} },
+  const context = vm.createContext({ state, window, URL, URLSearchParams, Intl, portalSessionKey: () => `${state.authUser?.id}:${state.role}`, portalUserScope: user => user.id, apiUrl: path => path, Element: FilterElement, document: { addEventListener(type, handler) { listeners[type] = handler; } },
     AureumUI: { escape: value => String(value ?? '').replace(/</g, '&lt;') }, canAccess: () => true, render() {}, showToast() {},
     reportMetricCard: (label, value) => `<article>${label}: ${value}</article>`,
     reportFilterOptions: items => items.map(([value, text]) => `<option value="${value}">${text}</option>`).join(''),
     apiFetch: async url => { requests.push(url); return { data: { summary: {}, filters: {} } }; }
   });
   vm.runInContext(detailTable + '\n' + runtime, context);
-  return { context, state, window, requests };
+  return { context, state, window, requests, change: (attr, value) => listeners.change?.({ target: new FilterElement(attr, value) }) };
 }
 
 test('Sales Agent Activity and Working loads reset external agent/team deep links to self', async () => {
@@ -35,12 +41,48 @@ test('Sales Agent Activity and Working loads reset external agent/team deep link
   }
 });
 
-test('agent filters display own scope and retain date controls without identity selectors', () => {
-  const app = portal();
-  const html = app.context.renderActivityReportFilters({}, {}, [['today', 'Today']], ['other-team'], [{ id: 'agent-other', name: 'Other agent' }]);
-  assert.match(html, /Own data only/);
-  assert.match(html, /data-report-date-range/);
-  assert.doesNotMatch(html, /data-report-team|data-report-agent-filter|Other agent|other-team/);
+test('Activity and Working render the same filters for all sales roles, with agent identity controls locked', () => {
+  for (const section of ['activity', 'working']) {
+    const filters = { dateRange: 'custom', teamId: 'other-team', agentId: 'agent-other', startDate: '2026-12-01', endDate: '2026-12-02' };
+    const teams = ['other-team'], agents = [{ id: 'agent-other', name: 'Other agent' }];
+    const app = portal(section, 'SUPER_ADMIN');
+    const renderFilters = () => app.context.renderActivityReportFilters({}, filters, [['today', 'Today'], ['custom', 'Custom range']], teams, agents, section);
+    for (const role of ['SUPER_ADMIN', 'SALES_MANAGER']) {
+      app.state.role = role;
+      const html = renderFilters();
+      assert.match(html, /data-report-date-range[\s\S]*data-report-team[\s\S]*data-report-agent-filter[\s\S]*data-report-start[\s\S]*data-report-end/);
+      assert.match(html, /data-report-team>/);
+      assert.match(html, /data-report-agent-filter>/);
+      assert.match(html, /Other agent/);
+    }
+    // Render with the prior admin's filter options to ensure even a stale
+    // options list does not disclose another agent/team in the agent controls.
+    app.state.role = 'SALES_AGENT';
+    const html = renderFilters();
+    assert.match(html, /data-report-date-range[\s\S]*data-report-team[\s\S]*data-report-agent-filter[\s\S]*data-report-start[\s\S]*data-report-end/);
+    assert.match(html, /<select data-report-team disabled><option value="" selected>My team<\/option><\/select>/);
+    assert.match(html, /<select data-report-agent-filter disabled><option value="" selected>Only me<\/option><\/select>/);
+    assert.match(html, /Own data only/);
+    assert.doesNotMatch(html, /Other agent|other-team|agent-other|All agents|All teams/);
+  }
+});
+
+test('synthetic identity-filter changes cannot unlock an agent report or change export scope', async () => {
+  for (const section of ['activity', 'working']) {
+    const app = portal(section);
+    await app.context.loadReports();
+    app.context.ensureEnhancedReportEvents();
+    await app.change('data-report-team', 'other-team');
+    await app.change('data-report-agent-filter', 'agent-other');
+    assert.equal(app.requests.length, 1);
+    assert.equal(app.state.reports.filters.teamId, 'all');
+    assert.equal(app.state.reports.filters.agentId, 'agent-self');
+    let body;
+    app.context.fetch = async (_url, options) => { body = JSON.parse(options.body); return { ok: false, json: async () => ({ error: 'test stop' }) }; };
+    await assert.rejects(app.context.downloadReport('agent-other', section), /test stop/);
+    assert.equal(body.agentId, 'agent-self');
+    assert.equal(body.teamId, 'all');
+  }
 });
 
 test('Working renders real scoped totals and follow-up drilldown instead of a placeholder', () => {

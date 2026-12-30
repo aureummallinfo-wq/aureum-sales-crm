@@ -57,7 +57,18 @@
   const isManager = () => ['SUPER_ADMIN', 'SALES_MANAGER', 'PROJECT_MANAGER'].includes(state.role);
   const leadFilterScreen = my => my ? 'my-leads' : 'leads';
   const canFilterAgent = my => !my && isManager();
-  const permittedAssignments = my => my ? ['needs-action', 'reassigned'] : isManager() ? ['needs-action', 'assigned', 'reassigned', 'unassigned'] : [];
+  const assignmentChoices = [['needs-action', 'Needs action'], ['assigned', 'Assigned'], ['reassigned', 'Reassigned'], ['unassigned', 'Unassigned']];
+  const permittedAssignments = my => my ? ['needs-action', 'reassigned'] : isManager() ? assignmentChoices.map(([value]) => value) : [];
+  const assignmentOptions = my => assignmentChoices.map(([value, label]) => [value, label, !permittedAssignments(my).includes(value)]);
+  function normalizeLeadScopeFilters(my) {
+    const filters = state.leadFilters || {};
+    // Personal registries have an implicit owner scope, never a hidden agent
+    // predicate inherited from the management view. Keep applicable choices.
+    if (!canFilterAgent(my)) delete filters.agentId;
+    if (filterValues(filters.assignment).some(value => !permittedAssignments(my).includes(value))) {
+      filters.assignment = filterValues(filters.assignment).filter(value => permittedAssignments(my).includes(value));
+    }
+  }
   const optionalLeadFields = [
     ['tasks', 'Recent task and sub-task'], ['agentId', 'Assigned agent'],
     ['origin', 'Lead Source'], ['clientType', 'Client type'],
@@ -444,9 +455,9 @@
   const aggregateCount = value => value !== undefined && value !== null && Number.isFinite(Number(value)) ? Number(value).toLocaleString() : '—';
   function renderLeadQuickFilters(my) {
     const f = state.leadFilters || {};
-    const selection = key => { const values = filterValues(f[key]); return values.length > 1 || (key === 'assignment' && values.length === 1 && !['assigned', 'unassigned'].includes(values[0])) ? '__multiple__' : values[0] || ''; };
-    const options = (items, selected, all) => `<option value="" ${selected === '' ? 'selected' : ''}>${escape(all)}</option>${selected === '__multiple__' ? '<option value="__multiple__" selected disabled>Multiple selected</option>' : ''}${items.map(([value, label]) => `<option value="${escape(value)}" ${selected === value ? 'selected' : ''}>${escape(label)}</option>`).join('')}`;
-    const assignment = !my && isManager() ? `<label class="lead-quick-control"><span class="sr-only">Assignment</span><select data-leads-quick-assignment aria-label="Assignment">${options([['assigned', 'Assigned'], ['unassigned', 'Unassigned']], selection('assignment'), 'All assignments')}</select></label>` : '';
+    const selection = key => { const values = filterValues(f[key]); return values.length > 1 ? '__multiple__' : values[0] || ''; };
+    const options = (items, selected, all) => `<option value="" ${selected === '' ? 'selected' : ''}>${escape(all)}</option>${selected === '__multiple__' ? '<option value="__multiple__" selected disabled>Multiple selected</option>' : ''}${items.map(([value, label, disabled]) => `<option value="${escape(value)}" ${selected === value ? 'selected' : ''}${disabled ? ' disabled' : ''}>${escape(label)}${disabled ? ' (not applicable)' : ''}</option>`).join('')}`;
+    const assignment = `<label class="lead-quick-control"><span class="sr-only">Assignment</span><select data-leads-quick-assignment aria-label="Assignment">${options(assignmentOptions(my), selection('assignment'), 'All assignments')}</select></label>`;
     return `<div class="lead-registry-quick">${assignment}<label class="lead-quick-control"><span class="sr-only">Temperature</span><select data-leads-quick-temperature aria-label="Temperature">${options(temperatures, selection('temperature'), 'All temperatures')}</select></label></div>`;
   }
   function renderLeadStatusTags() {
@@ -533,9 +544,11 @@
   }
   function leadFilterGroups(my) {
     const f = state.leadFilters || {};
-    const agents = (state.leadModule.agents || []).filter(agent => !agent.status || ['active', 'Active'].includes(agent.status));
+    const canChooseAgent = canFilterAgent(my);
+    const agents = canChooseAgent ? (state.leadModule.agents || []).filter(agent => !agent.status || ['active', 'Active'].includes(agent.status)) : [];
     const agentOptions = agents.map(agent => [String(agent.id), agent.full_name || agent.fullName || agent.name || String(agent.id)]);
-    filterValues(f.agentId).forEach(id => { if (!agentOptions.some(option => option[0] === id)) agentOptions.push([id, 'Selected agent']); });
+    if (canChooseAgent) filterValues(f.agentId).forEach(id => { if (!agentOptions.some(option => option[0] === id)) agentOptions.push([id, 'Selected agent']); });
+    const ownAgentName = state.authUser?.full_name || state.authUser?.fullName || 'My account';
     const cities = [...new Set([...(state.leads?.meta?.filters?.cities || []), ...filterValues(f.city)])].filter(value => typeof value === 'string' && value.trim()).sort((a, b) => a.localeCompare(b));
     // Society choices are supplied by the server's authorized scope facet, not a static marketing list.
     const leadBankSelected = filterValues(f.origin).includes('lead_bank');
@@ -544,8 +557,8 @@
     const groups = [
       { id: 'temperature', title: 'Temperature', help: 'Interest level', fields: [['temperature', temperatures]] },
       { id: 'tasks', title: 'Recent task', help: 'Most recent recorded task and its outcome', fields: [['recentTaskType', recentTaskGroups.map(group => [group.type, group.label])], ['recentTaskSubtype', subtypes.map(value => [value, value])]] },
-      ...(permittedAssignments(my).length ? [{ id: 'assignment', title: 'Assignment', fields: [['assignment', permittedAssignments(my).map(value => [value, ({'needs-action':'Needs action', assigned:'Assigned', reassigned:'Reassigned', unassigned:'Unassigned'})[value]])]] }] : []),
-      ...(canFilterAgent(my) ? [{ id: 'agentId', title: 'Assigned agent', fields: [['agentId', agentOptions]] }] : []),
+      { id: 'assignment', title: 'Assignment', help: !canChooseAgent ? 'This registry already shows assigned leads only.' : '', fields: [['assignment', assignmentOptions(my)]] },
+      { id: 'agentId', title: 'Assigned agent', fields: canChooseAgent ? [['agentId', agentOptions]] : [], lockedOwner: canChooseAgent ? '' : ownAgentName },
       { id: 'origin', title: 'Lead Source', fields: [['origin', leadOrigins], ...(leadBankSelected ? [['societySource', societySourceOptions()]] : [])] },
       { id: 'clientType', title: 'Client type', fields: [['clientType', clientTypes]] },
       { id: 'city', title: 'City', fields: [['city', cities.map(value => [value, value])]] },
@@ -600,16 +613,17 @@
       const count = group.fields.reduce((sum, [key]) => sum + filterValues(f[key]).length, 0) + (group.id === 'dateRange' && f.dateRange && f.dateRange !== 'all' ? 1 : 0);
       const fields = group.fields.map(([key, options]) => {
         const heading = group.id === 'tasks' ? `<div class="lead-check-heading">${key === 'recentTaskType' ? 'Main task' : 'Sub-task'}</div>` : key === 'societySource' ? '<div class="lead-check-heading">Society</div>' : '';
-        const choices = options.map(([value, label]) => `<label class="lead-check-option"><input type="checkbox" data-leads-filter-check data-filter-key="${escape(key)}" value="${escape(value)}" ${filterValues(f[key]).includes(String(value)) ? 'checked' : ''}><span>${escape(label)}</span></label>`).join('');
+        const choices = options.map(([value, label, disabled]) => `<label class="lead-check-option"><input type="checkbox" data-leads-filter-check data-filter-key="${escape(key)}" value="${escape(value)}" ${disabled ? 'disabled' : filterValues(f[key]).includes(String(value)) ? 'checked' : ''}><span>${escape(label)}${disabled ? ' (not applicable)' : ''}</span></label>`).join('');
         return heading + (choices || `<p class="lead-check-empty">${key === 'recentTaskSubtype' ? 'Choose a main task to see its sub-tasks.' : key === 'societySource' ? 'No societies available.' : 'No options available.'}</p>`);
       }).join('');
-      return `<section class="lead-check-group" data-filter-group="${escape(group.id)}" draggable="true"><div class="lead-check-group-head"><span class="lead-check-drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span><button type="button" class="lead-check-group-toggle" data-leads-group-toggle="${escape(group.id)}" aria-expanded="${isOpen}">${escape(group.title)}${count ? ` <span class="lead-check-count">${count}</span>` : ''}<span aria-hidden="true">${isOpen ? '−' : '+'}</span></button><button type="button" class="lead-check-move" data-leads-group-move="up" data-group-id="${escape(group.id)}" aria-label="Move ${escape(group.title)} up" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" class="lead-check-move" data-leads-group-move="down" data-group-id="${escape(group.id)}" aria-label="Move ${escape(group.title)} down" ${index === groups.length - 1 ? 'disabled' : ''}>↓</button></div><div class="lead-check-group-body" ${isOpen ? '' : 'hidden'}>${group.help ? `<p class="lead-check-help">${escape(group.help)}</p>` : ''}${group.id === 'dateRange' ? dateFilter : fields}</div></section>`;
+      return `<section class="lead-check-group" data-filter-group="${escape(group.id)}" draggable="true"><div class="lead-check-group-head"><span class="lead-check-drag" aria-hidden="true" title="Drag to reorder">⋮⋮</span><button type="button" class="lead-check-group-toggle" data-leads-group-toggle="${escape(group.id)}" aria-expanded="${isOpen}">${escape(group.title)}${count ? ` <span class="lead-check-count">${count}</span>` : ''}<span aria-hidden="true">${isOpen ? '−' : '+'}</span></button><button type="button" class="lead-check-move" data-leads-group-move="up" data-group-id="${escape(group.id)}" aria-label="Move ${escape(group.title)} up" ${index === 0 ? 'disabled' : ''}>↑</button><button type="button" class="lead-check-move" data-leads-group-move="down" data-group-id="${escape(group.id)}" aria-label="Move ${escape(group.title)} down" ${index === groups.length - 1 ? 'disabled' : ''}>↓</button></div><div class="lead-check-group-body" ${isOpen ? '' : 'hidden'}>${group.help ? `<p class="lead-check-help">${escape(group.help)}</p>` : ''}${group.id === 'dateRange' ? dateFilter : group.lockedOwner ? `<label class="lead-check-option"><input type="checkbox" checked disabled aria-label="Assigned to your account"><span>${escape(group.lockedOwner)} (you)</span></label>` : fields}</div></section>`;
     }).join('');
     return `<div class="lead-filter-bar registry-filter-panel" data-lead-filter-scope="${scope}"><div class="registry-filter-primary"><label class="lead-search-field"><span aria-hidden="true">⌕</span><input data-leads-search value="${escape(f.q || '')}" placeholder="Search by name, phone, email, city." aria-label="Search leads"></label><div class="registry-filter-actions"><button type="button" class="btn btn-secondary btn-sm registry-filter-toggle" data-leads-advanced-toggle="${scope}" aria-expanded="${expanded}" ${expanded ? `aria-controls="${scope}-advanced-filters"` : ''}>Advanced filters${values.length ? ` <span class="registry-filter-count">${values.length}</span>` : ''}</button><button type="button" class="btn btn-secondary btn-sm registry-filter-clear" data-leads-reset>Clear all</button></div></div>${chips ? `<div class="registry-filter-active" aria-label="Active filters">${chips}</div>` : ''}<span class="person-meta" role="status" data-leads-results-status>${state.leads?.loading ? 'Updating results.' : state.leads?.error ? 'Could not update results.' : ''}</span>${expanded ? `<div class="lead-check-backdrop" data-leads-filter-close></div><aside id="${scope}-advanced-filters" class="lead-check-sidebar" aria-label="Lead filters"><header class="lead-check-sidebar-header"><div><span class="lead-check-eyebrow">Personalize your view</span><h2>Advanced filters</h2><p>Choose one or more options in each group.</p></div><button type="button" class="drawer-close" data-leads-filter-close aria-label="Close lead filters">×</button></header><div class="lead-check-scroll" data-leads-filter-scroll>${cards}</div><footer class="lead-check-footer"><span>${state.leads?.loading ? 'Updating results…' : state.leads?.error ? 'Results unavailable' : `${Number(state.leads?.meta?.total ?? 0)} matching leads`}</span><div class="lead-check-footer-actions"><button type="button" class="btn btn-secondary btn-sm" data-leads-clear-advanced>Clear advanced</button><button type="button" class="btn btn-gold btn-sm" data-leads-filter-close>View results</button></div></footer></aside>` : ''}</div>`;
   }
 
   function renderLeadsModule(my = false) {
     normalizeLeadSourceFilters(state.leadFilters || {});
+    normalizeLeadScopeFilters(my);
     if (state.leads?.loading && !state.leads.items?.length && !state.leads.meta) return leadsLoading(my);
     if (state.leads?.error && !state.leads.items?.length && !state.leads.meta) return leadsError(my);
     const items = leadModuleItems(my);
@@ -695,7 +709,9 @@
   }
 
   async function refreshLeads(options = {}) {
-    try { await loadLeads(state.screen === 'my-leads', true, options); }
+    const my = state.screen === 'my-leads';
+    normalizeLeadScopeFilters(my);
+    try { await loadLeads(my, true, options); }
     catch { /* loadLeads renders its own error state */ }
   }
 
@@ -969,7 +985,7 @@
     if (input.matches('[data-interest-select]')) { syncOtherInterestField(input.closest('form')); return; }
     const my = state.screen === 'my-leads';
     if (input.matches('[data-leads-quick-assignment]')) {
-      if (my || !isManager() || (input.value && !['assigned', 'unassigned'].includes(input.value))) return;
+      if (input.value && !permittedAssignments(my).includes(input.value)) return;
       state.leadFilters.assignment = input.value ? [input.value] : [];
       reloadFilteredLeadPage('[data-leads-quick-assignment]');
       return;
@@ -983,7 +999,7 @@
     if (input.matches('[data-leads-filter-check]')) {
       const key = input.dataset.filterKey;
       const options = leadFilterGroups(my).flatMap(group => group.fields).find(([field]) => field === key)?.[1] || [];
-      if (!checkboxFilterKeys.includes(key) || !options.some(([value]) => String(value) === input.value)) return;
+      if (!checkboxFilterKeys.includes(key) || !options.some(([value, , disabled]) => !disabled && String(value) === input.value)) return;
       const next = new Set(filterValues(state.leadFilters[key]));
       if (input.checked) next.add(input.value); else next.delete(input.value);
       state.leadFilters[key] = [...next];
