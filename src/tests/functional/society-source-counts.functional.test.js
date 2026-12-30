@@ -89,5 +89,5 @@ test('source summary UI explains claimed, current owners and availability with a
   assert.match(html,/duplicate or shared phones/);
   assert.match(html,/PKT/);
   state.role='SALES_AGENT';
-  assert.doesNotMatch(context.window.renderLeadBank(),/Society source counts/);
+  assert.doesNotMatch(context.window.renderLeadBank(),/Lead Bank source counts/);
 });

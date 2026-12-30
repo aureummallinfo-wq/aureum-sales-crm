@@ -161,8 +161,8 @@ test('admin UI shows source counts and unclassified coverage without exposing it
     pageHeader:()=>'',render(){},URLSearchParams,apiFetch:async url=>{endpoints.push(url);if(url.endsWith('/summary'))return {data:{tags:[{display_name:'Sui Gas',total:5,assigned:1,available:3,under_review:1}],coverage:{unclassified:2,eligible:7}}};return {data:[]};}};
   vm.runInNewContext(source,context);await context.window.loadLeadBank();
   const html=context.window.renderLeadBank();
-  assert.match(html,/Society source counts/);assert.match(html,/Sui Gas/);assert.match(html,/Unclassified: 2 of 7/);
+  assert.match(html,/Lead Bank source counts/);assert.match(html,/Sui Gas/);assert.match(html,/Unclassified: 2 of 7/);
   assert.match(html,/name="source_tag_key"/);assert.match(html,/Sui Gas Housing Society/);assert.match(html,/Bahria Town Lahore/);
   assert.ok(endpoints.includes('/api/lead-bank/source-tags/summary'));
-  state.role='SALES_AGENT';assert.doesNotMatch(context.window.renderLeadBank(),/Society source counts/);
+  state.role='SALES_AGENT';assert.doesNotMatch(context.window.renderLeadBank(),/Lead Bank source counts/);
 });

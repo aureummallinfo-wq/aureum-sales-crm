@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const { analyzePhone } = require('./phone-quality');
+const { JAECOO_KEY } = require('./society-source-rules');
 
 const MEMBERSHIP_PATTERN = /^[A-Z]{1,12}-\d+[A-Z]?$/;
 const QA_STATUS = Object.freeze({ READY: 'ready', REVIEW: 'review', DUPLICATE: 'duplicate', REJECTED: 'rejected' });
@@ -45,7 +46,7 @@ function valueFrom(row, keys) {
   return '';
 }
 
-function normalizeLeadBankRow(row = {}, sourceRowNumber = 0) {
+function normalizeLeadBankRow(row = {}, sourceRowNumber = 0, { phoneNormalizer = normalizeBankPhone } = {}) {
   const membershipNo = normalizeMembershipNo(valueFrom(row, ['Membership No', 'MemberShip No', 'membership_no', 'membership', 'Membership']));
   const fullName = safeText(valueFrom(row, ['Name', 'name', 'full_name']), 240);
   const address = safeText(valueFrom(row, ['Address', 'address']), 5000);
@@ -54,9 +55,9 @@ function normalizeLeadBankRow(row = {}, sourceRowNumber = 0) {
   const sourcePageValue = valueFrom(row, ['Source Page', 'source_page']);
   const sourcePage = /^\d+$/.test(String(sourcePageValue).trim()) ? Number(sourcePageValue) : null;
   const phones = [
-    normalizeBankPhone(valueFrom(row, ['Phone', 'phone']), 'phone'),
-    normalizeBankPhone(valueFrom(row, ['Phone office', 'Phone Office', 'phone_office']), 'phone_office'),
-    normalizeBankPhone(valueFrom(row, ['Mobile', 'mobile']), 'mobile')
+    phoneNormalizer(valueFrom(row, ['Phone', 'phone']), 'phone'),
+    phoneNormalizer(valueFrom(row, ['Phone office', 'Phone Office', 'phone_office']), 'phone_office'),
+    phoneNormalizer(valueFrom(row, ['Mobile', 'mobile']), 'mobile')
   ];
   const issues = [];
   let qaStatus = QA_STATUS.READY;
@@ -99,9 +100,47 @@ function normalizeLeadBankRow(row = {}, sourceRowNumber = 0) {
   };
 }
 
-function prepareLeadBankImport(rows = []) {
+// A non-society customer register: validate only PK mobiles in the
+// explicit Jaecoo import, retain every raw value, never infer locations.
+function normalizeJaecooPhone(value, sourceField = 'mobile') {
+  const base = normalizeBankPhone(value, sourceField);
+  if (base.status === PHONE_STATUS.MISSING || base.status === PHONE_STATUS.SCIENTIFIC) return base;
+  const compact = base.rawNumber.replace(/[\s().-]/g, '');
+  const match = compact.match(/^(?:\+92|0092|92|0)?(3\d{9})$/);
+  if (!match) return { ...base, normalizedE164: null, status: PHONE_STATUS.INVALID, searchable: false, reason: 'Jaecoo contact requires verification as a Pakistan mobile number.' };
+  return { ...base, normalizedE164: '+92' + match[1], status: PHONE_STATUS.VALID, searchable: true, reason: 'Pakistan mobile number.' };
+}
+
+function normalizeJaecooRow(row, index) {
+  const headers = Object.fromEntries(Object.entries(row || {}).map(([key, value]) => [key.trim().toLowerCase().replace(/[^a-z0-9]/g, ''), value]));
+  const sourceRowNumber = Number(row?.__row_number) || index + 1;
+  const serial = String(headers.sr ?? '').trim();
+  // This is a single named register with a stable serial namespace. Do not
+  // generate identifiers from physical row position or guess missing names.
+  if (!/^[0-9]+$/.test(serial) || !Number.isSafeInteger(Number(serial)) || Number(serial) < 1) {
+    throw new Error('Jaecoo row ' + sourceRowNumber + ' needs a positive, stable Sr.');
+  }
+  const name = safeText(headers.customer, 240);
+  if (!name) throw new Error('Jaecoo row ' + sourceRowNumber + ' needs a Customer name.');
+  const mapped = normalizeLeadBankRow({
+    'Membership No': 'JAECOO-' + Number(serial),
+    Name: name,
+    Mobile: headers.contactno ?? ''
+  }, sourceRowNumber, { phoneNormalizer: normalizeJaecooPhone });
+  mapped.rawRow = { ...row };
+  return mapped;
+}
+
+function summarizeLeadBankRows(rows) {
+  const summary = { total: rows.length, ready: 0, review: 0, duplicate: 0, rejected: 0 };
+  for (const row of rows) summary[row.qaStatus] += 1;
+  return summary;
+}
+
+function prepareLeadBankImport(rows = [], { sourceTagKey = '' } = {}) {
   if (!Array.isArray(rows)) throw new TypeError('Lead Bank rows must be an array.');
-  const normalized = rows.map((row, index) => normalizeLeadBankRow(row, index + 1));
+  const isJaecoo = sourceTagKey === JAECOO_KEY;
+  const normalized = rows.map((row, index) => isJaecoo ? normalizeJaecooRow(row, index) : normalizeLeadBankRow(row, index + 1));
   const membershipCounts = new Map();
   for (const row of normalized) membershipCounts.set(row.membershipNo, (membershipCounts.get(row.membershipNo) || 0) + 1);
 
@@ -121,11 +160,13 @@ function prepareLeadBankImport(rows = []) {
   for (const row of normalized) {
     const shared = [...new Set(row.phones.filter(phone => phone.searchable && (phoneOwners.get(phone.normalizedE164)?.size || 0) > 1).map(phone => phone.normalizedE164))];
     row.sharedPhoneMatches = shared;
+    if (isJaecoo && shared.length) {
+      if (row.qaStatus === QA_STATUS.READY) row.qaStatus = QA_STATUS.REVIEW;
+      row.qaNotes.push('Phone is shared by multiple records in this Jaecoo import; verify identity before assignment.');
+    }
   }
 
-  const summary = { total: normalized.length, ready: 0, review: 0, duplicate: 0, rejected: 0 };
-  for (const row of normalized) summary[row.qaStatus] += 1;
-  return { rows: normalized, summary };
+  return { rows: normalized, summary: summarizeLeadBankRows(normalized) };
 }
 
 function maskPhone(value) {
@@ -143,6 +184,8 @@ module.exports = {
   normalizeBankPhone,
   normalizeLeadBankRow,
   prepareLeadBankImport,
+  normalizeJaecooPhone,
+  summarizeLeadBankRows,
   maskPhone,
   sha256
 };

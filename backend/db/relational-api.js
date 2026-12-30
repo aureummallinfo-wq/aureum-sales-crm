@@ -13,6 +13,7 @@ const { CoachingInputError, normalizeCoachingAction, transitionCoachingAction } 
 const { classifyFollowUpError, legacyFollowUpIdempotencyKey, normalizeFollowUpIdempotencyKey } = require('../followup-command-reliability');
 const { normalizePhoneEntries } = require('../phone-quality');
 const { prepareLeadBankImport, normalizeMembershipNo, validMembershipNo, normalizeBankPhone } = require('../lead-bank-domain');
+const { leadBankSourceTag, JAECOO_KEY } = require('../society-source-rules');
 const {
   ReportFilterError,
   activityMetrics,
@@ -91,7 +92,13 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       error.code = 'PAYLOAD_TOO_LARGE';
       throw error;
     }
-    const parsed = spreadsheetToRows(buffer, fileName);
+    const sourceTagKey = safeText(body?.source_tag_key || body?.sourceTagKey, 64);
+    if (sourceTagKey && !leadBankSourceTag(sourceTagKey)) {
+      const error = new Error('Choose a valid Lead Bank source for this import.');
+      error.code = 'LEAD_BANK_SOURCE_REQUIRED';
+      throw error;
+    }
+    const parsed = spreadsheetToRows(buffer, fileName, { sourceTagKey });
     if (!Array.isArray(parsed.rows) || !parsed.rows.length || parsed.rows.length > 5000) {
       const error = new Error('Lead Bank workbook must contain between 1 and 5,000 member rows.');
       error.code = 'LEAD_BANK_ROW_LIMIT';
@@ -101,7 +108,8 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       fileName,
       sourceSha256: crypto.createHash('sha256').update(buffer).digest('hex'),
       ...parsed,
-      preview: prepareLeadBankImport(parsed.rows)
+      sourceTagKey,
+      preview: prepareLeadBankImport(parsed.rows, { sourceTagKey })
     };
   }
   function deny(res, message = 'Access denied - insufficient permission') { json(res, 403, { error: message }); return true; }
@@ -598,6 +606,11 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       if (!strictRole(user, ['super_admin'], res, 'lead-bank')) return true;
       try {
         const parsed = parseLeadBankWorkbook(await readBodyLimited(req, 15_000_000));
+        // Jaecoo preview performs the same read-only collision check that
+        // commit reruns in its staging transaction. Legacy preview is unchanged.
+        if (parsed.sourceTagKey === JAECOO_KEY && typeof repository.previewJaecooImport === 'function') {
+          parsed.preview = await repository.previewJaecooImport(workspaceId, parsed.preview);
+        }
         const reviewRows = parsed.preview.rows
           .filter(row => row.qaStatus !== 'ready')
           .slice(0, 100)
@@ -608,6 +621,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
             sourceSha256: parsed.sourceSha256,
             sheetName: parsed.sheetName,
             headerRow: parsed.headerRow,
+            sourceTagKey: parsed.sourceTagKey || null,
             summary: parsed.preview.summary,
             reviewRows
           }
@@ -624,7 +638,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       try {
         const importBody = await readBodyLimited(req, 15_000_000);
         const sourceTagKey = safeText(importBody.source_tag_key || importBody.sourceTagKey, 64);
-        if (!['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey)) return json(res, 422, { code: 'LEAD_BANK_SOURCE_REQUIRED', error: 'Choose the source for this import.' });
+        if (!leadBankSourceTag(sourceTagKey)) return json(res, 422, { code: 'LEAD_BANK_SOURCE_REQUIRED', error: 'Choose the source for this import.' });
         const parsed = parseLeadBankWorkbook(importBody);
         const data = await repository.createLeadBankImportBatch(workspaceId, user, {
           sourceName: parsed.fileName,
@@ -761,7 +775,7 @@ function createRelationalApi({ repository, workspaceId, json, readBody, readBody
       const count = Number(body.count ?? body.lead_count ?? body.leadCount);
       const idempotencyKey = safeText(body.idempotency_key || body.idempotencyKey, 128);
       const sourceTagKey = safeText(body.source_tag_key || body.sourceTagKey, 64);
-      if (!['sui_gas_housing_society','bahria_town_lahore'].includes(sourceTagKey)) return json(res, 422, { code: 'LEAD_BANK_SOURCE_REQUIRED', error: 'Choose Sui Gas Housing Society or Bahria Town Lahore.' });
+      if (!leadBankSourceTag(sourceTagKey)) return json(res, 422, { code: 'LEAD_BANK_SOURCE_REQUIRED', error: 'Choose the Lead Bank source.' });
       if (!targetAgentId || !Number.isInteger(count) || count < 1 || count > 50) {
         return json(res, 422, { code: 'LEAD_BANK_ASSIGNMENT_INPUT_INVALID', error: 'Choose an active sales agent and a lead count between 1 and 50.' });
       }

@@ -29,6 +29,7 @@ test('memory Lead Bank society catalog retains approved zero-match options witho
   const otherId = await create(otherAgent, 'Other', '+923095890002');
   const expected = [
     { key: 'bahria_town_lahore', label: 'Bahria Town Lahore' },
+    { key: 'jaecoo', label: 'Jaecoo' },
     { key: 'sui_gas_housing_society', label: 'Sui Gas Housing Society' }
   ];
   const search = 'q=Society+Catalog+QA&page=1&pageSize=10';

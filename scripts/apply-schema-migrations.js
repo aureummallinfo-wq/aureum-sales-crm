@@ -115,7 +115,13 @@ const REQUIRED_OBJECTS = [
   ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_leave_day_charge()'],
   ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_payroll_adjustment_request()'],
   ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_overtime_payroll_allocation()'],
-  ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_overtime_paid_state()']
+  ['057_hr_attendance_accounting_integrity.sql', 'function', 'crm.guard_hr_overtime_paid_state()'],
+  ['059_society_source_tags.sql', 'table', 'crm.society_source_tags'],
+  ['059_society_source_tags.sql', 'table', 'crm.lead_bank_source_classifications'],
+  ['059_society_source_tags.sql', 'column', 'lead_bank_import_batches', 'source_dataset_key'],
+  ['060_lead_bank_source_assignment.sql', 'column', 'lead_bank_assignment_batches', 'source_tag_key'],
+  ['060_lead_bank_source_assignment.sql', 'function', 'crm.assign_lead_bank_record(uuid,uuid,uuid,uuid,text,text,integer,text,boolean,text)'],
+  ['060_lead_bank_source_assignment.sql', 'function', 'crm.assign_lead_bank_count(uuid,uuid,uuid,integer,text,text)']
 ];
 const REQUIRED_INVARIANTS = [
   {
@@ -267,6 +273,52 @@ const REQUIRED_INVARIANTS = [
           AND conname = 'lead_bank_claim_receipt_unique'
           AND contype = 'u'
       )
+    ) AS present`
+  },
+  {
+    source: '061_jaecoo_lead_bank_source.sql',
+    label: 'Lead Bank source classification accepts Jaecoo and retains generated dataset and validated composite source identity',
+    table: 'crm.society_source_tags',
+    query: `SELECT (
+      EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'crm' AND table_name = 'society_source_tags'
+          AND column_name = 'dataset_key' AND is_generated = 'ALWAYS'
+          AND position('sui_gas_register' IN generation_expression) > 0
+          AND position('btl_lahore_register' IN generation_expression) > 0
+          AND position('jaecoo_register' IN generation_expression) > 0
+      ) AND NOT EXISTS (
+        SELECT 1 FROM (VALUES
+          ('crm.society_source_tags', 'society_source_tags_tag_key_check', 'jaecoo'),
+          ('crm.lead_bank_import_batches', 'lead_bank_import_batches_source_dataset_key_check', 'jaecoo_register'),
+          ('crm.lead_bank_source_classifications', 'lead_bank_source_classifications_dataset_key_check', 'jaecoo_register')
+        ) required(table_name, constraint_name, canonical_value)
+        WHERE NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conrelid = to_regclass(required.table_name)
+            AND conname = required.constraint_name AND contype = 'c' AND convalidated
+            AND position(required.canonical_value IN pg_get_constraintdef(oid)) > 0
+        )
+      ) AND EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = to_regclass('crm.society_source_tags')
+          AND conname = 'society_source_tags_dataset_identity' AND contype = 'u' AND convalidated
+      ) AND EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = to_regclass('crm.lead_bank_source_classifications')
+          AND confrelid = to_regclass('crm.society_source_tags')
+          AND conname = 'lead_bank_source_classificati_workspace_id_source_tag_id_d_fkey'
+          AND contype = 'f' AND confdeltype = 'r' AND convalidated
+      )
+    ) AS present`
+  },
+  {
+    source: '061_jaecoo_lead_bank_source.sql',
+    label: 'both source-aware Lead Bank assignment functions accept Jaecoo',
+    table: 'crm.lead_bank_records',
+    query: `SELECT (
+      position('jaecoo' IN coalesce(pg_get_functiondef(to_regprocedure('crm.assign_lead_bank_record(uuid,uuid,uuid,uuid,text,text,integer,text,boolean,text)')), '')) > 0
+      AND position('jaecoo' IN coalesce(pg_get_functiondef(to_regprocedure('crm.assign_lead_bank_count(uuid,uuid,uuid,integer,text,text)')), '')) > 0
     ) AS present`
   }
 ];
