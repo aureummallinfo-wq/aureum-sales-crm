@@ -1,11 +1,13 @@
-import { PropsWithChildren, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { PropsWithChildren, useEffect, useState } from 'react';
+import { ActivityIndicator, Alert, AppState, Linking, Modal, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from '@/api/client';
 import { useSession } from '@/auth/session';
 import { colors, spacing } from '@/theme';
 import { DateRangeValue } from '@/lib/date-range';
+import { NotificationItem } from '@/types/api';
+import { isActionableLeadReminder, notificationQueryKey } from '@/notifications/reminder';
 
 export function Screen({ children, scroll = true, refreshing = false, onRefresh }: PropsWithChildren<{ scroll?: boolean; refreshing?: boolean; onRefresh?: () => void }>) {
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -19,15 +21,23 @@ export function Screen({ children, scroll = true, refreshing = false, onRefresh 
 
 function MobileTopBar({ onMenu }: { onMenu: () => void }) {
   const { user } = useSession();
-  const notificationsQuery = useQuery({ queryKey: ['notifications'], queryFn: ({ signal }) => apiFetch<{ data: Array<{ id: string; is_read?: boolean }>; unread?: number }>('/api/notifications', { signal }), enabled: Boolean(user) });
-  const unread = notificationsQuery.data?.unread ?? notificationsQuery.data?.data?.filter(item => !item.is_read).length ?? 0;
+  const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  useEffect(() => {
+    const listener = AppState.addEventListener('change', state => setForeground(state === 'active'));
+    return () => listener.remove();
+  }, []);
+  // Poll only the existing scoped feed while the CRM app is active.
+  const notificationsQuery = useQuery({ queryKey: notificationQueryKey(user), queryFn: ({ signal }) => apiFetch<{ data: NotificationItem[]; unread?: number }>('/api/notifications', { signal }), enabled: Boolean(user), refetchInterval: foreground ? 30_000 : false, refetchIntervalInBackground: false });
+  const feed = user && !notificationsQuery.isError ? notificationsQuery.data : undefined;
+  const unread = feed?.unread ?? feed?.data?.filter(item => !item.is_read).length ?? 0;
+  const hasActiveReminder = Boolean(feed?.data?.some(isActionableLeadReminder));
   const initials = String(user?.full_name || user?.email || 'A').split(/\s+/).slice(0, 2).map(item => item[0]).join('').toUpperCase();
   return <View style={styles.topBar}>
     <Pressable accessibilityLabel="Open navigation" hitSlop={8} onPress={onMenu} style={styles.topBarButton}><Text style={styles.topBarIcon}>☰</Text></Pressable>
     <View style={styles.topBarBrand}><Text style={styles.topBarEyebrow}>AUREUM CRM</Text><Text numberOfLines={1} style={styles.topBarTitle}>{user?.full_name || 'Workspace'}</Text></View>
     <View style={styles.topBarActions}>
       <Pressable accessibilityLabel="Open search" hitSlop={8} onPress={() => router.push('/search')} style={styles.topBarButton}><Text style={styles.topBarIcon}>⌕</Text></Pressable>
-      <Pressable accessibilityLabel="Open notifications" hitSlop={8} onPress={() => router.push('/notifications')} style={styles.topBarButton}><Text style={styles.topBarIcon}>♢</Text>{unread > 0 ? <View style={styles.notificationDot}><Text style={styles.notificationCount}>{unread > 9 ? '9+' : unread}</Text></View> : null}</Pressable>
+      <Pressable accessibilityLabel={`Open notifications${hasActiveReminder ? ", lead reminders pending" : ""}`} hitSlop={8} onPress={() => router.push('/notifications')} style={styles.topBarButton}><Text style={styles.topBarIcon}>♢</Text>{hasActiveReminder ? <View style={styles.notificationReminderIndicator} /> : null}{unread > 0 ? <View style={styles.notificationDot}><Text style={styles.notificationCount}>{unread > 9 ? '9+' : unread}</Text></View> : null}</Pressable>
       <Pressable accessibilityLabel="Open account" hitSlop={8} onPress={() => router.push('/(tabs)/account')} style={styles.avatar}><Text style={styles.avatarText}>{initials || 'A'}</Text></Pressable>
     </View>
   </View>;
@@ -144,6 +154,7 @@ export const styles = StyleSheet.create({
   topBarActions: { alignItems: 'center', flexDirection: 'row', gap: 2 },
   notificationDot: { alignItems: 'center', backgroundColor: colors.danger, borderColor: colors.paper, borderRadius: 10, borderWidth: 2, height: 20, justifyContent: 'center', minWidth: 20, paddingHorizontal: 3, position: 'absolute', right: 0, top: 0 },
   notificationCount: { color: '#FFF8EA', fontSize: 9, fontWeight: '800' },
+  notificationReminderIndicator: { position: 'absolute', left: 0, bottom: 0, width: 12, height: 12, borderWidth: 2, borderColor: colors.paper, borderRadius: 6, backgroundColor: colors.warning },
   avatar: { alignItems: 'center', backgroundColor: colors.gold, borderRadius: 18, height: 36, justifyContent: 'center', width: 36 },
   avatarText: { color: '#171513', fontSize: 12, fontWeight: '900' },
   drawerLayer: { flex: 1, flexDirection: 'row' },

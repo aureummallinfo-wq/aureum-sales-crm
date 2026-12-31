@@ -38,10 +38,15 @@ test('actual relational notification-read route returns 404 for denied reads, 20
   assert.equal((await run(false)).status,404);assert.equal((await run(undefined)).status,404);assert.equal((await run(true)).status,200);
   const getLine=relational.split(/\r?\n/).find(l=>l.includes("pathname === '/api/notifications'"));
   assert.ok(getLine.includes('data.map(notificationView)'));
-  assert.match(neon,/await markOpenResponseNotificationRead\(sql,/);
+  assert.match(neon,/leadReminderFeed\.mark\(\{workspaceId:workspace,userId,identifier:key\}\)/);
+  const feed=fs.readFileSync(path.join(root,'backend/lead-alert-notification-feed.js'),'utf8');
+  assert.match(feed,/mark:markOpenResponseNotificationRead/);
+  assert.match(feed,/mark:markOpenAttentionNotificationRead/);
   const fallback=neon.slice(neon.indexOf('async function markNotificationRead'),neon.indexOf('async function markAllNotificationsRead'));
   assert.match(fallback,/related_entity_type IS DISTINCT FROM 'lead_assignment_response'/);
   assert.match(fallback,/event_key NOT IN \('lead_response_due_soon','lead_response_overdue'\)/);
+  assert.match(fallback,/related_entity_type IS DISTINCT FROM 'lead_attention'/);
+  assert.match(fallback,/event_key IS DISTINCT FROM 'lead_needs_attention'/);
   const readAll=neon.slice(neon.indexOf('async function markAllNotificationsRead'),neon.indexOf('const webhookColumns'));
   assert.match(readAll,/UPDATE crm.notifications SET is_read=true/);
   assert.doesNotMatch(readAll,/lead_assignment_history|first_action_at|lead_activities/);

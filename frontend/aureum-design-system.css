@@ -2303,7 +2303,9 @@ html[data-theme="light"] .app-shell .customer-status-tab.active {
 .app-shell .topbar .notification-wrap { display:block; flex:0 0 auto; }
 .app-shell .topbar .notification-button { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-width:36px; width:auto; flex:0 0 auto; padding:0 8px; }
 .app-shell .notification-button .notification-count { background:#856021; color:#fff; }
-.app-shell .notification-item .notification-active-work { color:var(--gold); font-weight:700; }
+.app-shell .notification-active-work { color:var(--gold); font-weight:700; }
+.app-shell .topbar .notification-reminder-indicator { position:absolute; bottom:-2px; left:-2px; width:11px; height:11px; border:2px solid var(--paper); border-radius:50%; background:#c78324; pointer-events:none; }
+.app-shell .notification-item.active-work .notification-dot { background:#c78324; }
 .app-shell .notification-more { display:block; width:100%; padding:12px 14px; text-align:center; }
 .app-shell .notification-head .header-actions { flex-wrap:wrap; justify-content:flex-end; }
 

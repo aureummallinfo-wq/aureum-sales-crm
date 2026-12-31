@@ -1,0 +1,35 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const path=require('node:path');
+const {PGlite}=require('@electric-sql/pglite');
+const root=path.resolve(__dirname,'../../..');
+const migration=name=>fs.readFileSync(path.join(root,'db/migrations',name),'utf8');
+const source=fs.readFileSync(path.join(root,'scripts/apply-schema-migrations.js'),'utf8');
+
+test('064 is additive, idempotent, and schema gate rejects malformed keyset/notification indexes',async t=>{
+  const db=new PGlite();await db.waitReady;t.after(()=>db.close());
+  const file='064_lead_attention_alerts.sql';
+  const gates=[...source.matchAll(/source: '064_lead_attention_alerts\.sql',\s*label:[\s\S]*?query: `([\s\S]*?)`/g)].map(x=>x[1]);
+  assert.equal(gates.length,2);
+  const present=async gate=>(await db.query(gate)).rows[0].present;
+  assert.ok(source.includes("['064_lead_attention_alerts.sql', 'index', 'crm.idx_crm_leads_workspace_live_id']"));
+  await db.exec(migration('002_production_crm_schema.sql').replace('CREATE EXTENSION IF NOT EXISTS pgcrypto;',''));
+  assert.equal(await present(gates[0]),false);assert.equal(await present(gates[1]),false);
+  const counts=async()=>Object.fromEntries(await Promise.all(['leads','customers','lead_assignment_history','lead_activities','audit_events','notifications'].map(async name=>[name,(await db.query('SELECT count(*)::int n FROM crm.'+name)).rows[0].n])));
+  const before=await counts();
+  await db.exec(migration(file));await db.exec(migration(file));
+  assert.deepEqual(await counts(),before,'does not write assignments, work, lead or notification history');
+  assert.equal(await present(gates[0]),true);assert.equal(await present(gates[1]),true);
+  await db.query("UPDATE crm.notification_definitions SET is_active=false WHERE event_key='lead_needs_attention'");
+  await db.exec(migration(file));
+  assert.equal((await db.query("SELECT is_active FROM crm.notification_definitions WHERE event_key='lead_needs_attention'")).rows[0].is_active,false,'respects explicit rollback preference');
+  assert.equal(await present(gates[1]),true,'worker respects inactive definition; future deploy is not blocked by intentional pause');
+  await db.exec('DROP INDEX crm.idx_crm_leads_workspace_live_id; CREATE INDEX idx_crm_leads_workspace_live_id ON crm.leads(id,workspace_id) WHERE deleted_at IS NULL;');
+  assert.equal(await present(gates[0]),false,'same-name drift fails closed');
+  await db.exec('DROP INDEX crm.idx_crm_leads_workspace_live_id');await db.exec(migration(file));
+  assert.equal(await present(gates[0]),true);
+  await db.exec("DROP INDEX crm.idx_crm_lead_attention_notifications; CREATE INDEX idx_crm_lead_attention_notifications ON crm.notifications(user_id,related_entity_id,event_key);");
+  assert.equal(await present(gates[0]),false,'missing partial predicate fails closed');
+});

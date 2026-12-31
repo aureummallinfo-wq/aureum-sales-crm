@@ -1642,6 +1642,13 @@ function notificationView(item) {
     return { id,event_type,title,message,related_entity_type,related_entity_id,dedupe_key,is_read,read_at,created_at,
       assignment_id,lead_id,deadline_at,assigned_at,response_state,action_required:action_required===true,actor:'Aureum workspace' };
   }
+  if(item?.related_entity_type==='lead_attention' && item.event_type==='lead_needs_attention'){
+    // Operational legacy reminder: no assignment timestamp, guessed deadline,
+    // ART response state, customer details or actor metadata in its payload.
+    const {id,event_type,title,message,related_entity_type,related_entity_id,dedupe_key,is_read,read_at,created_at,lead_id,action_required}=item;
+    return {id,event_type,title,message,related_entity_type,related_entity_id,dedupe_key,is_read,read_at,created_at,
+      lead_id,action_required:action_required===true,actor:'Aureum workspace'};
+  }
   const legacyOutcome = ['deal_closed_lost', 'opportunity_closed_lost'].includes(item?.event_type);
   if (!legacyOutcome) return { ...item, actor: users.find(user => user.id === item.actor_user_id)?.full_name || 'Aureum workspace' };
   return { ...item, event_type: 'opportunity_not_interested', title: 'Lead marked Not Interested', message: String(item.message || '').replace(/closed lost/gi, 'Not Interested'), actor: users.find(user => user.id === item.actor_user_id)?.full_name || 'Aureum workspace' };
@@ -4049,21 +4056,45 @@ module.exports = { handle, requestHandler };
 
 if (require.main === module) {
   const server = http.createServer(requestHandler);
-  // The standalone production PostgreSQL service may run the independently
-  // scheduled in-app response-alert worker after explicit policy approval.
-  // No page access, Vercel invocation, preview, or local test can enable it.
-  if (IS_PRODUCTION_RUNTIME && DATABASE_DRIVER === 'postgres' && NEON_SQL?.pool &&
-      process.env.CRM_LEAD_RESPONSE_ALERTS_ENABLED === 'true') {
-    server.once('listening', () => {
-      const { startLeadResponseAlertWorker } = require('./lead-response-alerts');
-      const responseAlertWorker = startLeadResponseAlertWorker({
-        loadContext: async () => {
+  // Independent, explicitly enabled operational reminder worker. Its pool
+  // cannot exhaust API slots; it never runs on dashboard/report/bell reads.
+  if (IS_PRODUCTION_RUNTIME && DATABASE_DRIVER === 'postgres' && NEON_SQL?.pool) {
+    const {leadReminderPolicy,startLeadReminderRuntime}=require('./lead-reminder-runtime');
+    const policy=leadReminderPolicy();
+    server.once('listening',()=>{
+      if(!policy.response&&!policy.attention){
+        console.info('CRM lead reminder worker disabled by deployment policy.');
+        return;
+      }
+      let workerSql;
+      try{
+        workerSql=createPostgresSql(DATABASE_URL,{workload:'crm-oltp',isolatedWorker:true});
+        workerSql.pool.on('error',error=>console.error('CRM lead reminder pool failed:',{code:error.code||error.name}));
+      }catch(error){
+        console.error('CRM lead reminder worker could not start:',{code:error.code||error.name});
+        return;
+      }
+      console.info('CRM lead reminder worker enabled:',policy);
+      const lastMetric=new Map();
+      const worker=startLeadReminderRuntime({
+        policy,
+        loadContext:async()=>{
           await ensureDatabaseReady();
-          return { sql: NEON_SQL, workspaceId: NEON_WORKSPACE_ID };
+          return {sql:workerSql,workspaceId:NEON_WORKSPACE_ID};
         },
-        onError: error => console.error('CRM lead response alert worker failed:', { code: error.code || error.name })
+        onError:(kind,error)=>console.error('CRM lead reminder worker failed:',{kind,code:error.code||error.name}),
+        onTick:(kind,stats)=>{
+          const now=Date.now();
+          if(stats.created||stats.failed||now-(lastMetric.get(kind)||0)>=300_000){
+            lastMetric.set(kind,now);
+            console.info('CRM lead reminder worker tick:',{kind,...stats});
+          }
+        }
       });
-      server.once('close', () => responseAlertWorker.stop());
+      server.once('close',()=>{
+        worker.stop();
+        void workerSql.end().catch(error=>console.error('CRM lead reminder pool shutdown failed:',{code:error.code||error.name}));
+      });
     });
   }
   const testSocket = process.env.NODE_ENV === 'test' ? String(process.env.AUREUM_TEST_SOCKET || '').trim() : '';

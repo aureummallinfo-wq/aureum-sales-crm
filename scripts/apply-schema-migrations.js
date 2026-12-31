@@ -125,7 +125,9 @@ const REQUIRED_OBJECTS = [
   ['063_lead_response_alerts.sql', 'index', 'crm.idx_crm_lead_response_assignment_audit'],
   ['063_lead_response_alerts.sql', 'index', 'crm.idx_crm_lead_response_work_audit'],
   ['063_lead_response_alerts.sql', 'index', 'crm.idx_crm_lead_response_notifications'],
-  ['063_lead_response_alerts.sql', 'index', 'crm.idx_crm_assignment_lead_epoch_lookup']
+  ['063_lead_response_alerts.sql', 'index', 'crm.idx_crm_assignment_lead_epoch_lookup'],
+  ['064_lead_attention_alerts.sql', 'index', 'crm.idx_crm_leads_workspace_live_id'],
+  ['064_lead_attention_alerts.sql', 'index', 'crm.idx_crm_lead_attention_notifications']
 ];
 const REQUIRED_INVARIANTS = [
   {
@@ -353,6 +355,42 @@ const REQUIRED_INVARIANTS = [
     query: `SELECT count(*) = 2 AS present
       FROM crm.notification_definitions
       WHERE event_key IN ('lead_response_due_soon', 'lead_response_overdue') AND is_active = true`
+  },
+  {
+    source: '064_lead_attention_alerts.sql',
+    label: 'lead attention keyset and notification lookup indexes have reviewed keys and predicates',
+    table: 'crm.leads',
+    query: `SELECT NOT EXISTS (
+      SELECT 1 FROM (VALUES
+        ('idx_crm_leads_workspace_live_id','leads','workspace_id','id',NULL::text,'0 0','deleted_at IS NULL'),
+        ('idx_crm_lead_attention_notifications','notifications','user_id','related_entity_id','event_key','0 0 0','related_entity_type = ''lead_attention''::text')
+      ) expected(index_name,table_name,first_key,second_key,third_key,options,predicate)
+      WHERE NOT EXISTS (
+        SELECT 1 FROM pg_index i
+        JOIN pg_class idx ON idx.oid=i.indexrelid
+        JOIN pg_namespace ns ON ns.oid=idx.relnamespace
+        JOIN pg_class tbl ON tbl.oid=i.indrelid
+        JOIN pg_namespace table_ns ON table_ns.oid=tbl.relnamespace
+        JOIN pg_am access_method ON access_method.oid=idx.relam
+        WHERE ns.nspname='crm' AND table_ns.nspname='crm'
+          AND idx.relname=expected.index_name AND tbl.relname=expected.table_name
+          AND access_method.amname='btree' AND i.indisvalid AND i.indisready
+          AND NOT i.indisunique
+          AND i.indnatts=CASE WHEN expected.third_key IS NULL THEN 2 ELSE 3 END
+          AND i.indnkeyatts=i.indnatts AND i.indoption::text=expected.options
+          AND pg_get_indexdef(i.indexrelid,1,true)=expected.first_key
+          AND pg_get_indexdef(i.indexrelid,2,true)=expected.second_key
+          AND (expected.third_key IS NULL OR pg_get_indexdef(i.indexrelid,3,true)=expected.third_key)
+          AND pg_get_expr(i.indpred,i.indrelid,true)=expected.predicate
+      )
+    ) AS present`
+  },
+  {
+    source: '064_lead_attention_alerts.sql',
+    label: 'lead attention definition exists with reviewed event key',
+    table: 'crm.notification_definitions',
+    query: `SELECT count(*)=1 AS present FROM crm.notification_definitions
+      WHERE event_key='lead_needs_attention'`
   }
 ];
 const COUNTED_TABLES = ['leads', 'customers', 'lead_notes', 'customer_notes', 'lead_activities', 'customer_activities', 'follow_ups'];

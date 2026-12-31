@@ -44,13 +44,15 @@ function postgresConnectionOptions(connectionString, workload) {
   return { connectionString, options: [inherited,jitOption].filter(Boolean).join(' ') };
 }
 
-function createPostgresSql(connectionString, { workload } = {}) {
+function createPostgresSql(connectionString, { workload, isolatedWorker = false } = {}) {
   if (!connectionString) throw new Error('A PostgreSQL connection string is required.');
   const pool = new Pool({
     ...postgresConnectionOptions(connectionString, workload),
-    max: Number(process.env.AUREUM_DATABASE_POOL_SIZE || 10),
+    // Background reminders must not use interactive API connection slots.
+    max: isolatedWorker ? 1 : Number(process.env.AUREUM_DATABASE_POOL_SIZE || 10),
     idleTimeoutMillis: 30_000,
-    connectionTimeoutMillis: 10_000
+    connectionTimeoutMillis: isolatedWorker ? 2_000 : 10_000,
+    ...(isolatedWorker ? {application_name:'crm-lead-reminder-worker'} : {})
   });
   const sql = (strings, ...values) => taggedQuery(pool, strings, values);
   sql.query = (text, values = []) => pool.query(text, values).then(result => result.rows);

@@ -103,6 +103,8 @@ export type NotificationItem = {
   message?: string;
   related_entity_type?: string;
   related_entity_id?: string | null;
+  lead_id?: string;
+  action_required?: boolean;
   is_read?: boolean;
   created_at?: string;
   actor?: string;

@@ -9,7 +9,7 @@ const { deriveAureumEmail } = require('../user-email');
 const { paginationMeta } = require('../pagination');
 const { sendExpoPushMessages } = require('../push-notifications');
 const { sendWebPushMessages } = require('../web-push-notifications');
-const { listOpenResponseNotifications, markOpenResponseNotificationRead } = require('../lead-response-alerts');
+const { createLeadReminderFeed } = require('../lead-alert-notification-feed');
 const { analyzePhone, clientTypeForPhone, normalizePhoneEntries, sameSupportingIdentity } = require('../phone-quality');
 const { maskPhone } = require('../lead-bank-domain');
 const { metaAttributionRecord, leadOriginRecord, isLeadBankSource, sqlLeadBankSource, sqlMetaOrigin } = require('../lead-origin');
@@ -279,6 +279,8 @@ function userPresenceStatus(user, now = Date.now()) {
 // Trusted construction option for isolated, explicitly reviewed financial integration QA.
 // The running CRM does not supply it; a request or environment flag cannot enable it.
 function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false } = {}) {
+  const leadReminderFeed=createLeadReminderFeed(sql,{onError:(kind,error)=>
+    console.error('CRM lead reminder feed temporarily unavailable:',{kind,code:error.code||error.name})});
   if (!sql) throw new Error('A database SQL client is required.');
   const pipeline = createFollowUpPipeline(sql, resolveUserId, resolveTeamId);
   const kpiRepository = createKpiReportRepository(sql, { enableVerifiedFinancialCandidates: enableVerifiedFinancialCandidates === true });
@@ -3750,11 +3752,13 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     // never expose a stale durable row through the generic feed.
     const rows=await sql.query(`SELECT n.id,n.event_key AS event_type,n.title,n.message,n.related_entity_type,n.related_entity_id,n.dedupe_key,n.is_read,n.read_at,n.created_at FROM crm.notifications n WHERE n.user_id=$1
       AND n.related_entity_type IS DISTINCT FROM 'lead_assignment_response'
+      AND n.related_entity_type IS DISTINCT FROM 'lead_attention'
       AND (n.event_key IS NULL OR n.event_key NOT IN ('lead_response_due_soon','lead_response_overdue'))
+      AND n.event_key IS DISTINCT FROM 'lead_needs_attention'
       AND (n.related_entity_type IS DISTINCT FROM 'follow_up' OR EXISTS (
         ${followUpSelect} WHERE f.id=n.related_entity_id AND f.workspace_id=$2 AND f.deleted_at IS NULL AND f.assigned_agent_id=$1 AND (n.event_key NOT IN ('follow_up_due','follow_up_overdue') OR (f.cancelled_by_closure=false AND f.status NOT IN ('Completed','Cancelled')))
       )) ORDER BY n.created_at DESC`,[userId,workspace]);
-    const actionAlerts=await listOpenResponseNotifications(sql,{workspaceId:workspace,userId});
+    const actionAlerts=await leadReminderFeed.list({workspaceId:workspace,userId});
     return [...rows,...actionAlerts].sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at))
       .map(item=>['deal_closed_lost','opportunity_closed_lost'].includes(item.event_type)?{...item,event_type:'opportunity_not_interested',title:'Lead marked Not Interested',message:String(item.message||'').replace(/closed lost/gi,'Not Interested')}:item);
   }
@@ -3763,15 +3767,18 @@ function createNeonRepository(sql, { enableVerifiedFinancialCandidates = false }
     if(!userId)return false;
     const key=String(identifier||'');
     if(!key || key.length>512 || /[\x00-\x1f\x7f]/.test(key))return false;
-    if(await markOpenResponseNotificationRead(sql,{workspaceId:workspace,userId,identifier:key}))return true;
-    // No response alert may fall through to the legacy permissive update.
-    // Missing, non-owned and expired alerts all produce the same result.
+    // Ordinary notification reads need no lead projection. Reserved action
+    // alerts are excluded even if their stored type/event is malformed. They
+    // must pass the corresponding exact current-ownership validator below.
     const rows=await sql.query(`UPDATE crm.notifications SET is_read=true,read_at=now()
       WHERE user_id=$1 AND (id::text=$2 OR dedupe_key=$2)
         AND related_entity_type IS DISTINCT FROM 'lead_assignment_response'
+        AND related_entity_type IS DISTINCT FROM 'lead_attention'
         AND (event_key IS NULL OR event_key NOT IN ('lead_response_due_soon','lead_response_overdue'))
+        AND event_key IS DISTINCT FROM 'lead_needs_attention'
       RETURNING id`,[userId,key]);
-    return Array.isArray(rows)&&rows.length>0;
+    if(Array.isArray(rows)&&rows.length>0)return true;
+    return leadReminderFeed.mark({workspaceId:workspace,userId,identifier:key});
   }
   async function markAllNotificationsRead(workspace,userIdentifier) { const userId=await resolveUserId(workspace,userIdentifier);await sql.query('UPDATE crm.notifications SET is_read=true,read_at=now() WHERE user_id=$1 AND is_read=false',[userId]);return true; }
   const webhookColumns = 'id,legacy_id,name AS connection_name,source_platform,source_type,secret_hash,status,intake_mode,field_mappings,default_lead_source,default_lead_status,default_tags,default_assigned_team_id,default_assigned_agent_id,auto_assign_lead,duplicate_check_rule,failed_attempts,unauthorized_attempts,last_received_at,created_by,created_at,updated_at';

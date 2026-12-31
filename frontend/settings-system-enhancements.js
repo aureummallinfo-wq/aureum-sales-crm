@@ -70,8 +70,12 @@ function currentNotificationFeed9() {
   if (!state.authUser || notificationFeedSession9 !== portalSessionKey() || !state.notificationHydrated) return [];
   return Array.isArray(state.notificationsData) ? state.notificationsData : [];
 }
-function isLeadResponseAlert9(item) {
-  return ['lead_response_due_soon','lead_response_overdue'].includes(item?.event_type) && item.action_required === true && typeof item.lead_id === 'string' && item.lead_id.length > 0;
+function isLeadReminderEvent9(item) {
+  return ['lead_response_due_soon','lead_response_overdue','lead_needs_attention'].includes(item?.event_type);
+}
+function isActionableLeadReminder9(item) {
+  const expectedType = item?.event_type === 'lead_needs_attention' ? 'lead_attention' : 'lead_assignment_response';
+  return isLeadReminderEvent9(item) && item.related_entity_type === expectedType && item.action_required === true && typeof item.lead_id === 'string' && item.lead_id.length > 0;
 }
 function renderNotificationControl9() {
   const escape = AureumUI.escape;
@@ -79,17 +83,20 @@ function renderNotificationControl9() {
   const feedReady = state.notificationHydrated && notificationFeedSession9 === portalSessionKey() && !notificationFeedFailed9;
   const unread = feedReady ? notificationCount9(state.notificationsUnread) : null;
   const display = [...new Map(feed.filter(item=>item && item.id != null).map(item=>[item.dedupe_key || item.id,item])).values()];
-  const filtered = display.filter(item => state.notificationFilter === 'follow-ups' ? ['follow_up_due','follow_up_overdue','follow_up_completed'].includes(item.event_type) : state.notificationFilter === 'lead-response' ? ['lead_response_due_soon','lead_response_overdue'].includes(item.event_type) : state.notificationFilter === 'unread' ? !item.is_read : true);
+  // An unread count is not the same as pending work. Keep reminders visible
+  // after they have been read, using only the current authorized feed.
+  const hasActiveReminder = feedReady && display.some(isActionableLeadReminder9);
+  const filtered = display.filter(item => state.notificationFilter === 'follow-ups' ? ['follow_up_due','follow_up_overdue','follow_up_completed'].includes(item.event_type) : state.notificationFilter === 'lead-response' ? isLeadReminderEvent9(item) : state.notificationFilter === 'unread' ? !item.is_read : true);
   const limit = Math.max(20,notificationCount9(state.notificationDisplayLimit)||20);
   const rows = filtered.slice(0,limit);
-  const panel = state.notificationOpen ? `<div class="notification-panel" id="topbar-notifications" aria-label="Notifications"><div class="notification-head"><div><b>Notifications</b><small>${unread===null?(notificationFeedFailed9?'Notifications unavailable':'Loading notifications'):unread?`${unread} unread`:'No unread notifications'}</small></div><div class="header-actions"><button type="button" class="table-action" data-notification-read-all ${unread===null||unread===0?'disabled':''}>Mark all read</button>${window.AureumWebPush?.canPrompt?.()?'<button type="button" class="table-action" data-enable-web-push>Enable desktop alerts</button>':''}</div></div><div class="notification-filter"><label for="notification-filter-select">Show</label><select id="notification-filter-select" aria-label="Notification filter" data-notification-filter>${[['all','All notifications'],['follow-ups','Follow-ups'],['lead-response','Lead reminders'],['unread','Unread']].map(([value,label])=>`<option value="${value}" ${state.notificationFilter===value?'selected':''}>${label}</option>`).join('')}</select></div>${rows.map(item=>`<button type="button" class="notification-item ${item.is_read?'':'unread'}" data-notification-read="${escape(item.id)}"><span class="notification-dot" aria-hidden="true"></span><span><b>${escape(item.title)}</b><small>${escape(item.message)}</small><time>${escape(window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(item.created_at) : new Date(item.created_at).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short',hour12:true}))}</time>${isLeadResponseAlert9(item)?'<small class="notification-active-work">Open lead</small>':''}</span></button>`).join('') || `<div class="empty-state">${feedReady?'No notifications match this filter.':notificationFeedFailed9?'Notification feed is unavailable.':'Loading notifications…'}</div>`}${filtered.length>rows.length?'<button type="button" class="notification-more table-action" data-notification-more>Show more</button>':''}</div>`:'';
-  const label = `Notifications${unread===null?'':`, ${unread} unread`}`;
-  return `<div class="notification-wrap"><button type="button" class="icon-btn notification-button" aria-label="${escape(label)}" aria-expanded="${Boolean(state.notificationOpen)}" ${state.notificationOpen?'aria-controls="topbar-notifications"':''} data-notification-toggle>${icons.bell}${unread?`<span class="notification-count" aria-hidden="true">${unread>99?'99+':unread}</span>`:''}</button>${panel}</div>`;
+  const panel = state.notificationOpen ? `<div class="notification-panel" id="topbar-notifications" aria-label="Notifications"><div class="notification-head"><div><b>Notifications</b><small>${unread===null?(notificationFeedFailed9?'Notifications unavailable':'Loading notifications'):unread?`${unread} unread`:'No unread notifications'}</small>${hasActiveReminder?'<small class="notification-active-work">Lead reminders pending</small>':''}</div><div class="header-actions"><button type="button" class="table-action" data-notification-read-all ${unread===null||unread===0?'disabled':''}>Mark all read</button>${window.AureumWebPush?.canPrompt?.()?'<button type="button" class="table-action" data-enable-web-push>Enable desktop alerts</button>':''}</div></div><div class="notification-filter"><label for="notification-filter-select">Show</label><select id="notification-filter-select" aria-label="Notification filter" data-notification-filter>${[['all','All notifications'],['follow-ups','Follow-ups'],['lead-response','Lead reminders'],['unread','Unread']].map(([value,label])=>`<option value="${value}" ${state.notificationFilter===value?'selected':''}>${label}</option>`).join('')}</select></div>${rows.map(item=>`<button type="button" class="notification-item ${item.is_read?'':'unread'}${isActionableLeadReminder9(item)?' active-work':''}" data-notification-read="${escape(item.id)}"><span class="notification-dot" aria-hidden="true"></span><span><b>${escape(item.title)}</b><small>${escape(item.message)}</small><time>${escape(window.AureumPreferences?.formatDateTime ? window.AureumPreferences.formatDateTime(item.created_at) : new Date(item.created_at).toLocaleString('en-US',{dateStyle:'medium',timeStyle:'short',hour12:true}))}</time>${isActionableLeadReminder9(item)?'<small class="notification-active-work">Action pending · Open lead</small>':''}</span></button>`).join('') || `<div class="empty-state">${feedReady?'No notifications match this filter.':notificationFeedFailed9?'Notification feed is unavailable.':'Loading notifications…'}</div>`}${filtered.length>rows.length?'<button type="button" class="notification-more table-action" data-notification-more>Show more</button>':''}</div>`:'';
+  const label = `Notifications${unread===null?'':`, ${unread} unread`}${hasActiveReminder?', lead reminders pending':''}`;
+  return `<div class="notification-wrap"><button type="button" class="icon-btn notification-button" aria-label="${escape(label)}" aria-expanded="${Boolean(state.notificationOpen)}" ${state.notificationOpen?'aria-controls="topbar-notifications"':''} data-notification-toggle>${icons.bell}${hasActiveReminder?'<span class="notification-reminder-indicator" aria-hidden="true"></span>':''}${unread?`<span class="notification-count" aria-hidden="true">${unread>99?'99+':unread}</span>`:''}</button>${panel}</div>`;
 }
 
 function notificationScreen9(item) {
   if (item?.event_type === 'new_lead_received' && item?.related_entity_type === 'meta_lead_staging') return 'meta-inbox';
-  const routes = { follow_up_due: 'follow-ups', follow_up_overdue: 'follow-ups', follow_up_completed: 'follow-ups', task_assigned: 'tasks', lead_response_due_soon: 'leads', lead_response_overdue: 'leads', new_lead_assigned: 'leads', lead_reassigned: 'leads', new_lead_received: 'leads', lead_status_changed: 'leads', opportunity_not_interested: 'leads', customer_note_added: 'customers', user_added: 'agents', deal_closed_won: 'reports', deal_closed_lost: 'leads', opportunity_closed_lost: 'leads' };
+  const routes = { follow_up_due: 'follow-ups', follow_up_overdue: 'follow-ups', follow_up_completed: 'follow-ups', task_assigned: 'tasks', lead_response_due_soon: 'leads', lead_response_overdue: 'leads', lead_needs_attention: 'leads', new_lead_assigned: 'leads', lead_reassigned: 'leads', new_lead_received: 'leads', lead_status_changed: 'leads', opportunity_not_interested: 'leads', customer_note_added: 'customers', user_added: 'agents', deal_closed_won: 'reports', deal_closed_lost: 'leads', opportunity_closed_lost: 'leads' };
   const screen = routes[item?.event_type] || 'dashboard';
   return state.role === 'SALES_AGENT' && screen === 'leads' ? 'my-leads' : screen;
 }
@@ -118,8 +125,8 @@ async function loadNotifications9({ renderOnChange = true } = {}) {
       const result = await apiFetch('/api/notifications',{cacheTtl:0,force:true});
       if (session !== portalSessionKey() || request !== notificationFeedRequest9 || !state.authUser) return;
       const items = Array.isArray(result.data) ? result.data.filter(item=>item && typeof item === 'object') : [];
-      const previousSignature = JSON.stringify([...previous.values()].map(item=>[item.id,item.is_read,item.action_required,item.title,item.message]));
-      const nextSignature = JSON.stringify(items.map(item=>[item.id,item.is_read,item.action_required,item.title,item.message]));
+      const previousSignature = JSON.stringify([...previous.values()].map(item=>[item.id,item.is_read,item.action_required,item.event_type,item.related_entity_type,item.lead_id,item.title,item.message]));
+      const nextSignature = JSON.stringify(items.map(item=>[item.id,item.is_read,item.action_required,item.event_type,item.related_entity_type,item.lead_id,item.title,item.message]));
       const fresh = firstLoad ? [] : items.filter(item => !previous.has(item.id || item.dedupe_key));
       state.notificationsData = items;
       state.notificationsUnread = notificationCount9(result.unread);
@@ -216,7 +223,7 @@ function refreshNotificationControl9() {
   if(focusKey){const target=[...next.querySelectorAll('button,select')].find(el=>el.dataset && Object.hasOwn(el.dataset,focusKey) && el.dataset[focusKey]===focusValue);target?.focus?.({preventScroll:true});}
 }
 async function openLeadFromNotification9(item) {
-  if (!isLeadResponseAlert9(item) || !state.authUser) return false;
+  if (!isActionableLeadReminder9(item) || !state.authUser) return false;
   const session=portalSessionKey();
   const screen=notificationScreen9(item);
   if (!canAccess(screen) || state.drawer || typeof openLead !== 'function') return false;
@@ -238,11 +245,11 @@ function bindNotifications9(root = document) {
     try {
       await apiFetch(`/api/notifications/${encodeURIComponent(String(item.id))}/read`,{method:'PATCH',invalidateCache:false});
       if(session!==portalSessionKey() || !state.authUser)return;
-      if(isLeadResponseAlert9(item)) {
+      if(isActionableLeadReminder9(item)) {
         if(!await openLeadFromNotification9(item)) return;
       } else {
         // A resolved or superseded assignment notification is not a live lead link.
-        if (['lead_response_due_soon','lead_response_overdue'].includes(item.event_type)) return;
+        if (isLeadReminderEvent9(item)) return;
         const screen=notificationScreen9(item);if(canAccess(screen))navigate(screen);
       }
       if(session!==portalSessionKey())return;state.notificationOpen=false;

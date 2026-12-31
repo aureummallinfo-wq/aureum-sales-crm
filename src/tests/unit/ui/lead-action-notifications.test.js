@@ -9,7 +9,7 @@ const read=file=>fs.readFileSync(path.join(root,file),'utf8');
 const source=read('frontend/settings-system-enhancements.js');
 const section=(start,end)=>source.slice(source.indexOf(start),source.indexOf(end,source.indexOf(start)));
 const implementation=section('function notificationCount9(','async function loadSettings9(')+section('async function loadNotifications9(','async function saveSettingsForm(')+section('function refreshNotificationControl9(','function closeMobileSidebar9(');
-const alert={id:'alert-1',event_type:'lead_response_overdue',title:'Overdue <script>',message:'Response required',created_at:'2026-12-30T10:00:00Z',is_read:false,lead_id:'lead-1',assignment_id:'epoch-1',action_required:true};
+const alert={id:'alert-1',event_type:'lead_response_overdue',related_entity_type:'lead_assignment_response',title:'Overdue <script>',message:'Response required',created_at:'2026-12-30T10:00:00Z',is_read:false,lead_id:'lead-1',assignment_id:'epoch-1',action_required:true};
 function fixture(){
   let session='account-a',feed=[{...alert}],unread=7,failFeed=false,failRead=false,reads=0,allowLead=true,canOpen=true;
   let interval;
@@ -28,15 +28,35 @@ const actionUI=/Lead action required|Open queue|unknown assignment histories|lea
 test('ordinary bell shows unread feed and a read reminder remains available without an ART queue',async()=>{
   const f=fixture();await f.api.loadNotifications9();
   let html=f.api.renderNotificationControl9();
-  assert.match(html,/7 unread/);assert.match(html,/Open lead/);assert.doesNotMatch(html,actionUI);
+  assert.match(html,/7 unread/);assert.match(html,/Open lead/);assert.match(html,/notification-reminder-indicator/);assert.match(html,/lead reminders pending/);assert.doesNotMatch(html,actionUI);
   assert.match(html,/Overdue &lt;script&gt;/);assert.doesNotMatch(html,/<script>/);
   const readAll=f.button('[data-notification-read-all]',{});await readAll.callback({stopPropagation(){}});
-  html=f.api.renderNotificationControl9();assert.match(html,/0 unread/);assert.match(html,/Open lead/);assert.doesNotMatch(html,actionUI);
+  html=f.api.renderNotificationControl9();assert.match(html,/0 unread/);assert.match(html,/Open lead/);assert.match(html,/notification-reminder-indicator/);assert.match(html,/lead reminders pending/);assert.doesNotMatch(html,actionUI);
   assert.deepEqual(f.calls.map(([url])=>url),['/api/notifications','/api/notifications/read-all','/api/notifications']);
+});
+test('a read reminder retains the bell indicator until actual work or authorization changes',async()=>{
+  const f=fixture();f.feed=[{...alert,is_read:true}];await f.api.loadNotifications9();
+  assert.match(f.api.renderNotificationControl9(),/notification-reminder-indicator/);
+  f.feed=[{...alert,is_read:true,action_required:false}];await f.api.loadNotifications9();
+  let html=f.api.renderNotificationControl9();assert.doesNotMatch(html,/notification-reminder-indicator|lead reminders pending|Action pending/);
+  f.feed=[{...alert,is_read:true}];await f.api.loadNotifications9();
+  f.session='different-account';assert.doesNotMatch(f.api.renderNotificationControl9(),/notification-reminder-indicator|lead reminders pending|Action pending/);
+});
+test('legacy untimed operational reminder has the same exact authorization and only belongs in the Lead reminders filter',async()=>{
+  const f=fixture();const attention={id:'attention-1',event_type:'lead_needs_attention',related_entity_type:'lead_attention',title:'Lead needs attention',message:'Please work on this lead.',created_at:alert.created_at,is_read:true,lead_id:'legacy-public-id',action_required:true};
+  f.feed=[attention,{...alert,id:'unrelated',event_type:'task_assigned',related_entity_type:'task'}];
+  f.ctx.state.notificationFilter='lead-response';await f.api.loadNotifications9();
+  const html=f.api.renderNotificationControl9();assert.match(html,/Lead needs attention/);assert.match(html,/Action pending · Open lead/);assert.match(html,/notification-reminder-indicator/);assert.doesNotMatch(html,/Overdue &lt;script&gt;|ART|24.hour/);
+  await f.button('[data-notification-read]',{notificationRead:attention.id}).callback({stopPropagation(){}});
+  assert.equal(f.reads,1,'already-read action reminders still require the scoped read endpoint');
+  assert.deepEqual(f.nav,['my-leads']);assert.equal(f.opens[0].id,attention.lead_id);assert.equal(f.opens[0].opts.force,true);
+  const stale=fixture();stale.feed=[attention];stale.failRead=true;await stale.api.loadNotifications9();await stale.button('[data-notification-read]',{notificationRead:attention.id}).callback({stopPropagation(){}});
+  assert.equal(stale.opens.length,0);
+  const wrongType=fixture();wrongType.feed=[{...attention,related_entity_type:'lead_assignment_response'}];await wrongType.api.loadNotifications9();assert.doesNotMatch(wrongType.api.renderNotificationControl9(),/notification-reminder-indicator|Open lead/);
 });
 test('failed feed is explicitly unavailable and cannot show invented zero or old account content',async()=>{
   const f=fixture();await f.api.loadNotifications9();f.failFeed=true;await f.api.loadNotifications9();
-  const html=f.api.renderNotificationControl9();assert.match(html,/Notifications unavailable/);assert.doesNotMatch(html,/0 unread|Overdue &lt;script&gt;/);
+  const html=f.api.renderNotificationControl9();assert.match(html,/Notifications unavailable/);assert.doesNotMatch(html,/0 unread|Overdue &lt;script&gt;|notification-reminder-indicator|lead reminders pending/);
 });
 test('polling, focus and successful CRM mutations refresh only the scoped notification feed',async()=>{
   const f=fixture();f.api.ensureNotificationPolling9();await f.ctx.state.notificationLoading;
