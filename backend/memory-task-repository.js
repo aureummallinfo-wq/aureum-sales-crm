@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const { canViewOwnedRecord } = require('./security-utils');
+const { paginationMeta } = require('./pagination');
 
 // Implements the task repository contract for the local JSON/in-memory server.
 // HTTP validation, permissions and response formatting stay in relational-api.
@@ -18,13 +19,16 @@ function createMemoryTaskRepository({ tasks, users, records, onChange, notify })
   }
   async function listTasks(_, actor, filters = {}) {
     const search = String(filters.search || '').toLowerCase();
-    return tasks.filter(task => visible(actor, task)).map(enrich).filter(task =>
+    const matching = tasks.filter(task => visible(actor, task)).map(enrich).filter(task =>
       (!filters.status || filters.status === 'all' || task.status === filters.status) &&
       (!filters.priority || filters.priority === 'all' || task.priority === filters.priority) &&
       (!filters.assignedTo || filters.assignedTo === 'all' || task.assigned_to === filters.assignedTo) &&
       (!(filters.dateFrom || filters.dateTo) || inDateRange(task.due_at, filters.dateFrom, filters.dateTo)) &&
       (!search || [task.title, task.description, task.lead_name, task.customer_name].some(value => String(value || '').toLowerCase().includes(search)))
     ).sort((a, b) => String(a.due_at || '9999').localeCompare(String(b.due_at || '9999')));
+    if (!filters.pagination) return matching;
+    const { offset, pageSize } = filters.pagination;
+    return { rows: matching.slice(offset, offset + pageSize), meta: paginationMeta(filters.pagination, matching.length) };
   }
   async function getTask(_, actor, id) {
     const task = tasks.find(row => row.id === id && visible(actor, row));

@@ -1020,11 +1020,21 @@
   }
 }
 
+/* Keep the task row action accessible while its wider table scrolls. */
+.app-shell .task-table-wrap :is(th, td):last-child {
+  position: sticky;
+  right: 0;
+  z-index: 1;
+  background: var(--paper);
+  box-shadow: -3px 0 6px rgba(16, 24, 32, .08);
+}
+.app-shell .task-table-wrap thead th:last-child { z-index: 2; }
+
 /* Goal 4: primary analytical report columns scroll instead of clipping. */
 .app-shell :is(#report-panel-kpi, .report-goal-section, .report-table-card) { min-width: 0; max-width: 100%; }
 .app-shell .report-scroll-region {
   position: relative; width: 100%; min-width: 0; max-width: 100%;
-  max-height: min(66vh, 560px); overflow: auto;
+  max-height: none; overflow: auto;
   overscroll-behavior-inline: contain; -webkit-overflow-scrolling: touch;
   scrollbar-width: auto; scrollbar-color: var(--gold) var(--cream-deep);
   container-type: inline-size;
