@@ -148,7 +148,7 @@ html[data-theme="light"] .aureum-kpi {
 .aureum-kpi table {width:100%;border-collapse:separate;border-spacing:0;font-size:12px;text-align:left;color:var(--akpi-text);background:var(--akpi-panel);}
 .aureum-kpi th,.aureum-kpi td {padding:10px 13px;border-bottom:1px solid var(--akpi-line);vertical-align:middle;text-align:left;color:inherit;white-space:normal;}
 /* Agent rows and independently expandable KPI column groups match the approved report. */
-.aureum-kpi .akpi-matrix-scroll {max-height:min(620px,70vh);scrollbar-width:thin;scrollbar-color:var(--akpi-line) var(--akpi-panel);}
+.aureum-kpi .akpi-matrix-scroll {max-height:none;scrollbar-width:thin;scrollbar-color:var(--akpi-line) var(--akpi-panel);}
 .aureum-kpi .akpi-table {min-width:100%;width:max-content;border-collapse:separate;border-spacing:0;font-variant-numeric:tabular-nums;}
 .aureum-kpi .akpi-table th,.aureum-kpi .akpi-table td {text-align:right;min-width:100px;padding:10px 12px;white-space:nowrap;}
 .aureum-kpi .akpi-table thead {position:sticky;top:0;z-index:5;}

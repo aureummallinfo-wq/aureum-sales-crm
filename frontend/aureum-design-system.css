@@ -779,7 +779,7 @@ html[data-theme="dark"] .report-section { background: #121c25; }
 .report-hourly-legend i { width: 12px; height: 12px; border: 1px solid rgba(201,162,77,.28); border-radius: 3px; }
 .activity-legend-low { background: rgba(201,162,77,.12); }
 .activity-legend-high { background: rgba(201,162,77,.48); }
-.report-hourly-table-wrap { overflow: auto; max-height: 560px; border-top: 1px solid var(--line); scrollbar-color: var(--gold) var(--paper); }
+.report-hourly-table-wrap { overflow: auto; max-height: none; border-top: 1px solid var(--line); scrollbar-color: var(--gold) var(--paper); }
 .report-hourly-table { min-width: 1840px; table-layout: fixed; }
 .report-hourly-table thead th { position: sticky; top: 0; z-index: 2; background: var(--paper); }
 .report-hourly-table th:first-child, .report-hourly-table td:first-child { position: sticky; left: 0; z-index: 1; width: 220px; background: var(--paper); }
