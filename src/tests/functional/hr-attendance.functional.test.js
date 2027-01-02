@@ -328,9 +328,12 @@ test('HR API: Employee 360 returns the employee record and its permitted open-wo
   const { response: employeeResponse, body: employeeBody } = await req('/employees', 'POST', { full_name: 'Employee 360 Tester', employee_code: 'P-360', status: 'Active' });
   assert.equal(employeeResponse.status, 201);
   const employeeId = employeeBody.data.id;
-  const { response: leaveResponse } = await req('/leaves', 'POST', { employee_id: employeeId, leave_type: 'Casual', start_date: '2026-12-20', end_date: '2026-12-20', reason: '360 profile leave' });
+  // The profile reads leave from the current Pakistan calendar year and
+  // overtime from the most recent 90 days. Keep both fixtures in those windows.
+  const fixtureDate = localDate(Date.now());
+  const { response: leaveResponse } = await req('/leaves', 'POST', { employee_id: employeeId, leave_type: 'Casual', start_date: fixtureDate, end_date: addDays(fixtureDate, 1), reason: '360 profile leave' });
   assert.equal(leaveResponse.status, 201);
-  const { response: overtimeResponse } = await req('/overtime', 'POST', { employee_id: employeeId, work_date: '2026-12-18', overtime_minutes: 60, rate_multiplier: 1.5, note: '360 profile overtime' });
+  const { response: overtimeResponse } = await req('/overtime', 'POST', { employee_id: employeeId, work_date: fixtureDate, overtime_minutes: 60, rate_multiplier: 1.5, note: '360 profile overtime' });
   assert.equal(overtimeResponse.status, 201);
 
   const { response: profileResponse, body: profileBody } = await req(`/employees/${employeeId}/profile`);
