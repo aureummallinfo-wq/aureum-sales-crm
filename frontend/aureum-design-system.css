@@ -3721,3 +3721,34 @@ html[data-theme] .app-shell .meta-intake-kpis button.meta-intake-kpi[aria-presse
 .meta-intake-result-count { color: var(--muted); font-size: 13px; font-weight: 600; }
 .meta-intake-filter-results button:focus-visible { outline: 2px solid var(--ui-focus-ring, var(--gold)); outline-offset: 2px; }
 @media (max-width: 640px) { .meta-intake-filter-results { padding: 0 12px 10px; } }
+
+/* The current Follow-up filters are direct children, not .followup-filter-bar
+   controls. Give City and Agent the same theme-aware surface as the other
+   registry selects, including the locked personal-agent filter. */
+.app-shell .followup-filter-row > select {
+  min-height: 36px;
+  padding: 7px 10px;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--white);
+  font: inherit;
+}
+.app-shell .followup-filter-row > select:disabled {
+  color: var(--muted);
+  opacity: 1;
+  cursor: not-allowed;
+}
+.app-shell .followup-filter-row > select:focus-visible {
+  outline: 2px solid var(--ui-focus-ring, var(--gold));
+  outline-offset: 2px;
+}
+
+/* Dark workspace tokens include a light gold highlight; keep text dark on
+   these selected and count badges rather than inheriting ivory body text. */
+html[data-theme="dark"] .app-shell .lead-status-facet-list button[aria-pressed="true"],
+html[data-theme="dark"] .app-shell .lead-check-count {
+  color: #17130d;
+  border-color: var(--gold);
+  background: var(--gold);
+}
